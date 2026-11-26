@@ -1,8 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { relative, resolve, sep } from 'node:path';
 import { parseEnv } from 'node:util';
 
-/** Parses a `.env` file into a plain object without touching `process.env`. */
 /** A request the harness answers with this status instead of 500. */
 export class RouteError extends Error {
     constructor(
@@ -13,6 +12,17 @@ export class RouteError extends Error {
     }
 }
 
+/** The first value that is neither missing nor empty. A string is certain when the last candidate is one. */
+export function firstNonEmpty(...values: [string | undefined, string, ...(string | undefined)[]]): string;
+export function firstNonEmpty(...values: (string | undefined)[]): string | undefined;
+export function firstNonEmpty(...values: (string | undefined)[]): string | undefined {
+    return values.find((value) => value !== undefined && value !== '');
+}
+
+/** Shown for anything a folder defines that runs in this process and waits until the user trusts the folder. */
+export const WAITING_FOR_TRUST = 'Waiting for you to trust this workspace before starting its servers';
+
+/** Parses a `.env` file into a plain object without touching `process.env`. */
 export function loadDotEnv(file: string): Record<string, string> {
     if (!existsSync(file)) {
         return {};
@@ -54,4 +64,35 @@ export function displayRelative(root: string, absolute: string): string {
 export function trimToSnippet(text: string, length: number): string {
     const snippet = text.replace(/\s+/g, ' ').trim();
     return snippet.length > length ? `${snippet.slice(0, length - 1)}…` : snippet;
+}
+
+/**
+ * Parses JSON that may also contain `//` and block comments and trailing commas, which VS Code accepts in the files
+ * it asks users to edit by hand. Returns `undefined` when the text is not valid even then.
+ */
+export function parseJsonc(text: string): unknown {
+    try {
+        return JSON.parse(text);
+    } catch {
+        // Not plain JSON: try again without what JSON does not allow.
+    }
+    const withoutComments = text.replace(/"(?:[^"\\]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (token) =>
+        token.startsWith('"') ? token : ' ',
+    );
+    // A comment that is never closed is not removed above. Left as it is, it would turn the rest of the file into an
+    // error at best, so the text is refused; a `/*` inside a string is not a comment.
+    const leftovers = /"(?:[^"\\]|\\.)*"|\/\*/g;
+    for (const match of withoutComments.matchAll(leftovers)) {
+        if (match[0] === '/*') {
+            return undefined;
+        }
+    }
+    const withoutTrailingCommas = withoutComments.replace(/"(?:[^"\\]|\\.)*"|,\s*(?=[}\]])/g, (token) =>
+        token.startsWith('"') ? token : '',
+    );
+    try {
+        return JSON.parse(withoutTrailingCommas);
+    } catch {
+        return undefined;
+    }
 }

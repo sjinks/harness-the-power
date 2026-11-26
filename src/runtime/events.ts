@@ -5,7 +5,7 @@ type Listener = (event: RuntimeEvent) => void;
 /** Process-wide bus that fans runtime events out to the renderer's SSE stream and to in-process listeners. */
 class RuntimeEvents {
     readonly #listeners = new Set<Listener>();
-    #history: RuntimeEvent[] = [];
+    readonly #history: RuntimeEvent[] = [];
 
     on(listener: Listener): () => void {
         this.#listeners.add(listener);

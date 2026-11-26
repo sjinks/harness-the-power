@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { ModeInfo, ModelInfo, PermissionPreset } from '../../shared/protocol';
-import { formatTokens, providerOf, shortModelName } from '../lib/format';
+import { formatTokens, nonEmpty, providerOf, shortModelName } from '../lib/format';
 import { Dropdown, DropdownHeader, DropdownItem, Icon } from './ui';
 
 const MODE_ICONS: Record<string, string> = { build: 'zap', ask: 'message', plan: 'file-text' };
@@ -9,14 +9,14 @@ export function modeIcon(modeId: string | undefined, kind?: string): string {
     if (kind === 'custom-agent') {
         return 'users';
     }
-    return (modeId && MODE_ICONS[modeId]) || 'sliders';
+    return MODE_ICONS[modeId ?? ''] ?? 'sliders';
 }
 
 interface ModePickerProps {
-    modes: ModeInfo[];
-    value?: string;
-    onSelect: (modeId: string) => Promise<void> | void;
-    disabled?: boolean;
+    readonly modes: ModeInfo[];
+    readonly value?: string;
+    readonly onSelect: (modeId: string) => Promise<void> | void;
+    readonly disabled?: boolean;
 }
 
 /** Agent / mode picker: the built-in Agent, Ask and Plan modes plus the workspace's custom agents. */
@@ -24,10 +24,10 @@ export function ModePicker({ modes, value, onSelect, disabled }: ModePickerProps
     const active = modes.find((mode) => mode.id === value) ?? modes.find((mode) => mode.isDefault);
     return (
         <Dropdown
-            disabled={disabled || modes.length === 0}
+            disabled={Boolean(disabled) || modes.length === 0}
             align="start"
             triggerClass="htp-chip"
-            triggerTitle={active?.description || 'Choose the agent'}
+            triggerTitle={nonEmpty(active?.description) ?? 'Choose the agent'}
             label={
                 <>
                     <Icon name={modeIcon(active?.id, active?.kind)} size={15} />
@@ -80,11 +80,11 @@ export function ModePicker({ modes, value, onSelect, disabled }: ModePickerProps
 }
 
 interface ModelPickerProps {
-    models: ModelInfo[];
-    value?: string;
-    defaultModelId?: string;
-    onSelect: (modelId: string) => Promise<void> | void;
-    disabled?: boolean;
+    readonly models: ModelInfo[];
+    readonly value?: string;
+    readonly defaultModelId?: string;
+    readonly onSelect: (modelId: string) => Promise<void> | void;
+    readonly disabled?: boolean;
 }
 
 const MAX_ROWS = 200;
@@ -105,11 +105,14 @@ export function ModelPicker({ models, value, defaultModelId, onSelect, disabled 
                 if (b.id === defaultModelId) {
                     return 1;
                 }
-                return b.useCount - a.useCount || providerOf(a.id).localeCompare(providerOf(b.id)) || a.modelName.localeCompare(b.modelName);
+                return (
+                    b.useCount - a.useCount ||
+                    providerOf(a.id).localeCompare(providerOf(b.id)) ||
+                    a.modelName.localeCompare(b.modelName)
+                );
             })
             .slice(0, MAX_ROWS);
     }, [available, query, defaultModelId]);
-    let lastProvider = '';
 
     return (
         <Dropdown
@@ -139,7 +142,9 @@ export function ModelPicker({ models, value, defaultModelId, onSelect, disabled 
                     />
                 </li>,
                 available.length === 0 ? (
-                    <DropdownHeader key="none">No model has credentials. Add an API key to the environment or start Ollama.</DropdownHeader>
+                    <DropdownHeader key="none">
+                        No model has credentials. Add an API key to the environment or start Ollama.
+                    </DropdownHeader>
                 ) : shown.length === 0 ? (
                     <DropdownHeader key="empty">No model matches "{query}"</DropdownHeader>
                 ) : (
@@ -147,10 +152,13 @@ export function ModelPicker({ models, value, defaultModelId, onSelect, disabled 
                         {query ? `${shown.length} matches` : `${available.length} available · most used first`}
                     </DropdownHeader>
                 ),
-                ...shown.map((model) => {
+                ...shown.map((model, index) => {
                     const provider = providerOf(model.id);
-                    const header = provider !== lastProvider ? <DropdownHeader key={`h-${model.id}`}>{provider}</DropdownHeader> : null;
-                    lastProvider = provider;
+                    // A header opens each group of providers, which the picker lists in a row.
+                    const header =
+                        provider !== (index > 0 ? providerOf(shown[index - 1].id) : undefined) ? (
+                            <DropdownHeader key={`h-${model.id}`}>{provider}</DropdownHeader>
+                        ) : null;
                     return [
                         header,
                         <DropdownItem
@@ -158,7 +166,9 @@ export function ModelPicker({ models, value, defaultModelId, onSelect, disabled 
                             active={model.id === active?.id}
                             detail={
                                 <>
-                                    {model.useCount > 0 && <span className="htp-menu__count">{formatTokens(model.useCount)} uses</span>}
+                                    {model.useCount > 0 && (
+                                        <span className="htp-menu__count">{formatTokens(model.useCount)} uses</span>
+                                    )}
                                     {model.releaseDate && <span>{model.releaseDate}</span>}
                                 </>
                             }
@@ -177,14 +187,17 @@ export function ModelPicker({ models, value, defaultModelId, onSelect, disabled 
 }
 
 export const PERMISSION_LABELS: Record<PermissionPreset, { label: string; detail: string }> = {
-    manual: { label: 'Manual permissions', detail: 'Commands and MCP tools ask for approval. Reading and editing files are allowed.' },
+    manual: {
+        label: 'Manual permissions',
+        detail: 'Commands and MCP tools ask for approval. Reading and editing files are allowed.',
+    },
     'allow-all': { label: 'Allow all', detail: 'Every tool runs without asking, including destructive ones.' },
 };
 
 interface PermissionPickerProps {
-    value: PermissionPreset;
-    onSelect: (preset: PermissionPreset) => Promise<void> | void;
-    disabled?: boolean;
+    readonly value: PermissionPreset;
+    readonly onSelect: (preset: PermissionPreset) => Promise<void> | void;
+    readonly disabled?: boolean;
 }
 
 /** Permission level of the session: manual review or allow-all. */
@@ -203,21 +216,23 @@ export function PermissionPicker({ value, onSelect, disabled }: PermissionPicker
                 </>
             }
         >
-            {(close) => (['manual', 'allow-all'] as const).map((preset) => (
-                <DropdownItem
-                    key={preset}
-                    active={preset === value}
-                    icon={preset === 'allow-all' ? 'unlock' : 'shield'}
-                    danger={preset === 'allow-all'}
-                    detail={PERMISSION_LABELS[preset].detail}
-                    onSelect={() => {
-                        close();
-                        void onSelect(preset);
-                    }}
-                >
-                    {PERMISSION_LABELS[preset].label}
-                </DropdownItem>
-            ))}
+            {(close) =>
+                (['manual', 'allow-all'] as const).map((preset) => (
+                    <DropdownItem
+                        key={preset}
+                        active={preset === value}
+                        icon={preset === 'allow-all' ? 'unlock' : 'shield'}
+                        danger={preset === 'allow-all'}
+                        detail={PERMISSION_LABELS[preset].detail}
+                        onSelect={() => {
+                            close();
+                            void onSelect(preset);
+                        }}
+                    >
+                        {PERMISSION_LABELS[preset].label}
+                    </DropdownItem>
+                ))
+            }
         </Dropdown>
     );
 }

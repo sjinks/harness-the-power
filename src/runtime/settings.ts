@@ -14,7 +14,7 @@ const MAX_RECENT = 20;
 export class SettingsStore {
     readonly #file: string;
     #value: AppSettings;
-    #listeners = new Set<(settings: AppSettings) => void>();
+    readonly #listeners = new Set<(settings: AppSettings) => void>();
 
     constructor(file: string) {
         this.#file = file;

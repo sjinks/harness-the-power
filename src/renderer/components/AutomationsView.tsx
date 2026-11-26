@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { type SubmitEvent, useState } from 'react';
 import type { ScheduleInfo } from '../../shared/protocol';
 import { workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
@@ -8,7 +8,7 @@ import { ModelPicker } from './pickers';
 import { Alert, Icon, IconButton } from './ui';
 
 /** Schedules people usually want. Anything else can be typed as a cron expression. */
-const CRON_PRESETS: Array<{ label: string; cron: string }> = [
+const CRON_PRESETS: { label: string; cron: string }[] = [
     { label: 'Every hour', cron: '0 * * * *' },
     { label: 'Every day', cron: '0 9 * * *' },
     { label: 'Weekdays', cron: '0 9 * * 1-5' },
@@ -50,7 +50,13 @@ export function describeSchedule(automation: ScheduleInfo): string {
     return weekday && !hour.includes('*') ? `${weekday}s at ${time}` : `Cron ${automation.cron}`;
 }
 
-function AutomationRow({ app, automation }: { app: AppController; automation: ScheduleInfo }): React.ReactNode {
+function AutomationRow({
+    app,
+    automation,
+}: {
+    readonly app: AppController;
+    readonly automation: ScheduleInfo;
+}): React.ReactNode {
     const state = useStore(app.store);
     const [confirming, setConfirming] = useState(false);
     const workspace = state.workspaces.find((candidate) => candidate.path === automation.workspacePath);
@@ -71,26 +77,49 @@ function AutomationRow({ app, automation }: { app: AppController; automation: Sc
             </div>
             <p className="htp-automations__prompt">{automation.prompt}</p>
             <div className="htp-automations__meta">
-                <span title={automation.workspacePath}>{workspace ? workspaceName(workspace.name) : 'No workspace'}</span>
+                <span title={automation.workspacePath}>
+                    {workspace ? workspaceName(workspace.name) : 'No workspace'}
+                </span>
                 {automation.lastRunAt && <span>Last run {relativeTime(automation.lastRunAt)}</span>}
-                {automation.status === 'active' && automation.nextRunAt && <span>Next run {relativeTime(automation.nextRunAt)}</span>}
+                {automation.status === 'active' && automation.nextRunAt && (
+                    <span>Next run {relativeTime(automation.nextRunAt)}</span>
+                )}
             </div>
             <div className="htp-automations__actions">
                 {automation.threadId && (
-                    <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--ghost" onClick={() => void app.openAutomationSession(automation)}>
+                    <button
+                        type="button"
+                        className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                        onClick={() => void app.openAutomationSession(automation)}
+                    >
                         <Icon name="message" size={14} /> Open session
                     </button>
                 )}
-                <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--ghost" onClick={() => act('run')} title="Post the prompt into the session now">
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                    onClick={() => act('run')}
+                    title="Post the prompt into the session now"
+                >
                     <Icon name="play" size={14} /> Run now
                 </button>
                 {automation.status !== 'completed' && (
-                    <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--ghost" onClick={() => act(automation.status === 'active' ? 'pause' : 'resume')}>
-                        <Icon name={automation.status === 'active' ? 'pause' : 'play'} size={14} /> {automation.status === 'active' ? 'Pause' : 'Resume'}
+                    <button
+                        type="button"
+                        className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                        onClick={() => act(automation.status === 'active' ? 'pause' : 'resume')}
+                    >
+                        <Icon name={automation.status === 'active' ? 'pause' : 'play'} size={14} />{' '}
+                        {automation.status === 'active' ? 'Pause' : 'Resume'}
                     </button>
                 )}
                 {confirming ? (
-                    <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--magenta" onClick={() => act('delete')} onBlur={() => setConfirming(false)}>
+                    <button
+                        type="button"
+                        className="cyber-btn cyber-btn--sm cyber-btn--magenta"
+                        onClick={() => act('delete')}
+                        onBlur={() => setConfirming(false)}
+                    >
                         <Icon name="delete" size={14} /> Delete it
                     </button>
                 ) : (
@@ -101,28 +130,49 @@ function AutomationRow({ app, automation }: { app: AppController; automation: Sc
     );
 }
 
-function NewAutomationForm({ app, onDone }: { app: AppController; onDone: () => void }): React.ReactNode {
+function NewAutomationForm({
+    app,
+    onDone,
+}: {
+    readonly app: AppController;
+    readonly onDone: () => void;
+}): React.ReactNode {
     const state = useStore(app.store);
     const [name, setName] = useState('');
     const [prompt, setPrompt] = useState('');
     const [workspacePath, setWorkspacePath] = useState(state.draft.workspacePath ?? '');
     const [modelId, setModelId] = useState<string | undefined>(undefined);
     const [repeat, setRepeat] = useState<'cron' | 'once'>('cron');
-    const [cron, setCron] = useState(CRON_PRESETS[0]!.cron);
+    const [cron, setCron] = useState(CRON_PRESETS[0].cron);
     const [runAt, setRunAt] = useState('');
+    // Whether the chosen time was already over when it was chosen. The clock is read in handlers, never while rendering.
+    const [runAtPassed, setRunAtPassed] = useState(false);
     const isPreset = CRON_PRESETS.some((preset) => preset.cron === cron);
-    const runAtTime = runAt ? new Date(runAt).getTime() : Number.NaN;
-    const ready = name.trim() !== '' && prompt.trim() !== '' && (repeat === 'cron' ? cron.trim() !== '' : runAtTime > Date.now());
+    const ready =
+        name.trim() !== '' &&
+        prompt.trim() !== '' &&
+        (repeat === 'cron' ? cron.trim() !== '' : runAt !== '' && !runAtPassed);
 
-    const submit = async (event: FormEvent): Promise<void> => {
+    const submit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
         event.preventDefault();
         if (!ready) {
+            return;
+        }
+        // Time passes while the form is open, so the moment is checked again here.
+        const runAtTime = new Date(runAt).getTime();
+        if (repeat === 'once' && runAtTime <= Date.now()) {
+            setRunAtPassed(true);
+            app.toast(
+                'warning',
+                'That time is already over',
+                'Choose a moment in the future for a one-off automation.',
+            );
             return;
         }
         const created = await app.createAutomation({
             name: name.trim(),
             prompt: prompt.trim(),
-            workspacePath: workspacePath || undefined,
+            workspacePath: workspacePath === '' ? undefined : workspacePath,
             modelId,
             ...(repeat === 'cron' ? { cron: cron.trim() } : { runAt: new Date(runAtTime).toISOString() }),
         });
@@ -138,16 +188,33 @@ function NewAutomationForm({ app, onDone }: { app: AppController; onDone: () => 
             <h3 className="htp-automations__form-title">New automation</h3>
             <label className="htp-automations__field">
                 <span>Name</span>
-                <input className="cyber-input" value={name} maxLength={80} placeholder="Morning summary" onChange={(event) => setName(event.target.value)} autoFocus />
+                <input
+                    className="cyber-input"
+                    value={name}
+                    maxLength={80}
+                    placeholder="Morning summary"
+                    onChange={(event) => setName(event.target.value)}
+                    autoFocus
+                />
             </label>
             <label className="htp-automations__field">
                 <span>Prompt</span>
-                <textarea className="cyber-input" rows={4} value={prompt} placeholder="What should the agent do on each run?" onChange={(event) => setPrompt(event.target.value)} />
+                <textarea
+                    className="cyber-input"
+                    rows={4}
+                    value={prompt}
+                    placeholder="What should the agent do on each run?"
+                    onChange={(event) => setPrompt(event.target.value)}
+                />
             </label>
             <div className="htp-automations__grid">
                 <label className="htp-automations__field">
                     <span>Workspace</span>
-                    <select className="cyber-input" value={workspacePath} onChange={(event) => setWorkspacePath(event.target.value)}>
+                    <select
+                        className="cyber-input"
+                        value={workspacePath}
+                        onChange={(event) => setWorkspacePath(event.target.value)}
+                    >
                         <option value="">None</option>
                         {state.workspaces.map((workspace) => (
                             <option key={workspace.path} value={workspace.path}>
@@ -158,7 +225,12 @@ function NewAutomationForm({ app, onDone }: { app: AppController; onDone: () => 
                 </label>
                 <div className="htp-automations__field">
                     <span>Model</span>
-                    <ModelPicker models={state.models} value={modelId} defaultModelId={state.defaultModelId} onSelect={(id: string) => setModelId(id)} />
+                    <ModelPicker
+                        models={state.models}
+                        value={modelId}
+                        defaultModelId={state.defaultModelId}
+                        onSelect={(id: string) => setModelId(id)}
+                    />
                 </div>
             </div>
             <fieldset className="htp-automations__field htp-automations__when">
@@ -207,7 +279,17 @@ function NewAutomationForm({ app, onDone }: { app: AppController; onDone: () => 
                         />
                     </>
                 ) : (
-                    <input className="cyber-input" type="datetime-local" value={runAt} onChange={(event) => setRunAt(event.target.value)} />
+                    <input
+                        className="cyber-input"
+                        type="datetime-local"
+                        value={runAt}
+                        onChange={(event) => {
+                            setRunAt(event.target.value);
+                            setRunAtPassed(
+                                event.target.value !== '' && new Date(event.target.value).getTime() <= Date.now(),
+                            );
+                        }}
+                    />
                 )}
             </fieldset>
             <div className="htp-automations__actions">
@@ -223,7 +305,7 @@ function NewAutomationForm({ app, onDone }: { app: AppController; onDone: () => 
 }
 
 /** Automations: prompts that run on a schedule, each posting into a session of its own. */
-export function AutomationsView({ app }: { app: AppController }): React.ReactNode {
+export function AutomationsView({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     const [creating, setCreating] = useState(false);
     return (
@@ -231,11 +313,18 @@ export function AutomationsView({ app }: { app: AppController }): React.ReactNod
             <header className="htp-view__header">
                 <h2 className="htp-view__title">Automations</h2>
                 <span className="htp-grow" />
-                <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--filled" onClick={() => setCreating(true)} disabled={creating}>
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--sm cyber-btn--filled"
+                    onClick={() => setCreating(true)}
+                    disabled={creating}
+                >
                     <Icon name="plus" size={14} /> New automation
                 </button>
             </header>
-            <p className="htp-view__intro">A prompt that runs on a schedule. Each run is a turn of the agent, posted into a session of its own.</p>
+            <p className="htp-view__intro">
+                A prompt that runs on a schedule. Each run is a turn of the agent, posted into a session of its own.
+            </p>
             <div className="htp-view__body">
                 {creating && <NewAutomationForm app={app} onDone={() => setCreating(false)} />}
                 {state.automations.length > 0 ? (
@@ -249,15 +338,19 @@ export function AutomationsView({ app }: { app: AppController }): React.ReactNod
                         <div className="htp-empty">
                             <Icon name="calendar" size={28} />
                             <p>No automations yet.</p>
-                            <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--ghost" onClick={() => setCreating(true)}>
+                            <button
+                                type="button"
+                                className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                                onClick={() => setCreating(true)}
+                            >
                                 <Icon name="plus" size={14} /> Create the first one
                             </button>
                         </div>
                     )
                 )}
                 <Alert tone="info" title="Automations fire only while the app is running">
-                    Schedules are checked by this app's runtime. An occurrence missed while it is closed is not replayed, and each run starts only once
-                    its session has finished the previous one.
+                    Schedules are checked by this app's runtime. An occurrence missed while it is closed is not
+                    replayed, and each run starts only once its session has finished the previous one.
                 </Alert>
             </div>
         </div>

@@ -20,7 +20,7 @@ function write(level: LogLevel, scope: string, message: string, details?: Record
     if (details && Object.keys(details).length > 0) {
         line.push(safeStringify(details));
     }
-    (level === 'error' || level === 'warn' ? console.error : console.log)(line.join(' '));
+    process.stdout.write(`${line.join(' ')}\n`);
 }
 
 function safeStringify(value: unknown): string {

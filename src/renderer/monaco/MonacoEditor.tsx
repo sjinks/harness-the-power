@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState, type ForwardedRef } from 'react';
+import { type ForwardedRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type * as Monaco from 'monaco-editor';
 import type { LspQueryKind, LspQueryResult } from '../../shared/protocol';
 import { languageForPath, loadMonaco } from './loader';
@@ -8,7 +8,13 @@ export interface EditorHandle {
     focus(): void;
 }
 
-export type LspQueryFn = (query: { kind: LspQueryKind; path: string; content: string; line: number; character: number }) => Promise<LspQueryResult>;
+export type LspQueryFn = (query: {
+    kind: LspQueryKind;
+    path: string;
+    content: string;
+    line: number;
+    character: number;
+}) => Promise<LspQueryResult>;
 
 interface MonacoEditorProps {
     value: string;
@@ -34,15 +40,26 @@ function registerLanguageFeatures(monaco: typeof Monaco, language: string): void
         return;
     }
     registered.add(language);
-    const forModel = (model: Monaco.editor.ITextModel): MonacoEditorProps | undefined => editorsByUri.get(model.uri.toString());
+    const forModel = (model: Monaco.editor.ITextModel): MonacoEditorProps | undefined =>
+        editorsByUri.get(model.uri.toString());
     monaco.languages.registerHoverProvider(language, {
         provideHover: async (model, position) => {
             const props = forModel(model);
             if (!props?.lsp) {
                 return null;
             }
-            const result = await props.lsp({ kind: 'hover', path: props.path, content: model.getValue(), line: position.lineNumber, character: position.column }).catch(() => undefined);
-            return result?.kind === 'hover' && result.hover ? { contents: [{ value: result.hover }], range: monaco.Range.fromPositions(position) } : null;
+            const result = await props
+                .lsp({
+                    kind: 'hover',
+                    path: props.path,
+                    content: model.getValue(),
+                    line: position.lineNumber,
+                    character: position.column,
+                })
+                .catch(() => undefined);
+            return result?.kind === 'hover' && result.hover
+                ? { contents: [{ value: result.hover }], range: monaco.Range.fromPositions(position) }
+                : null;
         },
     });
     monaco.languages.registerDefinitionProvider(language, {
@@ -51,7 +68,15 @@ function registerLanguageFeatures(monaco: typeof Monaco, language: string): void
             if (!props?.lsp) {
                 return null;
             }
-            const result = await props.lsp({ kind: 'definition', path: props.path, content: model.getValue(), line: position.lineNumber, character: position.column }).catch(() => undefined);
+            const result = await props
+                .lsp({
+                    kind: 'definition',
+                    path: props.path,
+                    content: model.getValue(),
+                    line: position.lineNumber,
+                    character: position.column,
+                })
+                .catch(() => undefined);
             if (result?.kind !== 'definition') {
                 return null;
             }
@@ -64,33 +89,58 @@ function registerLanguageFeatures(monaco: typeof Monaco, language: string): void
                 props.onOpenFile?.(first.path, first.line);
                 return null;
             }
-            return result.locations.map((location) => ({ uri: model.uri, range: new monaco.Range(location.line, location.character, location.line, location.character + 1) }));
+            return result.locations.map((location) => ({
+                uri: model.uri,
+                range: new monaco.Range(location.line, location.character, location.line, location.character + 1),
+            }));
         },
     });
 }
 
 /** Monaco's optional built-in TypeScript checker, when that contribution is present. */
-function typescriptDefaults(monaco: typeof Monaco, name: 'typescriptDefaults' | 'javascriptDefaults'): { setDiagnosticsOptions(options: Record<string, unknown>): void } | undefined {
-    const contribution = (monaco.languages as unknown as { typescript?: Record<string, { setDiagnosticsOptions(options: Record<string, unknown>): void } | undefined> }).typescript;
+function typescriptDefaults(
+    monaco: typeof Monaco,
+    name: 'typescriptDefaults' | 'javascriptDefaults',
+): { setDiagnosticsOptions(options: Record<string, unknown>): void } | undefined {
+    const contribution = (
+        monaco.languages as unknown as {
+            typescript?: Record<string, { setDiagnosticsOptions(options: Record<string, unknown>): void } | undefined>;
+        }
+    ).typescript;
     return contribution?.[name];
 }
 
 /** Monaco text editor for one file. Its model is keyed by the file's path, so each file has exactly one model. */
-export function MonacoEditor({ ref, value, path, onChange, readOnly, lsp, onOpenFile }: MonacoEditorProps & { ref?: ForwardedRef<EditorHandle> }): React.ReactNode {
+export function MonacoEditor({
+    ref,
+    value,
+    path,
+    onChange,
+    readOnly,
+    lsp,
+    onOpenFile,
+}: MonacoEditorProps & { ref?: ForwardedRef<EditorHandle> }): React.ReactNode {
     const container = useRef<HTMLDivElement>(null);
     const editor = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
     const [error, setError] = useState<string>();
     const [editorReady, setEditorReady] = useState(false);
     const latest = useRef({ value, path, onChange, readOnly, lsp, onOpenFile });
-    latest.current = { value, path, onChange, readOnly, lsp, onOpenFile };
-    editorsByUri.set(`file://${path}`, latest.current);
+    // Published after each render instead of during it. Providers and handlers read it in between renders only.
+    useEffect(() => {
+        latest.current = { value, path, onChange, readOnly, lsp, onOpenFile };
+        editorsByUri.set(`file://${path}`, latest.current);
+    });
     /** The last text this editor reported upwards, so its own echoes are not pushed back in. */
     const emitted = useRef<string | null>(null);
 
-    useImperativeHandle(ref, () => ({
-        revealLine: (line: number) => editor.current?.revealLineInCenter(line),
-        focus: () => editor.current?.focus(),
-    }), []);
+    useImperativeHandle(
+        ref,
+        () => ({
+            revealLine: (line: number) => editor.current?.revealLineInCenter(line),
+            focus: () => editor.current?.focus(),
+        }),
+        [],
+    );
 
     useEffect(() => {
         let disposed = false;
@@ -106,8 +156,14 @@ export function MonacoEditor({ ref, value, path, onChange, readOnly, lsp, onOpen
                 const model = monaco.editor.createModel(initial.value, language, uri);
                 if (language === 'typescript' || language === 'javascript') {
                     // A TypeScript language server reports the same problems; Monaco's built-in checker would double them.
-                    const defaults = language === 'typescript' ? typescriptDefaults(monaco, 'typescriptDefaults') : typescriptDefaults(monaco, 'javascriptDefaults');
-                    defaults?.setDiagnosticsOptions({ noSemanticValidation: Boolean(initial.lsp), noSyntaxValidation: Boolean(initial.lsp) });
+                    const defaults =
+                        language === 'typescript'
+                            ? typescriptDefaults(monaco, 'typescriptDefaults')
+                            : typescriptDefaults(monaco, 'javascriptDefaults');
+                    defaults?.setDiagnosticsOptions({
+                        noSemanticValidation: Boolean(initial.lsp),
+                        noSyntaxValidation: Boolean(initial.lsp),
+                    });
                 }
                 const created = monaco.editor.create(container.current, {
                     model,
@@ -131,7 +187,9 @@ export function MonacoEditor({ ref, value, path, onChange, readOnly, lsp, onOpen
                     emitted.current = created.getValue();
                     latest.current.onChange?.(created.getValue());
                 });
-                created.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => window.dispatchEvent(new CustomEvent('htp:save')));
+                created.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () =>
+                    window.dispatchEvent(new CustomEvent('htp:save')),
+                );
                 registerLanguageFeatures(monaco, language);
             },
             (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
@@ -166,9 +224,11 @@ export function MonacoEditor({ ref, value, path, onChange, readOnly, lsp, onOpen
             return undefined;
         }
         let cancelled = false;
-        const timer = setTimeout(async () => {
-            const result = await lsp({ kind: 'diagnostics', path, content: value, line: 1, character: 1 }).catch(() => undefined);
-            if (cancelled || !result || result.kind !== 'diagnostics') {
+        const refresh = async (): Promise<void> => {
+            const result = await lsp({ kind: 'diagnostics', path, content: value, line: 1, character: 1 }).catch(
+                () => undefined,
+            );
+            if (cancelled || result?.kind !== 'diagnostics') {
                 return;
             }
             const monaco = await loadMonaco();
@@ -176,7 +236,12 @@ export function MonacoEditor({ ref, value, path, onChange, readOnly, lsp, onOpen
             if (cancelled || !model) {
                 return;
             }
-            const severity = { error: monaco.MarkerSeverity.Error, warning: monaco.MarkerSeverity.Warning, info: monaco.MarkerSeverity.Info, hint: monaco.MarkerSeverity.Hint } as const;
+            const severity = {
+                error: monaco.MarkerSeverity.Error,
+                warning: monaco.MarkerSeverity.Warning,
+                info: monaco.MarkerSeverity.Info,
+                hint: monaco.MarkerSeverity.Hint,
+            } as const;
             monaco.editor.setModelMarkers(
                 model,
                 DIAGNOSTICS_OWNER,
@@ -190,7 +255,9 @@ export function MonacoEditor({ ref, value, path, onChange, readOnly, lsp, onOpen
                     source: diagnostic.source,
                 })),
             );
-        }, DIAGNOSTICS_DELAY_MS);
+        };
+        // Not awaited: the effect only schedules the check, and `cancelled` is what stops a result that comes late.
+        const timer = setTimeout(() => void refresh(), DIAGNOSTICS_DELAY_MS);
         return (): void => {
             cancelled = true;
             clearTimeout(timer);
@@ -206,9 +273,9 @@ export function MonacoEditor({ ref, value, path, onChange, readOnly, lsp, onOpen
 }
 
 interface DiffEditorProps {
-    original: string;
-    modified: string;
-    language: string;
+    readonly original: string;
+    readonly modified: string;
+    readonly language: string;
 }
 
 /** Inline diff for reviewing a change against its base. */

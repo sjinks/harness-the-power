@@ -3,9 +3,9 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { ToolsInput } from '@mastra/core/agent';
 import { MCPClient, MCPOAuthClientProvider, type MastraMCPServerDefinition, type OAuthStorage } from '@mastra/mcp';
+import type { Readable } from 'node:stream';
 import type { McpServerConfig } from './mcp-config.js';
 import type { McpServerInfo } from '../shared/protocol.js';
-import type { Readable } from 'node:stream';
 import type { Logger } from './log.js';
 
 const CONNECT_TIMEOUT_MS = 30_000;
@@ -63,7 +63,7 @@ class FileOAuthStorage implements OAuthStorage {
     }
 
     delete(key: string): void {
-        delete this.#load()[key];
+        Reflect.deleteProperty(this.#load(), key);
         this.#save();
     }
 }
@@ -71,7 +71,8 @@ class FileOAuthStorage implements OAuthStorage {
 /** An error's message without its stack trace, which only names frames inside the MCP client. */
 function describeError(error: unknown): string {
     const message = error instanceof Error ? error.message : String(error);
-    const cause = error instanceof Error && 'cause' in error && error.cause instanceof Error ? `: ${error.cause.message}` : '';
+    const cause =
+        error instanceof Error && 'cause' in error && error.cause instanceof Error ? `: ${error.cause.message}` : '';
     const text = `${message}${cause}`
         .split('\n')
         .filter((line) => !/^\s*at\b/.test(line))
@@ -81,6 +82,11 @@ function describeError(error: unknown): string {
     return text.length > MAX_ERROR_LENGTH ? `${text.slice(0, MAX_ERROR_LENGTH)}…` : text;
 }
 
+/** The next piece the stream buffered. `read` is typed loosely, so its result is given its real type here. */
+function readChunk(stream: Readable): string | Buffer | null {
+    return stream.read() as string | Buffer | null;
+}
+
 /** What a server process wrote to its standard error before it exited, which usually says why. */
 function readStderr(stream: Readable | null | undefined): string {
     if (!stream) {
@@ -88,8 +94,12 @@ function readStderr(stream: Readable | null | undefined): string {
     }
     let text = '';
     try {
-        for (let chunk = stream.read(); chunk !== null; chunk = stream.read()) {
-            text += String(chunk);
+        for (;;) {
+            const chunk = readChunk(stream);
+            if (chunk === null) {
+                break;
+            }
+            text += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
         }
     } catch {
         return '';
@@ -115,7 +125,12 @@ export class McpManager {
     readonly #onAuthUrl: (url: string) => void;
     readonly #appVersion: string;
 
-    constructor(options: { oauthRedirectUrl: string; tokenDir: string; onAuthUrl: (url: string) => void; appVersion: string }) {
+    constructor(options: {
+        oauthRedirectUrl: string;
+        tokenDir: string;
+        onAuthUrl: (url: string) => void;
+        appVersion: string;
+    }) {
         this.#oauthRedirectUrl = options.oauthRedirectUrl;
         this.#tokenDir = options.tokenDir;
         this.#onAuthUrl = options.onAuthUrl;
@@ -197,8 +212,12 @@ export class McpManager {
         if (config.transport === 'stdio') {
             // As in VS Code, a server defined in a workspace starts in the workspace folder, so the scripts its
             // command line names resolve there.
-            const directory = config.cwd ?? (config.scope === 'workspace' && entry.workspacePath ? entry.workspacePath : undefined);
-            const command = directory && !isAbsolute(config.command!) && config.command!.includes(sep) ? resolve(directory, config.command!) : config.command!;
+            const directory =
+                config.cwd ?? (config.scope === 'workspace' && entry.workspacePath ? entry.workspacePath : undefined);
+            const command =
+                directory && !isAbsolute(config.command!) && config.command!.includes(sep)
+                    ? resolve(directory, config.command!)
+                    : config.command!;
             return { command, args: config.args ?? [], env: config.env ?? {}, cwd: directory };
         }
         const definition: MastraMCPServerDefinition = {
@@ -219,7 +238,9 @@ export class McpManager {
                 },
                 clientInformation: config.oauthClientId ? { client_id: config.oauthClientId } : undefined,
                 clientMetadataUrl: config.clientMetadataUrl,
-                storage: new FileOAuthStorage(join(this.#tokenDir, `${fileKey(entry.workspacePath, config.name)}.json`)),
+                storage: new FileOAuthStorage(
+                    join(this.#tokenDir, `${fileKey(entry.workspacePath, config.name)}.json`),
+                ),
                 onRedirectToAuthorization: (url) => this.#onAuthUrl(url.toString()),
             });
         }
@@ -242,7 +263,7 @@ export class McpManager {
         });
         entry.client = client;
         try {
-            await this.#refreshTools(entry);
+            await McpManager.#refreshTools(entry);
             info.status = 'connected';
         } catch (error) {
             if (config.transport !== 'stdio' && client.getServerAuthState(config.name) === 'needs-auth') {
@@ -251,7 +272,9 @@ export class McpManager {
                 return;
             }
             info.status = 'error';
-            info.error = [describeError(error), readStderr(client.getServerStderr(config.name) as Readable | null)].filter(Boolean).join('\n');
+            info.error = [describeError(error), readStderr(client.getServerStderr(config.name) as Readable | null)]
+                .filter(Boolean)
+                .join('\n');
             log.warn('MCP server failed to connect', { server: config.name, error: info.error });
             entry.client = undefined;
             entry.tools = {};
@@ -259,14 +282,16 @@ export class McpManager {
         }
     }
 
-    async #refreshTools(entry: ServerEntry): Promise<void> {
+    static async #refreshTools(entry: ServerEntry): Promise<void> {
         // `listTools` alone answers with an empty list for a server it could not reach, which would pass for a server without tools.
         const { tools: all, errors } = await entry.client!.listToolsWithErrors();
         if (errors[entry.config.name]) {
             throw new Error(errors[entry.config.name]);
         }
         const allowed =
-            entry.config.tools === '*' ? undefined : new Set(entry.config.tools.map((tool) => `${entry.config.name}_${tool}`));
+            entry.config.tools === '*'
+                ? undefined
+                : new Set(entry.config.tools.map((tool) => `${entry.config.name}_${tool}`));
         const tools: ToolsInput = {};
         for (const [key, tool] of Object.entries(all)) {
             if (!allowed || allowed.has(key)) {
@@ -314,7 +339,9 @@ export class McpManager {
 
     /** Runs the browser-based OAuth flow for a server. Resolves once the browser returned; the route calling it must not block on that. */
     async authenticate(workspacePath: string | undefined, name: string, log: Logger): Promise<McpServerInfo> {
-        const entry = [...this.#entries.values()].find((candidate) => candidate.workspacePath === workspacePath && candidate.config.name === name);
+        const entry = [...this.#entries.values()].find(
+            (candidate) => candidate.workspacePath === workspacePath && candidate.config.name === name,
+        );
         if (!entry) {
             throw new Error(`MCP server "${name}" is not configured`);
         }
@@ -327,7 +354,7 @@ export class McpManager {
         try {
             const before = Object.keys(entry.tools).join('\n');
             await entry.client.authenticate(name, { timeoutMs: AUTH_TIMEOUT_MS });
-            await this.#refreshTools(entry);
+            await McpManager.#refreshTools(entry);
             entry.info.status = 'connected';
             delete entry.info.error;
             if (Object.keys(entry.tools).join('\n') !== before) {

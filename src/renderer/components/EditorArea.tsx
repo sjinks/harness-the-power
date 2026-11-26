@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FileContent } from '../../shared/protocol';
 import { errorMessage } from '../lib/format';
-import { useShortcut } from '../lib/hooks';
+import { useLatest, useShortcut } from '../lib/hooks';
 import type { EditorTab } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
-import { DiffEditor, MonacoEditor, type EditorHandle, type LspQueryFn } from '../monaco/MonacoEditor';
+import { DiffEditor, type EditorHandle, type LspQueryFn, MonacoEditor } from '../monaco/MonacoEditor';
 import { languageForPath } from '../monaco/loader';
 import { AutomationsView } from './AutomationsView';
 import { ChatView } from './ChatView';
@@ -14,10 +14,17 @@ import { Markdown } from './Markdown';
 import { SettingsView } from './SettingsView';
 import { Icon } from './ui';
 
-const TAB_ICONS: Record<EditorTab['kind'], string> = { file: 'file-code', diff: 'git-pull', plan: 'file-text', customizations: 'sliders', automations: 'calendar', settings: 'settings' };
+const TAB_ICONS: Record<EditorTab['kind'], string> = {
+    file: 'file-code',
+    diff: 'git-pull',
+    plan: 'file-text',
+    customizations: 'sliders',
+    automations: 'calendar',
+    settings: 'settings',
+};
 
 /** Edits one file: loads it from disk, tracks unsaved changes and saves with Ctrl+S. */
-function FileEditor({ app, tab }: { app: AppController; tab: EditorTab }): React.ReactNode {
+function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: EditorTab }): React.ReactNode {
     const [file, setFile] = useState<FileContent | null>(null);
     const [error, setError] = useState<string>();
     const [content, setContent] = useState('');
@@ -26,13 +33,15 @@ function FileEditor({ app, tab }: { app: AppController; tab: EditorTab }): React
     const editor = useRef<EditorHandle>(null);
     const dirty = savedContent !== null && content !== savedContent;
     const path = tab.path!;
+    const dirtyRef = useLatest(dirty);
 
     useEffect(() => {
         let cancelled = false;
         void app.api
             .readFile(path)
             .then((loaded) => {
-                if (cancelled) {
+                // A change elsewhere, such as an edit by the agent, never replaces what the user typed and did not save.
+                if (cancelled || dirtyRef.current) {
                     return;
                 }
                 setFile(loaded);
@@ -76,13 +85,16 @@ function FileEditor({ app, tab }: { app: AppController; tab: EditorTab }): React
         }
     };
 
-    useShortcut((event) => (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's', (event) => {
-        // Only the visible file tab saves; other tabs keep their buffers.
-        if (app.state.activeTabId === tab.id) {
-            event.preventDefault();
-            void save();
-        }
-    });
+    useShortcut(
+        (event) => (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's',
+        (event) => {
+            // Only the visible file tab saves; other tabs keep their buffers.
+            if (app.state.activeTabId === tab.id) {
+                event.preventDefault();
+                void save();
+            }
+        },
+    );
 
     useEffect(() => {
         const reveal = (event: Event): void => {
@@ -110,9 +122,7 @@ function FileEditor({ app, tab }: { app: AppController; tab: EditorTab }): React
         );
     }
     if (!file) {
-        return (
-            <div className="htp-empty htp-text-muted">Loading…</div>
-        );
+        return <div className="htp-empty htp-text-muted">Loading…</div>;
     }
     if (file.encoding !== 'utf8') {
         return (
@@ -133,12 +143,19 @@ function FileEditor({ app, tab }: { app: AppController; tab: EditorTab }): React
                 <span className="htp-truncate">{path}</span>
                 {file.truncated && <span className="cyber-badge cyber-badge--sm cyber-badge--yellow">Truncated</span>}
             </div>
-            <MonacoEditor ref={editor} value={content} path={path} onChange={setContent} lsp={lsp} onOpenFile={(target, line) => void app.revealFile(target, line)} />
+            <MonacoEditor
+                ref={editor}
+                value={content}
+                path={path}
+                onChange={setContent}
+                lsp={lsp}
+                onOpenFile={(target, line) => void app.revealFile(target, line)}
+            />
         </div>
     );
 }
 
-function TabContent({ app, tab }: { app: AppController; tab: EditorTab }): React.ReactNode {
+function TabContent({ app, tab }: { readonly app: AppController; readonly tab: EditorTab }): React.ReactNode {
     if (tab.kind === 'file') {
         return tab.path ? <FileEditor app={app} tab={tab} /> : null;
     }
@@ -147,10 +164,18 @@ function TabContent({ app, tab }: { app: AppController; tab: EditorTab }): React
         return (
             <div className="htp-file">
                 <div className="htp-file__path">
-                    <span className="htp-truncate">{diff.originalTitle || '(new file)'} → {diff.modifiedTitle}</span>
-                    {diff.original === diff.modified && <span className="cyber-badge cyber-badge--sm">No line changes</span>}
+                    <span className="htp-truncate">
+                        {diff.originalTitle || '(new file)'} → {diff.modifiedTitle}
+                    </span>
+                    {diff.original === diff.modified && (
+                        <span className="cyber-badge cyber-badge--sm">No line changes</span>
+                    )}
                 </div>
-                <DiffEditor original={diff.original} modified={diff.modified} language={languageForPath(tab.path ?? '')} />
+                <DiffEditor
+                    original={diff.original}
+                    modified={diff.modified}
+                    language={languageForPath(tab.path ?? '')}
+                />
             </div>
         );
     }
@@ -176,29 +201,60 @@ function TabContent({ app, tab }: { app: AppController; tab: EditorTab }): React
 }
 
 /** Editor tabs above the main area: the conversation always comes first, followed by open files and views. */
-function TabBar({ app }: { app: AppController }): React.ReactNode {
+function TabBar({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     const session = state.sessions.find((candidate) => candidate.id === state.activeSessionId);
     return (
         <div className="htp-tabs" role="tablist" aria-label="Open editors">
-            <button type="button" role="tab" aria-selected={state.activeTabId === undefined} className={`htp-tab ${state.activeTabId === undefined ? 'htp-tab--active' : ''}`} onClick={() => app.activateTab(undefined)}>
+            <button
+                type="button"
+                role="tab"
+                aria-selected={state.activeTabId === undefined}
+                className={`htp-tab ${state.activeTabId === undefined ? 'htp-tab--active' : ''}`}
+                onClick={() => app.activateTab()}
+            >
                 <Icon name="message" size={14} />
                 <span className="htp-truncate">{session ? session.title : 'New session'}</span>
             </button>
             {state.tabs.map((tab) => (
-                <div key={tab.id} className={`htp-tab ${state.activeTabId === tab.id ? 'htp-tab--active' : ''}`} role="tab" aria-selected={state.activeTabId === tab.id}>
-                    <button type="button" className="htp-tab__select" title={tab.path ?? tab.title} onClick={() => app.activateTab(tab.id)} onAuxClick={(event) => { if (event.button === 1) { app.closeTab(tab.id); } }}>
+                <div
+                    key={tab.id}
+                    className={`htp-tab ${state.activeTabId === tab.id ? 'htp-tab--active' : ''}`}
+                    role="tab"
+                    aria-selected={state.activeTabId === tab.id}
+                >
+                    <button
+                        type="button"
+                        className="htp-tab__select"
+                        title={tab.path ?? tab.title}
+                        onClick={() => app.activateTab(tab.id)}
+                        onAuxClick={(event) => {
+                            if (event.button === 1) {
+                                app.closeTab(tab.id);
+                            }
+                        }}
+                    >
                         <Icon name={TAB_ICONS[tab.kind]} size={14} />
                         <span className="htp-truncate">{tab.title}</span>
                     </button>
-                    <button type="button" className="htp-tab__close" aria-label={`Close ${tab.title}`} onClick={() => app.closeTab(tab.id)}>
+                    <button
+                        type="button"
+                        className="htp-tab__close"
+                        aria-label={`Close ${tab.title}`}
+                        onClick={() => app.closeTab(tab.id)}
+                    >
                         <Icon name="x" size={13} />
                     </button>
                 </div>
             ))}
             <span className="htp-grow" />
             {state.workspaces[0] && (
-                <button type="button" className="htp-tab htp-tab--action" title={state.workspaces[0].path} onClick={() => void app.pickWorkspace()}>
+                <button
+                    type="button"
+                    className="htp-tab htp-tab--action"
+                    title={state.workspaces[0].path}
+                    onClick={() => void app.pickWorkspace()}
+                >
                     <Icon name="folder-open" size={14} />
                     <span className="htp-truncate">{state.workspaces[0].name}</span>
                     {state.workspaces[0].branch && <span className="htp-text-muted">{state.workspaces[0].branch}</span>}
@@ -212,7 +268,7 @@ function TabBar({ app }: { app: AppController }): React.ReactNode {
  * Main area: tab strip, then the selected pane. Every open pane stays mounted and is only hidden, so an unsaved edit,
  * a scroll position or a running conversation survives switching between tabs.
  */
-export function EditorArea({ app }: { app: AppController }): React.ReactNode {
+export function EditorArea({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     return (
         <main className="htp-main">

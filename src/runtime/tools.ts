@@ -19,6 +19,7 @@ export const TOOL = {
     killProcess: 'kill_process',
     lspInspect: 'lsp_inspect',
     lspDiagnostics: 'lsp_diagnostics',
+    writePlan: 'write_plan',
     skill: 'skill',
     skillRead: 'skill_read',
     skillSearch: 'skill_search',
@@ -70,6 +71,7 @@ const CATEGORIES: Record<string, ToolCategory> = {
     [TOOL.fileInfo]: 'read',
     [TOOL.lspInspect]: 'read',
     [TOOL.lspDiagnostics]: 'read',
+    [TOOL.writePlan]: 'other',
     [TOOL.skill]: 'read',
     [TOOL.skillRead]: 'read',
     [TOOL.skillSearch]: 'read',
@@ -96,7 +98,7 @@ export function workspaceToolsConfig(): WorkspaceToolsConfig {
     for (const [canonical, name] of Object.entries(RENAMES) as [WorkspaceToolName, string][]) {
         config[canonical] = { ...config[canonical], name };
     }
-    return config as WorkspaceToolsConfig;
+    return config;
 }
 
 /** Workspace tools that only read, for Ask and Plan modes. */
@@ -113,9 +115,10 @@ export const READ_ONLY_TOOLS: readonly string[] = [
     TOOL.askUser,
 ];
 
-/** Planning tools: read-only access plus plan submission and the task list. */
+/** Planning tools: read-only access, the one write Plan mode has (the plan file), plan submission and the task list. */
 export const PLANNING_TOOLS: readonly string[] = [
     ...READ_ONLY_TOOLS,
+    TOOL.writePlan,
     TOOL.submitPlan,
     TOOL.taskWrite,
     TOOL.taskUpdate,
@@ -145,7 +148,9 @@ export function permissionPresetOf(rules: PermissionRules | undefined): Permissi
 }
 
 /** Builds the category resolver for a controller; MCP tools are the ones the controller adds beyond its built-ins. */
-export function createToolCategoryResolver(mcpToolNames: ReadonlySet<string>): (toolName: string) => ToolCategory | null {
+export function createToolCategoryResolver(
+    mcpToolNames: ReadonlySet<string>,
+): (toolName: string) => ToolCategory | null {
     return (toolName) => {
         const category = CATEGORIES[toolName];
         if (category) {
@@ -157,29 +162,24 @@ export function createToolCategoryResolver(mcpToolNames: ReadonlySet<string>): (
 
 /**
  * Resolves the tool references a custom agent declares (`tools:` in its frontmatter) to exposed tool names.
- * Unknown references are ignored, as in Copilot. Returns `undefined` when the agent gets every tool.
+ *
+ * A reference is a Copilot built-in alias, a tool name, a whole MCP server (`server` or `server/*`), or one tool of
+ * an MCP server (`server/tool`). Unknown references are ignored, as in Copilot. Returns `undefined` when the agent
+ * gets every tool, which is also what an empty list means.
  */
 export function resolveToolRefs(
     refs: readonly string[] | undefined,
     available: ReadonlySet<string>,
     mcpToolNames: ReadonlySet<string>,
 ): string[] | undefined {
-    if (!refs || refs.includes('*')) {
+    if (!refs || refs.length === 0 || refs.includes('*')) {
         return undefined;
     }
     const resolved = new Set<string>();
+    const ofServer = (server: string): string[] => [...mcpToolNames].filter((name) => name.startsWith(`${server}_`));
     for (const rawRef of refs) {
         const ref = rawRef.trim();
         if (!ref || ref === '*') {
-            continue;
-        }
-        if (ref.endsWith('/*')) {
-            const server = ref.slice(0, -2);
-            for (const name of mcpToolNames) {
-                if (name.startsWith(`${server}_`)) {
-                    resolved.add(name);
-                }
-            }
             continue;
         }
         const set = TOOL_SETS[ref];
@@ -189,7 +189,21 @@ export function resolveToolRefs(
             }
             continue;
         }
-        if (available.has(ref)) {
+        const server = ref.endsWith('/*') ? ref.slice(0, -2) : ref.includes('_') || ref.includes('/') ? undefined : ref;
+        const serverTools = server ? ofServer(server) : [];
+        if (serverTools.length > 0) {
+            for (const name of serverTools) {
+                resolved.add(name);
+            }
+            continue;
+        }
+        // One tool of an MCP server. Mastra exposes it as `server_tool`.
+        const part = /^([\w.-]+)\/([\w.-]+)$/.exec(ref);
+        if (part && mcpToolNames.has(`${part[1]}_${part[2]}`)) {
+            resolved.add(`${part[1]}_${part[2]}`);
+            continue;
+        }
+        if (available.has(ref) || mcpToolNames.has(ref)) {
             resolved.add(ref);
         }
     }

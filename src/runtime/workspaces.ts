@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { ToolsInput } from '@mastra/core/agent';
@@ -7,21 +8,29 @@ import type { MastraMemory } from '@mastra/core/memory';
 import type { Mastra } from '@mastra/core/mastra';
 import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import type { MastraCompositeStore } from '@mastra/core/storage';
-import type { CreateSessionRequest, GitFileInfo, LspServerInfo, McpServerInfo, SessionStatus, SessionSummary, WorkspaceInfo } from '../shared/protocol.js';
-import { discoverCustomizations, type CustomizationSnapshot } from './customizations/index.js';
-import { buildController, pickDefaultModel, type BuiltController } from './controller.js';
+import type {
+    CreateSessionRequest,
+    GitFileInfo,
+    LspServerInfo,
+    McpServerInfo,
+    SessionStatus,
+    SessionSummary,
+    WorkspaceInfo,
+} from '../shared/protocol.js';
+import { type CustomizationSnapshot, discoverCustomizations } from './customizations/index.js';
+import { type BuiltController, buildController, pickDefaultModel } from './controller.js';
 import { runtimeEvents } from './events.js';
-import { loadEnvFile } from './env.js';
+import { loadEnvFile, unloadEnvFile } from './env.js';
 import { gitBranch, gitIsRepo, gitStatus } from './git.js';
-import { loadLspServers, toMastraLspConfig, type LspServerConfig } from './lsp-config.js';
+import { type LspServerConfig, loadLspServers, toMastraLspConfig } from './lsp-config.js';
 import type { Logger } from './log.js';
 import type { McpManager } from './mcp.js';
-import { loadMcpServers, type McpServerConfig } from './mcp-config.js';
+import { type McpServerConfig, loadMcpServers } from './mcp-config.js';
 import type { ModelUsageStore } from './model-usage.js';
 import type { OllamaGateway } from './models.js';
 import type { SettingsStore } from './settings.js';
 import { TOOL, permissionRulesFor } from './tools.js';
-import { displayRelative, loadDotEnv, RouteError, trimToSnippet } from './util.js';
+import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, loadDotEnv, trimToSnippet } from './util.js';
 
 export const QUICK_CONTROLLER_ID = 'quick';
 
@@ -57,15 +66,22 @@ export interface OpenWorkspace {
     lspConfig?: LspServerConfig[];
     isGitRepo: boolean;
     branch?: string;
-    /** Whether workspace-defined MCP servers may start. */
+    /**
+     * Whether the folder is trusted. Until it is, nothing the folder defines runs in this process: its MCP servers,
+     * its language servers, and the variables of its `.env` file.
+     */
     trusted: boolean;
+    /** What the folder defines that waits for trust; empty once it is trusted. */
+    trustReasons: string[];
+    /** The folder's `.env` file as last applied to the environment, so that it can be taken back. */
+    envFile?: { mtimeMs: number; applied: Record<string, string> };
     /** Changes whenever files or settings that shape the controller change. */
     fingerprint: string;
     /** True when a rebuild was deferred because a run was active. */
     stale: boolean;
     /** Bumped whenever the controller is replaced; clients resubscribe when it changes. */
     generation: number;
-    unsubscribers: Array<() => void>;
+    unsubscribers: (() => void)[];
 }
 
 export interface WorkspaceManagerOptions {
@@ -78,6 +94,8 @@ export interface WorkspaceManagerOptions {
     settings: SettingsStore;
     modelUsage: ModelUsageStore;
     appRoot: string;
+    /** Folder of the runtime's own data; quick chats keep their plans here, having no workspace. */
+    dataDir: string;
     copilotHome: string;
     home: string;
     appVersion: string;
@@ -156,7 +174,7 @@ export class WorkspaceManager {
         return [...this.#open.values()].filter((workspace) => workspace.path !== undefined);
     }
 
-    info(workspace: OpenWorkspace): WorkspaceInfo {
+    static info(workspace: OpenWorkspace): WorkspaceInfo {
         return {
             path: workspace.path ?? '',
             name: workspace.name,
@@ -164,6 +182,8 @@ export class WorkspaceManager {
             isGitRepo: workspace.isGitRepo,
             branch: workspace.branch,
             resourcePrefix: workspace.resourceId,
+            trusted: workspace.trusted,
+            trustReasons: workspace.trustReasons,
         };
     }
 
@@ -177,8 +197,40 @@ export class WorkspaceManager {
         }, 250);
     }
 
-    #variablesFor(workspace: OpenWorkspace): Variables {
-        return { ...process.env, ...(workspace.path ? loadDotEnv(join(workspace.path, '.env')) : {}), workspaceFolder: workspace.path };
+    /** Variables for servers the user configured: the environment and, for want of a better value, the open folder. */
+    static #variablesFor(workspace: OpenWorkspace): Variables {
+        return { ...process.env, workspaceFolder: workspace.path };
+    }
+
+    /**
+     * Applies the folder's `.env` file to the environment, or takes it back, to match whether the folder is trusted.
+     * Resolves to true when the environment changed, which can change which models have credentials.
+     */
+    static async #applyDotEnv(workspace: OpenWorkspace): Promise<boolean> {
+        if (!workspace.path) {
+            return false;
+        }
+        const file = join(workspace.path, '.env');
+        const mtimeMs = await stat(file)
+            .then((info) => info.mtimeMs)
+            .catch(() => undefined);
+        if (!workspace.trusted || mtimeMs === undefined) {
+            const applied = workspace.envFile?.applied;
+            workspace.envFile = undefined;
+            if (applied) {
+                unloadEnvFile(applied);
+            }
+            return Boolean(applied);
+        }
+        if (workspace.envFile?.mtimeMs === mtimeMs) {
+            return false;
+        }
+        if (workspace.envFile) {
+            unloadEnvFile(workspace.envFile.applied);
+        }
+        const applied = loadEnvFile(file);
+        workspace.envFile = { mtimeMs, applied };
+        return Object.keys(applied).length > 0;
     }
 
     /** Resolves a model reference from a custom agent file: a bare name such as `gpt-5.4`, or a full `provider/model` id. */
@@ -186,7 +238,9 @@ export class WorkspaceManager {
         const wanted = reference.trim();
         return (
             this.#modelCatalog.find((model) => model.hasApiKey && model.id === wanted)?.id ??
-            this.#modelCatalog.find((model) => model.hasApiKey && model.modelName.toLowerCase() === wanted.toLowerCase())?.id
+            this.#modelCatalog.find(
+                (model) => model.hasApiKey && model.modelName.toLowerCase() === wanted.toLowerCase(),
+            )?.id
         );
     }
 
@@ -199,7 +253,7 @@ export class WorkspaceManager {
     async #dispose(workspace: OpenWorkspace): Promise<void> {
         const registry = this.#options.mastra.listAgentControllers();
         if (registry[workspace.controllerId] === workspace.built.controller) {
-            delete registry[workspace.controllerId];
+            Reflect.deleteProperty(registry, workspace.controllerId);
         }
         for (const unsubscribe of workspace.unsubscribers.splice(0)) {
             unsubscribe();
@@ -218,9 +272,23 @@ export class WorkspaceManager {
                 if (event.type === 'tool_start') {
                     toolNames.set(event.toolCallId, event.toolName);
                 }
-                const edited = event.type === 'tool_end' && EDIT_TOOLS.has(toolNames.get(event.toolCallId) ?? '') && !event.denied && !event.isError;
-                if (edited || event.type === 'agent_end' || event.type === 'mode_changed' || event.type === 'model_changed' || event.type === 'thread_title_updated') {
+                const edited =
+                    event.type === 'tool_end' &&
+                    EDIT_TOOLS.has(toolNames.get(event.toolCallId) ?? '') &&
+                    !event.denied &&
+                    !event.isError;
+                if (
+                    edited ||
+                    event.type === 'agent_end' ||
+                    event.type === 'mode_changed' ||
+                    event.type === 'model_changed' ||
+                    event.type === 'thread_title_updated'
+                ) {
                     this.#scheduleSessionNotification(workspace.path);
+                }
+                // A finished turn is what a title can be written from.
+                if (event.type === 'agent_end' && event.reason === 'complete') {
+                    void this.#generateTitle(workspace, session);
                 }
             });
         });
@@ -239,7 +307,10 @@ export class WorkspaceManager {
             // The scripted test model cannot write titles; the first-message snippet set on send stays.
             const title = session.model.get().startsWith('mock/')
                 ? undefined
-                : await workspace.built.controller.generateThreadTitle({ threadId, sessionId: session.identity.getId() });
+                : await workspace.built.controller.generateThreadTitle({
+                      threadId,
+                      sessionId: session.identity.getId(),
+                  });
             await session.thread.setSetting({ key: 'htpTitled', value: true });
             if (title) {
                 this.#scheduleSessionNotification(workspace.path);
@@ -251,9 +322,26 @@ export class WorkspaceManager {
 
     #rescan(workspace: OpenWorkspace, variables: Variables): void {
         const { copilotHome, home } = this.#options;
+        // What a folder's `.env` holds is the folder's business: its servers may use it once it is trusted, and the
+        // servers the user configured never do.
+        const workspaceVariables = workspace.path && workspace.trusted ? loadDotEnv(join(workspace.path, '.env')) : {};
         workspace.customizations = discoverCustomizations({ workspaceRoot: workspace.path, copilotHome, home });
-        workspace.mcpConfig = loadMcpServers({ workspaceRoot: workspace.path, copilotHome, variables, trusted: workspace.trusted }).servers;
-        workspace.lspConfig = workspace.path ? loadLspServers({ workspaceRoot: workspace.path, copilotHome, variables }).servers : [];
+        workspace.mcpConfig = loadMcpServers({
+            workspaceRoot: workspace.path,
+            copilotHome,
+            variables,
+            workspaceVariables,
+            trusted: workspace.trusted,
+        }).servers;
+        workspace.lspConfig = workspace.path
+            ? loadLspServers({
+                  workspaceRoot: workspace.path,
+                  copilotHome,
+                  variables,
+                  workspaceVariables,
+                  trusted: workspace.trusted,
+              }).servers
+            : [];
         workspace.lspServers = workspace.lspConfig.map((server) => ({
             name: server.name,
             scope: server.scope,
@@ -264,10 +352,29 @@ export class WorkspaceManager {
             status: server.disabled ? 'unavailable' : server.error ? 'error' : 'idle',
             error: server.error,
         }));
-        workspace.fingerprint = JSON.stringify([workspace.customizations.fingerprint, workspace.mcpConfig, workspace.lspConfig]);
+        workspace.fingerprint = JSON.stringify([
+            workspace.customizations.fingerprint,
+            workspace.mcpConfig,
+            workspace.lspConfig,
+        ]);
+        const waiting = (servers: { error?: string }[]) =>
+            servers.filter((server) => server.error === WAITING_FOR_TRUST).length;
+        const servers = waiting(workspace.mcpConfig);
+        const languageServers = waiting(workspace.lspConfig);
+        const count = (amount: number, noun: string) =>
+            `${amount} ${noun}${amount === 1 ? '' : 's'} defined in this folder`;
+        workspace.trustReasons = workspace.trusted
+            ? []
+            : [
+                  ...(servers > 0 ? [count(servers, 'MCP server')] : []),
+                  ...(languageServers > 0 ? [count(languageServers, 'language server')] : []),
+                  ...(workspace.path && existsSync(join(workspace.path, '.env'))
+                      ? ['a .env file with variables for this app']
+                      : []),
+              ];
     }
 
-    async #build(workspace: OpenWorkspace, variables: Variables): Promise<void> {
+    async #build(workspace: OpenWorkspace): Promise<void> {
         const log = this.#options.log.child({ workspace: workspace.name });
         const mcpChanged = JSON.stringify(workspace.mcpConfig) !== workspace.mcpFingerprint;
         if (mcpChanged || workspace.path === undefined) {
@@ -302,8 +409,14 @@ export class WorkspaceManager {
             gateways: this.#options.gateways,
             modelUseCount: this.#options.modelUsage,
             lspSearchPaths: [this.#options.appRoot],
+            plans: {
+                directory: workspace.path
+                    ? join(workspace.path, '.htp', 'plans')
+                    : join(this.#options.dataDir, 'plans'),
+                base: workspace.path ?? this.#options.dataDir,
+            },
             ...(workspace.path && workspace.lspConfig
-                ? { lsp: toMastraLspConfig(workspace.lspConfig, workspace.path, this.#options.appRoot) }
+                ? { lsp: toMastraLspConfig(workspace.lspConfig, workspace.path) }
                 : {}),
             resolveAgentModel: (reference) => this.resolveModelReference(reference),
             log,
@@ -363,7 +476,14 @@ export class WorkspaceManager {
             this.#catalogLoad = this.#loadCatalog(refresh);
         }
         if (this.#catalogLoad) {
-            await (Number.isFinite(timeoutMs) ? Promise.race([this.#catalogLoad, new Promise((resolve) => setTimeout(resolve, timeoutMs))]) : this.#catalogLoad);
+            await (Number.isFinite(timeoutMs)
+                ? Promise.race([
+                      this.#catalogLoad,
+                      new Promise<void>((resolve) => {
+                          setTimeout(resolve, timeoutMs);
+                      }),
+                  ])
+                : this.#catalogLoad);
         }
         return this.#modelCatalog;
     }
@@ -373,13 +493,19 @@ export class WorkspaceManager {
         if (!requested) {
             const model = this.defaultModel();
             if (!model) {
-                throw new RouteError('No model is available. Add a provider API key, or start Ollama, then try again.', 400);
+                throw new RouteError(
+                    'No model is available. Add a provider API key, or start Ollama, then try again.',
+                    400,
+                );
             }
             return model;
         }
         const known = this.#modelCatalog.find((model) => model.id === requested);
         if (known && !known.hasApiKey) {
-            throw new RouteError(`No API key is configured for ${known.provider}. Set ${known.apiKeyEnvVar}, then try again.`, 400);
+            throw new RouteError(
+                `No API key is configured for ${known.provider}. Set ${known.apiKeyEnvVar}, then try again.`,
+                400,
+            );
         }
         if (known) {
             return known.id;
@@ -400,7 +526,12 @@ export class WorkspaceManager {
         if (!workspace.path || !workspace.built) {
             return false;
         }
-        const variables = this.#variablesFor(workspace);
+        // The folder's `.env` goes first: it can change which models have credentials, and what its servers expand to.
+        const envChanged = await WorkspaceManager.#applyDotEnv(workspace);
+        if (envChanged) {
+            void this.models({ refresh: true });
+        }
+        const variables = WorkspaceManager.#variablesFor(workspace);
         const before = workspace.fingerprint;
         workspace.branch = workspace.isGitRepo ? await gitBranch(workspace.path) : undefined;
         this.#rescan(workspace, variables);
@@ -413,7 +544,7 @@ export class WorkspaceManager {
             return false;
         }
         await this.#dispose(workspace);
-        await this.#build(workspace, variables);
+        await this.#build(workspace);
         runtimeEvents.emit({ type: 'customizations-changed', workspacePath: workspace.path });
         runtimeEvents.emit({ type: 'workspaces-changed' });
         return true;
@@ -427,9 +558,13 @@ export class WorkspaceManager {
             name = basename(path) || path;
             isGitRepo = await gitIsRepo(path);
             branch = isGitRepo ? await gitBranch(path) : undefined;
-            loadEnvFile(join(path, '.env'));
         }
-        const empty: CustomizationSnapshot = { instructions: { files: [], always: [], nested: [], matching: [], manual: [] }, skills: [], agents: [], fingerprint: '' };
+        const empty: CustomizationSnapshot = {
+            instructions: { files: [], always: [], nested: [], matching: [], manual: [] },
+            skills: [],
+            agents: [],
+            fingerprint: '',
+        };
         const workspace: OpenWorkspace = {
             path,
             name,
@@ -445,14 +580,16 @@ export class WorkspaceManager {
             isGitRepo,
             branch,
             trusted,
+            trustReasons: [],
             fingerprint: '',
             stale: false,
             generation: 0,
             unsubscribers: [],
         };
         this.#open.set(workspace.controllerId, workspace);
-        this.#rescan(workspace, this.#variablesFor(workspace));
-        await this.#build(workspace, this.#variablesFor(workspace));
+        await WorkspaceManager.#applyDotEnv(workspace);
+        this.#rescan(workspace, WorkspaceManager.#variablesFor(workspace));
+        await this.#build(workspace);
         if (path) {
             this.#options.settings.rememberWorkspace(path);
         }
@@ -485,12 +622,16 @@ export class WorkspaceManager {
             return;
         }
         this.#open.delete(workspace.controllerId);
+        if (workspace.envFile) {
+            unloadEnvFile(workspace.envFile.applied);
+            workspace.envFile = undefined;
+        }
         await this.#dispose(workspace);
         await this.#options.mcp.disconnect(workspace.path);
         runtimeEvents.emit({ type: 'workspaces-changed' });
     }
 
-    /** Records that the user does or does not trust this workspace's own MCP server definitions. */
+    /** Records that the user does or does not trust the folder, and applies or takes back everything it defines. */
     async setTrusted(path: string, trusted: boolean): Promise<OpenWorkspace> {
         const workspace = this.find(path);
         if (!workspace?.path) {
@@ -503,7 +644,7 @@ export class WorkspaceManager {
         return workspace;
     }
 
-    async sessions(workspace: OpenWorkspace): Promise<SessionSummary[]> {
+    static async sessions(workspace: OpenWorkspace): Promise<SessionSummary[]> {
         const { controller } = workspace.built;
         const summaries: SessionSummary[] = [];
         for (const thread of await controller.queryThreads({ resourceId: workspace.resourceId })) {
@@ -512,7 +653,7 @@ export class WorkspaceManager {
             summaries.push({
                 id: thread.id,
                 workspacePath: workspace.path,
-                title: thread.title || 'New session',
+                title: firstNonEmpty(thread.title, 'New session'),
                 status: live ? sessionStatus(live as Session<HarnessStateLike>) : 'idle',
                 modeId: typeof metadata.currentModeId === 'string' ? metadata.currentModeId : undefined,
                 modelId: typeof metadata.currentModelId === 'string' ? metadata.currentModelId : undefined,
@@ -525,13 +666,18 @@ export class WorkspaceManager {
     }
 
     /** Live session for a stored thread, recreated from storage when the runtime restarted in between. */
-    async resume(workspace: OpenWorkspace, threadId: string): Promise<Session | undefined> {
+    static async resume(workspace: OpenWorkspace, threadId: string): Promise<Session | undefined> {
         const live = await workspace.built.controller.getSession(threadId);
         if (live) {
             return live;
         }
         try {
-            return await workspace.built.controller.createSession({ id: threadId, resourceId: workspace.resourceId, threadId, resumeOnly: true });
+            return await workspace.built.controller.createSession({
+                id: threadId,
+                resourceId: workspace.resourceId,
+                threadId,
+                resumeOnly: true,
+            });
         } catch {
             return undefined;
         }
@@ -556,7 +702,9 @@ export class WorkspaceManager {
             tags: workspace.path ? { projectPath: workspace.path } : undefined,
         });
         // A custom agent runs on the model its file names unless the session is started on one of its own.
-        const agentModel = request.modelId ? undefined : workspace.built.modes.find((mode) => mode.id === request.modeId)?.defaultModelId;
+        const agentModel = request.modelId
+            ? undefined
+            : workspace.built.modes.find((mode) => mode.id === request.modeId)?.defaultModelId;
         if (request.modeId && workspace.built.modes.some((mode) => mode.id === request.modeId)) {
             await session.mode.switch({ modeId: request.modeId });
         }
@@ -564,7 +712,7 @@ export class WorkspaceManager {
         if (request.permissions) {
             await applyPermissions(session, request.permissions);
         }
-        const summary = (await this.sessions(workspace)).find((candidate) => candidate.id === id);
+        const summary = (await WorkspaceManager.sessions(workspace)).find((candidate) => candidate.id === id);
         if (!summary) {
             throw new Error('The session could not be created');
         }
@@ -579,7 +727,7 @@ export class WorkspaceManager {
             throw new Error(`Session "${threadId}" does not exist`);
         }
         await this.refresh(workspace);
-        const session = (await this.resume(workspace, threadId))!;
+        const session = (await WorkspaceManager.resume(workspace, threadId))!;
         // Name the session after its first message right away; Mastra refines the title once the first turn completes.
         if ((await session.thread.getSetting({ key: 'htpSnippet' })) !== true) {
             await session.thread.rename({ title: trimToSnippet(content, TITLE_SNIPPET_LENGTH) || 'New session' });
@@ -594,7 +742,7 @@ export class WorkspaceManager {
 
     async markDone(workspacePath: string | undefined, threadId: string, done: boolean): Promise<void> {
         const workspace = workspacePath ? this.find(workspacePath) : this.quick();
-        const session = workspace && (await this.resume(workspace, threadId));
+        const session = workspace && (await WorkspaceManager.resume(workspace, threadId));
         if (!session) {
             return;
         }
@@ -608,7 +756,9 @@ export class WorkspaceManager {
         if (!workspace) {
             return;
         }
-        const session = await workspace.built.controller.getSession(threadId) ?? (await this.resume(workspace, threadId));
+        const session =
+            (await workspace.built.controller.getSession(threadId)) ??
+            (await WorkspaceManager.resume(workspace, threadId));
         if (!session) {
             return;
         }
@@ -624,11 +774,20 @@ export class WorkspaceManager {
         if (!workspace?.path) {
             return [];
         }
-        const result = await workspace.built.controller.queryThreadMessages({ threadId, perPage: 500, page: 0, orderBy: { field: 'createdAt', direction: 'ASC' } });
+        const result = await workspace.built.controller.queryThreadMessages({
+            threadId,
+            perPage: 500,
+            page: 0,
+            orderBy: { field: 'createdAt', direction: 'ASC' },
+        });
         const edited = new Map<string, GitFileInfo>();
         for (const message of result.messages) {
             for (const part of message.content.parts) {
-                if (part.type !== 'tool-invocation' || part.toolInvocation.state !== 'result' || part.toolInvocation.isError) {
+                if (
+                    part.type !== 'tool-invocation' ||
+                    part.toolInvocation.state !== 'result' ||
+                    part.toolInvocation.isError
+                ) {
                     continue;
                 }
                 if (!EDIT_TOOLS.has(part.toolInvocation.toolName)) {
@@ -663,7 +822,10 @@ async function applyPermissions(session: Session, preset: CreateSessionRequest['
     const rules = permissionRulesFor(preset!);
     for (const [category, policy] of Object.entries(rules.categories)) {
         if (policy) {
-            await session.permissions.setForCategory({ category: category as Parameters<typeof session.permissions.setForCategory>[0]['category'], policy });
+            await session.permissions.setForCategory({
+                category: category as Parameters<typeof session.permissions.setForCategory>[0]['category'],
+                policy,
+            });
         }
     }
 }

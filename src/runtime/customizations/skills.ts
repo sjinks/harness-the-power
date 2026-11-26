@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'n
 import { basename, join } from 'node:path';
 import { validateSkillContent } from '@mastra/core/skills';
 import type { CustomizationScope, SkillInfo } from '../../shared/protocol.js';
-import { asBoolean, asString, parseFrontmatter } from './frontmatter.js';
+import { asArgumentHint, asBoolean, asString, parseFrontmatter } from './frontmatter.js';
 
 /** Skill folders each harness reads. Copilot: `.github/skills` + `~/.copilot/skills`; Claude: `.claude/skills` + `~/.claude/skills`; Codex: `.agents/skills` + `~/.agents/skills`. */
 export const WORKSPACE_SKILL_DIRS = ['.github/skills', '.claude/skills', '.agents/skills'] as const;
@@ -66,7 +66,7 @@ function loadSkill(root: CustomizationRoot, dir: string): SkillInfo {
     const validation = validateSkillContent({ content: text, directoryName: info.name });
     info.name = asString(data.name) ?? info.name;
     info.description = asString(data.description) ?? '';
-    info.argumentHint = asString(data['argument-hint']);
+    info.argumentHint = asArgumentHint(data['argument-hint']);
     info.userInvocable = asBoolean(data['user-invocable']) ?? true;
     info.disableModelInvocation = asBoolean(data['disable-model-invocation']) ?? false;
     if (!validation.valid) {
@@ -85,7 +85,9 @@ export function discoverSkills(roots: CustomizationRoot[]): SkillInfo[] {
         if (!isDirectory(root.dir)) {
             continue;
         }
-        for (const entry of readdirSync(root.dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        for (const entry of readdirSync(root.dir, { withFileTypes: true }).sort((a, b) =>
+            a.name.localeCompare(b.name),
+        )) {
             if (entry.isFile() || entry.name.startsWith('.')) {
                 continue;
             }

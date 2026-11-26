@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import type { AgentInfo, CustomizationScope } from '../../shared/protocol.js';
-import { asBoolean, asString, asStringList, parseFrontmatter } from './frontmatter.js';
-import { displayPath, isDirectory, type CustomizationRoot } from './skills.js';
+import type { AgentInfo } from '../../shared/protocol.js';
+import { asArgumentHint, asBoolean, asString, asStringList, parseFrontmatter } from './frontmatter.js';
+import { type CustomizationRoot, displayPath, isDirectory } from './skills.js';
 
 export const WORKSPACE_AGENT_DIRS = ['.github/agents', '.claude/agents'] as const;
 
@@ -41,7 +41,9 @@ export function agentId(name: string): string {
 }
 
 function loadAgent(root: CustomizationRoot, file: string): AgentInfo {
-    const name = basename(file).replace(/\.agent\.md$/i, '').replace(/\.md$/i, '');
+    const name = basename(file)
+        .replace(/\.agent\.md$/i, '')
+        .replace(/\.md$/i, '');
     const info: AgentInfo = {
         id: agentId(name),
         name,
@@ -68,7 +70,7 @@ function loadAgent(root: CustomizationRoot, file: string): AgentInfo {
     info.model = asStringList(data.model);
     info.reasoningEffort = asString(data['reasoning-effort']);
     info.skills = asStringList(data.skills);
-    info.argumentHint = asString(data['argument-hint']);
+    info.argumentHint = asArgumentHint(data['argument-hint']);
     info.userInvocable = asBoolean(data['user-invocable']) ?? true;
     info.disableModelInvocation = asBoolean(data['disable-model-invocation']) ?? false;
     info.tools = normalizeToolRefs(asStringList(data.tools), root.label === '.claude/agents');

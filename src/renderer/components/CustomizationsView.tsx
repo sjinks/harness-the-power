@@ -1,5 +1,12 @@
-import { useState, type ReactNode } from 'react';
-import type { AgentInfo, Customizations, InstructionFileInfo, LspServerInfo, McpServerInfo, SkillInfo } from '../../shared/protocol';
+import { type ReactNode, useState } from 'react';
+import type {
+    AgentInfo,
+    Customizations,
+    InstructionFileInfo,
+    LspServerInfo,
+    McpServerInfo,
+    SkillInfo,
+} from '../../shared/protocol';
 import { homeRelative, truncate } from '../lib/format';
 import { workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
@@ -9,12 +16,16 @@ import { Dropdown, DropdownItem, Icon, IconButton } from './ui';
 type Section = 'instructions' | 'skills' | 'agents' | 'mcp' | 'lsp';
 type Scope = 'user' | 'workspace' | 'builtin';
 
-const SECTIONS: Array<{ id: Section; label: string; count: (view: Customizations) => number }> = [
+const SECTIONS: { id: Section; label: string; count: (view: Customizations) => number }[] = [
     { id: 'instructions', label: 'Instructions', count: (view) => view.instructions.length },
     { id: 'skills', label: 'Skills', count: (view) => view.skills.length },
     { id: 'agents', label: 'Agents', count: (view) => view.agents.length },
     { id: 'mcp', label: 'MCP servers', count: (view) => view.mcpServers.length },
-    { id: 'lsp', label: 'Language servers', count: (view) => view.lspServers.filter((server) => server.scope !== 'builtin').length },
+    {
+        id: 'lsp',
+        label: 'Language servers',
+        count: (view) => view.lspServers.filter((server) => server.scope !== 'builtin').length,
+    },
 ];
 
 const ACTIVATION_LABELS: Record<InstructionFileInfo['activation'], string> = {
@@ -40,7 +51,33 @@ const LSP_STATUS: Record<LspServerInfo['status'], { label: string; tone: string 
     unavailable: { label: 'Not installed', tone: 'chrome' },
 };
 
-function Badge({ tone, children, title }: { tone: string; children: ReactNode; title?: string }): React.ReactNode {
+/** Whether a server is held back until the user trusts the folder it comes from. */
+/** Drops leading and trailing dashes without a regular expression. */
+function trimDashes(value: string): string {
+    let start = 0;
+    let end = value.length;
+    while (start < end && value[start] === '-') {
+        start += 1;
+    }
+    while (end > start && value[end - 1] === '-') {
+        end -= 1;
+    }
+    return value.slice(start, end);
+}
+
+function waitsForTrust(server: { error?: string }): boolean {
+    return /trust/i.test(server.error ?? '');
+}
+
+function Badge({
+    tone,
+    children,
+    title,
+}: {
+    readonly tone: string;
+    readonly children: ReactNode;
+    readonly title?: string;
+}): React.ReactNode {
     return (
         <span className={`cyber-badge cyber-badge--sm cyber-badge--${tone}`} title={title}>
             {children}
@@ -48,11 +85,11 @@ function Badge({ tone, children, title }: { tone: string; children: ReactNode; t
     );
 }
 
-function ScopeBadge({ scope }: { scope: Scope }): React.ReactNode {
+function ScopeBadge({ scope }: { readonly scope: Scope }): React.ReactNode {
     return <Badge tone={scope === 'workspace' ? 'cyan' : 'chrome'}>{scope}</Badge>;
 }
 
-function NameCell({ name, detail }: { name: string; detail?: string }): React.ReactNode {
+function NameCell({ name, detail }: { readonly name: string; readonly detail?: string }): React.ReactNode {
     return (
         <div className="htp-cell">
             <div className="htp-truncate" title={name}>
@@ -67,7 +104,15 @@ function NameCell({ name, detail }: { name: string; detail?: string }): React.Re
     );
 }
 
-function FileLink({ path, home, onOpen }: { path: string; onOpen: (path: string) => void; home?: string }): React.ReactNode {
+function FileLink({
+    path,
+    home,
+    onOpen,
+}: {
+    readonly path: string;
+    readonly onOpen: (path: string) => void;
+    readonly home?: string;
+}): React.ReactNode {
     return (
         <button type="button" className="htp-link htp-truncate" title={`Open ${path}`} onClick={() => onOpen(path)}>
             <Icon name="file-code" size={13} />
@@ -76,7 +121,7 @@ function FileLink({ path, home, onOpen }: { path: string; onOpen: (path: string)
     );
 }
 
-function Table({ head, children }: { head: string[]; children: ReactNode }): React.ReactNode {
+function Table({ head, children }: { readonly head: string[]; readonly children: ReactNode }): React.ReactNode {
     return (
         <table className="cyber-table cyber-table--compact cyber-table--bordered htp-table">
             <thead>
@@ -92,10 +137,10 @@ function Table({ head, children }: { head: string[]; children: ReactNode }): Rea
 }
 
 interface ViewProps {
-    app: AppController;
-    view: Customizations;
-    home: string | undefined;
-    open: (path: string) => void;
+    readonly app: AppController;
+    readonly view: Customizations;
+    readonly home: string | undefined;
+    readonly open: (path: string) => void;
 }
 
 function InstructionsTable({ view, home, open }: ViewProps): React.ReactNode {
@@ -109,7 +154,15 @@ function InstructionsTable({ view, home, open }: ViewProps): React.ReactNode {
                     <td>
                         <ScopeBadge scope={file.scope} />
                     </td>
-                    <td>{file.error ? <Badge tone="magenta" title={file.error}>Invalid</Badge> : <Badge tone="chrome">{ACTIVATION_LABELS[file.activation]}</Badge>}</td>
+                    <td>
+                        {file.error ? (
+                            <Badge tone="magenta" title={file.error}>
+                                Invalid
+                            </Badge>
+                        ) : (
+                            <Badge tone="chrome">{ACTIVATION_LABELS[file.activation]}</Badge>
+                        )}
+                    </td>
                     <td>
                         <FileLink path={file.path} home={home} onOpen={open} />
                     </td>
@@ -140,7 +193,13 @@ function SkillsTable({ view, home, open }: ViewProps): React.ReactNode {
                                 Shadowed
                             </Badge>
                         ) : (
-                            <Badge tone="green">{!skill.userInvocable ? 'Model only' : skill.disableModelInvocation ? 'Slash command only' : 'Available'}</Badge>
+                            <Badge tone="green">
+                                {!skill.userInvocable
+                                    ? 'Model only'
+                                    : skill.disableModelInvocation
+                                      ? 'Slash command only'
+                                      : 'Available'}
+                            </Badge>
                         )}
                     </td>
                     <td>
@@ -158,7 +217,16 @@ function AgentsTable({ view, home, open }: ViewProps): React.ReactNode {
             {view.agents.map((agent: AgentInfo) => (
                 <tr key={agent.path}>
                     <td>
-                        <NameCell name={agent.name} detail={[agent.description, agent.tools ? `tools: ${agent.tools.join(', ')}` : undefined, agent.model ? `model: ${agent.model.join(', ')}` : undefined].filter(Boolean).join(' · ')} />
+                        <NameCell
+                            name={agent.name}
+                            detail={[
+                                agent.description,
+                                agent.tools ? `tools: ${agent.tools.join(', ')}` : undefined,
+                                agent.model ? `model: ${agent.model.join(', ')}` : undefined,
+                            ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                        />
                     </td>
                     <td>
                         <ScopeBadge scope={agent.scope} />
@@ -169,7 +237,13 @@ function AgentsTable({ view, home, open }: ViewProps): React.ReactNode {
                                 Invalid
                             </Badge>
                         ) : (
-                            <Badge tone="green">{!agent.userInvocable ? 'Subagent only' : agent.disableModelInvocation ? 'Agent only' : 'Agent and subagent'}</Badge>
+                            <Badge tone="green">
+                                {!agent.userInvocable
+                                    ? 'Subagent only'
+                                    : agent.disableModelInvocation
+                                      ? 'Agent only'
+                                      : 'Agent and subagent'}
+                            </Badge>
                         )}
                     </td>
                     <td>
@@ -187,18 +261,30 @@ function McpTable({ app, view, home, open }: ViewProps): React.ReactNode {
             {view.mcpServers.map((server) => (
                 <tr key={`${server.scope}:${server.name}`}>
                     <td>
-                        <NameCell name={server.name} detail={server.command ? [server.command, ...(server.args ?? [])].join(' ') : server.url} />
+                        <NameCell
+                            name={server.name}
+                            detail={server.command ? [server.command, ...(server.args ?? [])].join(' ') : server.url}
+                        />
                     </td>
                     <td>
                         <ScopeBadge scope={server.scope} />
                     </td>
                     <td>
                         <div className="htp-row htp-row--wrap">
-                            <Badge tone={MCP_STATUS[server.status].tone} title={server.error}>
-                                {MCP_STATUS[server.status].label}
+                            <Badge
+                                tone={waitsForTrust(server) ? 'yellow' : MCP_STATUS[server.status].tone}
+                                title={server.error}
+                            >
+                                {waitsForTrust(server) ? 'Waiting for trust' : MCP_STATUS[server.status].label}
                             </Badge>
                             {server.status === 'needs-auth' && (
-                                <button type="button" className="cyber-btn cyber-btn--ghost cyber-btn--sm" onClick={() => void app.api.authenticateMcp(server.name, view.workspacePath || undefined)}>
+                                <button
+                                    type="button"
+                                    className="cyber-btn cyber-btn--ghost cyber-btn--sm"
+                                    onClick={() =>
+                                        void app.api.authenticateMcp(server.name, view.workspacePath || undefined)
+                                    }
+                                >
                                     Sign in
                                 </button>
                             )}
@@ -222,7 +308,7 @@ function McpTable({ app, view, home, open }: ViewProps): React.ReactNode {
     );
 }
 
-function LspTable({ view }: { view: Customizations }): React.ReactNode {
+function LspTable({ view }: { readonly view: Customizations }): React.ReactNode {
     return (
         <Table head={['Server', 'Scope', 'Status', 'Command', 'Extensions']}>
             {view.lspServers.map((server) => (
@@ -234,15 +320,29 @@ function LspTable({ view }: { view: Customizations }): React.ReactNode {
                         <ScopeBadge scope={server.scope} />
                     </td>
                     <td>
-                        <Badge tone={server.enabled ? LSP_STATUS[server.status].tone : 'chrome'} title={server.error}>
-                            {server.enabled ? LSP_STATUS[server.status].label : 'Disabled'}
+                        <Badge
+                            tone={
+                                waitsForTrust(server)
+                                    ? 'yellow'
+                                    : server.enabled
+                                      ? LSP_STATUS[server.status].tone
+                                      : 'chrome'
+                            }
+                            title={server.error}
+                        >
+                            {waitsForTrust(server)
+                                ? 'Waiting for trust'
+                                : server.enabled
+                                  ? LSP_STATUS[server.status].label
+                                  : 'Disabled'}
                         </Badge>
                     </td>
                     <td className="htp-text-muted htp-truncate" title={server.command}>
                         {[server.command, ...(server.args ?? [])].filter(Boolean).join(' ') || '—'}
                     </td>
                     <td className="htp-text-muted htp-truncate" title={Object.keys(server.fileExtensions).join(', ')}>
-                        {Object.keys(server.fileExtensions).join(' ') || (server.scope === 'builtin' ? 'Built-in file types' : '')}
+                        {Object.keys(server.fileExtensions).join(' ') ||
+                            (server.scope === 'builtin' ? 'Built-in file types' : '')}
                     </td>
                 </tr>
             ))}
@@ -265,65 +365,90 @@ const TEMPLATES: FileTemplate[] = [
         title: 'Instruction file (.instructions.md)',
         icon: 'file-text',
         prompt: 'Name for the new instruction file',
-        targets: ({ workspacePath }) => (workspacePath ? [`${workspacePath}/.github/instructions/NAME.instructions.md`] : []),
-        content: () => "---\napplyTo: '**'\n---\n\nDescribe what the agent should keep in mind for files that match the pattern.\n",
+        targets: ({ workspacePath }) =>
+            workspacePath ? [`${workspacePath}/.github/instructions/NAME.instructions.md`] : [],
+        content: () =>
+            "---\napplyTo: '**'\n---\n\nDescribe what the agent should keep in mind for files that match the pattern.\n",
     },
     {
         title: 'AGENTS.md for this workspace',
         icon: 'file-text',
         targets: ({ workspacePath }) => (workspacePath ? [`${workspacePath}/AGENTS.md`] : []),
-        content: () => '# Project instructions\n\nDescribe the project, its conventions and the commands the agent should use.\n',
+        content: () =>
+            '# Project instructions\n\nDescribe the project, its conventions and the commands the agent should use.\n',
     },
     {
         title: 'Skill',
         icon: 'zap',
         prompt: 'Skill name (lowercase letters, digits and hyphens)',
-        targets: ({ workspacePath, copilotHome }) => (workspacePath ? [`${workspacePath}/.github/skills/NAME/SKILL.md`] : [`${copilotHome}/skills/NAME/SKILL.md`]),
-        content: (name) => `---\nname: ${name}\ndescription: Describe what the skill does and when to use it.\n---\n\n# ${name}\n\n1. Describe the steps the agent should follow.\n`,
+        targets: ({ workspacePath, copilotHome }) =>
+            workspacePath ? [`${workspacePath}/.github/skills/NAME/SKILL.md`] : [`${copilotHome}/skills/NAME/SKILL.md`],
+        content: (name) =>
+            `---\nname: ${name}\ndescription: Describe what the skill does and when to use it.\n---\n\n# ${name}\n\n1. Describe the steps the agent should follow.\n`,
     },
     {
         title: 'Personal skill',
         icon: 'zap',
         prompt: 'Skill name (lowercase letters, digits and hyphens)',
         targets: ({ copilotHome }) => [`${copilotHome}/skills/NAME/SKILL.md`],
-        content: (name) => `---\nname: ${name}\ndescription: Describe what the skill does and when to use it.\n---\n\n# ${name}\n\n1. Describe the steps the agent should follow.\n`,
+        content: (name) =>
+            `---\nname: ${name}\ndescription: Describe what the skill does and when to use it.\n---\n\n# ${name}\n\n1. Describe the steps the agent should follow.\n`,
     },
     {
         title: 'Custom agent',
         icon: 'users',
         prompt: 'Agent name',
-        targets: ({ workspacePath, copilotHome }) => (workspacePath ? [`${workspacePath}/.github/agents/NAME.agent.md`] : [`${copilotHome}/agents/NAME.agent.md`]),
-        content: (name) => `---\nname: ${name}\ndescription: Describe what this agent does and when to use it.\ntools: ['read', 'search']\n---\n\nDescribe the agent's role and the instructions it must follow.\n`,
+        targets: ({ workspacePath, copilotHome }) =>
+            workspacePath ? [`${workspacePath}/.github/agents/NAME.agent.md`] : [`${copilotHome}/agents/NAME.agent.md`],
+        content: (name) =>
+            `---\nname: ${name}\ndescription: Describe what this agent does and when to use it.\ntools: ['read', 'search']\n---\n\nDescribe the agent's role and the instructions it must follow.\n`,
     },
     {
         title: 'MCP servers config',
         icon: 'api',
-        targets: ({ workspacePath, copilotHome }) => [`${workspacePath ?? ''}/.mcp.json`, `${copilotHome}/mcp-config.json`],
-        content: () => `${JSON.stringify({ mcpServers: { docs: { type: 'http', url: 'https://example.com/mcp', tools: ['*'] } } }, null, 4)}\n`,
+        targets: ({ workspacePath, copilotHome }) => [
+            `${workspacePath ?? ''}/.mcp.json`,
+            `${copilotHome}/mcp-config.json`,
+        ],
+        content: () =>
+            `${JSON.stringify({ mcpServers: { docs: { type: 'http', url: 'https://example.com/mcp', tools: ['*'] } } }, null, 4)}\n`,
     },
     {
         title: 'Language servers config',
         icon: 'bug',
-        targets: ({ workspacePath, copilotHome }) => [`${workspacePath ?? ''}/.github/lsp.json`, `${copilotHome}/lsp-config.json`],
-        content: () => `${JSON.stringify(
-            {
-                lspServers: {
-                    typescript: { command: 'typescript-language-server', args: ['--stdio'], fileExtensions: { '.ts': 'typescript', '.tsx': 'typescriptreact', '.js': 'javascript' } },
+        targets: ({ workspacePath, copilotHome }) => [
+            `${workspacePath ?? ''}/.github/lsp.json`,
+            `${copilotHome}/lsp-config.json`,
+        ],
+        content: () =>
+            `${JSON.stringify(
+                {
+                    lspServers: {
+                        typescript: {
+                            command: 'typescript-language-server',
+                            args: ['--stdio'],
+                            fileExtensions: { '.ts': 'typescript', '.tsx': 'typescriptreact', '.js': 'javascript' },
+                        },
+                    },
                 },
-            },
-            null,
-            4,
-        )}\n`,
+                null,
+                4,
+            )}\n`,
     },
 ];
 
 /** Creates a customization file from a template in the first location that does not have it yet, then opens it. */
-async function createFromTemplate(app: AppController, template: FileTemplate, context: { workspacePath?: string; copilotHome: string }): Promise<void> {
+async function createFromTemplate(
+    app: AppController,
+    template: FileTemplate,
+    context: { workspacePath?: string; copilotHome: string },
+): Promise<void> {
     const answer = template.prompt ? window.prompt(template.prompt)?.trim() : undefined;
     if (template.prompt && !answer) {
         return;
     }
-    const name = (answer ?? 'item').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'item';
+    const slug = (answer ?? 'item').toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+    const name = trimDashes(slug) || 'item';
     for (const candidate of template.targets(context)) {
         const path = candidate.replace('NAME', name);
         const exists = await app.api.readFile(path).then(
@@ -349,7 +474,7 @@ async function createFromTemplate(app: AppController, template: FileTemplate, co
 }
 
 /** Everything the harness picked up for a workspace, and where it came from, one click away from editing. */
-export function CustomizationsView({ app }: { app: AppController }): React.ReactNode {
+export function CustomizationsView({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     const [section, setSection] = useState<Section>('instructions');
     const view = state.customizations;
@@ -369,32 +494,52 @@ export function CustomizationsView({ app }: { app: AppController }): React.React
         <div className="htp-view">
             <header className="htp-view__header">
                 <h2 className="htp-view__title">Customizations</h2>
-                <span className="htp-text-muted">{workspacePath ? workspaceName(workspacePath) : 'Quick chats use personal customizations only'}</span>
+                <span className="htp-text-muted">
+                    {workspacePath ? workspaceName(workspacePath) : 'Quick chats use personal customizations only'}
+                </span>
                 <span className="htp-grow" />
                 <IconButton icon="refresh" label="Rescan customizations" onClick={reload} />
-                <Dropdown align="end" triggerClass="cyber-btn cyber-btn--sm" label={<><Icon name="plus" size={14} /> New</>}>
+                <Dropdown
+                    align="end"
+                    triggerClass="cyber-btn cyber-btn--sm"
+                    label={
+                        <>
+                            <Icon name="plus" size={14} /> New
+                        </>
+                    }
+                >
                     {(close) =>
-                        TEMPLATES.filter((template) => template.targets({ workspacePath, copilotHome }).length > 0).map((template) => (
-                            <DropdownItem
-                                key={template.title}
-                                icon={template.icon}
-                                onSelect={() => {
-                                    close();
-                                    void createFromTemplate(app, template, { workspacePath, copilotHome });
-                                }}
-                            >
-                                {template.title}
-                            </DropdownItem>
-                        ))
+                        TEMPLATES.filter((template) => template.targets({ workspacePath, copilotHome }).length > 0).map(
+                            (template) => (
+                                <DropdownItem
+                                    key={template.title}
+                                    icon={template.icon}
+                                    onSelect={() => {
+                                        close();
+                                        void createFromTemplate(app, template, { workspacePath, copilotHome });
+                                    }}
+                                >
+                                    {template.title}
+                                </DropdownItem>
+                            ),
+                        )
                     }
                 </Dropdown>
             </header>
             <p className="htp-view__intro">
-                Read from the Copilot, Claude and Codex locations in this workspace and in your home folder. Edit a file and the agent picks the change up on its next turn.
+                Read from the Copilot, Claude and Codex locations in this workspace and in your home folder. Edit a file
+                and the agent picks the change up on its next turn.
             </p>
             <div className="cyber-tabs htp-sections" role="tablist" aria-label="Customization types">
                 {SECTIONS.map((entry) => (
-                    <button key={entry.id} type="button" role="tab" aria-selected={section === entry.id} className={`cyber-tab ${section === entry.id ? 'cyber-tab--active' : ''}`} onClick={() => setSection(entry.id)}>
+                    <button
+                        key={entry.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={section === entry.id}
+                        className={`cyber-tab ${section === entry.id ? 'cyber-tab--active' : ''}`}
+                        onClick={() => setSection(entry.id)}
+                    >
                         {entry.label}
                         {view && <span className="cyber-tab__badge">{entry.count(view)}</span>}
                     </button>

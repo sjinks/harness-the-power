@@ -35,7 +35,7 @@ export class OllamaGateway implements MastraModelGatewayInterface {
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status}`);
             }
-            const body = (await response.json()) as { models?: Array<{ name?: string }> };
+            const body = (await response.json()) as { models?: { name?: string }[] };
             const models = (body.models ?? [])
                 .map((model) => model.name)
                 .filter((name): name is string => typeof name === 'string' && name.length > 0)

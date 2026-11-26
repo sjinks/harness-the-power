@@ -142,6 +142,10 @@ export interface WorkspaceInfo {
     isGitRepo: boolean;
     branch?: string;
     resourcePrefix: string;
+    /** False until the user trusts the folder. Nothing it defines runs or applies before that. */
+    trusted: boolean;
+    /** What the folder defines that waits for trust: MCP servers, language servers, a `.env` file. Empty once trusted. */
+    trustReasons: string[];
 }
 
 export type SessionStatus = 'idle' | 'running' | 'needs-input' | 'error';

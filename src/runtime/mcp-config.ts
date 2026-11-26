@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CustomizationScope, McpTransport } from '../shared/protocol.js';
+import { WAITING_FOR_TRUST, parseJsonc } from './util.js';
 
 export interface McpServerConfig {
     name: string;
@@ -32,8 +33,8 @@ export interface McpConfigResult {
 export type ConfigVariables = Record<string, string | undefined>;
 
 /**
- * Expands `${NAME}`, `${NAME:-default}`, `${env:NAME}` (VS Code format) and `${workspaceFolder}`.
- * Unknown variables without a default expand to an empty string, as in Copilot.
+ * Expands `${NAME}`, `${NAME:-default}`, `${env:NAME}` (the form VS Code settings use) and `${workspaceFolder}`.
+ * A variable that is not set expands to an empty string, as in Copilot, unless the expression names a default.
  */
 export function expandVariables(value: string, variables: ConfigVariables): string {
     return value.replace(/\$\{([^}]+)\}/g, (_match, expression: string) => {
@@ -44,20 +45,22 @@ export function expandVariables(value: string, variables: ConfigVariables): stri
             fallback = name.slice(separator + 2);
             name = name.slice(0, separator);
         }
-        if (name.startsWith('env.')) {
-            name = name.slice(4);
+        if (/^env[:.]/.test(name)) {
+            name = name.replace(/^env[:.]/, '');
         }
         return variables[name] ?? fallback ?? '';
     });
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : {};
 }
 
 function asStrings(value: unknown): string[] | undefined {
     if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
-        return value as string[];
+        return value;
     }
     return undefined;
 }
@@ -67,9 +70,13 @@ function toServer(
     raw: Record<string, unknown>,
     scope: CustomizationScope,
     sourceFile: string,
-    variables: ConfigVariables,
+    /** Variables for servers the user configured. */
+    userVariables: ConfigVariables,
+    /** Variables for servers a workspace defines, which add to the user's own. */
+    workspaceVariables: ConfigVariables,
     trusted: boolean,
 ): McpServerConfig {
+    const variables = scope === 'workspace' ? { ...userVariables, ...workspaceVariables } : userVariables;
     const expand = (value: string): string => expandVariables(value, variables);
     const declaredType = typeof raw.type === 'string' ? raw.type.toLowerCase() : undefined;
     const transport: McpTransport =
@@ -127,7 +134,7 @@ function toServer(
         }
     }
     if (scope === 'workspace' && transport === 'stdio' && !trusted) {
-        return { ...server, enabled: false, error: 'Waiting for you to trust this workspace before starting its servers' };
+        return { ...server, enabled: false, error: WAITING_FOR_TRUST };
     }
     return server;
 }
@@ -135,18 +142,22 @@ function toServer(
 /**
  * Reads the portable `mcpServers` format from `$COPILOT_HOME/mcp-config.json` and the workspace-root `.mcp.json`,
  * plus VS Code's `.vscode/mcp.json` (`servers` format). Workspace definitions override user ones with the same name.
+ * Comments and trailing commas are accepted, as VS Code accepts them in these files.
  */
 export function loadMcpServers(options: {
     workspaceRoot?: string;
     copilotHome: string;
+    /** Variables for servers the user configured. */
     variables: ConfigVariables;
-    /** Whether workspace-defined servers may start. */
+    /** Variables that add to those for servers the workspace defines; a folder's own `.env` belongs here. */
+    workspaceVariables?: ConfigVariables;
+    /** Whether workspace-defined stdio servers may start. */
     trusted: boolean;
 }): McpConfigResult {
-    const { workspaceRoot, copilotHome, variables, trusted } = options;
+    const { workspaceRoot, copilotHome, variables, workspaceVariables = {}, trusted } = options;
     const errors: string[] = [];
     const byName = new Map<string, McpServerConfig>();
-    const files: Array<{ file: string; scope: CustomizationScope; key: string }> = [
+    const files: { file: string; scope: CustomizationScope; key: string }[] = [
         { file: join(copilotHome, 'mcp-config.json'), scope: 'user', key: 'mcpServers' },
     ];
     if (workspaceRoot) {
@@ -157,16 +168,14 @@ export function loadMcpServers(options: {
         if (!existsSync(file)) {
             continue;
         }
-        let parsed: unknown;
-        try {
-            parsed = JSON.parse(readFileSync(file, 'utf8'));
-        } catch (error) {
-            errors.push(`${file}: invalid JSON (${error instanceof Error ? error.message : String(error)})`);
+        const parsed = parseJsonc(readFileSync(file, 'utf8'));
+        if (parsed === undefined) {
+            errors.push(`${file}: not valid JSON (comments and trailing commas are allowed)`);
             continue;
         }
         const map = asRecord(asRecord(parsed)[key]);
         for (const [name, raw] of Object.entries(map)) {
-            byName.set(name, toServer(name, asRecord(raw), scope, file, variables, trusted));
+            byName.set(name, toServer(name, asRecord(raw), scope, file, variables, workspaceVariables, trusted));
         }
     }
     return { servers: [...byName.entries()].map(([name, server]) => ({ ...server, name })), errors };

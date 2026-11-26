@@ -6,10 +6,15 @@ export interface Frontmatter {
     error?: string;
 }
 
-/** Splits YAML frontmatter from a Markdown body. Unparseable frontmatter yields an empty body plus `error`. */
+/**
+ * Splits YAML frontmatter from a Markdown body. Unparseable front matter yields an empty body plus `error`.
+ *
+ * The empty options object is deliberate: without it the library answers from a cache it keeps across calls, and a
+ * document whose front matter failed once comes back from that cache as a valid one without any.
+ */
 export function parseFrontmatter(text: string): Frontmatter {
     try {
-        const parsed = matter(text);
+        const parsed = matter(text, {});
         const data: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(parsed.data)) {
             if (value !== null && value !== undefined) {
@@ -48,6 +53,18 @@ export function asStringList(value: unknown): string[] | undefined {
         .map((item) => item.trim())
         .filter((item) => item.length > 0);
     return items.length > 0 ? items : undefined;
+}
+
+/**
+ * Reads `argument-hint`. It is written in brackets, and an unquoted `[scope]` reaches here as a list with one item,
+ * so a list is rendered back into brackets.
+ */
+export function asArgumentHint(value: unknown): string | undefined {
+    if (Array.isArray(value)) {
+        const items = value.map(asString).filter((item): item is string => item !== undefined);
+        return items.length > 0 ? `[${items.join(', ')}]` : undefined;
+    }
+    return asString(value);
 }
 
 export function asBoolean(value: unknown): boolean | undefined {

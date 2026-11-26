@@ -1,5 +1,5 @@
 import type { ProcessInputStepArgs } from '@mastra/core/processors';
-import { globMatches, toWorkspaceRelative, type InstructionSet, type LoadedInstruction } from './instructions.js';
+import { type InstructionSet, type LoadedInstruction, globMatches, toWorkspaceRelative } from './instructions.js';
 
 const REMINDER_TYPE = 'htp-path-instructions';
 
@@ -10,7 +10,16 @@ const PATH_FIELDS = ['path', 'file', 'filePath', 'target', 'targetPath', 'dest',
  * Tools that read or change a particular file. Searching and listing do not count: Copilot applies a pattern's
  * instructions when the agent works with a matching file, not when it merely lists a folder.
  */
-const FILE_TOOLS = new Set(['view', 'read_file', 'write_file', 'edit_file', 'delete_path', 'file_info', 'lsp_inspect', 'apply_patch']);
+const FILE_TOOLS = new Set([
+    'view',
+    'read_file',
+    'write_file',
+    'edit_file',
+    'delete_path',
+    'file_info',
+    'lsp_inspect',
+    'apply_patch',
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null;
@@ -32,18 +41,25 @@ function parseArgs(args: unknown): Record<string, unknown> | undefined {
 }
 
 /** Files touched by completed tool calls, newest first. */
-function touchedFiles(messages: Array<{ content: { parts?: unknown } }>): string[] {
+function touchedFiles(messages: { content: { parts?: unknown } }[]): string[] {
     const files: string[] = [];
-    for (const message of [...messages].reverse()) {
-        if (!Array.isArray(message.content?.parts)) {
+    for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+        const parts: unknown = messages[messageIndex]?.content?.parts;
+        if (!Array.isArray(parts)) {
             continue;
         }
-        for (const part of [...message.content.parts].reverse()) {
+        for (let index = parts.length - 1; index >= 0; index -= 1) {
+            const part: unknown = parts[index];
             if (!isRecord(part) || part.type !== 'tool-invocation') {
                 continue;
             }
             const invocation = part.toolInvocation;
-            if (!isRecord(invocation) || invocation.state !== 'result' || typeof invocation.toolName !== 'string' || !FILE_TOOLS.has(invocation.toolName)) {
+            if (
+                !isRecord(invocation) ||
+                invocation.state !== 'result' ||
+                typeof invocation.toolName !== 'string' ||
+                !FILE_TOOLS.has(invocation.toolName)
+            ) {
                 continue;
             }
             const args = parseArgs(invocation.args);
@@ -55,7 +71,7 @@ function touchedFiles(messages: Array<{ content: { parts?: unknown } }>): string
             }
             for (const field of PATH_FIELDS) {
                 if (typeof args[field] === 'string') {
-                    files.push(args[field] as string);
+                    files.push(args[field]);
                 }
             }
         }
@@ -70,7 +86,7 @@ function patchPaths(patch: string): string[] {
         .map((line) => line.replace(/^\*\*\* (Add|Update|Delete) File: /, ''));
 }
 
-function injectedPaths(messages: Array<{ content: { metadata?: unknown } }>): Set<string> {
+function injectedPaths(messages: { content: { metadata?: unknown } }[]): Set<string> {
     const paths = new Set<string>();
     for (const message of messages) {
         const reminder = message.content?.metadata;
@@ -100,9 +116,7 @@ export class PathInstructionsInjector {
     readonly name = 'Path instructions injector';
     readonly processorIndex = 20;
 
-    constructor(
-        private readonly current: () => { instructions: InstructionSet; workspaceRoot: string } | undefined,
-    ) {}
+    constructor(private readonly current: () => { instructions: InstructionSet; workspaceRoot: string } | undefined) {}
 
     async processInputStep(args: ProcessInputStepArgs): Promise<ProcessInputStepArgs['messageList']> {
         const { messageList } = args;
@@ -110,7 +124,7 @@ export class PathInstructionsInjector {
         if (!scope || scope.instructions.matching.length === 0) {
             return messageList;
         }
-        const messages = messageList.get.all.db() as Array<{ content: { parts?: unknown; metadata?: unknown } }>;
+        const messages = messageList.get.all.db() as { content: { parts?: unknown; metadata?: unknown } }[];
         const injected = injectedPaths(messages);
         for (const file of touchedFiles(messages).reverse()) {
             const touched = toWorkspaceRelative(scope.workspaceRoot, file);

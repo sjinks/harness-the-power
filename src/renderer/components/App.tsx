@@ -9,7 +9,7 @@ import { StatusBar } from './StatusBar';
 import { Toasts } from './Toasts';
 import { Alert, Icon, Spinner } from './ui';
 
-function Boot({ state }: { state: AppState }): React.ReactNode {
+function Boot({ state }: { readonly state: AppState }): React.ReactNode {
     const failed = state.phase === 'error';
     return (
         <div className="htp-boot">
@@ -31,7 +31,9 @@ function Boot({ state }: { state: AppState }): React.ReactNode {
             ) : (
                 <div className="htp-boot__status" role="status">
                     <Spinner />
-                    {state.phase === 'waiting-runtime' ? 'Waiting for the agent runtime…' : 'Connecting to the agent runtime…'}
+                    {state.phase === 'waiting-runtime'
+                        ? 'Waiting for the agent runtime…'
+                        : 'Connecting to the agent runtime…'}
                 </div>
             )}
         </div>

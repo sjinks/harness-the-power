@@ -1,17 +1,27 @@
-import { useEffect, useState } from 'react';
 import {
-    isKnownAgentControllerEvent,
     type AgentControllerEvent,
     type KnownAgentControllerEvent,
     type MastraClient,
     type MastraDBMessage,
+    isKnownAgentControllerEvent,
 } from '@mastra/client-js';
 import type { PermissionPolicyView, PermissionRulesView } from '../../shared/protocol';
 import type { Api } from '../api/client';
 import { errorMessage } from '../lib/format';
-import { Store, useStore } from '../state/store';
+import { Store } from '../state/store';
 
 type SessionClient = ReturnType<ReturnType<MastraClient['getAgentController']>['session']>;
+
+/** Tools that may change files in the workspace; the app reloads its file views once one of them has finished. */
+const FILE_CHANGING_TOOLS = new Set([
+    'write_file',
+    'edit_file',
+    'ast_edit',
+    'delete_path',
+    'mkdir',
+    'apply_patch',
+    'execute_command',
+]);
 
 /** The session's live UI snapshot as Mastra's controller maintains it (maps arrive as plain records). */
 export type DisplayState = Extract<KnownAgentControllerEvent, { type: 'display_state_changed' }>['displayState'];
@@ -41,23 +51,31 @@ export function applyMessageUpdate(message: MastraDBMessage, update: MessageUpda
     if (update.type === 'text-delta') {
         const index = parts.findLastIndex((part) => part.type === 'text');
         const part = parts[index];
-        if (part && part.type === 'text') {
+        if (part?.type === 'text') {
             parts[index] = { ...part, text: part.text + update.delta };
         } else {
             parts.push({ type: 'text', text: update.delta });
         }
     } else if (update.type === 'reasoning-delta') {
         const existing = parts[update.index];
-        const reasoning = `${existing && existing.type === 'reasoning' ? existing.reasoning : ''}${update.delta}`;
-        parts[update.index] = { type: 'reasoning', reasoning, details: [{ type: 'text', text: reasoning }] } as MastraDBMessage['content']['parts'][number];
+        const reasoning = `${existing?.type === 'reasoning' ? existing.reasoning : ''}${update.delta}`;
+        parts[update.index] = {
+            type: 'reasoning',
+            reasoning,
+            details: [{ type: 'text', text: reasoning }],
+        };
     } else {
-        parts[update.index] = update.part as MastraDBMessage['content']['parts'][number];
+        parts[update.index] = update.part;
     }
     return { ...message, content: { ...message.content, parts } };
 }
 
 function isUserMessage(message: MastraDBMessage): boolean {
-    return message.role === 'user' || (message.role === 'signal' && (message.content as { metadata?: { signal?: { type?: string } } }).metadata?.signal?.type === 'user');
+    return (
+        message.role === 'user' ||
+        (message.role === 'signal' &&
+            (message.content as { metadata?: { signal?: { type?: string } } }).metadata?.signal?.type === 'user')
+    );
 }
 
 interface Snapshot {
@@ -70,8 +88,14 @@ interface Snapshot {
 /** Resume payload shapes for the tools the harness renders as interactive cards. */
 export type SuspensionResume = string | string[] | { action: 'approved' | 'rejected'; feedback?: string };
 
-const IDLE_VIEW: SessionViewState = { status: 'connecting', messages: [], liveMessages: [], running: false, display: null, permissions: {} };
-const idleStore = new Store<SessionViewState>(IDLE_VIEW);
+const IDLE_VIEW: SessionViewState = {
+    status: 'connecting',
+    messages: [],
+    liveMessages: [],
+    running: false,
+    display: null,
+    permissions: {},
+};
 const MESSAGES_PER_PAGE = 100;
 
 function describeError(event: Extract<KnownAgentControllerEvent, { type: 'error' }>): string {
@@ -98,14 +122,23 @@ export class SessionConnection {
     readonly controllerId: string;
     readonly workspacePath: string | undefined;
     readonly api: Api;
-    #session: SessionClient;
+    readonly #session: SessionClient;
     #subscription: { unsubscribe: () => void } | undefined;
     #closed = false;
     #reloading = false;
+    /** Ids of the file-changing tool calls that started and have not finished. */
+    readonly #fileChangingCalls = new Set<string>();
 
     constructor(
         api: Api,
-        options: { controllerId: string; threadId: string; workspacePath?: string; onChanged: () => void; onError: (message: string) => void },
+        options: {
+            controllerId: string;
+            threadId: string;
+            workspacePath?: string;
+            onChanged: () => void;
+            onError: (message: string) => void;
+            onFilesChanged?: () => void;
+        },
     ) {
         this.api = api;
         this.controllerId = options.controllerId;
@@ -115,7 +148,12 @@ export class SessionConnection {
         this.#session = api.mastra.getAgentController(options.controllerId).session(options.threadId);
     }
 
-    readonly #listener: { onChanged: () => void; onError: (message: string) => void; onQueued?: (content: string) => void };
+    readonly #listener: {
+        onChanged: () => void;
+        onError: (message: string) => void;
+        onQueued?: (content: string) => void;
+        onFilesChanged?: () => void;
+    };
 
     async open(): Promise<void> {
         // Get-or-create on the server: after a runtime restart this recovers the session from its stored thread.
@@ -152,7 +190,7 @@ export class SessionConnection {
             modeId: state.modeId,
             modelId: state.modelId,
             messages: page.messages,
-            permissions: (permissions ?? {}) as PermissionRulesView,
+            permissions: permissions ?? {},
         };
     }
 
@@ -187,21 +225,41 @@ export class SessionConnection {
                 this.view.set({ running: true, runError: undefined });
                 break;
             case 'message_start': {
-                const incoming = structuredClone(event.message) as MastraDBMessage;
+                const incoming = structuredClone<MastraDBMessage>(event.message);
                 this.view.set((current) => {
                     // The optimistic bubble added on send stands in for the stored copy of the same user message.
-                    const liveMessages = isUserMessage(incoming) ? current.liveMessages.filter((message) => !message.id.startsWith('pending-')) : current.liveMessages;
-                    return { liveMessages: liveMessages.some((message) => message.id === incoming.id) ? liveMessages.map((message) => (message.id === incoming.id ? incoming : message)) : [...liveMessages, incoming] };
+                    const liveMessages = isUserMessage(incoming)
+                        ? current.liveMessages.filter((message) => !message.id.startsWith('pending-'))
+                        : current.liveMessages;
+                    return {
+                        liveMessages: liveMessages.some((message) => message.id === incoming.id)
+                            ? liveMessages.map((message) => (message.id === incoming.id ? incoming : message))
+                            : [...liveMessages, incoming],
+                    };
                 });
                 break;
             }
             case 'message_update':
-                this.view.set((current) => ({ liveMessages: current.liveMessages.map((message) => (message.id === event.id ? applyMessageUpdate(message, event.event) : message)) }));
+                this.view.set((current) => ({
+                    liveMessages: current.liveMessages.map((message) =>
+                        message.id === event.id ? applyMessageUpdate(message, event.event) : message,
+                    ),
+                }));
                 break;
             case 'agent_end':
                 this.view.set({ running: false });
                 void this.#reload();
                 this.#listener.onChanged();
+                break;
+            case 'tool_start':
+                if (FILE_CHANGING_TOOLS.has(event.toolName)) {
+                    this.#fileChangingCalls.add(event.toolCallId);
+                }
+                break;
+            case 'tool_end':
+                if (this.#fileChangingCalls.delete(event.toolCallId)) {
+                    this.#listener.onFilesChanged?.();
+                }
                 break;
             case 'thread_title_updated':
             case 'mode_changed':
@@ -225,13 +283,18 @@ export class SessionConnection {
             id: `pending-${Date.now()}`,
             role: 'user',
             createdAt: new Date(),
-            content: { format: 2, parts: [{ type: 'text', text: content } as MastraDBMessage['content']['parts'][number]] },
+            content: {
+                format: 2,
+                parts: [{ type: 'text', text: content }],
+            },
         };
         this.view.set((current) => ({ liveMessages: [...current.liveMessages, optimistic] }));
         try {
             await this.api.sendMessage(this.threadId, this.workspacePath, content);
         } catch (error) {
-            this.view.set((current) => ({ liveMessages: current.liveMessages.filter((message) => message.id !== optimistic.id) }));
+            this.view.set((current) => ({
+                liveMessages: current.liveMessages.filter((message) => message.id !== optimistic.id),
+            }));
             throw error;
         }
     }
@@ -277,56 +340,18 @@ export class SessionConnection {
         this.#listener.onChanged();
     }
 
-    async setPermissionPolicy(scope: { category: string } | { tool: string }, policy: PermissionPolicyView): Promise<void> {
+    async setPermissionPolicy(
+        scope: { category: string } | { tool: string },
+        policy: PermissionPolicyView,
+    ): Promise<void> {
         if ('category' in scope) {
-            await this.#session.setPermissionForCategory(scope.category as Parameters<SessionClient['setPermissionForCategory']>[0], policy);
+            await this.#session.setPermissionForCategory(
+                scope.category as Parameters<SessionClient['setPermissionForCategory']>[0],
+                policy,
+            );
         } else {
             await this.#session.setPermissionForTool(scope.tool, policy);
         }
-        this.view.set({ permissions: (await this.#session.getPermissions()) as PermissionRulesView });
+        this.view.set({ permissions: await this.#session.getPermissions() });
     }
-}
-
-/** The slice of the app controller the session hook depends on. */
-export interface SessionHost {
-    api: Api;
-    sessions: Array<{ id: string; workspacePath?: string }>;
-    /** Maps a workspace path (or `undefined` for quick chats) to its Mastra controller key. */
-    controllerFor: (workspacePath: string | undefined) => string;
-    onChanged: () => void;
-    onError: (message: string) => void;
-}
-
-/**
- * Connects to a session for as long as it stays the active one. Returns the live view and the connection to act with.
- */
-export function useSession(host: SessionHost, sessionId: string | undefined): { view: SessionViewState; connection: SessionConnection | null } {
-    const [connection, setConnection] = useState<SessionConnection | null>(null);
-    const api = host.api;
-    const session = sessionId ? host.sessions.find((candidate) => candidate.id === sessionId) : undefined;
-    const controllerId = session ? host.controllerFor(session.workspacePath) : undefined;
-
-    useEffect(() => {
-        if (!session || !controllerId) {
-            setConnection(null);
-            return;
-        }
-        const created = new SessionConnection(api, {
-            controllerId,
-            threadId: session.id,
-            workspacePath: session.workspacePath,
-            onChanged: host.onChanged,
-            onError: host.onError,
-        });
-        setConnection(created);
-        created.open().catch((error: unknown) => created.view.set({ status: 'error', error: errorMessage(error) }));
-        return (): void => {
-            created.close();
-            setConnection((current) => (current === created ? null : current));
-        };
-        // The host callbacks are stable app-level functions; reconnect only when the session or its controller changes.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [api, session?.id, controllerId, session?.workspacePath]);
-
-    return { view: useStore(connection?.view ?? idleStore), connection };
 }

@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { CustomLSPServer } from '@mastra/core/workspace';
 import type { LspServerInfo } from '../shared/protocol.js';
-import { expandVariables, type ConfigVariables } from './mcp-config.js';
+import { type ConfigVariables, expandVariables } from './mcp-config.js';
+import { WAITING_FOR_TRUST, parseJsonc } from './util.js';
 
 export interface LspServerConfig {
     name: string;
@@ -25,16 +26,23 @@ export const BUILTIN_LSP_SERVERS = ['typescript', 'eslint', 'python', 'go', 'rus
 const DEFAULT_DISABLED = new Set(['eslint']);
 
 function asRecord(value: unknown): Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : {};
 }
 
 /** Reads the Copilot CLI `lspServers` format from `$COPILOT_HOME/lsp-config.json` and the workspace `.github/lsp.json`. */
 export function loadLspServers(options: {
     workspaceRoot?: string;
     copilotHome: string;
+    /** Variables for servers the user configured. */
     variables: ConfigVariables;
+    /** Variables that add to those for servers the workspace defines; a folder's own `.env` belongs here. */
+    workspaceVariables?: ConfigVariables;
+    /** Whether servers the workspace defines may start. */
+    trusted?: boolean;
 }): { servers: LspServerConfig[]; errors: string[] } {
-    const { workspaceRoot, copilotHome, variables } = options;
+    const { workspaceRoot, copilotHome, variables, workspaceVariables = {}, trusted = true } = options;
     const errors: string[] = [];
     const byName = new Map<string, LspServerConfig>();
     const files = [join(copilotHome, 'lsp-config.json')];
@@ -46,15 +54,23 @@ export function loadLspServers(options: {
             return;
         }
         const scope = index === 0 ? 'user' : 'workspace';
-        let parsed: unknown;
-        try {
-            parsed = JSON.parse(readFileSync(file, 'utf8'));
-        } catch (error) {
-            errors.push(`${file}: invalid JSON (${error instanceof Error ? error.message : String(error)})`);
+        const parsed = parseJsonc(readFileSync(file, 'utf8'));
+        if (parsed === undefined) {
+            errors.push(`${file}: not valid JSON (comments and trailing commas are allowed)`);
             return;
         }
         for (const [name, value] of Object.entries(asRecord(asRecord(parsed).lspServers))) {
-            byName.set(name, toServer(name, asRecord(value), scope, file, variables));
+            byName.set(
+                name,
+                toServer(
+                    name,
+                    asRecord(value),
+                    scope,
+                    file,
+                    scope === 'workspace' ? { ...variables, ...workspaceVariables } : variables,
+                    trusted,
+                ),
+            );
         }
     });
     for (const name of BUILTIN_LSP_SERVERS) {
@@ -78,8 +94,16 @@ function toServer(
     scope: LspServerInfo['scope'],
     file: string,
     variables: ConfigVariables,
+    trusted: boolean,
 ): LspServerConfig {
-    const server: LspServerConfig = { name, scope, sourceFile: file, args: [], fileExtensions: {}, disabled: raw.disabled === true };
+    const server: LspServerConfig = {
+        name,
+        scope,
+        sourceFile: file,
+        args: [],
+        fileExtensions: {},
+        disabled: raw.disabled === true,
+    };
     if (typeof raw.bash === 'string' && process.platform !== 'win32') {
         server.command = 'bash';
         server.args = ['-c', expandVariables(raw.bash, variables)];
@@ -107,6 +131,10 @@ function toServer(
     if (raw.initializationOptions !== undefined) {
         server.initializationOptions = asRecord(raw.initializationOptions);
     }
+    if (scope === 'workspace' && !trusted && server.command && !server.disabled) {
+        // A language server is a program the folder names; it waits for trust like a workspace MCP server does.
+        server.error = WAITING_FOR_TRUST;
+    }
     return server;
 }
 
@@ -114,8 +142,12 @@ function toServer(
 export function toMastraLspConfig(
     servers: LspServerConfig[],
     workspaceRoot: string,
-    appRoot: string,
-): { root: string; servers: Record<string, CustomLSPServer>; binaryOverrides: Record<string, string>; disableServers: string[] } {
+): {
+    root: string;
+    servers: Record<string, CustomLSPServer>;
+    binaryOverrides: Record<string, string>;
+    disableServers: string[];
+} {
     const custom: Record<string, CustomLSPServer> = {};
     const binaryOverrides: Record<string, string> = {};
     const disableServers: string[] = [];
@@ -131,8 +163,13 @@ export function toMastraLspConfig(
             // Nothing to start. A built-in without a command of its own is left to Mastra's own definition.
             continue;
         }
-        const command = [server.command, ...server.args].map((part) => (/[\s"]/.test(part) ? JSON.stringify(part) : part)).join(' ');
-        if (BUILTIN_LSP_SERVERS.includes(server.name as (typeof BUILTIN_LSP_SERVERS)[number]) && Object.keys(server.fileExtensions).length === 0) {
+        const command = [server.command, ...server.args]
+            .map((part) => (/[\s"]/.test(part) ? JSON.stringify(part) : part))
+            .join(' ');
+        if (
+            BUILTIN_LSP_SERVERS.includes(server.name as (typeof BUILTIN_LSP_SERVERS)[number]) &&
+            Object.keys(server.fileExtensions).length === 0
+        ) {
             binaryOverrides[server.name] = command;
             continue;
         }
@@ -178,11 +215,18 @@ function findExecutable(names: string[], searchDirs: string[]): boolean {
  * Whether a server's binary can be found: on `PATH`, in the workspace's `node_modules/.bin`, or in the harness's own
  * `node_modules` (which ships `typescript-language-server`).
  */
-export function isLspServerAvailable(server: LspServerConfig, workspaceRoot: string | undefined, appRoot: string): boolean {
+export function isLspServerAvailable(
+    server: LspServerConfig,
+    workspaceRoot: string | undefined,
+    appRoot: string,
+): boolean {
     if (server.disabled || server.error) {
         return false;
     }
-    const searchDirs = [join(appRoot, 'node_modules', '.bin'), ...(workspaceRoot ? [join(workspaceRoot, 'node_modules', '.bin')] : [])];
+    const searchDirs = [
+        join(appRoot, 'node_modules', '.bin'),
+        ...(workspaceRoot ? [join(workspaceRoot, 'node_modules', '.bin')] : []),
+    ];
     const names = BUILTIN_BINARIES[server.name];
     if (names && Object.keys(server.fileExtensions).length === 0) {
         return findExecutable(names, searchDirs);

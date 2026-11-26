@@ -1,6 +1,6 @@
-import { utilityProcess, type UtilityProcess } from 'electron';
-import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { type UtilityProcess, utilityProcess } from 'electron';
+import { type WriteStream, createWriteStream, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createLogger } from '../runtime/log.js';
 
@@ -31,12 +31,12 @@ export class RuntimeHost {
     readonly #logFile: string;
     #child: UtilityProcess | undefined;
     #log: WriteStream | undefined;
-    #logger = createLogger('electron');
+    readonly #logger = createLogger('electron');
     #generation = 0;
     #restarts = 0;
     #restartTimer: NodeJS.Timeout | undefined;
     #stoppedByUser = false;
-    #listeners = new Set<(state: RuntimeState) => void>();
+    readonly #listeners = new Set<(state: RuntimeState) => void>();
 
     constructor(options: { entry: string; env: NodeJS.ProcessEnv; logFile: string }) {
         this.#entry = options.entry;
@@ -110,11 +110,32 @@ export class RuntimeHost {
                 this.#emit({ type: 'stopped', reason: `Runtime exited (code ${code})`, generation });
                 return;
             }
-            const delay = RESTART_DELAYS_MS[Math.min(this.#restarts, RESTART_DELAYS_MS.length - 1)]!;
+            const delay = RESTART_DELAYS_MS[Math.min(this.#restarts, RESTART_DELAYS_MS.length - 1)];
             this.#restarts += 1;
-            this.#emit({ type: 'restarting', reason: `Runtime exited unexpectedly (code ${code}); restarting`, generation });
+            this.#emit({
+                type: 'restarting',
+                reason: `Runtime exited unexpectedly (code ${code}); restarting`,
+                generation,
+            });
             this.#logger.warn('Runtime exited; restarting', { code, delayMs: delay, restart: this.#restarts });
             this.#restartTimer = setTimeout(() => this.#spawn(), delay);
+        });
+    }
+
+    /** Replaces the running runtime with a new process, for example after its code was rebuilt. */
+    restart(reason: string): void {
+        const child = this.#child;
+        if (!child) {
+            return;
+        }
+        this.#child = undefined;
+        this.#emit({ type: 'restarting', reason, generation: this.#generation });
+        child.postMessage({ type: 'shutdown' });
+        const killer = setTimeout(() => child.kill(), 4_000);
+        // The exit handler ignores a child that is no longer the current one, so the replacement starts from here.
+        child.once('exit', () => {
+            clearTimeout(killer);
+            this.#spawn();
         });
     }
 

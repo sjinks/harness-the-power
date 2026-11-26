@@ -1,6 +1,5 @@
 import type {
     AppSettings,
-    CreateScheduleRequest,
     Customizations,
     GitFileInfo,
     GitStatus,
@@ -129,7 +128,10 @@ export function initialState(): AppState {
 }
 
 export function persistLayout(state: AppState): void {
-    localStorage.setItem(LAYOUT_KEY, JSON.stringify({ sidebarOpen: state.sidebarOpen, secondaryOpen: state.secondaryOpen }));
+    localStorage.setItem(
+        LAYOUT_KEY,
+        JSON.stringify({ sidebarOpen: state.sidebarOpen, secondaryOpen: state.secondaryOpen }),
+    );
 }
 
 export function persistDraft(draft: SessionDraft): void {

@@ -7,6 +7,7 @@ import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
 import type {
     AppSettings,
+    CreateScheduleRequest,
     CreateSessionRequest,
     Customizations,
     GitDiff,
@@ -14,7 +15,6 @@ import type {
     LspQuery,
     LspQueryResult,
     ModeInfo,
-    CreateScheduleRequest,
     RuntimeInfo,
     ScheduleInfo,
     SessionSummary,
@@ -23,9 +23,9 @@ import { createEntry, deleteEntry, listDirectory, readFileContent, renameEntry, 
 import { gitDiff, gitShow, gitStatus } from './git.js';
 import { isLspServerAvailable } from './lsp-config.js';
 import { runtimeEvents } from './events.js';
-import { editableRoots, type RuntimeServices } from './services.js';
-import type { OpenWorkspace } from './workspaces.js';
-import { isAllowedPath, isInside, RouteError } from './util.js';
+import { type RuntimeServices, editableRoots } from './services.js';
+import { type OpenWorkspace, WorkspaceManager } from './workspaces.js';
+import { RouteError, isAllowedPath, isInside } from './util.js';
 
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
@@ -54,7 +54,12 @@ function route(path: string, method: Method, handler: Handler): ApiRoute {
                 return await handler(asRouteContext(c));
             } catch (error) {
                 const status = error instanceof RouteError ? error.status : 500;
-                const message = error instanceof RouteError ? error.message : error instanceof Error ? error.message : String(error);
+                const message =
+                    error instanceof RouteError
+                        ? error.message
+                        : error instanceof Error
+                          ? error.message
+                          : String(error);
                 return new Response(JSON.stringify({ error: message }), {
                     status,
                     headers: { 'Content-Type': 'application/json' },
@@ -72,11 +77,24 @@ async function body<T extends object>(c: RouteContext): Promise<T> {
     return parsed;
 }
 
+/** The workspace of a request, `undefined` when the query parameter is absent or empty. */
+function queryWorkspace(c: RouteContext): string | undefined {
+    return blankToUndefined(c.req.query('workspace'));
+}
+
+/** `undefined` for an absent or empty string, which is how a query parameter says "not given". */
+function blankToUndefined(value: string | undefined): string | undefined {
+    return value === undefined || value === '' ? undefined : value;
+}
+
 function workspaceOf(services: RuntimeServices, c: RouteContext): OpenWorkspace {
     const path = c.req.query('workspace');
     const workspace = path ? services.workspaces.find(path) : services.workspaces.quick();
     if (!workspace) {
-        throw new RouteError(`Workspace is not open: ${path || '(quick chat)'}`, 404);
+        throw new RouteError(
+            `Workspace is not open: ${path === undefined || path === '' ? '(quick chat)' : path}`,
+            404,
+        );
     }
     return workspace;
 }
@@ -107,15 +125,19 @@ function customizationView(services: RuntimeServices, workspace: OpenWorkspace):
         skills: workspace.customizations.skills,
         agents: workspace.customizations.agents,
         mcpServers: workspace.mcpServers,
-        lspServers: workspace.lspServers.map((server) => ({
-            ...server,
-            status:
-                server.status === 'error'
-                    ? 'error'
-                    : isLspServerAvailable(workspace.lspConfig?.find((candidate) => candidate.name === server.name)!, workspace.path, services.paths.appRoot)
-                      ? server.status
-                      : 'unavailable',
-        })),
+        lspServers: workspace.lspServers.map((server) => {
+            if (server.status === 'error') {
+                return { ...server, status: 'error' as const };
+            }
+            const config = workspace.lspConfig?.find((candidate) => candidate.name === server.name);
+            return {
+                ...server,
+                status:
+                    config && isLspServerAvailable(config, workspace.path, services.paths.appRoot)
+                        ? server.status
+                        : ('unavailable' as const),
+            };
+        }),
     };
 }
 
@@ -142,7 +164,13 @@ function renderHover(hover: unknown): string | null {
     }
     if (Array.isArray(contents)) {
         return contents
-            .map((item) => (typeof item === 'string' ? item : typeof (item as { value?: unknown })?.value === 'string' ? (item as { value: string }).value : ''))
+            .map((item) =>
+                typeof item === 'string'
+                    ? item
+                    : typeof (item as { value?: unknown })?.value === 'string'
+                      ? (item as { value: string }).value
+                      : '',
+            )
             .filter(Boolean)
             .join('\n\n');
     }
@@ -151,17 +179,24 @@ function renderHover(hover: unknown): string | null {
 }
 
 function toLocation(location: unknown): { path: string; line: number; character: number } | undefined {
-    const record = location as { uri?: string; targetUri?: string; range?: { start?: { line?: number; character?: number } }; targetRange?: { start?: { line?: number; character?: number } } };
+    const record = location as {
+        uri?: string;
+        targetUri?: string;
+        range?: { start?: { line?: number; character?: number } };
+        targetRange?: { start?: { line?: number; character?: number } };
+    };
     const uri = record?.uri ?? record?.targetUri;
     const start = (record?.range ?? record?.targetRange)?.start;
     if (typeof uri !== 'string' || typeof start?.line !== 'number' || typeof start.character !== 'number') {
         return undefined;
     }
     let path = uri;
-    try {
-        path = uri.startsWith('file:') ? fileURLToPath(uri) : uri;
-    } catch {
-        path = uri;
+    if (uri.startsWith('file:')) {
+        try {
+            path = fileURLToPath(uri);
+        } catch {
+            // Not a well-formed file URL: shown as written.
+        }
     }
     return { path, line: start.line + 1, character: start.character + 1 };
 }
@@ -252,7 +287,8 @@ const BOOTSTRAP_MODEL_WAIT_MS = 5_000;
 
 /** Application routes under `/htp`. Mastra's own `/api` routes serve the agent-controller session stream. */
 export function createRoutes(services: RuntimeServices): ApiRoute[] {
-    const recentWorkspaces = (): string[] => services.settings.get().recentWorkspaces.filter((path) => existsSync(path));
+    const recentWorkspaces = (): string[] =>
+        services.settings.get().recentWorkspaces.filter((path) => existsSync(path));
 
     return [
         route('/htp/bootstrap', 'GET', async (c) => {
@@ -260,7 +296,12 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             const providers = new Map<string, RuntimeInfo['providers'][number]>();
             for (const model of models) {
                 if (model.hasApiKey && !providers.has(model.provider)) {
-                    providers.set(model.provider, { id: model.provider, name: model.provider, apiKeyEnvVar: model.apiKeyEnvVar, configured: true });
+                    providers.set(model.provider, {
+                        id: model.provider,
+                        name: model.provider,
+                        apiKeyEnvVar: model.apiKeyEnvVar,
+                        configured: true,
+                    });
                 }
             }
             const ollama = await services.ollama.listModels();
@@ -274,19 +315,21 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 userName: capitalize(userInfo().username),
                 providers: [...providers.values()].sort((a, b) => a.id.localeCompare(b.id)),
                 ollama: { url: services.ollama.baseUrl, reachable: ollama.reachable },
-                workspaces: services.workspaces.list().map((workspace) => services.workspaces.info(workspace)),
+                workspaces: services.workspaces.list().map((workspace) => WorkspaceManager.info(workspace)),
                 recentWorkspaces: recentWorkspaces(),
             };
             return c.json(info);
         }),
 
         route('/htp/settings', 'GET', async (c) => c.json(services.settings.get())),
-        route('/htp/settings', 'PUT', async (c) => c.json(services.settings.update(await body<Partial<AppSettings>>(c)))),
+        route('/htp/settings', 'PUT', async (c) =>
+            c.json(services.settings.update(await body<Partial<AppSettings>>(c))),
+        ),
 
         route('/htp/workspaces/open', 'POST', async (c) => {
             const { path, trusted } = await body<{ path?: string; trusted?: boolean }>(c);
             const workspace = await services.workspaces.open(path, trusted === undefined ? {} : { trusted });
-            return c.json(services.workspaces.info(workspace));
+            return c.json(WorkspaceManager.info(workspace));
         }),
         route('/htp/workspaces/close', 'POST', async (c) => {
             const { path } = await body<{ path: string }>(c);
@@ -295,7 +338,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         }),
         route('/htp/workspaces/trust', 'POST', async (c) => {
             const { path, trusted } = await body<{ path: string; trusted: boolean }>(c);
-            return c.json(services.workspaces.info(await services.workspaces.setTrusted(path, trusted)));
+            return c.json(WorkspaceManager.info(await services.workspaces.setTrusted(path, trusted)));
         }),
         route('/htp/workspaces/refresh', 'POST', async (c) => {
             const { path } = await body<{ path?: string }>(c);
@@ -303,25 +346,38 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             if (!workspace) {
                 throw new RouteError('Workspace is not open', 404);
             }
-            return c.json({ rebuilt: await services.workspaces.refresh(workspace, { force: true }), info: services.workspaces.info(workspace) });
+            return c.json({
+                rebuilt: await services.workspaces.refresh(workspace, { force: true }),
+                info: WorkspaceManager.info(workspace),
+            });
         }),
 
         route('/htp/models', 'GET', async (c) => {
             const workspace = workspaceOf(services, c);
             const models = await services.workspaces.models({ refresh: c.req.query('refresh') === '1' });
-            return c.json({ models, defaultModelId: services.workspaces.defaultModel(), modes: modeInfos(workspace), generation: workspace.generation });
+            return c.json({
+                models,
+                defaultModelId: services.workspaces.defaultModel(),
+                modes: modeInfos(workspace),
+                generation: workspace.generation,
+            });
         }),
 
         route('/htp/customizations', 'GET', async (c) => c.json(customizationView(services, workspaceOf(services, c)))),
 
         route('/htp/sessions', 'GET', async (c) => {
-            const workspaces = c.req.query('all') === '1' ? [services.workspaces.quick()!, ...services.workspaces.list()].filter(Boolean) : [workspaceOf(services, c)];
-            const sessions = await Promise.all(workspaces.map((workspace) => services.workspaces.sessions(workspace)));
+            const workspaces =
+                c.req.query('all') === '1'
+                    ? [services.workspaces.quick()!, ...services.workspaces.list()].filter(Boolean)
+                    : [workspaceOf(services, c)];
+            const sessions = await Promise.all(workspaces.map((workspace) => WorkspaceManager.sessions(workspace)));
             return c.json(sessions.flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
         }),
-        route('/htp/sessions', 'POST', async (c) => c.json(await services.workspaces.createSession(await body<CreateSessionRequest>(c)))),
+        route('/htp/sessions', 'POST', async (c) =>
+            c.json(await services.workspaces.createSession(await body<CreateSessionRequest>(c))),
+        ),
         route('/htp/sessions/:threadId', 'GET', async (c) => {
-            const sessions = await services.workspaces.sessions(workspaceOf(services, c));
+            const sessions = await WorkspaceManager.sessions(workspaceOf(services, c));
             const session = sessions.find((candidate) => candidate.id === c.req.param('threadId'));
             if (!session) {
                 throw new RouteError('Session not found', 404);
@@ -342,26 +398,29 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ ok: true });
         }),
         route('/htp/sessions/:threadId/edits', 'GET', async (c) => {
-            const edits = await services.workspaces.sessionEdits(c.req.query('workspace') || undefined, c.req.param('threadId'));
+            const edits = await services.workspaces.sessionEdits(queryWorkspace(c), c.req.param('threadId'));
             return c.json(edits satisfies GitFileInfo[]);
         }),
         route('/htp/sessions/:threadId/plan', 'GET', async (c) => {
+            // A plan of a workspace lives in that workspace, under a path relative to it; a plan of a quick chat
+            // lives in the runtime's data folder, under a path relative to that.
             const workspace = workspaceOf(services, c);
-            const file = editableFile(services, c.req.query('path') ?? '');
-            if (!workspace.path || !existsSync(file)) {
+            const root = workspace.path ?? join(services.paths.dataDir, 'plans');
+            const file = join(root, c.req.query('path') ?? '');
+            if (!isInside(root, file) || !existsSync(file)) {
                 throw new RouteError('Plan file not found', 404);
             }
             return c.json({ path: file, plan: readFileContent(file).content });
         }),
         route('/htp/sessions/:threadId', 'DELETE', async (c) => {
-            await services.workspaces.deleteSession(c.req.query('workspace') || undefined, c.req.param('threadId'));
+            await services.workspaces.deleteSession(queryWorkspace(c), c.req.param('threadId'));
             return c.json({ ok: true });
         }),
 
         route('/htp/mcp/authenticate', 'POST', async (c) => {
             const { workspacePath, name } = await body<{ workspacePath?: string; name: string }>(c);
             // The browser round trip takes minutes; progress arrives on the event stream instead of this response.
-            void services.mcp.authenticate(workspacePath || undefined, name, services.log);
+            void services.mcp.authenticate(blankToUndefined(workspacePath), name, services.log);
             return c.json({ started: true });
         }),
 
@@ -380,7 +439,11 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json(readFileContent(file));
         }),
         route('/htp/fs/write', 'PUT', async (c) => {
-            const { path, content, encoding } = await body<{ path: string; content: string; encoding?: 'utf8' | 'base64' }>(c);
+            const { path, content, encoding } = await body<{
+                path: string;
+                content: string;
+                encoding?: 'utf8' | 'base64';
+            }>(c);
             writeFileContent(editableFile(services, path), content, encoding ?? 'utf8');
             return c.json({ ok: true });
         }),
@@ -424,7 +487,9 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
         route('/htp/lsp/query', 'POST', async (c) => c.json(await runLspQuery(services, await body<LspQuery>(c)))),
 
-        route('/htp/automations', 'GET', async (c) => c.json(await services.automations.list() satisfies ScheduleInfo[])),
+        route('/htp/automations', 'GET', async (c) =>
+            c.json((await services.automations.list()) satisfies ScheduleInfo[]),
+        ),
         route('/htp/automations', 'POST', async (c) => {
             const request = await body<CreateScheduleRequest>(c);
             const name = request.name?.trim() ?? '';
@@ -439,7 +504,14 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 throw new RouteError('Say when it runs: a schedule, or a date and time.', 400);
             }
             try {
-                return c.json(await services.automations.create({ ...request, name, prompt, cron: request.cron?.trim() || undefined }));
+                return c.json(
+                    await services.automations.create({
+                        ...request,
+                        name,
+                        prompt,
+                        cron: blankToUndefined(request.cron?.trim()),
+                    }),
+                );
             } catch (error) {
                 // The schedule itself was refused, most often a schedule expression Mastra could not read.
                 throw new RouteError(error instanceof Error ? error.message : String(error), 400);

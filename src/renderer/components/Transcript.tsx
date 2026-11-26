@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import type { MastraDBMessage, MastraMessagePart } from '@mastra/client-js';
 import type { PermissionPolicyView } from '../../shared/protocol';
 import type { DisplayState, SessionConnection, SessionViewState } from '../hooks/useSession';
-import { relativeTime, truncate } from '../lib/format';
+import { truncate } from '../lib/format';
 import type { AppController } from '../state/controller';
 import { Markdown } from './Markdown';
 import { Alert, Badge, Icon, Spinner } from './ui';
@@ -42,7 +42,11 @@ const RESULT_LIMIT = 4000;
 type Invocation = Extract<MastraMessagePart, { type: 'tool-invocation' }>['toolInvocation'];
 
 function isUserMessage(message: MastraDBMessage): boolean {
-    return message.role === 'user' || (message.role === 'signal' && (message.content as { metadata?: { signal?: { type?: string } } }).metadata?.signal?.type === 'user');
+    return (
+        message.role === 'user' ||
+        (message.role === 'signal' &&
+            (message.content as { metadata?: { signal?: { type?: string } } }).metadata?.signal?.type === 'user')
+    );
 }
 
 function toolIcon(name: string): string {
@@ -60,7 +64,7 @@ function textOf(value: unknown): string {
         const record = value as Record<string, unknown>;
         for (const key of ['content', 'output', 'text', 'message', 'stdout', 'error']) {
             if (typeof record[key] === 'string') {
-                return record[key] as string;
+                return record[key];
             }
         }
     }
@@ -74,12 +78,15 @@ function toolSummary(toolName: string, args: unknown): string {
         return truncate(record.command, 140);
     }
     if (typeof record.patch === 'string') {
-        const files = record.patch.split('\n').filter((line) => line.startsWith('*** ')).slice(0, 4);
+        const files = record.patch
+            .split('\n')
+            .filter((line) => line.startsWith('*** '))
+            .slice(0, 4);
         return files.map((line) => line.replace(/^\*\*\* (Add|Update|Delete) File: /, '$1 ')).join(', ');
     }
     for (const key of ['path', 'file', 'filePath', 'name', 'skillName', 'agentType', 'pattern', 'query', 'question']) {
         if (typeof record[key] === 'string') {
-            return truncate(record[key] as string, 140);
+            return truncate(record[key], 140);
         }
     }
     if (Array.isArray(record.paths)) {
@@ -91,7 +98,10 @@ function toolSummary(toolName: string, args: unknown): string {
     return '';
 }
 
-function statusLabel(state: Invocation['state'], isError?: boolean): { label: string; running: boolean; failed: boolean } {
+function statusLabel(
+    state: Invocation['state'],
+    isError?: boolean,
+): { label: string; running: boolean; failed: boolean } {
     switch (state) {
         case 'partial-call':
             return { label: 'Preparing', running: true, failed: false };
@@ -110,11 +120,26 @@ function statusLabel(state: Invocation['state'], isError?: boolean): { label: st
     }
 }
 
-function Collapsible({ summary, children, className, defaultOpen = false }: { summary: ReactNode; children?: ReactNode; className?: string; defaultOpen?: boolean }): React.ReactNode {
+function Collapsible({
+    summary,
+    children,
+    className,
+    defaultOpen = false,
+}: {
+    readonly summary: ReactNode;
+    readonly children?: ReactNode;
+    readonly className?: string;
+    readonly defaultOpen?: boolean;
+}): React.ReactNode {
     const [open, setOpen] = useState(defaultOpen);
     return (
         <div className={`htp-collapsible ${open ? 'htp-collapsible--open' : ''} ${className ?? ''}`}>
-            <button type="button" className="htp-collapsible__summary" aria-expanded={open} onClick={() => setOpen((current) => !current)}>
+            <button
+                type="button"
+                className="htp-collapsible__summary"
+                aria-expanded={open}
+                onClick={() => setOpen((current) => !current)}
+            >
                 <Icon name="chevron-right" size={12} className="htp-collapsible__chevron" />
                 {summary}
             </button>
@@ -123,9 +148,22 @@ function Collapsible({ summary, children, className, defaultOpen = false }: { su
     );
 }
 
-function FileLink({ app, path, line }: { app: AppController; path: string; line?: number }): React.ReactNode {
+function FileLink({
+    app,
+    path,
+    line,
+}: {
+    readonly app: AppController;
+    readonly path: string;
+    readonly line?: number;
+}): React.ReactNode {
     return (
-        <button type="button" className="htp-link" title={`Open ${path}`} onClick={() => void app.revealFile(path, line)}>
+        <button
+            type="button"
+            className="htp-link"
+            title={`Open ${path}`}
+            onClick={() => void app.revealFile(path, line)}
+        >
             <Icon name="file-code" size={13} />
             {path.slice(path.lastIndexOf('/') + 1)}
             {line !== undefined && `:${line}`}
@@ -133,27 +171,53 @@ function FileLink({ app, path, line }: { app: AppController; path: string; line?
     );
 }
 
-function ToolCard({ app, invocation, shellOutput, suspended }: { app: AppController; invocation: Invocation; shellOutput?: string; suspended?: boolean }): React.ReactNode {
+function ToolCard({
+    app,
+    invocation,
+    shellOutput,
+    suspended,
+}: {
+    readonly app: AppController;
+    readonly invocation: Invocation;
+    readonly shellOutput?: string;
+    readonly suspended?: boolean;
+}): React.ReactNode {
     const { label: stateLabel, failed } = statusLabel(invocation.state, invocation.isError);
     const running = !suspended && statusLabel(invocation.state, invocation.isError).running;
     const label = suspended ? 'Waiting for you' : stateLabel;
     const summary = toolSummary(invocation.toolName, invocation.args);
     const result = useMemo(() => {
         const text = shellOutput ?? textOf(invocation.result);
-        return text.length > RESULT_LIMIT ? `${text.slice(0, RESULT_LIMIT)}\n… (${text.length - RESULT_LIMIT} more characters)` : text;
+        return text.length > RESULT_LIMIT
+            ? `${text.slice(0, RESULT_LIMIT)}\n… (${text.length - RESULT_LIMIT} more characters)`
+            : text;
     }, [invocation.result, shellOutput]);
-    const path = typeof (invocation.args as { path?: unknown } | undefined)?.path === 'string' ? (invocation.args as { path: string }).path : undefined;
-    const knownPath = path && (path.startsWith('/') || app.state.workspaces.some((workspace) => workspace.path)) ? path : undefined;
+    const path =
+        typeof (invocation.args as { path?: unknown } | undefined)?.path === 'string'
+            ? (invocation.args as { path: string }).path
+            : undefined;
+    const knownPath =
+        path && (path.startsWith('/') || app.state.workspaces.some((workspace) => workspace.path)) ? path : undefined;
     return (
         <Collapsible
             className={`htp-tool ${failed ? 'htp-tool--failed' : ''}`}
             summary={
                 <>
-                    {suspended ? <Icon name="help" size={14} className="cyber-text-yellow" /> : running ? <Spinner size={13} /> : <Icon name={failed ? 'error' : 'check'} size={14} />}
+                    {suspended ? (
+                        <Icon name="help" size={14} className="cyber-text-yellow" />
+                    ) : running ? (
+                        <Spinner size={13} />
+                    ) : (
+                        <Icon name={failed ? 'error' : 'check'} size={14} />
+                    )}
                     <Icon name={toolIcon(invocation.toolName)} size={14} />
                     <span className="htp-tool__name">{invocation.toolName}</span>
                     {summary && <span className="htp-tool__summary">{summary}</span>}
-                    <span className={`htp-tool__status ${running ? 'htp-text-muted' : failed ? 'cyber-text-magenta' : 'htp-text-muted'}`}>{label}</span>
+                    <span
+                        className={`htp-tool__status ${running ? 'htp-text-muted' : failed ? 'cyber-text-magenta' : 'htp-text-muted'}`}
+                    >
+                        {label}
+                    </span>
                 </>
             }
         >
@@ -181,7 +245,15 @@ function ToolCard({ app, invocation, shellOutput, suspended }: { app: AppControl
     );
 }
 
-function AssistantMessage({ app, message, suspended }: { app: AppController; message: MastraDBMessage; suspended: Set<string> }): React.ReactNode {
+function AssistantMessage({
+    app,
+    message,
+    suspended,
+}: {
+    readonly app: AppController;
+    readonly message: MastraDBMessage;
+    readonly suspended: Set<string>;
+}): React.ReactNode {
     return (
         <div className="htp-msg htp-msg--assistant">
             <div className="htp-msg__avatar" aria-hidden="true">
@@ -209,13 +281,20 @@ function AssistantMessage({ app, message, suspended }: { app: AppController; mes
                         );
                     }
                     if (part.type === 'tool-invocation') {
-                        return <ToolCard key={part.toolInvocation.toolCallId || index} app={app} invocation={part.toolInvocation} suspended={suspended.has(part.toolInvocation.toolCallId ?? '')} />;
+                        return (
+                            <ToolCard
+                                key={part.toolInvocation.toolCallId || index}
+                                app={app}
+                                invocation={part.toolInvocation}
+                                suspended={suspended.has(part.toolInvocation.toolCallId ?? '')}
+                            />
+                        );
                     }
                     return null;
                 })}
             </div>
             {typeof message.content.metadata?.modelId === 'string' && (
-                <div className="htp-msg__meta" title={String(message.content.metadata.modelId)}>
+                <div className="htp-msg__meta" title={message.content.metadata.modelId}>
                     {message.content.metadata.modelId}
                 </div>
             )}
@@ -233,7 +312,17 @@ interface Suspension extends Approval {
     suspendPayload: unknown;
 }
 
-function ApprovalCard({ invocation, onApprove, onReject, policy }: { invocation: Approval; onApprove: (always: boolean) => void; onReject: () => void; policy?: PermissionPolicyView }): React.ReactNode {
+function ApprovalCard({
+    invocation,
+    onApprove,
+    onReject,
+    policy,
+}: {
+    readonly invocation: Approval;
+    readonly onApprove: (always: boolean) => void;
+    readonly onReject: () => void;
+    readonly policy?: PermissionPolicyView;
+}): React.ReactNode {
     const args = (invocation.args ?? {}) as Record<string, unknown>;
     const [busy, setBusy] = useState(false);
     const act = (always: boolean, reject = false): void => {
@@ -253,17 +342,38 @@ function ApprovalCard({ invocation, onApprove, onReject, policy }: { invocation:
                 {busy && <Spinner />}
             </div>
             <div className="cyber-card__body">
-                {typeof args.command === 'string' ? <pre className="htp-pre htp-pre--scroll">{args.command}</pre> : <pre className="htp-pre htp-pre--scroll">{JSON.stringify(args, null, 2)}</pre>}
-                <p className="htp-text-muted">Review the {typeof args.command === 'string' ? 'command' : 'input'} before it runs.</p>
+                {typeof args.command === 'string' ? (
+                    <pre className="htp-pre htp-pre--scroll">{args.command}</pre>
+                ) : (
+                    <pre className="htp-pre htp-pre--scroll">{JSON.stringify(args, null, 2)}</pre>
+                )}
+                <p className="htp-text-muted">
+                    Review the {typeof args.command === 'string' ? 'command' : 'input'} before it runs.
+                </p>
             </div>
             <div className="cyber-card__footer htp-row">
-                <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--ghost" disabled={busy} onClick={() => act(false, true)}>
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                    disabled={busy}
+                    onClick={() => act(false, true)}
+                >
                     Skip
                 </button>
-                <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--ghost" disabled={busy} onClick={() => act(true)}>
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                    disabled={busy}
+                    onClick={() => act(true)}
+                >
                     Allow for this session
                 </button>
-                <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--filled" disabled={busy} onClick={() => act(false)}>
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--sm cyber-btn--filled"
+                    disabled={busy}
+                    onClick={() => act(false)}
+                >
                     <Icon name="check" size={14} /> Allow once
                 </button>
             </div>
@@ -284,7 +394,13 @@ interface QuestionPayload {
     selectionMode?: string;
 }
 
-function QuestionCard({ payload, onSubmit }: { payload: QuestionPayload; onSubmit: (answer: string | string[]) => void }): React.ReactNode {
+function QuestionCard({
+    payload,
+    onSubmit,
+}: {
+    readonly payload: QuestionPayload;
+    readonly onSubmit: (answer: string | string[]) => void;
+}): React.ReactNode {
     const [text, setText] = useState('');
     const [selected, setSelected] = useState<string[]>([]);
     const multiple = payload.selectionMode === 'multi_select';
@@ -310,7 +426,11 @@ function QuestionCard({ payload, onSubmit }: { payload: QuestionPayload; onSubmi
                                 type="button"
                                 className={`htp-option ${selected.includes(option.label) ? 'htp-option--selected' : ''}`}
                                 onClick={() => {
-                                    const next = multiple ? (selected.includes(option.label) ? selected.filter((label) => label !== option.label) : [...selected, option.label]) : [option.label];
+                                    const next = multiple
+                                        ? selected.includes(option.label)
+                                            ? selected.filter((label) => label !== option.label)
+                                            : [...selected, option.label]
+                                        : [option.label];
                                     setSelected(next);
                                     if (!multiple) {
                                         submit(option.label);
@@ -332,8 +452,17 @@ function QuestionCard({ payload, onSubmit }: { payload: QuestionPayload; onSubmi
                     submit(multiple && text.trim() === '' ? selected : text.trim());
                 }}
             >
-                <input className="cyber-input cyber-input--sm htp-grow" value={text} placeholder={multiple ? 'Or type another answer…' : 'Type an answer…'} onChange={(event) => setText(event.target.value)} />
-                <button type="submit" className="cyber-btn cyber-btn--sm cyber-btn--filled" disabled={multiple && text.trim() === '' && selected.length === 0}>
+                <input
+                    className="cyber-input cyber-input--sm htp-grow"
+                    value={text}
+                    placeholder={multiple ? 'Or type another answer…' : 'Type an answer…'}
+                    onChange={(event) => setText(event.target.value)}
+                />
+                <button
+                    type="submit"
+                    className="cyber-btn cyber-btn--sm cyber-btn--filled"
+                    disabled={multiple && text.trim() === '' && selected.length === 0}
+                >
                     Answer
                 </button>
             </form>
@@ -341,7 +470,19 @@ function QuestionCard({ payload, onSubmit }: { payload: QuestionPayload; onSubmi
     );
 }
 
-function PlanCard({ app, threadId, workspacePath, path, onDecide }: { app: AppController; threadId: string; workspacePath: string | undefined; path: string; onDecide: (action: 'approved' | 'rejected', feedback: string) => void }): React.ReactNode {
+function PlanCard({
+    app,
+    threadId,
+    workspacePath,
+    path,
+    onDecide,
+}: {
+    readonly app: AppController;
+    readonly threadId: string;
+    readonly workspacePath: string | undefined;
+    readonly path: string;
+    readonly onDecide: (action: 'approved' | 'rejected', feedback: string) => void;
+}): React.ReactNode {
     const [plan, setPlan] = useState<string>();
     const [feedback, setFeedback] = useState('');
     useEffect(() => {
@@ -356,11 +497,17 @@ function PlanCard({ app, threadId, workspacePath, path, onDecide }: { app: AppCo
                 <span className="cyber-card__title">
                     <Icon name="file-text" size={16} /> Review the plan
                 </span>
-                <button type="button" className="cyber-btn cyber-btn--ghost cyber-btn--sm" onClick={() => void app.openPlan(threadId, workspacePath, path)}>
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--ghost cyber-btn--sm"
+                    onClick={() => void app.openPlan(threadId, workspacePath, path)}
+                >
                     Open file
                 </button>
             </div>
-            <div className="cyber-card__body htp-plan__body">{plan === undefined ? <Spinner /> : <Markdown text={plan} />}</div>
+            <div className="cyber-card__body htp-plan__body">
+                {plan === undefined ? <Spinner /> : <Markdown text={plan} />}
+            </div>
             <form
                 className="cyber-card__footer htp-row"
                 onSubmit={(event) => {
@@ -368,8 +515,17 @@ function PlanCard({ app, threadId, workspacePath, path, onDecide }: { app: AppCo
                     onDecide(feedback.trim() ? 'rejected' : 'approved', feedback.trim());
                 }}
             >
-                <input className="cyber-input cyber-input--sm htp-grow" value={feedback} placeholder="Feedback for a revision (optional)" onChange={(event) => setFeedback(event.target.value)} />
-                <button type="submit" className="cyber-btn cyber-btn--sm cyber-btn--filled" disabled={plan === undefined}>
+                <input
+                    className="cyber-input cyber-input--sm htp-grow"
+                    value={feedback}
+                    placeholder="Feedback for a revision (optional)"
+                    onChange={(event) => setFeedback(event.target.value)}
+                />
+                <button
+                    type="submit"
+                    className="cyber-btn cyber-btn--sm cyber-btn--filled"
+                    disabled={plan === undefined}
+                >
                     <Icon name="check" size={14} /> Approve and build
                 </button>
             </form>
@@ -377,15 +533,33 @@ function PlanCard({ app, threadId, workspacePath, path, onDecide }: { app: AppCo
     );
 }
 
-function TaskList({ tasks }: { tasks: Array<{ id?: string; subject?: string; description?: string; status?: string }> }): React.ReactNode {
+function TaskList({
+    tasks,
+}: {
+    readonly tasks: { id?: string; subject?: string; description?: string; status?: string }[];
+}): React.ReactNode {
     if (tasks.length === 0) {
         return null;
     }
     return (
-        <Collapsible className="htp-tasks" defaultOpen summary={<><Icon name="check" size={13} /> Tasks <span className="htp-text-muted">{tasks.filter((task) => task.status === 'completed').length}/{tasks.length}</span></>}>
+        <Collapsible
+            className="htp-tasks"
+            defaultOpen
+            summary={
+                <>
+                    <Icon name="check" size={13} /> Tasks{' '}
+                    <span className="htp-text-muted">
+                        {tasks.filter((task) => task.status === 'completed').length}/{tasks.length}
+                    </span>
+                </>
+            }
+        >
             <ul className="htp-tasks__list">
                 {tasks.map((task, index) => (
-                    <li key={task.id ?? index} className={task.status === 'completed' ? 'htp-text-muted htp-strike' : undefined}>
+                    <li
+                        key={task.id ?? index}
+                        className={task.status === 'completed' ? 'htp-text-muted htp-strike' : undefined}
+                    >
                         <Icon name={task.status === 'completed' ? 'check' : 'clock'} size={13} />
                         {task.description ?? task.subject}
                     </li>
@@ -395,17 +569,34 @@ function TaskList({ tasks }: { tasks: Array<{ id?: string; subject?: string; des
     );
 }
 
-function SubagentCard({ state }: { state: { agentType?: string; displayName?: string; task: string; status: string; toolCalls?: Array<{ name: string; isError?: boolean }>; textDelta?: string } }): React.ReactNode {
+function SubagentCard({
+    state,
+}: {
+    readonly state: {
+        agentType?: string;
+        displayName?: string;
+        task: string;
+        status: string;
+        toolCalls?: { name: string; isError?: boolean }[];
+        textDelta?: string;
+    };
+}): React.ReactNode {
     return (
         <Collapsible
             className="htp-subagent"
             summary={
                 <>
-                    {state.status === 'running' ? <Spinner /> : <Icon name={state.status === 'error' ? 'error' : 'check'} size={14} />}
+                    {state.status === 'running' ? (
+                        <Spinner />
+                    ) : (
+                        <Icon name={state.status === 'error' ? 'error' : 'check'} size={14} />
+                    )}
                     <Icon name="users" size={14} />
                     <span className="htp-tool__name">{state.displayName ?? state.agentType}</span>
                     <span className="htp-tool__summary">{truncate(state.task, 120)}</span>
-                    {state.toolCalls && state.toolCalls.length > 0 && <span className="htp-text-muted">{state.toolCalls.length} tool calls</span>}
+                    {state.toolCalls && state.toolCalls.length > 0 && (
+                        <span className="htp-text-muted">{state.toolCalls.length} tool calls</span>
+                    )}
                 </>
             }
         >
@@ -423,7 +614,7 @@ function SubagentCard({ state }: { state: { agentType?: string; displayName?: st
     );
 }
 
-function FollowUps({ items }: { items: string[] }): React.ReactNode {
+function FollowUps({ items }: { readonly items: string[] }): React.ReactNode {
     if (items.length === 0) {
         return null;
     }
@@ -441,10 +632,10 @@ function FollowUps({ items }: { items: string[] }): React.ReactNode {
 }
 
 interface TranscriptProps {
-    app: AppController;
-    connection: SessionConnection;
-    view: SessionViewState;
-    queued: string[];
+    readonly app: AppController;
+    readonly connection: SessionConnection;
+    readonly view: SessionViewState;
+    readonly queued: string[];
 }
 
 /** The conversation: stored messages, the run in flight, and the cards that need the user's decision. */
@@ -497,13 +688,17 @@ export function Transcript({ app, connection, view, queued }: TranscriptProps): 
                         return (
                             <div key={message.id} className="htp-msg htp-msg--user">
                                 <div className="htp-msg__bubble">
-                                    {message.content.parts.map((part, index) => (part.type === 'text' ? <Markdown key={index} text={part.text} /> : null))}
+                                    {message.content.parts.map((part, index) =>
+                                        part.type === 'text' ? <Markdown key={index} text={part.text} /> : null,
+                                    )}
                                 </div>
                             </div>
                         );
                     }
                     if (message.role === 'assistant') {
-                        return <AssistantMessage key={message.id} app={app} message={message} suspended={suspendedIds} />;
+                        return (
+                            <AssistantMessage key={message.id} app={app} message={message} suspended={suspendedIds} />
+                        );
                     }
                     if (message.role === 'signal') {
                         return (
@@ -528,7 +723,9 @@ export function Transcript({ app, connection, view, queued }: TranscriptProps): 
                         invocation={approval}
                         policy={view.permissions.categories?.mcp}
                         onReject={() => void connection.reject(approval.toolCallId)}
-                        onApprove={(always) => void connection.approve(approval.toolCallId, { alwaysAllowCategory: always })}
+                        onApprove={(always) =>
+                            void connection.approve(approval.toolCallId, { alwaysAllowCategory: always })
+                        }
                     />
                 ))}
                 {suspensions.map((suspension) => {
@@ -549,18 +746,32 @@ export function Transcript({ app, connection, view, queued }: TranscriptProps): 
                                 threadId={connection.threadId}
                                 workspacePath={connection.workspacePath}
                                 path={(suspension.suspendPayload as { path: string }).path}
-                                onDecide={(action, feedback) => void connection.respond(suspension.toolCallId, { action, feedback })}
+                                onDecide={(action, feedback) =>
+                                    void connection.respond(suspension.toolCallId, { action, feedback })
+                                }
                             />
                         );
                     }
                     return (
-                        <Alert key={suspension.toolCallId} tone="warning" title={`${suspension.toolName} is waiting for you`}>
+                        <Alert
+                            key={suspension.toolCallId}
+                            tone="warning"
+                            title={`${suspension.toolName} is waiting for you`}
+                        >
                             <pre className="htp-pre">{JSON.stringify(suspension.suspendPayload, null, 2)}</pre>
                             <div className="htp-row">
-                                <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--filled" onClick={() => void connection.respond(suspension.toolCallId, 'Yes')}>
+                                <button
+                                    type="button"
+                                    className="cyber-btn cyber-btn--sm cyber-btn--filled"
+                                    onClick={() => void connection.respond(suspension.toolCallId, 'Yes')}
+                                >
                                     Continue
                                 </button>
-                                <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--ghost" onClick={() => void connection.respond(suspension.toolCallId, 'No')}>
+                                <button
+                                    type="button"
+                                    className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                                    onClick={() => void connection.respond(suspension.toolCallId, 'No')}
+                                >
                                     Decline
                                 </button>
                             </div>
@@ -573,7 +784,9 @@ export function Transcript({ app, connection, view, queued }: TranscriptProps): 
                     <div className="htp-working">
                         <Spinner />
                         {toolsRunning ? 'Running tools…' : 'Thinking…'}
-                        {typeof totalTokens === 'number' && <span className="htp-text-muted">{totalTokens.toLocaleString()} tokens</span>}
+                        {typeof totalTokens === 'number' && (
+                            <span className="htp-text-muted">{totalTokens.toLocaleString()} tokens</span>
+                        )}
                     </div>
                 )}
             </div>

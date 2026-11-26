@@ -82,8 +82,8 @@ export function loadMonaco(): Promise<typeof Monaco> {
         window.MonacoEnvironment = { getWorkerUrl: () => new URL('base/browser/worker/workerMain.js', base).href };
         const boot = (): void => {
             try {
-                window.require!.config({ paths: { vs: base } });
-                window.require!(['vs/editor/editor.main'], (monaco) => {
+                window.require.config({ paths: { vs: base } });
+                window.require(['vs/editor/editor.main'], (monaco) => {
                     defineTheme(monaco);
                     resolve(monaco);
                 });

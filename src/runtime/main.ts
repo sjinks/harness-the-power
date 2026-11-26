@@ -21,7 +21,9 @@ function report(message: RuntimeMessageToParent): void {
 /** Stray rejections are logged rather than allowed to take the whole runtime down. */
 function installRejectionGuards(): void {
     process.on('unhandledRejection', (reason) => {
-        console.error(`[htp] Unhandled rejection: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}`);
+        console.error(
+            `[htp] Unhandled rejection: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}`,
+        );
     });
     process.on('uncaughtException', (error) => {
         console.error(`[htp] Uncaught exception: ${error.stack ?? error.message}`);

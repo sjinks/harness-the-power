@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useSession, type SessionHost } from '../hooks/useSession';
-import { workspaceName, type AppState } from '../state/app';
+import type { AppState } from '../state/app';
+import { workspaceName } from '../state/app';
+import type { SessionSummary } from '../../shared/protocol';
+import { errorMessage } from '../lib/format';
+import { SessionConnection } from '../hooks/useSession';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
 import { Composer } from './Composer';
@@ -8,13 +11,24 @@ import { Transcript } from './Transcript';
 import { Icon, Spinner } from './ui';
 
 /** Session title that renames in place on double click. */
-function SessionTitle({ app, id, title }: { app: AppController; id: string; title: string }): React.ReactNode {
+function SessionTitle({
+    app,
+    id,
+    title,
+}: {
+    readonly app: AppController;
+    readonly id: string;
+    readonly title: string;
+}): React.ReactNode {
     const [editing, setEditing] = useState(false);
     const [value, setValue] = useState(title);
-    const input = useRef<HTMLInputElement>(null);
-    useEffect(() => {
+    // Follows a title renamed elsewhere. Adjusting state while rendering rerenders at once, before anything is shown.
+    const [shownTitle, setShownTitle] = useState(title);
+    if (shownTitle !== title) {
+        setShownTitle(title);
         setValue(title);
-    }, [title]);
+    }
+    const input = useRef<HTMLInputElement>(null);
     useEffect(() => {
         if (editing) {
             input.current?.select();
@@ -50,13 +64,18 @@ function SessionTitle({ app, id, title }: { app: AppController; id: string; titl
         );
     }
     return (
-        <button type="button" className="htp-title" title={`${title} · double-click to rename`} onDoubleClick={() => setEditing(true)}>
+        <button
+            type="button"
+            className="htp-title"
+            title={`${title} · double-click to rename`}
+            onDoubleClick={() => setEditing(true)}
+        >
             {title}
         </button>
     );
 }
 
-function Welcome({ app, state }: { app: AppController; state: AppState }): React.ReactNode {
+function Welcome({ app, state }: { readonly app: AppController; readonly state: AppState }): React.ReactNode {
     const recent = state.sessions.filter((session) => !session.done).slice(0, 4);
     return (
         <div className="htp-welcome">
@@ -70,10 +89,17 @@ function Welcome({ app, state }: { app: AppController; state: AppState }): React
                     <div className="htp-welcome__recent">
                         <div className="htp-welcome__label">Recent sessions</div>
                         {recent.map((session) => (
-                            <button key={session.id} type="button" className="htp-recent" onClick={() => app.selectSession(session.id)}>
+                            <button
+                                key={session.id}
+                                type="button"
+                                className="htp-recent"
+                                onClick={() => app.selectSession(session.id)}
+                            >
                                 <Icon name="message" size={15} />
                                 <span className="htp-truncate">{session.title}</span>
-                                {session.workspacePath && <span className="htp-text-muted">{workspaceName(session.workspacePath)}</span>}
+                                {session.workspacePath && (
+                                    <span className="htp-text-muted">{workspaceName(session.workspacePath)}</span>
+                                )}
                             </button>
                         ))}
                     </div>
@@ -83,11 +109,22 @@ function Welcome({ app, state }: { app: AppController; state: AppState }): React
     );
 }
 
-/** The main area: the welcome screen for a new session, or the open session's conversation. */
-export function ChatView({ app }: { app: AppController }): React.ReactNode {
-    const state = useStore(app.store);
-    const session = state.sessions.find((candidate) => candidate.id === state.activeSessionId);
+/** Nothing is queued for the turn while none runs. Kept outside the component so the list keeps its identity. */
+const NO_FOLLOW_UPS: string[] = [];
+
+/** The conversation of one session. Its parent keys it by session, so switching sessions makes a new connection. */
+function SessionPane({
+    app,
+    state,
+    session,
+}: {
+    readonly app: AppController;
+    readonly state: AppState;
+    readonly session: SessionSummary;
+}): React.ReactNode {
     const [queued, setQueued] = useState<string[]>([]);
+    // Read by the queue handler below, and so written from an effect rather than while rendering.
+    const runningRef = useRef(false);
     const callbacks = useMemo(
         () => ({
             onChanged: () => {
@@ -95,43 +132,73 @@ export function ChatView({ app }: { app: AppController }): React.ReactNode {
                 callbacks.timer = setTimeout(() => void app.refreshSessions(), 150);
             },
             onError: (message: string) => app.toast('error', 'Agent error', message),
-            onQueued: (content: string) => setQueued((current) => [...current, content]),
+            // A follow-up waits for the end of the turn, so the list starts over with each turn.
+            onQueued: (content: string) => setQueued((current) => [...(runningRef.current ? current : []), content]),
+            // What the agent edited belongs in open editors, the file tree and the Changes panel without a manual refresh.
+            onFilesChanged: () => {
+                clearTimeout(callbacks.filesTimer);
+                callbacks.filesTimer = setTimeout(() => {
+                    app.filesChanged();
+                    app.scheduleGitRefresh();
+                }, 400);
+            },
             timer: undefined as ReturnType<typeof setTimeout> | undefined,
+            filesTimer: undefined as ReturnType<typeof setTimeout> | undefined,
         }),
         [app],
     );
-    const host = useMemo<SessionHost>(
-        () => ({ api: app.api, sessions: state.sessions, controllerFor: (path) => app.controllerFor(path), ...callbacks }),
-        [app, state.sessions, callbacks],
+    // Made once per session. Nothing is sent to the runtime until the effect below opens it.
+    const [connection] = useState(
+        () =>
+            new SessionConnection(app.api, {
+                controllerId: app.controllerFor(session.workspacePath),
+                threadId: session.id,
+                workspacePath: session.workspacePath,
+                ...callbacks,
+            }),
     );
-    const connected = useSession(host, session?.id);
-    const running = connected.view.running;
+    const view = useStore(connection.view);
+    const running = view.running;
 
     useEffect(() => {
-        if (!running) {
-            setQueued([]);
-        }
+        runningRef.current = running;
     }, [running]);
+
+    useEffect(() => {
+        connection
+            .open()
+            .catch((error: unknown) => connection.view.set({ status: 'error', error: errorMessage(error) }));
+        return (): void => connection.close();
+    }, [connection]);
 
     // Escape stops a running agent, as in the VS Code Agents window.
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent): void => {
-            if (event.key === 'Escape' && connected.connection?.view.state.running && !(document.activeElement instanceof HTMLInputElement)) {
-                connected.connection.abort().catch((error: unknown) => app.fail(error, 'Stopping the agent'));
+            if (
+                event.key === 'Escape' &&
+                connection.view.state.running &&
+                !(document.activeElement instanceof HTMLInputElement)
+            ) {
+                connection.abort().catch((error: unknown) => app.fail(error, 'Stopping the agent'));
             }
         };
         window.addEventListener('keydown', onKeyDown);
         return (): void => window.removeEventListener('keydown', onKeyDown);
-    }, [connected.connection, app]);
+    }, [connection, app]);
 
-    if (!session || !connected.connection) {
-        return <Welcome app={app} state={state} />;
-    }
     const workspace = state.workspaces.find((candidate) => candidate.path === session.workspacePath);
     return (
         <div className="htp-chat">
             <header className="htp-chat__header">
-                {session.status === 'running' ? <Spinner /> : <Icon name={session.status === 'needs-input' ? 'help' : 'message'} size={16} className={session.status === 'needs-input' ? 'cyber-text-yellow' : 'htp-text-muted'} />}
+                {session.status === 'running' ? (
+                    <Spinner />
+                ) : (
+                    <Icon
+                        name={session.status === 'needs-input' ? 'help' : 'message'}
+                        size={16}
+                        className={session.status === 'needs-input' ? 'cyber-text-yellow' : 'htp-text-muted'}
+                    />
+                )}
                 <SessionTitle app={app} id={session.id} title={session.title} />
                 <span className="htp-grow" />
                 {workspace && (
@@ -142,8 +209,19 @@ export function ChatView({ app }: { app: AppController }): React.ReactNode {
                     </span>
                 )}
             </header>
-            <Transcript app={app} connection={connected.connection} view={connected.view} queued={queued} />
-            <Composer app={app} session={{ connection: connected.connection, view: connected.view }} placeholder="Ask anything, or describe a task" />
+            <Transcript app={app} connection={connection} view={view} queued={running ? queued : NO_FOLLOW_UPS} />
+            <Composer app={app} session={{ connection, view }} placeholder="Ask anything, or describe a task" />
         </div>
+    );
+}
+
+/** The main area: the welcome screen for a new session, or the open session's conversation. */
+export function ChatView({ app }: { readonly app: AppController }): React.ReactNode {
+    const state = useStore(app.store);
+    const session = state.sessions.find((candidate) => candidate.id === state.activeSessionId);
+    return session ? (
+        <SessionPane key={session.id} app={app} state={state} session={session} />
+    ) : (
+        <Welcome app={app} state={state} />
     );
 }

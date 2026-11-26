@@ -2,8 +2,8 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { serve, type ServerType } from '@hono/node-server';
-import { MastraServer, type HonoBindings, type HonoVariables } from '@mastra/hono';
+import { type ServerType, serve } from '@hono/node-server';
+import { type HonoBindings, type HonoVariables, MastraServer } from '@mastra/hono';
 import { Mastra } from '@mastra/core/mastra';
 import { SimpleAuth } from '@mastra/core/server';
 import { LibSQLStore } from '@mastra/libsql';
@@ -11,11 +11,11 @@ import { Memory } from '@mastra/memory';
 import { AutomationService } from './automations.js';
 import { runtimeEvents } from './events.js';
 import { loadEnvFile } from './env.js';
-import { createLogger, setLogLevel, type LogLevel, type Logger } from './log.js';
+import { type LogLevel, type Logger, createLogger, setLogLevel } from './log.js';
 import { createMastraLogger } from './logger-adapter.js';
 import { McpManager, openInBrowser } from './mcp.js';
 import { ModelUsageStore } from './model-usage.js';
-import { resolvePaths, type RuntimePaths } from './paths.js';
+import { type RuntimePaths, resolvePaths } from './paths.js';
 import { createRoutes } from './routes.js';
 import { SettingsStore } from './settings.js';
 import type { RuntimeServices } from './services.js';
@@ -52,7 +52,9 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         setLogLevel(options.logLevel);
     }
     const log = createLogger('runtime');
-    const paths = options.dataDir ? { ...resolvePaths(), dataDir: options.dataDir, appRoot: options.appRoot ?? resolvePaths().appRoot } : resolvePaths();
+    const paths = options.dataDir
+        ? { ...resolvePaths(), dataDir: options.dataDir, appRoot: options.appRoot ?? resolvePaths().appRoot }
+        : resolvePaths();
     if (options.appRoot) {
         paths.appRoot = options.appRoot;
     }
@@ -105,7 +107,9 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
     await server.init();
     const http: ServerType = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: options.port ?? 0 });
     if (!http.listening) {
-        await new Promise<void>((resolve) => http.once('listening', resolve));
+        await new Promise<void>((resolve) => {
+            http.once('listening', resolve);
+        });
     }
     const port = (http.address() as { port: number }).port;
 
@@ -115,7 +119,11 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         appVersion,
         onAuthUrl: (url) => {
             openInBrowser(url);
-            runtimeEvents.emit({ type: 'log', level: 'info', message: `Sign in to the MCP server in your browser: ${url}` });
+            runtimeEvents.emit({
+                type: 'log',
+                level: 'info',
+                message: `Sign in to the MCP server in your browser: ${url}`,
+            });
         },
     });
     services.workspaces = new WorkspaceManager({
@@ -128,6 +136,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         settings,
         modelUsage: new ModelUsageStore(join(paths.dataDir, 'model-usage.json')),
         appRoot: paths.appRoot,
+        dataDir: paths.dataDir,
         copilotHome: paths.copilotHome,
         home: paths.home,
         appVersion,
@@ -150,7 +159,9 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
     const shutdown = (): Promise<void> => {
         closing ??= (async () => {
             await mastra.shutdown().catch(() => undefined);
-            await new Promise<void>((resolve) => http.close(() => resolve()));
+            await new Promise<void>((resolve) => {
+                http.close(() => resolve());
+            });
             log.info('Runtime stopped');
         })();
         return closing;

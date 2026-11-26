@@ -1,17 +1,25 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { parseEnv } from 'node:util';
+import { loadDotEnv } from './util.js';
 
 /**
- * Loads variables from a `.env` file into `process.env` without overriding anything already set,
- * so the shell environment and the app-level `.env` keep precedence over workspace files.
+ * Loads variables from a `.env` file into `process.env` without overriding anything already set, so the shell
+ * environment and the app-level `.env` keep precedence over other files. Returns the variables it set.
  */
-export function loadEnvFile(file: string): boolean {
-    if (!existsSync(file)) {
-        return false;
+export function loadEnvFile(file: string): Record<string, string> {
+    const applied: Record<string, string> = {};
+    for (const [key, value] of Object.entries(loadDotEnv(file))) {
+        if (process.env[key] === undefined) {
+            process.env[key] = value;
+            applied[key] = value;
+        }
     }
-    const parsed = parseEnv(readFileSync(file, 'utf8'));
-    for (const [key, value] of Object.entries(parsed)) {
-        process.env[key] ??= value;
+    return applied;
+}
+
+/** Undoes a `loadEnvFile` for every variable that still holds the value the file gave it. */
+export function unloadEnvFile(applied: Record<string, string>): void {
+    for (const [key, value] of Object.entries(applied)) {
+        if (process.env[key] === value) {
+            Reflect.deleteProperty(process.env, key);
+        }
     }
-    return true;
 }

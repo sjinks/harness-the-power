@@ -21,12 +21,7 @@ export interface HtpBridge {
     onOpenPath(handler: (path: string) => void): () => void;
 }
 
-export type MenuAction =
-    | 'new-session'
-    | 'open-folder'
-    | 'open-settings'
-    | 'toggle-sidebar'
-    | 'toggle-secondary';
+export type MenuAction = 'new-session' | 'open-folder' | 'open-settings' | 'toggle-sidebar' | 'toggle-secondary';
 
 /** Runtime lifecycle, mirrored from the shell's `RuntimeHost`. */
 export type RuntimeStateView =

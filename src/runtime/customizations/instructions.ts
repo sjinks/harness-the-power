@@ -155,7 +155,9 @@ function collectMarkdownFiles(dir: string, filter: (name: string) => boolean): s
         if (depth > MAX_SCAN_DEPTH || !isDirectory(current)) {
             return;
         }
-        for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) =>
+            a.name.localeCompare(b.name),
+        )) {
             const path = join(current, entry.name);
             if (entry.isDirectory()) {
                 if (!SKIPPED_DIRS.has(entry.name)) {
@@ -187,7 +189,15 @@ function loadLegacyCopilotInstructions(
         const message = error instanceof Error ? error.message : String(error);
         const failed = loadFile(
             ymlPath,
-            { scope, kind: 'copilot-instructions', name: 'copilot-instructions.yml', activation: 'always', precedence: 0, content: '', error: `Invalid YAML: ${message}` },
+            {
+                scope,
+                kind: 'copilot-instructions',
+                name: 'copilot-instructions.yml',
+                activation: 'always',
+                precedence: 0,
+                content: '',
+                error: `Invalid YAML: ${message}`,
+            },
             sources,
         );
         return failed ? [failed] : [];
@@ -196,7 +206,7 @@ function loadLegacyCopilotInstructions(
         ? ((document as { instructions: unknown[] }).instructions ?? [])
         : [];
     const general: string[] = [];
-    const scoped: Array<{ globs: string[]; text: string }> = [];
+    const scoped: { globs: string[]; text: string }[] = [];
     for (const entry of entries) {
         const text = asString((entry as { text?: unknown })?.text);
         if (!text) {
@@ -244,7 +254,7 @@ function loadLegacyCopilotInstructions(
 export function discoverInstructions(sources: InstructionSources): InstructionSet {
     const files: LoadedInstruction[] = [];
     const { copilotHome, home, workspaceRoot } = sources;
-    const userFiles: Array<[string, InstructionKind]> = [
+    const userFiles: [string, InstructionKind][] = [
         [join(copilotHome, 'copilot-instructions.md'), 'copilot-instructions'],
         [join(copilotHome, 'AGENTS.md'), 'agents-md'],
         [join(home, '.claude', 'CLAUDE.md'), 'claude-md'],
@@ -258,7 +268,9 @@ export function discoverInstructions(sources: InstructionSources): InstructionSe
     if (!existsSync(join(copilotHome, 'copilot-instructions.md'))) {
         files.push(...loadLegacyCopilotInstructions(join(copilotHome, 'copilot-instructions.yml'), 'user', sources));
     }
-    for (const path of collectMarkdownFiles(join(copilotHome, 'instructions'), (name) => name.endsWith('.instructions.md'))) {
+    for (const path of collectMarkdownFiles(join(copilotHome, 'instructions'), (name) =>
+        name.endsWith('.instructions.md'),
+    )) {
         const loaded = loadInstructionFile(path, 'user', 'instructions', sources);
         if (loaded) {
             files.push(loaded);
@@ -272,7 +284,7 @@ export function discoverInstructions(sources: InstructionSources): InstructionSe
     }
 
     if (workspaceRoot) {
-        const workspaceFiles: Array<[string, InstructionKind]> = [
+        const workspaceFiles: [string, InstructionKind][] = [
             [join(workspaceRoot, '.github', 'copilot-instructions.md'), 'copilot-instructions'],
             [join(workspaceRoot, '.github', 'AGENTS.md'), 'agents-md'],
         ];
@@ -291,21 +303,33 @@ export function discoverInstructions(sources: InstructionSources): InstructionSe
             }
         }
         if (!existsSync(join(workspaceRoot, '.github', 'copilot-instructions.md'))) {
-            files.push(...loadLegacyCopilotInstructions(join(workspaceRoot, '.github', 'copilot-instructions.yml'), 'workspace', sources));
+            files.push(
+                ...loadLegacyCopilotInstructions(
+                    join(workspaceRoot, '.github', 'copilot-instructions.yml'),
+                    'workspace',
+                    sources,
+                ),
+            );
         }
-        for (const path of collectMarkdownFiles(join(workspaceRoot, '.github', 'instructions'), (name) => name.endsWith('.instructions.md'))) {
+        for (const path of collectMarkdownFiles(join(workspaceRoot, '.github', 'instructions'), (name) =>
+            name.endsWith('.instructions.md'),
+        )) {
             const loaded = loadInstructionFile(path, 'workspace', 'instructions', sources);
             if (loaded) {
                 files.push(loaded);
             }
         }
-        for (const path of collectMarkdownFiles(join(workspaceRoot, '.claude', 'rules'), (name) => name.endsWith('.md'))) {
+        for (const path of collectMarkdownFiles(join(workspaceRoot, '.claude', 'rules'), (name) =>
+            name.endsWith('.md'),
+        )) {
             const loaded = loadInstructionFile(path, 'workspace', 'claude-rule', sources);
             if (loaded) {
                 files.push(loaded);
             }
         }
-        const rootFiles = new Set([...ROOT_AGENT_FILES, ...NESTED_AGENT_FILES].map((name) => join(workspaceRoot, name)));
+        const rootFiles = new Set(
+            [...ROOT_AGENT_FILES, ...NESTED_AGENT_FILES].map((name) => join(workspaceRoot, name)),
+        );
         for (const path of findNestedAgentInstructions(workspaceRoot)) {
             if (rootFiles.has(path)) {
                 continue;
@@ -333,7 +357,7 @@ export function discoverInstructions(sources: InstructionSources): InstructionSe
 export function compileGlob(pattern: string): RegExp {
     const normalized = pattern.trim().replace(/\\/g, '/').replace(/^\.\//, '');
     let source = '';
-    for (let i = 0; i < normalized.length; ) {
+    for (let i = 0; i < normalized.length;) {
         if (normalized.startsWith('**/', i)) {
             source += '(?:[^/]+/)*';
             i += 3;
@@ -347,7 +371,7 @@ export function compileGlob(pattern: string): RegExp {
             source += '[^/]';
             i += 1;
         } else {
-            source += normalized[i]!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            source += normalized[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             i += 1;
         }
     }
@@ -368,7 +392,10 @@ export function globMatches(pattern: string, relativePath: string): boolean {
 /** Resolves a path the agent passed to a tool to its workspace-relative form, or `undefined` when it escapes the workspace. */
 export function toWorkspaceRelative(workspaceRoot: string, candidate: string): string | undefined {
     const absolute = resolve(workspaceRoot, candidate);
-    if (absolute !== workspaceRoot && !absolute.startsWith(workspaceRoot.endsWith(sep) ? workspaceRoot : `${workspaceRoot}${sep}`)) {
+    if (
+        absolute !== workspaceRoot &&
+        !absolute.startsWith(workspaceRoot.endsWith(sep) ? workspaceRoot : `${workspaceRoot}${sep}`)
+    ) {
         return undefined;
     }
     return toPosix(relative(workspaceRoot, absolute));
@@ -380,29 +407,37 @@ export function renderInstructionContext(set: InstructionSet): string | undefine
     if (set.always.length > 0) {
         const blocks = set.always.map((file) => `### ${file.relativePath} (${file.scope})\n${file.content}`);
         sections.push(
-            '## Custom instructions\nThe following instructions come from the user\'s personal configuration and from this workspace. They take precedence over your defaults; workspace instructions refine personal ones. Apply them to every task.\n\n' +
-                blocks.join('\n\n'),
+            `## Custom instructions\nThe following instructions come from the user's personal configuration and from this workspace. They take precedence over your defaults; workspace instructions refine personal ones. Apply them to every task.\n\n${blocks.join(
+                '\n\n',
+            )}`,
         );
     }
     if (set.nested.length > 0) {
         const lines = set.nested.map((file) => `- \`${file.relativePath}\``);
         sections.push(
-            '## Directory instructions\nThis workspace has instruction files in subdirectories. Their content is provided automatically the first time you work with a file they cover. Follow those instructions for files under them, even when they differ from the root instructions.\n\n' +
-                lines.join('\n'),
+            `## Directory instructions\nThis workspace has instruction files in subdirectories. Their content is provided automatically the first time you work with a file they cover. Follow those instructions for files under them, even when they differ from the root instructions.\n\n${lines.join(
+                '\n',
+            )}`,
         );
     }
     if (set.matching.length > 0) {
-        const lines = set.matching.map((file) => `- \`${file.relativePath}\` applies to ${file.applyTo!.map((glob) => `\`${glob}\``).join(', ')}`);
+        const lines = set.matching.map(
+            (file) => `- \`${file.relativePath}\` applies to ${file.applyTo!.map((glob) => `\`${glob}\``).join(', ')}`,
+        );
         sections.push(
-            '## File-pattern instructions\nThese instruction files are provided automatically when you work with a file that matches their pattern. Follow them for those files.\n\n' +
-                lines.join('\n'),
+            `## File-pattern instructions\nThese instruction files are provided automatically when you work with a file that matches their pattern. Follow them for those files.\n\n${lines.join(
+                '\n',
+            )}`,
         );
     }
     if (set.manual.length > 0) {
-        const lines = set.manual.map((file) => `- \`${file.relativePath}\`${file.description ? `: ${file.description}` : ''}`);
+        const lines = set.manual.map(
+            (file) => `- \`${file.relativePath}\`${file.description ? `: ${file.description}` : ''}`,
+        );
         sections.push(
-            '## On-demand instructions\nThe workspace has instruction files for specific tasks. When a task matches a description below, read the file with the `view` tool first and follow it.\n\n' +
-                lines.join('\n'),
+            `## On-demand instructions\nThe workspace has instruction files for specific tasks. When a task matches a description below, read the file with the \`view\` tool first and follow it.\n\n${lines.join(
+                '\n',
+            )}`,
         );
     }
     return sections.length > 0 ? sections.join('\n\n') : undefined;

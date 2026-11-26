@@ -3,7 +3,7 @@ import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 import type { CreateScheduleRequest, ScheduleInfo } from '../shared/protocol.js';
 import type { Logger } from './log.js';
-import type { WorkspaceManager } from './workspaces.js';
+import { WorkspaceManager } from './workspaces.js';
 
 export const AUTOMATION_WORKFLOW_ID = 'htp-automation';
 
@@ -59,7 +59,7 @@ function iso(value: Date | string | number | null | undefined): string | undefin
     if (value === null || value === undefined || value === '') {
         return undefined;
     }
-    const date = value instanceof Date ? value : new Date(typeof value === 'number' ? value : value);
+    const date = value instanceof Date ? value : new Date(value);
     return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
@@ -77,12 +77,16 @@ export class AutomationService {
 
     register(): void {
         const workflow = createAutomationWorkflow(async (input) => {
-            const workspace = input.workspacePath ? this.#workspaces.find(input.workspacePath) : this.#workspaces.quick();
+            const workspace = input.workspacePath
+                ? this.#workspaces.find(input.workspacePath)
+                : this.#workspaces.quick();
             if (!workspace) {
-                this.#log.warn('Automation fired for a workspace that is not open', { workspacePath: input.workspacePath });
+                this.#log.warn('Automation fired for a workspace that is not open', {
+                    workspacePath: input.workspacePath,
+                });
                 return false;
             }
-            const session = await this.#workspaces.resume(workspace, input.threadId);
+            const session = await WorkspaceManager.resume(workspace, input.threadId);
             if (!session) {
                 this.#log.warn('Automation fired for a session that no longer exists', { threadId: input.threadId });
                 return false;
@@ -98,23 +102,31 @@ export class AutomationService {
     }
 
     async list(): Promise<ScheduleInfo[]> {
-        const rows = (await this.#mastra.schedules.list({ workflowId: AUTOMATION_WORKFLOW_ID, status: 'active' })) as unknown as ScheduleRow[];
-        const paused = (await this.#mastra.schedules.list({ workflowId: AUTOMATION_WORKFLOW_ID, status: 'paused' })) as unknown as ScheduleRow[];
-        return [...rows, ...paused].map((row) => this.#view(row)).sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
+        const rows = (await this.#mastra.schedules.list({
+            workflowId: AUTOMATION_WORKFLOW_ID,
+            status: 'active',
+        })) as unknown as ScheduleRow[];
+        const paused = (await this.#mastra.schedules.list({
+            workflowId: AUTOMATION_WORKFLOW_ID,
+            status: 'paused',
+        })) as unknown as ScheduleRow[];
+        return [...rows, ...paused]
+            .map((row) => AutomationService.#view(row))
+            .sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
     }
 
     /** Latest of two epoch times, as an ISO date; `undefined` when there is none. */
-    #lastRun(row: ScheduleRow): string | undefined {
+    static #lastRun(row: ScheduleRow): string | undefined {
         const manual = typeof row.metadata?.lastManualRunAt === 'number' ? row.metadata.lastManualRunAt : undefined;
         const times = [row.lastFireAt, manual].filter((time): time is number => typeof time === 'number' && time > 0);
         return times.length > 0 ? iso(Math.max(...times)) : undefined;
     }
 
-    #view(row: ScheduleRow): ScheduleInfo {
+    static #view(row: ScheduleRow): ScheduleInfo {
         const input = row.inputData ?? {};
         return {
             id: row.id,
-            name: String(row.metadata?.name ?? 'Automation'),
+            name: typeof row.metadata?.name === 'string' && row.metadata.name !== '' ? row.metadata.name : 'Automation',
             prompt: input.prompt ?? '',
             cron: row.cron,
             status: row.status === 'paused' || row.status === 'completed' ? row.status : 'active',
@@ -122,7 +134,7 @@ export class AutomationService {
             threadId: input.threadId,
             createdAt: iso(row.createdAt),
             updatedAt: iso(row.updatedAt),
-            lastRunAt: this.#lastRun(row),
+            lastRunAt: AutomationService.#lastRun(row),
             nextRunAt: iso(row.nextFireAt ?? row.runAt),
         };
     }
@@ -134,7 +146,9 @@ export class AutomationService {
             modelId: request.modelId,
             permissions: request.permissions,
         });
-        const workspace = request.workspacePath ? this.#workspaces.find(request.workspacePath) : this.#workspaces.quick();
+        const workspace = request.workspacePath
+            ? this.#workspaces.find(request.workspacePath)
+            : this.#workspaces.quick();
         if (workspace) {
             const live = await workspace.built.controller.getSession(session.id);
             if (live) {
@@ -150,7 +164,7 @@ export class AutomationService {
             inputData: { workspacePath: request.workspacePath, threadId: session.id, prompt: request.prompt },
             metadata: { name: request.name },
         })) as unknown as ScheduleRow;
-        return this.#view(row);
+        return AutomationService.#view(row);
     }
 
     async pause(id: string): Promise<void> {

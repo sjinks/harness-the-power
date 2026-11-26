@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import type { Customizations } from '../../shared/protocol.js';
 import { agentRoots, discoverAgents } from './agents.js';
-import { discoverInstructions, renderInstructionContext, type InstructionSet } from './instructions.js';
+import { type InstructionSet, discoverInstructions, renderInstructionContext } from './instructions.js';
 export type { InstructionSet, LoadedInstruction } from './instructions.js';
 import { discoverSkills, skillRoots } from './skills.js';
 
@@ -37,7 +37,9 @@ export function discoverCustomizations(sources: CustomizationSources): Customiza
     const { workspaceRoot, copilotHome, home } = sources;
     const instructions = discoverInstructions({ workspaceRoot, copilotHome, home });
     const skills = discoverSkills(skillRoots(workspaceRoot, copilotHome, home));
-    const workspaceSkillNames = new Set(skills.filter((skill) => skill.scope === 'workspace').map((skill) => skill.name));
+    const workspaceSkillNames = new Set(
+        skills.filter((skill) => skill.scope === 'workspace').map((skill) => skill.name),
+    );
     for (const skill of skills) {
         skill.shadowed = skill.scope === 'user' && workspaceSkillNames.has(skill.name);
     }

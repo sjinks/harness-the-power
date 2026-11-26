@@ -14,7 +14,17 @@ export interface GitResult {
 /** Runs `git` with a minimal environment so credentials loaded for model providers never reach hooks or helpers. */
 export async function git(cwd: string, args: string[]): Promise<GitResult> {
     const env: NodeJS.ProcessEnv = {};
-    for (const key of ['PATH', 'HOME', 'USER', 'LANG', 'SSH_AUTH_SOCK', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_TERMINAL_PROMPT', 'XDG_CONFIG_HOME']) {
+    for (const key of [
+        'PATH',
+        'HOME',
+        'USER',
+        'LANG',
+        'SSH_AUTH_SOCK',
+        'GIT_SSH',
+        'GIT_SSH_COMMAND',
+        'GIT_TERMINAL_PROMPT',
+        'XDG_CONFIG_HOME',
+    ]) {
         if (process.env[key] !== undefined) {
             env[key] = process.env[key];
         }
@@ -25,19 +35,16 @@ export async function git(cwd: string, args: string[]): Promise<GitResult> {
         }
     }
     return new Promise((resolve) => {
-        execFile(
-            'git',
-            args,
-            { cwd, env, maxBuffer: MAX_BUFFER, windowsHide: true },
-            (error, stdout, stderr) => {
-                if (error) {
-                    const code = (error as NodeJS.ErrnoException).code;
-                    resolve({ code: typeof code === 'number' ? code : 1, stdout: String(stdout), stderr: String(stderr) });
-                    return;
-                }
-                resolve({ code: 0, stdout: String(stdout), stderr: String(stderr) });
-            },
-        );
+        // Git is found through `PATH`, like any command a user runs in a terminal.
+        // eslint-disable-next-line sonarjs/no-os-command-from-path
+        execFile('git', args, { cwd, env, maxBuffer: MAX_BUFFER, windowsHide: true }, (error, stdout, stderr) => {
+            if (error) {
+                const code = (error as NodeJS.ErrnoException).code;
+                resolve({ code: typeof code === 'number' ? code : 1, stdout, stderr });
+                return;
+            }
+            resolve({ code: 0, stdout, stderr });
+        });
     });
 }
 
@@ -51,7 +58,13 @@ function toStatus(xy: string): { status: GitFileInfo['status']; staged: boolean 
     }
     const letter = worktree !== ' ' ? worktree : index;
     const status =
-        letter === 'D' ? 'deleted' : letter === 'A' ? 'added' : letter === 'R' || letter === 'C' ? 'renamed' : 'modified';
+        letter === 'D'
+            ? 'deleted'
+            : letter === 'A'
+              ? 'added'
+              : letter === 'R' || letter === 'C'
+                ? 'renamed'
+                : 'modified';
     return { status, staged: index !== ' ' };
 }
 
@@ -82,10 +95,10 @@ export async function gitStatus(root: string): Promise<GitStatus> {
     const records = status.stdout.split('\0').filter((entry) => entry.length > 0);
     const files = new Map<string, GitFileInfo>();
     for (let index = 0; index < records.length; index += 1) {
-        const record = records[index]!;
+        const record = records[index];
         const xy = record.slice(0, 2);
         const entry: GitFileInfo = { path: record.slice(3), ...toStatus(xy), additions: 0, deletions: 0 };
-        if (xy[0] === 'R' || xy[0] === 'C') {
+        if (xy.startsWith('R') || xy.startsWith('C')) {
             entry.previousPath = records[index + 1];
             index += 1;
         }
@@ -96,7 +109,7 @@ export async function gitStatus(root: string): Promise<GitStatus> {
     if (numstat.code === 0) {
         const fields = numstat.stdout.split('\0').filter((entry) => entry.length > 0);
         for (let index = 0; index < fields.length; index += 1) {
-            const [added, deleted, path] = fields[index]!.split('\t');
+            const [added, deleted, path] = fields[index].split('\t');
             // With -z a rename or copy has an empty path field followed by the new and the original path.
             const target = path || fields[index + 1];
             if (!path) {

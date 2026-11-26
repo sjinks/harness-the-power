@@ -38,7 +38,10 @@ export function sandboxEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS
         if (value === undefined) {
             continue;
         }
-        if ((INHERITED as readonly string[]).includes(key) || INHERITED_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+        if (
+            (INHERITED as readonly string[]).includes(key) ||
+            INHERITED_PREFIXES.some((prefix) => key.startsWith(prefix))
+        ) {
             result[key] = value;
         }
     }

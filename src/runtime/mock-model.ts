@@ -28,13 +28,19 @@ interface Scenario {
 
 /** Reports, for each double-quoted phrase in the user's message, whether the conversation given to the model contains it. */
 function contextReport(context: string, userText: string): string {
-    const phrases = [...userText.matchAll(/"([^"\n]+)"/g)].map((match) => match[1]!);
+    const phrases = [...userText.matchAll(/"([^"\n]+)"/g)].map((match) => match[1]);
     const lines = phrases.map((phrase) => `- "${phrase}": ${context.includes(phrase) ? 'present' : 'absent'}`);
     return `The conversation context I received contains:\n\n${lines.join('\n') || '- nothing to look for: quote the phrases to check'}`;
 }
 
 function promptText(prompt: PromptMessage[]): string {
-    return prompt.map((message) => (typeof message.content === 'string' ? message.content : message.content.map((part) => part.text ?? '').join(''))).join('\n');
+    return prompt
+        .map((message) =>
+            typeof message.content === 'string'
+                ? message.content
+                : message.content.map((part) => part.text ?? '').join(''),
+        )
+        .join('\n');
 }
 
 function asText(output: unknown): string {
@@ -66,7 +72,7 @@ function plainText(value: unknown): string | undefined {
 
 function toolResultText(prompt: PromptMessage[], toolCallId: string): string {
     for (let index = prompt.length - 1; index >= 0; index -= 1) {
-        const message = prompt[index]!;
+        const message = prompt[index];
         if (message.role !== 'tool' || !Array.isArray(message.content)) {
             continue;
         }
@@ -83,7 +89,8 @@ const SCENARIOS: Record<string, Scenario> = {
     files: {
         tool: 'find_files',
         args: { path: '.', depth: 1 },
-        reply: (output) => `I listed the workspace root with \`find_files\`:\n\n${asText(output).trim()}\n\n**Tip:** ask me to open any of these files.`,
+        reply: (output) =>
+            `I listed the workspace root with \`find_files\`:\n\n${asText(output).trim()}\n\n**Tip:** ask me to open any of these files.`,
     },
     write: {
         tool: 'write_file',
@@ -107,9 +114,13 @@ const SCENARIOS: Record<string, Scenario> = {
         reply: (output) => `You chose **${asText(output).trim()}**. Noted.`,
     },
     plan: {
-        tool: 'write_file',
-        args: { path: '.htp/plans/mock-plan.md', content: '# Mock plan\n\n## Overview\nA plan written by the scripted mock model.\n\n## Steps\n1. Do nothing.\n' },
-        reply: () => 'Wrote `.htp/plans/mock-plan.md`.',
+        tool: 'write_plan',
+        args: {
+            path: 'mock-plan.md',
+            content:
+                '# Mock plan\n\n## Overview\nA plan written by the scripted mock model.\n\n## Steps\n1. Do nothing.\n',
+        },
+        reply: (output) => `The plan review answered: ${asText(output).trim()}`,
     },
     error: {
         tool: 'file_info',
@@ -124,6 +135,11 @@ const SCENARIOS: Record<string, Scenario> = {
         args: { name: 'harness' },
         reply: (output) => `The workspace MCP server answered: ${asText(output).trim()}`,
     },
+    'mcp-user': {
+        tool: 'userServer_hello',
+        args: { name: 'harness' },
+        reply: (output) => `The user's MCP server answered: ${asText(output).trim()}`,
+    },
     inspect: {
         tool: 'view',
         args: { path: 'src/feature/feature.ts' },
@@ -133,18 +149,23 @@ const SCENARIOS: Record<string, Scenario> = {
 
 /** Whether a user message is one of Mastra's injected reminders rather than something the user wrote. */
 function isReminder(message: PromptMessage): boolean {
-    const text = typeof message.content === 'string' ? message.content : message.content.map((part) => part.text ?? '').join('\n');
+    const text =
+        typeof message.content === 'string'
+            ? message.content
+            : message.content.map((part) => part.text ?? '').join('\n');
     return text.trimStart().startsWith('<system-reminder');
 }
 
 function userText(message: PromptMessage): string {
-    return typeof message.content === 'string' ? message.content : message.content.map((part) => part.text ?? '').join('\n');
+    return typeof message.content === 'string'
+        ? message.content
+        : message.content.map((part) => part.text ?? '').join('\n');
 }
 
 /** The latest message the user wrote, skipping the reminders injected since then. */
 function lastUserText(prompt: PromptMessage[]): string {
     for (let index = prompt.length - 1; index >= 0; index -= 1) {
-        const message = prompt[index]!;
+        const message = prompt[index];
         if (message.role === 'user' && !isReminder(message)) {
             return userText(message);
         }
@@ -156,7 +177,7 @@ function lastUserText(prompt: PromptMessage[]): string {
 function stepsSoFar(prompt: PromptMessage[]): number {
     let steps = 0;
     for (let index = prompt.length - 1; index >= 0; index -= 1) {
-        const message = prompt[index]!;
+        const message = prompt[index];
         if (message.role === 'user' && !isReminder(message)) {
             break;
         }
@@ -168,7 +189,11 @@ function stepsSoFar(prompt: PromptMessage[]): number {
 }
 
 function finishChunk(reason: string, totalTokens: number): Record<string, unknown> {
-    return { type: 'finish', finishReason: reason, usage: { inputTokens: 14, outputTokens: 22, totalTokens, reasoningTokens: 0, cachedInputTokens: 0 } };
+    return {
+        type: 'finish',
+        finishReason: reason,
+        usage: { inputTokens: 14, outputTokens: 22, totalTokens, reasoningTokens: 0, cachedInputTokens: 0 },
+    };
 }
 
 function textParts(id: string, text: string): Record<string, unknown>[] {
@@ -216,7 +241,17 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                                 `text-${steps}`,
                                 `You said: *${userText || 'nothing'}*\n\nAdd a directive such as \`[mock:files]\`, \`[mock:write]\`, \`[mock:command]\`, \`[mock:ask]\` or \`[mock:plan]\` to see the scripted tool flows.`,
                             ),
-                            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 12, outputTokens: 20, totalTokens: 32, reasoningTokens: 0, cachedInputTokens: 0 } },
+                            {
+                                type: 'finish',
+                                finishReason: 'stop',
+                                usage: {
+                                    inputTokens: 12,
+                                    outputTokens: 20,
+                                    totalTokens: 32,
+                                    reasoningTokens: 0,
+                                    cachedInputTokens: 0,
+                                },
+                            },
                         ] as never,
                         chunkDelayInMs: 40,
                         initialDelayInMs: 0,
@@ -233,7 +268,14 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
             const answer = (output: unknown): Record<string, unknown>[] => [
                 start,
                 // What the user wrote is left out, or a phrase the user asks about would always be found.
-                ...textParts(`text-${steps}`, scenario.reply(output, promptText(prompt.filter((message) => message.role !== 'user' || isReminder(message))), userText)),
+                ...textParts(
+                    `text-${steps}`,
+                    scenario.reply(
+                        output,
+                        promptText(prompt.filter((message) => message.role !== 'user' || isReminder(message))),
+                        userText,
+                    ),
+                ),
                 finishChunk('stop', 36),
             ];
             let chunks: Record<string, unknown>[];
@@ -243,23 +285,61 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                 chunks = [
                     start,
                     { type: 'reasoning-start', id: 'reasoning-0' },
-                    { type: 'reasoning-delta', id: 'reasoning-0', delta: `The user wants the "${scenarioName}" scenario, so I should call ${scenario.tool} first.` },
+                    {
+                        type: 'reasoning-delta',
+                        id: 'reasoning-0',
+                        delta: `The user wants the "${scenarioName}" scenario, so I should call ${scenario.tool} first.`,
+                    },
                     { type: 'reasoning-end', id: 'reasoning-0' },
                     ...toolCallParts(`call-${scenarioName}`, scenario.tool, scenario.args ?? {}),
-                    { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 12, outputTokens: 18, totalTokens: 30, reasoningTokens: 10, cachedInputTokens: 0 } },
+                    {
+                        type: 'finish',
+                        finishReason: 'tool-calls',
+                        usage: {
+                            inputTokens: 12,
+                            outputTokens: 18,
+                            totalTokens: 30,
+                            reasoningTokens: 10,
+                            cachedInputTokens: 0,
+                        },
+                    },
                 ];
             } else if (scenarioName === 'plan' && steps === 1) {
+                // The plan is submitted at the path the plan writer reported, which differs between workspaces and quick chats.
+                const written = JSON.parse(toolResultText(prompt, 'call-plan')) as {
+                    path?: string;
+                    value?: { path?: string };
+                };
+                const path = written.path ?? written.value?.path ?? 'mock-plan.md';
                 chunks = [
                     start,
-                    ...toolCallParts('call-submit', 'submit_plan', { path: '.htp/plans/mock-plan.md' }),
-                    { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20, reasoningTokens: 0, cachedInputTokens: 0 } },
+                    ...toolCallParts('call-submit', 'submit_plan', { path }),
+                    {
+                        type: 'finish',
+                        finishReason: 'tool-calls',
+                        usage: {
+                            inputTokens: 12,
+                            outputTokens: 8,
+                            totalTokens: 20,
+                            reasoningTokens: 0,
+                            cachedInputTokens: 0,
+                        },
+                    },
                 ];
             } else {
-                chunks = answer(toolResultText(prompt, scenarioName === 'plan' ? 'call-submit' : `call-${scenarioName}`));
+                chunks = answer(
+                    toolResultText(prompt, scenarioName === 'plan' ? 'call-submit' : `call-${scenarioName}`),
+                );
             }
-            return { stream: simulateReadableStream({ chunks: chunks as never, chunkDelayInMs: 40, initialDelayInMs: 0 }) };
+            return {
+                stream: simulateReadableStream({ chunks: chunks as never, chunkDelayInMs: 40, initialDelayInMs: 0 }),
+            };
         };
-        this.#model = new MastraLanguageModelV2Mock({ provider: MOCK_GATEWAY_ID, modelId: 'scripted', doStream: stream as never }) as unknown as GatewayLanguageModel;
+        this.#model = new MastraLanguageModelV2Mock({
+            provider: MOCK_GATEWAY_ID,
+            modelId: 'scripted',
+            doStream: stream,
+        });
     }
 
     handlesModel(modelId: string): boolean {

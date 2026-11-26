@@ -1,15 +1,15 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, shell } from 'electron';
-import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { BrowserWindow, Menu, app, dialog, ipcMain, protocol, session, shell } from 'electron';
+import { existsSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { RuntimeHost, type RuntimeReady, type RuntimeState } from './runtime-process.js';
+import { RuntimeHost, type RuntimeState } from './runtime-process.js';
 
 const APP_SCHEMA = 'app';
 const APP_HOST = 'harness';
 const APP_ORIGIN = `${APP_SCHEMA}://${APP_HOST}`;
 /** Vite dev server URL; when unset the packaged renderer is served from the `app://` scheme. */
 const DEV_RENDERER_URL = process.env.HTP_RENDERER_URL;
+const offscreen = process.env.HTP_OFFSCREEN === '1';
 const here = dirname(fileURLToPath(import.meta.url));
 
 const MIME_TYPES: Record<string, string> = {
@@ -58,7 +58,7 @@ function workspaceArgument(argv: string[] = process.argv): string | undefined {
 }
 
 /** Folder requested on launch; handed to the renderer with its bootstrap information. */
-let requestedPath: string | undefined = workspaceArgument();
+const requestedPath: string | undefined = workspaceArgument();
 
 interface WindowState {
     bounds: { x?: number; y?: number; width: number; height: number };
@@ -107,7 +107,10 @@ async function startApp(): Promise<void> {
     }
     app.enableSandbox();
     protocol.registerSchemesAsPrivileged([
-        { scheme: APP_SCHEMA, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+        {
+            scheme: APP_SCHEMA,
+            privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
+        },
     ]);
     await app.whenReady();
     app.setAppUserModelId('dev.harness-the-power');
@@ -132,12 +135,26 @@ async function startApp(): Promise<void> {
     const runtime = new RuntimeHost({
         entry: resolve(here, '..', 'runtime', 'main.js'),
         // `URL.origin` is "null" for custom schemes, so the app origin is assembled from its parts.
-        env: { ...process.env, HTP_APP_ROOT: app.getAppPath(), HTP_DATA_DIR: app.getPath('userData'), HTP_RENDERER_ORIGIN: DEV_RENDERER_URL ? new URL(DEV_RENDERER_URL).origin : APP_ORIGIN },
+        env: {
+            ...process.env,
+            HTP_APP_ROOT: app.getAppPath(),
+            HTP_DATA_DIR: app.getPath('userData'),
+            HTP_RENDERER_ORIGIN: DEV_RENDERER_URL ? new URL(DEV_RENDERER_URL).origin : APP_ORIGIN,
+        },
         logFile: join(app.getPath('userData'), 'logs', 'runtime.log'),
     });
 
     hardenSession();
     runtimeHost = runtime;
+    if (DEV_RENDERER_URL) {
+        // Development: the runtime is rebuilt in the background, so its new code runs as soon as it is on disk.
+        let timer: NodeJS.Timeout | undefined;
+        const rebuilt = watch(resolve(here, '..', 'runtime'), { recursive: true }, () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => runtime.restart('The runtime was rebuilt'), 500);
+        });
+        app.once('before-quit', () => rebuilt.close());
+    }
     mainWindow = createWindow(rendererUrl);
     registerIpc();
     Menu.setApplicationMenu(buildMenu());
@@ -163,7 +180,7 @@ function createWindow(rendererUrl: string): BrowserWindow {
         minWidth: 940,
         minHeight: 600,
         show: false,
-        backgroundColor: nativeTheme.shouldUseDarkColors ? '#07090d' : '#07090d',
+        backgroundColor: '#07090d',
         title: 'Harness the Power',
         autoHideMenuBar: false,
         webPreferences: {
@@ -173,12 +190,19 @@ function createWindow(rendererUrl: string): BrowserWindow {
             sandbox: true,
             webviewTag: false,
             spellcheck: true,
+            ...(offscreen ? { offscreen: true } : {}),
         },
     });
     if (state.maximized) {
         window.maximize();
     }
-    window.once('ready-to-show', () => window.show());
+    // With `HTP_OFFSCREEN=1` the window never appears and the page renders offscreen instead. The end-to-end test runs
+    // this way, so that it neither disturbs the desktop nor picks up input meant for another window.
+    if (offscreen) {
+        window.webContents.setFrameRate(30);
+    } else {
+        window.once('ready-to-show', () => window.show());
+    }
     window.on('close', () => saveWindowState(window));
     window.webContents.setWindowOpenHandler(({ url }) => {
         openExternalUrl(url);
@@ -235,7 +259,11 @@ function buildMenu(): Menu {
             label: '&View',
             submenu: [
                 { label: 'Toggle &Primary Sidebar', accelerator: 'CmdOrCtrl+B', click: () => send('toggle-sidebar') },
-                { label: 'Toggle Se&condary Sidebar', accelerator: 'CmdOrCtrl+Alt+B', click: () => send('toggle-secondary') },
+                {
+                    label: 'Toggle Se&condary Sidebar',
+                    accelerator: 'CmdOrCtrl+Alt+B',
+                    click: () => send('toggle-secondary'),
+                },
                 { type: 'separator' },
                 { role: 'resetZoom' },
                 { role: 'zoomIn' },
@@ -250,10 +278,15 @@ function buildMenu(): Menu {
             label: '&Help',
             submenu: [
                 { label: 'Open &Logs Folder', click: () => void shell.openPath(join(app.getPath('userData'), 'logs')) },
-                { label: '&Documentation', click: () => openExternalUrl('https://github.com/volodymyr-lut/harness-the-power') },
+                {
+                    label: '&Documentation',
+                    click: () => openExternalUrl('https://github.com/volodymyr-lut/harness-the-power'),
+                },
             ],
         },
     ];
+    // Electron builds the menu from the template; the rule cannot see that as construction.
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
     return Menu.buildFromTemplate(template);
 }
 
@@ -269,7 +302,13 @@ function sendToRenderer(channel: string, payload: unknown): void {
 }
 
 function isTrusted(event: Electron.IpcMainInvokeEvent): boolean {
-    return event.senderFrame === mainWindow?.webContents.mainFrame;
+    // Two references to the same frame are not the same object, so frames are told apart by their routing ids.
+    const frame = event.senderFrame;
+    const main = mainWindow?.webContents.mainFrame;
+    if (frame === null || !main) {
+        return false;
+    }
+    return frame.processId === main.processId && frame.routingId === main.routingId;
 }
 
 function registerIpc(): void {
@@ -291,7 +330,10 @@ function registerIpc(): void {
         if (!isTrusted(event) || !mainWindow) {
             return undefined;
         }
-        const result = await dialog.showOpenDialog(mainWindow, { title: String(title ?? 'Open folder'), properties: ['openDirectory'] });
+        const result = await dialog.showOpenDialog(mainWindow, {
+            title: typeof title === 'string' && title.trim() !== '' ? title : 'Open folder',
+            properties: ['openDirectory'],
+        });
         return result.canceled ? undefined : result.filePaths[0];
     });
     ipcMain.handle('htp:open-external', (event, url: unknown): unknown => {
@@ -315,7 +357,11 @@ function registerIpc(): void {
         } else if (action === 'minimize') {
             mainWindow.minimize();
         } else if (action === 'maximize') {
-            mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize();
+            if (mainWindow.isMaximized()) {
+                mainWindow.unmaximize();
+            } else {
+                mainWindow.maximize();
+            }
         }
         return undefined;
     });

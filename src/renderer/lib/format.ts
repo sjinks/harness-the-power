@@ -79,7 +79,7 @@ export function truncate(text: string, length: number): string {
 
 export function initials(name: string): string {
     const words = name.trim().split(/\s+/).filter(Boolean);
-    return (words.length > 1 ? `${words[0]![0]}${words[1]![0]}` : name.slice(0, 2)).toUpperCase();
+    return (words.length > 1 ? `${words[0][0]}${words[1][0]}` : name.slice(0, 2)).toUpperCase();
 }
 
 export function homeRelative(path: string, home: string | undefined): string {
@@ -91,7 +91,12 @@ export function errorMessage(error: unknown): string {
         return error.message;
     }
     if (typeof error === 'object' && error !== null && 'message' in error) {
-        return String((error as { message: unknown }).message);
+        return String(error.message);
     }
     return String(error);
+}
+
+/** `undefined` for a value that is missing or empty, so that a default can take its place with `??`. */
+export function nonEmpty(value: string | null | undefined): string | undefined {
+    return value === null || value === undefined || value === '' ? undefined : value;
 }

@@ -1,24 +1,45 @@
 import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { extname, join, relative, resolve, sep } from 'node:path';
 import { AgentsMDInjector } from '@mastra/core/processors';
 import { createTool } from '@mastra/core/tools';
-import type { AgentControllerMode, AgentControllerSubagent, PermissionRules } from '@mastra/core/agent-controller';
-import { AgentController, type AvailableModel, type CustomAvailableModel } from '@mastra/core/agent-controller';
+import type {
+    AgentControllerMode,
+    AgentControllerSubagent,
+    AvailableModel,
+    CustomAvailableModel,
+    PermissionRules,
+} from '@mastra/core/agent-controller';
+import { AgentController } from '@mastra/core/agent-controller';
 import type { ToolsInput } from '@mastra/core/agent';
 import type { MastraMemory } from '@mastra/core/memory';
 import type { MastraCompositeStore } from '@mastra/core/storage';
 import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import type { RequestContext } from '@mastra/core/request-context';
 import { buildBasePrompt, createCodingAgent } from '@mastra/core/coding-agent';
-import { LocalFilesystem, LocalSandbox, PermissionError, Workspace, type CustomLSPServer } from '@mastra/core/workspace';
+import {
+    type CustomLSPServer,
+    LocalFilesystem,
+    LocalSandbox,
+    PermissionError,
+    Workspace,
+} from '@mastra/core/workspace';
 import { z } from 'zod';
+import type { InputProcessor } from '@mastra/core/processors';
 import type { AgentInfo } from '../shared/protocol.js';
 import { readAgentInstructions } from './customizations/agents.js';
 import { PathInstructionsInjector } from './customizations/path-instructions.js';
-import type { InputProcessor } from '@mastra/core/processors';
-import { renderInstructionContext, type CustomizationSnapshot, type InstructionSet } from './customizations/index.js';
+import { type CustomizationSnapshot, type InstructionSet, renderInstructionContext } from './customizations/index.js';
 import { sandboxEnvironment } from './sandbox-env.js';
-import { createToolCategoryResolver, permissionRulesFor, resolveToolRefs, workspaceToolsConfig, PLANNING_TOOLS, READ_ONLY_TOOLS, TOOL } from './tools.js';
+import { firstNonEmpty } from './util.js';
+import {
+    PLANNING_TOOLS,
+    READ_ONLY_TOOLS,
+    TOOL,
+    createToolCategoryResolver,
+    resolveToolRefs,
+    workspaceToolsConfig,
+} from './tools.js';
 
 /** Session state the harness reads and writes beyond Mastra's own keys. */
 export interface HarnessState {
@@ -43,6 +64,15 @@ class WorkspaceFilesystem extends LocalFilesystem {
     }
 }
 
+interface ControllerSession {
+    modeId?: string;
+    modelId?: string;
+}
+
+interface ControllerLink {
+    session?: ControllerSession;
+}
+
 export const NO_MODEL_MESSAGE =
     'No model is configured. Add a provider API key to the environment, or start Ollama, then pick a model for this session.';
 
@@ -60,9 +90,9 @@ const ASK_INSTRUCTIONS = `## Ask mode
 
 const PLAN_INSTRUCTIONS = `## Plan mode
 - Investigate the request with read-only tools until you understand the code well enough to plan the work.
-- Write the implementation plan to a Markdown file under \`.htp/plans/\` (create the directory if it does not exist) with sections: Overview, Requirements, Implementation steps (files to change), Tests to add or update, Risks.
-- Call \`submit_plan\` with the plan file's path and wait: the user reviews the plan before any implementation starts.
-- Apart from the plan file, do not create, modify or delete files and do not run commands that change state.`;
+- Write the implementation plan with \`write_plan\`, the only file you can create. Give it sections: Overview, Requirements, Implementation steps (files to change), Tests to add or update, Risks.
+- Call \`submit_plan\` with the path \`write_plan\` returned and wait: the user reviews the plan before any implementation starts.
+- Create, modify or delete no other file, and run no command that changes state.`;
 
 const TOOL_GUIDANCE = `- \`skill\`, \`skill_read\` and \`skill_search\` load Agent Skills listed in your context when a task matches one.
 - \`lsp_diagnostics\` reports type errors and lint findings from configured language servers; call it after editing code.
@@ -85,8 +115,15 @@ export interface ControllerInputs {
     mcpTools: ToolsInput;
     /** Extra tools the controller shares with all modes and custom agents. */
     extraTools?: ToolsInput;
-    lsp?: { root: string; servers: Record<string, CustomLSPServer>; binaryOverrides: Record<string, string>; disableServers: string[] };
+    lsp?: {
+        root: string;
+        servers: Record<string, CustomLSPServer>;
+        binaryOverrides: Record<string, string>;
+        disableServers: string[];
+    };
     lspSearchPaths: string[];
+    /** Where Plan mode keeps its plans: the folder itself, and the folder that paths given to the model are relative to. */
+    plans?: { directory: string; base: string };
     storage: MastraCompositeStore;
     memory: MastraMemory;
     appVersion: string;
@@ -152,7 +189,11 @@ function customAgentInstructions(agent: AgentInfo, instructions: InstructionSet)
 function toSubagent(agent: AgentInfo, inputs: ControllerInputs): AgentControllerSubagent {
     const mcpToolNames = new Set(Object.keys(inputs.mcpTools));
     const controllerToolNames = new Set(Object.keys(inputs.extraTools ?? {}));
-    const resolved = resolveToolRefs(agent.tools, new Set([...WORKSPACE_TOOL_NAMES, ...controllerToolNames, ...BUILTIN_TOOL_NAMES]), mcpToolNames);
+    const resolved = resolveToolRefs(
+        agent.tools,
+        new Set([...WORKSPACE_TOOL_NAMES, ...controllerToolNames, ...BUILTIN_TOOL_NAMES]),
+        mcpToolNames,
+    );
     const definition: AgentControllerSubagent = {
         id: agent.id,
         name: agent.name,
@@ -161,7 +202,9 @@ function toSubagent(agent: AgentInfo, inputs: ControllerInputs): AgentController
         maxSteps: 40,
     };
     if (resolved) {
-        definition.allowedWorkspaceTools = resolved.filter((name) => (WORKSPACE_TOOL_NAMES as readonly string[]).includes(name));
+        definition.allowedWorkspaceTools = resolved.filter((name) =>
+            (WORKSPACE_TOOL_NAMES as readonly string[]).includes(name),
+        );
         const controllerTools = resolved.filter((name) => controllerToolNames.has(name));
         if (controllerTools.length > 0) {
             definition.allowedControllerTools = controllerTools;
@@ -175,12 +218,19 @@ function toSubagent(agent: AgentInfo, inputs: ControllerInputs): AgentController
 
 /** Resolves a custom agent's model each time it is read, because the model catalog may arrive after the controller is built. */
 function defineModel(target: { defaultModelId?: string }, reference: string, inputs: ControllerInputs): void {
-    Object.defineProperty(target, 'defaultModelId', { enumerable: true, get: () => inputs.resolveAgentModel(reference) });
+    Object.defineProperty(target, 'defaultModelId', {
+        enumerable: true,
+        get: () => inputs.resolveAgentModel(reference),
+    });
 }
 
 function toMode(agent: AgentInfo, inputs: ControllerInputs): AgentControllerMode {
     const mcpToolNames = Object.keys(inputs.mcpTools);
-    const known = new Set<string>([...WORKSPACE_TOOL_NAMES, ...Object.keys(inputs.extraTools ?? {}), ...BUILTIN_TOOL_NAMES]);
+    const known = new Set<string>([
+        ...WORKSPACE_TOOL_NAMES,
+        ...Object.keys(inputs.extraTools ?? {}),
+        ...BUILTIN_TOOL_NAMES,
+    ]);
     const mode: AgentControllerMode = {
         id: agent.id,
         name: agent.name,
@@ -189,7 +239,8 @@ function toMode(agent: AgentInfo, inputs: ControllerInputs): AgentControllerMode
         metadata: { kind: 'custom-agent', path: agent.path, argumentHint: agent.argumentHint },
     };
     if (agent.skills?.length) {
-        mode.instructions += `\n\nBefore starting, load these skills with the \`skill\` tool and follow them: ${agent.skills.map((name) => `\`${name}\``).join(', ')}.`;
+        const listed = agent.skills.map((name) => `\`${name}\``).join(', ');
+        mode.instructions = `${customAgentInstructions(agent, inputs.customizations.instructions)}\n\nBefore starting, load these skills with the \`skill\` tool and follow them: ${listed}.`;
     }
     const availableTools = resolveToolRefs(agent.tools, known, new Set(mcpToolNames));
     if (availableTools) {
@@ -210,7 +261,9 @@ const diagnosticSchema = z.object({
 });
 
 const diagnosticsOutputSchema = z.object({
-    files: z.array(z.object({ path: z.string(), diagnostics: z.array(diagnosticSchema), error: z.string().optional() })),
+    files: z.array(
+        z.object({ path: z.string(), diagnostics: z.array(diagnosticSchema), error: z.string().optional() }),
+    ),
     error: z.string().optional(),
 });
 
@@ -227,9 +280,12 @@ function createLspDiagnosticsTool(workspacePath: string) {
             const workspace = context?.workspace;
             const lsp = workspace?.lsp;
             if (!workspace || !lsp) {
-                return { files: [], error: 'No language server is configured for these file types. See the LSP section in Customizations.' };
+                return {
+                    files: [],
+                    error: 'No language server is configured for these file types. See the LSP section in Customizations.',
+                };
             }
-            const files: Array<z.infer<typeof diagnosticsOutputSchema>['files'][number]> = [];
+            const files: z.infer<typeof diagnosticsOutputSchema>['files'][number][] = [];
             for (const path of input.paths) {
                 try {
                     const content = await workspace.filesystem?.readFile(path);
@@ -237,19 +293,52 @@ function createLspDiagnosticsTool(workspacePath: string) {
                     const diagnostics = await lsp.getDiagnosticsMulti(resolve(workspacePath, path), text);
                     files.push({
                         path,
+                        // Mastra reports positions counted from 1, as the model expects them.
                         diagnostics: diagnostics.map((diagnostic) => ({
-                            line: diagnostic.line + 1,
-                            character: diagnostic.character + 1,
+                            line: diagnostic.line,
+                            character: diagnostic.character,
                             severity: diagnostic.severity,
                             message: diagnostic.message,
                             source: diagnostic.source,
                         })),
                     });
                 } catch (error) {
-                    files.push({ path, diagnostics: [], error: error instanceof Error ? error.message : String(error) });
+                    files.push({
+                        path,
+                        diagnostics: [],
+                        error: error instanceof Error ? error.message : String(error),
+                    });
                 }
             }
             return { files };
+        },
+    });
+}
+
+/**
+ * The one write Plan mode has. The plan goes into the plans folder and nowhere else, so Plan mode stays read-only
+ * for everything that is not the plan.
+ */
+function createPlanWriterTool(plans: { directory: string; base: string }) {
+    return createTool({
+        id: TOOL.writePlan,
+        description:
+            'Write the implementation plan to a Markdown file. The file goes into the plans folder; a bare file name is enough. Call submit_plan with the returned path once the plan is complete.',
+        inputSchema: z.object({
+            path: z.string().describe('File name for the plan, such as "add-login.md"'),
+            content: z.string().describe('The plan in Markdown'),
+        }),
+        outputSchema: z.object({ path: z.string(), bytes: z.number() }),
+        execute: async (input) => {
+            // A bare name lands in the plans folder; a longer path has to stay inside it. `resolve` folds `..` first.
+            const target = resolve(plans.directory, input.path);
+            const inside = target.startsWith(`${plans.directory}${sep}`);
+            if (!inside || extname(target).toLowerCase() !== '.md') {
+                throw new Error(`Plans are Markdown files in the plans folder: ${input.path}`);
+            }
+            await mkdir(plans.directory, { recursive: true });
+            await writeFile(target, input.content);
+            return { path: relative(plans.base, target).split(sep).join('/'), bytes: Buffer.byteLength(input.content) };
         },
     });
 }
@@ -264,11 +353,14 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         ...inputs.mcpTools,
         ...(inputs.extraTools ?? {}),
         ...(workspacePath ? { [TOOL.lspDiagnostics]: createLspDiagnosticsTool(workspacePath) } : {}),
+        ...(inputs.plans ? { [TOOL.writePlan]: createPlanWriterTool(inputs.plans) } : {}),
     };
     const mcpToolNames = Object.keys(inputs.mcpTools);
     const usableAgents = customizations.agents.filter((agent) => !agent.error);
     const customModes = usableAgents.filter((agent) => agent.userInvocable).map((agent) => toMode(agent, inputs));
-    const subagents = usableAgents.filter((agent) => !agent.disableModelInvocation).map((agent) => toSubagent(agent, inputs));
+    const subagents = usableAgents
+        .filter((agent) => !agent.disableModelInvocation)
+        .map((agent) => toSubagent(agent, inputs));
 
     const modes: AgentControllerMode[] = [
         {
@@ -290,7 +382,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             name: 'Plan',
             description: 'Investigates and proposes a plan for approval before anything changes.',
             instructions: PLAN_INSTRUCTIONS,
-            availableTools: [...PLANNING_TOOLS, TOOL.lspDiagnostics, TOOL.writeFile, TOOL.mkdir, ...mcpToolNames],
+            availableTools: [...PLANNING_TOOLS, TOOL.lspDiagnostics, ...mcpToolNames],
             transitionsTo: 'build',
             metadata: { kind: 'builtin' },
         },
@@ -323,9 +415,11 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         });
     }
 
-    const userSkillDirs = customizations.skills.filter((skill) => skill.scope === 'user' && !skill.shadowed && !skill.error).map((skill) => skill.path);
+    const userSkillDirs = customizations.skills
+        .filter((skill) => skill.scope === 'user' && !skill.shadowed && !skill.error)
+        .map((skill) => skill.path);
     // Both injectors follow Mastra's `AgentsMDInjector` contract: per-step input processors that persist reminders as signals.
-    const inputProcessors: Array<AgentsMDInjector | PathInstructionsInjector> = [];
+    const inputProcessors: (AgentsMDInjector | PathInstructionsInjector)[] = [];
     if (workspacePath) {
         inputProcessors.push(
             new AgentsMDInjector({
@@ -333,24 +427,36 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 getBasePath: () => workspacePath,
                 getIgnoredInstructionPaths: () =>
                     customizations.instructions.files
-                        .filter((file) => file.scope === 'workspace' && file.kind === 'agents-md' && file.activation === 'always')
+                        .filter(
+                            (file) =>
+                                file.scope === 'workspace' && file.kind === 'agents-md' && file.activation === 'always',
+                        )
                         .map((file) => file.path),
             }),
         );
     }
-    const inputProcessorsList: InputProcessor[] = [...inputProcessors, new PathInstructionsInjector(() => (workspacePath ? { instructions: customizations.instructions, workspaceRoot: workspacePath } : undefined))];
+    const inputProcessorsList: InputProcessor[] = [
+        ...inputProcessors,
+        new PathInstructionsInjector(() =>
+            workspacePath ? { instructions: customizations.instructions, workspaceRoot: workspacePath } : undefined,
+        ),
+    ];
 
     // The model follows the session's selection, which the controller exposes on the request context of every run.
     let fallbackModel: string | undefined;
-    const sessionOf = (requestContext?: RequestContext): { modeId?: string; modelId?: string } | undefined =>
-        (requestContext?.get('controller') as { session?: { modeId?: string; modelId?: string } } | undefined)?.session;
+    // `RequestContext.get` types its result as `{}`, which has no properties to read. The controller puts its session there.
+    const sessionOf = (requestContext?: RequestContext): ControllerSession | undefined => {
+        // `RequestContext.get` types its result as `{}`. The controller puts its session there.
+        const link: ControllerLink | undefined = requestContext?.get('controller');
+        return link?.session;
+    };
 
     const agent = createCodingAgent({
         id: `${inputs.controllerId}:agent`,
         name: 'Harness the Power',
         description: 'Coding agent with workspace tools, Agent Skills, custom agents and MCP tools.',
         model: ({ requestContext }) => {
-            const modelId = sessionOf(requestContext)?.modelId || fallbackModel;
+            const modelId = firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel);
             if (!modelId) {
                 throw new Error(NO_MODEL_MESSAGE);
             }
@@ -366,7 +472,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 platform: process.platform,
                 date: new Date().toDateString(),
                 mode: MODE_LABELS[modeId] ?? modeId,
-                modelId: session?.modelId ?? fallbackModel ?? 'unknown',
+                modelId: firstNonEmpty(session?.modelId, fallbackModel, 'unknown'),
                 toolGuidance: TOOL_GUIDANCE,
                 productName: 'Harness the Power',
                 coAuthorName: 'harness-the-power[bot]',
@@ -416,7 +522,10 @@ export function buildController(inputs: ControllerInputs): BuiltController {
  * Picks the model a new session starts with: the saved choice, else the most used, else a local Ollama model
  * (usable without credentials), else the newest model of a provider whose key is configured.
  */
-export function pickDefaultModel(models: Array<AvailableModel | CustomAvailableModel>, saved?: string): string | undefined {
+export function pickDefaultModel(
+    models: (AvailableModel | CustomAvailableModel)[],
+    saved?: string,
+): string | undefined {
     const available = models.filter((model) => model.hasApiKey);
     if (saved && available.some((model) => model.id === saved)) {
         return saved;

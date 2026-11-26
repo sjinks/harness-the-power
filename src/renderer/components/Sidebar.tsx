@@ -1,19 +1,33 @@
 import { useMemo, useState } from 'react';
 import type { SessionSummary, WorkspaceInfo } from '../../shared/protocol';
 import { relativeTime } from '../lib/format';
-import { workspaceName, type AppState } from '../state/app';
+import { type AppState, workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
-import { Dropdown, DropdownDivider, DropdownHeader, DropdownItem, Icon, IconButton, Spinner } from './ui';
+import { Dropdown, DropdownDivider, DropdownItem, Icon, IconButton, Spinner } from './ui';
 
-function StatusIcon({ session }: { session: SessionSummary }): React.ReactNode {
+function StatusIcon({ session }: { readonly session: SessionSummary }): React.ReactNode {
     if (session.status === 'running') {
         return <Spinner size={13} />;
     }
-    return <Icon name={session.status === 'needs-input' ? 'help' : 'message'} size={15} className={session.status === 'needs-input' ? 'cyber-text-yellow' : 'htp-text-muted'} />;
+    return (
+        <Icon
+            name={session.status === 'needs-input' ? 'help' : 'message'}
+            size={15}
+            className={session.status === 'needs-input' ? 'cyber-text-yellow' : 'htp-text-muted'}
+        />
+    );
 }
 
-function SessionRow({ app, session, active }: { app: AppController; session: SessionSummary; active: boolean }): React.ReactNode {
+function SessionRow({
+    app,
+    session,
+    active,
+}: {
+    readonly app: AppController;
+    readonly session: SessionSummary;
+    readonly active: boolean;
+}): React.ReactNode {
     return (
         <div
             role="treeitem"
@@ -56,7 +70,14 @@ function SessionRow({ app, session, active }: { app: AppController; session: Ses
                     >
                         Rename
                     </DropdownItem>,
-                    <DropdownItem key="done" icon={session.done ? 'undo' : 'check'} onSelect={() => { close(); void app.setSessionDone(session.id, !session.done); }}>
+                    <DropdownItem
+                        key="done"
+                        icon={session.done ? 'undo' : 'check'}
+                        onSelect={() => {
+                            close();
+                            void app.setSessionDone(session.id, !session.done);
+                        }}
+                    >
                         {session.done ? 'Move back to chats' : 'Mark as done'}
                     </DropdownItem>,
                     <DropdownDivider key="divider" />,
@@ -66,7 +87,11 @@ function SessionRow({ app, session, active }: { app: AppController; session: Ses
                         danger
                         onSelect={() => {
                             close();
-                            if (window.confirm(`Delete the session "${session.title}"? Its conversation is removed for good.`)) {
+                            if (
+                                window.confirm(
+                                    `Delete the session "${session.title}"? Its conversation is removed for good.`,
+                                )
+                            ) {
                                 void app.deleteSession(session.id);
                             }
                         }}
@@ -79,13 +104,28 @@ function SessionRow({ app, session, active }: { app: AppController; session: Ses
     );
 }
 
-function WorkspaceGroup({ app, state, workspace, sessions }: { app: AppController; state: AppState; workspace: WorkspaceInfo; sessions: SessionSummary[] }): React.ReactNode {
+function WorkspaceGroup({
+    app,
+    state,
+    workspace,
+    sessions,
+}: {
+    readonly app: AppController;
+    readonly state: AppState;
+    readonly workspace: WorkspaceInfo;
+    readonly sessions: SessionSummary[];
+}): React.ReactNode {
     const [open, setOpen] = useState(true);
-    const needsTrust = state.customizations?.workspacePath === workspace.path && state.customizations.mcpServers.some((server) => server.scope === 'workspace' && !server.enabled && server.error?.includes('trust'));
+    const needsTrust = workspace.trustReasons.length > 0;
     return (
         <section className="htp-group">
             <div className="htp-group__header">
-                <button type="button" className="htp-group__toggle" aria-expanded={open} onClick={() => setOpen((current) => !current)}>
+                <button
+                    type="button"
+                    className="htp-group__toggle"
+                    aria-expanded={open}
+                    onClick={() => setOpen((current) => !current)}
+                >
                     <Icon name={open ? 'chevron-down' : 'chevron-right'} size={13} />
                     <Icon name="folder" size={15} />
                     <span className="htp-truncate" title={workspace.path}>
@@ -93,20 +133,78 @@ function WorkspaceGroup({ app, state, workspace, sessions }: { app: AppControlle
                     </span>
                     {workspace.branch && <span className="htp-group__branch">{workspace.branch}</span>}
                 </button>
-                <IconButton icon="plus" label="New session in this workspace" onClick={() => void app.newSession({ workspacePath: workspace.path })} />
-                <Dropdown align="end" className="htp-group__menu" label={<Icon name="menu-dots" size={15} />} triggerClass="htp-icon-button" triggerTitle="Workspace actions">
+                <IconButton
+                    icon="plus"
+                    label="New session in this workspace"
+                    onClick={() => void app.newSession({ workspacePath: workspace.path })}
+                />
+                <Dropdown
+                    align="end"
+                    className="htp-group__menu"
+                    label={<Icon name="menu-dots" size={15} />}
+                    triggerClass="htp-icon-button"
+                    triggerTitle="Workspace actions"
+                >
                     {(close) => [
-                        <DropdownItem key="new" icon="plus" onSelect={() => { close(); void app.newSession({ workspacePath: workspace.path }); }}>
+                        <DropdownItem
+                            key="new"
+                            icon="plus"
+                            onSelect={() => {
+                                close();
+                                void app.newSession({ workspacePath: workspace.path });
+                            }}
+                        >
                             New session
                         </DropdownItem>,
-                        <DropdownItem key="reveal" icon="external-link" onSelect={() => { close(); void window.htp?.showItemInFolder(workspace.path); }}>
+                        <DropdownItem
+                            key="reveal"
+                            icon="external-link"
+                            onSelect={() => {
+                                close();
+                                void window.htp?.showItemInFolder(workspace.path);
+                            }}
+                        >
                             Reveal in file manager
                         </DropdownItem>,
-                        <DropdownItem key="refresh" icon="refresh" onSelect={() => { close(); void app.api.refreshWorkspace(workspace.path).then(() => app.toast('success', 'Customizations reloaded')).catch((error: unknown) => app.fail(error, 'Reloading')); }}>
+                        <DropdownItem
+                            key="refresh"
+                            icon="refresh"
+                            onSelect={() => {
+                                close();
+                                void app.api
+                                    .refreshWorkspace(workspace.path)
+                                    .then(() => app.toast('success', 'Customizations reloaded'))
+                                    .catch((error: unknown) => app.fail(error, 'Reloading'));
+                            }}
+                        >
                             Reload customizations
                         </DropdownItem>,
                         <DropdownDivider key="divider" />,
-                        <DropdownItem key="close" icon="x" onSelect={() => { close(); void app.closeWorkspace(workspace.path); }}>
+                        ...(workspace.trusted
+                            ? [
+                                  <DropdownItem
+                                      key="untrust"
+                                      icon="shield-x"
+                                      onSelect={() => {
+                                          close();
+                                          void app.api
+                                              .trustWorkspace(workspace.path, false)
+                                              .then(() => app.refreshWorkspaces())
+                                              .catch((error: unknown) => app.fail(error, 'Stopping trust'));
+                                      }}
+                                  >
+                                      Stop trusting this workspace
+                                  </DropdownItem>,
+                              ]
+                            : []),
+                        <DropdownItem
+                            key="close"
+                            icon="x"
+                            onSelect={() => {
+                                close();
+                                void app.closeWorkspace(workspace.path);
+                            }}
+                        >
                             Close workspace
                         </DropdownItem>,
                     ]}
@@ -115,11 +213,26 @@ function WorkspaceGroup({ app, state, workspace, sessions }: { app: AppControlle
             {open && (
                 <div className="htp-group__items">
                     {sessions.map((session) => (
-                        <SessionRow key={session.id} app={app} session={session} active={state.activeSessionId === session.id} />
+                        <SessionRow
+                            key={session.id}
+                            app={app}
+                            session={session}
+                            active={state.activeSessionId === session.id}
+                        />
                     ))}
                     {needsTrust && (
-                        <button type="button" className="htp-trust" title="This workspace defines its own MCP servers. They only start once you trust the folder." onClick={() => void app.api.trustWorkspace(workspace.path, true).then(() => app.toast('success', 'Workspace trusted'))}>
-                            <Icon name="shield" size={14} /> Trust MCP servers from this workspace
+                        <button
+                            type="button"
+                            className="htp-trust"
+                            title={`This folder has ${workspace.trustReasons.join(' and ')}. None of it starts or applies until you trust the folder; trusting it makes its variables part of this app's environment.`}
+                            onClick={() =>
+                                void app.api
+                                    .trustWorkspace(workspace.path, true)
+                                    .then(() => app.refreshWorkspaces())
+                                    .catch((error: unknown) => app.fail(error, 'Trusting the workspace'))
+                            }
+                        >
+                            <Icon name="shield" size={14} /> Trust this workspace
                         </button>
                     )}
                 </div>
@@ -129,18 +242,20 @@ function WorkspaceGroup({ app, state, workspace, sessions }: { app: AppControlle
 }
 
 /** Primary sidebar: session start, destinations, and the session list grouped by workspace. */
-export function Sidebar({ app }: { app: AppController }): React.ReactNode {
+export function Sidebar({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     const [filter, setFilter] = useState('');
     const [doneOpen, setDoneOpen] = useState(false);
-    const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
     const groups = useMemo(() => {
         const needle = filter.trim().toLowerCase();
         const visible = state.sessions.filter((session) => !needle || session.title.toLowerCase().includes(needle));
         return {
             chats: visible.filter((session) => !session.workspacePath && !session.done),
-            workspaces: state.workspaces.map((workspace) => ({ workspace, sessions: visible.filter((session) => session.workspacePath === workspace.path && !session.done) })),
+            workspaces: state.workspaces.map((workspace) => ({
+                workspace,
+                sessions: visible.filter((session) => session.workspacePath === workspace.path && !session.done),
+            })),
             done: visible.filter((session) => session.done),
         };
     }, [state.sessions, state.workspaces, filter]);
@@ -150,23 +265,47 @@ export function Sidebar({ app }: { app: AppController }): React.ReactNode {
     return (
         <aside className="htp-sidebar" aria-label="Sessions">
             <div className="htp-sidebar__top">
-                <button type="button" className="cyber-btn cyber-btn--sm htp-new-session" title="New session (Ctrl+N)" onClick={() => app.selectSession(undefined)}>
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--sm htp-new-session"
+                    title="New session (Ctrl+N)"
+                    onClick={() => app.selectSession()}
+                >
                     <Icon name="plus" size={15} /> New session <kbd className="htp-kbd">Ctrl N</kbd>
                 </button>
                 <nav className="htp-destinations" aria-label="Destinations">
-                    <button type="button" className="htp-destination" onClick={() => void app.openTabKind('automations', 'Automations')}>
+                    <button
+                        type="button"
+                        className="htp-destination"
+                        onClick={() => void app.openTabKind('automations', 'Automations')}
+                    >
                         <Icon name="calendar" size={16} /> Automations
                     </button>
-                    <button type="button" className="htp-destination" onClick={() => void app.openTabKind('customizations', 'Customizations')}>
+                    <button
+                        type="button"
+                        className="htp-destination"
+                        onClick={() => void app.openTabKind('customizations', 'Customizations')}
+                    >
                         <Icon name="sliders" size={16} /> Customizations
-                        {(state.customizations?.agents.length ?? 0) + (state.customizations?.skills.length ?? 0) > 0 && (
-                            <span className="htp-destination__count">{(state.customizations?.agents.length ?? 0) + (state.customizations?.skills.length ?? 0)}</span>
+                        {(state.customizations?.agents.length ?? 0) + (state.customizations?.skills.length ?? 0) >
+                            0 && (
+                            <span className="htp-destination__count">
+                                {(state.customizations?.agents.length ?? 0) +
+                                    (state.customizations?.skills.length ?? 0)}
+                            </span>
                         )}
                     </button>
                 </nav>
                 <div className="htp-sidebar__section">
                     <span className="htp-sidebar__heading">Sessions</span>
-                    {attention > 0 && <span className="cyber-badge cyber-badge--sm cyber-badge--yellow" title="Sessions waiting for your input">{attention} needs you</span>}
+                    {attention > 0 && (
+                        <span
+                            className="cyber-badge cyber-badge--sm cyber-badge--yellow"
+                            title="Sessions waiting for your input"
+                        >
+                            {attention} needs you
+                        </span>
+                    )}
                     {running > 0 && (
                         <span className="htp-sidebar__running" title={`${running} running`}>
                             <Spinner size={12} /> {running}
@@ -175,7 +314,14 @@ export function Sidebar({ app }: { app: AppController }): React.ReactNode {
                 </div>
                 <label className="htp-search">
                     <Icon name="search" size={14} />
-                    <input className="cyber-input cyber-input--sm" type="search" placeholder="Filter sessions" value={filter} onChange={(event) => setFilter(event.target.value)} aria-label="Filter sessions" />
+                    <input
+                        className="cyber-input cyber-input--sm"
+                        type="search"
+                        placeholder="Filter sessions"
+                        value={filter}
+                        onChange={(event) => setFilter(event.target.value)}
+                        aria-label="Filter sessions"
+                    />
                 </label>
             </div>
             <div className="htp-sidebar__tree" role="tree" aria-label="Session list">
@@ -186,17 +332,33 @@ export function Sidebar({ app }: { app: AppController }): React.ReactNode {
                         </div>
                         <div className="htp-group__items">
                             {groups.chats.map((session) => (
-                                <SessionRow key={session.id} app={app} session={session} active={state.activeSessionId === session.id} />
+                                <SessionRow
+                                    key={session.id}
+                                    app={app}
+                                    session={session}
+                                    active={state.activeSessionId === session.id}
+                                />
                             ))}
                         </div>
                     </section>
                 )}
                 {groups.workspaces.map(({ workspace, sessions }) => (
-                    <WorkspaceGroup key={workspace.path} app={app} state={state} workspace={workspace} sessions={sessions} />
+                    <WorkspaceGroup
+                        key={workspace.path}
+                        app={app}
+                        state={state}
+                        workspace={workspace}
+                        sessions={sessions}
+                    />
                 ))}
                 {groups.done.length > 0 && (
                     <section className="htp-group">
-                        <button type="button" className="htp-group__header htp-group__header--button" aria-expanded={doneOpen} onClick={() => setDoneOpen((current) => !current)}>
+                        <button
+                            type="button"
+                            className="htp-group__header htp-group__header--button"
+                            aria-expanded={doneOpen}
+                            onClick={() => setDoneOpen((current) => !current)}
+                        >
                             <Icon name={doneOpen ? 'chevron-down' : 'chevron-right'} size={13} />
                             <Icon name="check" size={15} />
                             <span className="htp-group__name">Done</span>
@@ -205,23 +367,38 @@ export function Sidebar({ app }: { app: AppController }): React.ReactNode {
                         {doneOpen && (
                             <div className="htp-group__items">
                                 {groups.done.map((session) => (
-                                    <SessionRow key={session.id} app={app} session={session} active={state.activeSessionId === session.id} />
+                                    <SessionRow
+                                        key={session.id}
+                                        app={app}
+                                        session={session}
+                                        active={state.activeSessionId === session.id}
+                                    />
                                 ))}
                             </div>
                         )}
                     </section>
                 )}
-                {state.sessions.length === 0 && state.phase === 'ready' && <div className="htp-sidebar__empty">No sessions yet. Start one with “New session”.</div>}
+                {state.sessions.length === 0 && state.phase === 'ready' && (
+                    <div className="htp-sidebar__empty">No sessions yet. Start one with “New session”.</div>
+                )}
             </div>
             <div className="htp-sidebar__footer">
                 <button type="button" className="htp-destination" onClick={() => void app.pickWorkspace()}>
                     <Icon name="folder-open" size={16} /> Open folder
                 </button>
-                <button type="button" className="htp-destination" onClick={() => app.openTab({ kind: 'settings', title: 'Settings' }, { id: 'settings' })}>
+                <button
+                    type="button"
+                    className="htp-destination"
+                    onClick={() => app.openTab({ kind: 'settings', title: 'Settings' }, { id: 'settings' })}
+                >
                     <Icon name="settings" size={16} /> Settings
                 </button>
                 <span className="htp-grow" />
-                <IconButton icon="menu" label="Toggle sidebar (Ctrl+B)" onClick={() => void app.menuAction('toggle-sidebar')} />
+                <IconButton
+                    icon="menu"
+                    label="Toggle sidebar (Ctrl+B)"
+                    onClick={() => void app.menuAction('toggle-sidebar')}
+                />
             </div>
         </aside>
     );

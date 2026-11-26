@@ -1,6 +1,6 @@
 // Starts the built agent runtime as a child process, with the scripted model and an isolated data directory.
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -13,7 +13,15 @@ export const MOCK_MODEL = 'mock/scripted';
 export async function startRuntime({ env = {}, nodeArgs = [] } = {}) {
     const dataDir = mkdtempSync(join(tmpdir(), 'htp-test-data-'));
     const child = spawn(process.execPath, [...nodeArgs, join(process.cwd(), 'dist/runtime/main.js')], {
-        env: { ...process.env, HTP_TOKEN: TOKEN, HTP_DATA_DIR: dataDir, HTP_APP_ROOT: process.cwd(), HTP_MOCK_MODEL: '1', OLLAMA_HOST: 'http://127.0.0.1:1', ...env },
+        env: {
+            ...process.env,
+            HTP_TOKEN: TOKEN,
+            HTP_DATA_DIR: dataDir,
+            HTP_APP_ROOT: process.cwd(),
+            HTP_MOCK_MODEL: '1',
+            OLLAMA_HOST: 'http://127.0.0.1:1',
+            ...env,
+        },
         stdio: ['ignore', 'pipe', 'pipe'],
     });
     let log = '';
@@ -47,9 +55,13 @@ export async function startRuntime({ env = {}, nodeArgs = [] } = {}) {
     const headers = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' };
 
     const call = async (method, path, body, { raw = false } = {}) => {
-        const response = await fetch(`${baseUrl}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+        const response = await fetch(`${baseUrl}${path}`, {
+            method,
+            headers,
+            body: body === undefined ? undefined : JSON.stringify(body),
+        });
         const text = await response.text();
-        let parsed = text;
+        let parsed;
         try {
             parsed = text ? JSON.parse(text) : undefined;
         } catch {
@@ -66,11 +78,20 @@ export async function startRuntime({ env = {}, nodeArgs = [] } = {}) {
         if (child.exitCode === null) {
             child.kill('SIGKILL');
         }
+        // The database of a run is of no use afterwards, and runs add up.
+        rmSync(dataDir, { recursive: true, force: true });
         return log;
     };
-    return { baseUrl, call, client, stop, dataDir, get log() {
-        return log;
-    } };
+    return {
+        baseUrl,
+        call,
+        client,
+        stop,
+        dataDir,
+        get log() {
+            return log;
+        },
+    };
 }
 
 /** Subscribes to a session stream and resolves predicates against the events as they arrive. */
@@ -79,7 +100,11 @@ export function observe(client, controllerId, threadId) {
     let subscription;
     const ready = (async () => {
         const session = client.getAgentController(controllerId).session(threadId);
-        subscription = await session.subscribe({ onEvent: (event) => events.push(event), reconnect: false, displayState: true });
+        subscription = await session.subscribe({
+            onEvent: (event) => events.push(event),
+            reconnect: false,
+            displayState: true,
+        });
     })();
     const waitFor = async (predicate, { timeoutMs = 20000, label = 'event' } = {}) => {
         await ready;
@@ -93,7 +118,9 @@ export function observe(client, controllerId, threadId) {
                 return found;
             }
         }
-        throw new Error(`Timed out waiting for ${label}. Events: ${[...new Set(events.map((event) => event.type))].join(', ')}`);
+        throw new Error(
+            `Timed out waiting for ${label}. Events: ${[...new Set(events.map((event) => event.type))].join(', ')}`,
+        );
     };
     const close = () => subscription?.unsubscribe();
     return { events, waitFor, close };

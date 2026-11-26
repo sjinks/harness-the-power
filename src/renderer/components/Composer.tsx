@@ -1,18 +1,18 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import type { PermissionPreset, SkillInfo } from '../../shared/protocol';
 import type { SessionConnection, SessionViewState } from '../hooks/useSession';
-import { workspaceHome, workspaceName, type AppState } from '../state/app';
+import { type AppState, workspaceHome, workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
 import { ModePicker, ModelPicker, PermissionPicker, modeIcon } from './pickers';
 import { Dropdown, DropdownDivider, DropdownHeader, DropdownItem, Icon, Spinner } from './ui';
 
 interface ComposerProps {
-    app: AppController;
+    readonly app: AppController;
     /** Present for an existing session; absent on the welcome screen, where the first message creates one. */
-    session?: { connection: SessionConnection; view: SessionViewState };
-    placeholder: string;
-    autoFocus?: boolean;
+    readonly session?: { connection: SessionConnection; view: SessionViewState };
+    readonly placeholder: string;
+    readonly autoFocus?: boolean;
 }
 
 interface SlashCommand {
@@ -30,7 +30,11 @@ const PRESET_POLICIES: Record<PermissionPreset, Record<string, 'allow' | 'ask'>>
     'allow-all': { read: 'allow', edit: 'allow', other: 'allow', execute: 'allow', mcp: 'allow' },
 };
 
-async function applyPreset(connection: SessionConnection, preset: PermissionPreset, onError: (error: unknown, what: string) => void): Promise<void> {
+async function applyPreset(
+    connection: SessionConnection,
+    preset: PermissionPreset,
+    onError: (error: unknown, what: string) => void,
+): Promise<void> {
     for (const [category, policy] of Object.entries(PRESET_POLICIES[preset])) {
         try {
             await connection.setPermissionPolicy({ category }, policy);
@@ -52,7 +56,7 @@ function buildCommands(state: AppState, skills: SkillInfo[], selectMode: (modeId
             label: `/${skill.name}`,
             detail: skill.description,
             icon: 'zap',
-            apply: (text: string) => `/${skill.name} `,
+            apply: () => `/${skill.name} `,
         })),
         ...state.modes
             .filter((mode) => mode.id !== 'build')
@@ -71,7 +75,8 @@ function buildCommands(state: AppState, skills: SkillInfo[], selectMode: (modeId
 
 /** Turns `/skill-name request` into an explicit request to use that skill, as Copilot's slash invocation does. */
 function expandSlash(text: string, skills: SkillInfo[]): string {
-    const match: RegExpExecArray | null = /^\/([a-z0-9_-]+)\s*([\s\S]*)$/.exec(text);
+    // The name, then everything else, which is trimmed below. The two character classes do not overlap, so nothing backtracks.
+    const match = /^\/([a-z0-9_-]+)([^a-z0-9_-][\s\S]*)?$/.exec(text);
     if (!match) {
         return text;
     }
@@ -79,8 +84,13 @@ function expandSlash(text: string, skills: SkillInfo[]): string {
     if (!skill) {
         return text;
     }
-    const request = match[2].trim();
-    return [`Use the \`${skill.name}\` skill for this request: load it with the \`skill\` tool and follow its instructions.`, request].filter(Boolean).join('\n\n');
+    const request = (match[2] ?? '').trim();
+    return [
+        `Use the \`${skill.name}\` skill for this request: load it with the \`skill\` tool and follow its instructions.`,
+        request,
+    ]
+        .filter(Boolean)
+        .join('\n\n');
 }
 
 const MAX_HEIGHT = 360;
@@ -103,14 +113,22 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         element.style.height = `${Math.min(element.scrollHeight, MAX_HEIGHT)}px`;
     }, [text]);
 
-    const skills = useMemo(() => (state.customizations?.skills ?? []).filter((skill) => skill.userInvocable && !skill.error && !skill.shadowed), [state.customizations]);
+    const skills = useMemo(
+        () =>
+            (state.customizations?.skills ?? []).filter(
+                (skill) => skill.userInvocable && !skill.error && !skill.shadowed,
+            ),
+        [state.customizations],
+    );
     const slash = dismissed ? null : /^\/([a-zA-Z0-9:_-]*)$/.exec(text);
     const query = slash?.[1].toLowerCase() ?? '';
 
     const selectMode = (modeId: string): void => {
         if (session) {
             const modelId = state.modes.find((mode) => mode.id === modeId)?.modelId;
-            session.connection.switchMode(modeId, modelId).catch((error: unknown) => app.fail(error, 'Switching the agent'));
+            session.connection
+                .switchMode(modeId, modelId)
+                .catch((error: unknown) => app.fail(error, 'Switching the agent'));
         } else {
             // A custom agent runs on the model its file names, so picking it picks that model too.
             const modelId = state.modes.find((mode) => mode.id === modeId)?.modelId;
@@ -156,7 +174,9 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         if (slash && matches.length > 0) {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                 event.preventDefault();
-                setHighlight((current) => (current + (event.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length);
+                setHighlight(
+                    (current) => (current + (event.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length,
+                );
                 return;
             }
             if (event.key === 'Enter' || event.key === 'Tab') {
@@ -179,7 +199,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
 
     const draft = state.draft;
     const modeId = session ? session.view.modeId : draft.modeId;
-    const modelId = session ? session.view.modelId : draft.modelId ?? state.defaultModelId;
+    const modelId = session ? session.view.modelId : (draft.modelId ?? state.defaultModelId);
     const permissions = session ? presetOf(session.view) : draft.permissions;
     const workspacePath = session ? session.connection.workspacePath : draft.workspacePath;
     const workspace = state.workspaces.find((candidate) => candidate.path === workspacePath);
@@ -199,30 +219,65 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             }
         >
             {(close) => [
-                <DropdownItem key="quick" active={workspacePath === undefined} icon="message" detail="Chat without file access" onSelect={() => { close(); app.updateDraft({ workspacePath: undefined }); }}>
+                <DropdownItem
+                    key="quick"
+                    active={workspacePath === undefined}
+                    icon="message"
+                    detail="Chat without file access"
+                    onSelect={() => {
+                        close();
+                        app.updateDraft({ workspacePath: undefined });
+                    }}
+                >
                     No workspace
                 </DropdownItem>,
-                ...(state.workspaces.length > 0
-                    ? [<DropdownHeader key="open">Open</DropdownHeader>]
-                    : []),
+                ...(state.workspaces.length > 0 ? [<DropdownHeader key="open">Open</DropdownHeader>] : []),
                 ...state.workspaces.map((candidate) => (
-                    <DropdownItem key={candidate.path} active={candidate.path === workspacePath} icon="folder" detail={workspaceHome(candidate.path, state.runtime?.homeDir)} onSelect={() => { close(); app.updateDraft({ workspacePath: candidate.path }); }}>
+                    <DropdownItem
+                        key={candidate.path}
+                        active={candidate.path === workspacePath}
+                        icon="folder"
+                        detail={workspaceHome(candidate.path, state.runtime?.homeDir)}
+                        onSelect={() => {
+                            close();
+                            app.updateDraft({ workspacePath: candidate.path });
+                        }}
+                    >
                         {workspaceName(candidate.path)}
                     </DropdownItem>
                 )),
-                ...(state.runtime && state.runtime.recentWorkspaces.some((path) => !state.workspaces.some((candidate) => candidate.path === path))
+                ...(state.runtime?.recentWorkspaces.some(
+                    (path) => !state.workspaces.some((candidate) => candidate.path === path),
+                )
                     ? [
                           <DropdownDivider key="d" />,
                           <DropdownHeader key="recent">Recent</DropdownHeader>,
-                          ...state.runtime.recentWorkspaces.filter((path) => !state.workspaces.some((candidate) => candidate.path === path)).map((path) => (
-                              <DropdownItem key={path} icon="folder" detail={workspaceHome(path, state.runtime?.homeDir)} onSelect={() => { close(); void app.openWorkspace(path); }}>
-                                  {workspaceName(path)}
-                              </DropdownItem>
-                          )),
+                          ...state.runtime.recentWorkspaces
+                              .filter((path) => !state.workspaces.some((candidate) => candidate.path === path))
+                              .map((path) => (
+                                  <DropdownItem
+                                      key={path}
+                                      icon="folder"
+                                      detail={workspaceHome(path, state.runtime?.homeDir)}
+                                      onSelect={() => {
+                                          close();
+                                          void app.openWorkspace(path);
+                                      }}
+                                  >
+                                      {workspaceName(path)}
+                                  </DropdownItem>
+                              )),
                       ]
                     : []),
                 <DropdownDivider key="d2" />,
-                <DropdownItem key="pick" icon="folder-open" onSelect={() => { close(); void app.pickWorkspace(); }}>
+                <DropdownItem
+                    key="pick"
+                    icon="folder-open"
+                    onSelect={() => {
+                        close();
+                        void app.pickWorkspace();
+                    }}
+                >
                     Open folder…
                 </DropdownItem>,
             ]}
@@ -286,16 +341,50 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                 />
                 <div className="htp-composer__bar">
                     <span className="htp-composer__hint">
-                        {session?.view.status === 'error' ? 'Reconnecting…' : running ? <><Spinner /> Agent is working · Enter queues a message</> : 'Enter to send · Shift+Enter for a new line · / for skills'}
+                        {session?.view.status === 'error' ? (
+                            'Reconnecting…'
+                        ) : running ? (
+                            <>
+                                <Spinner /> Agent is working · Enter queues a message
+                            </>
+                        ) : (
+                            'Enter to send · Shift+Enter for a new line · / for skills'
+                        )}
                     </span>
                     <span className="htp-grow" />
-                    <ModelPicker models={state.models} value={modelId} defaultModelId={state.defaultModelId} onSelect={(id) => (session ? session.connection.switchModel(id).catch((error: unknown) => app.fail(error, 'Switching the model')) : app.updateDraft({ modelId: id }))} />
+                    <ModelPicker
+                        models={state.models}
+                        value={modelId}
+                        defaultModelId={state.defaultModelId}
+                        onSelect={(id) =>
+                            session
+                                ? session.connection
+                                      .switchModel(id)
+                                      .catch((error: unknown) => app.fail(error, 'Switching the model'))
+                                : app.updateDraft({ modelId: id })
+                        }
+                    />
                     {running && session ? (
-                        <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--magenta htp-send" title="Stop the agent (Esc)" onClick={() => void session.connection.abort().catch((error: unknown) => app.fail(error, 'Stopping the agent'))}>
+                        <button
+                            type="button"
+                            className="cyber-btn cyber-btn--sm cyber-btn--magenta htp-send"
+                            title="Stop the agent (Esc)"
+                            onClick={() =>
+                                void session.connection
+                                    .abort()
+                                    .catch((error: unknown) => app.fail(error, 'Stopping the agent'))
+                            }
+                        >
                             <Icon name="stop" size={14} /> Stop
                         </button>
                     ) : (
-                        <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--filled htp-send" title="Send (Enter)" disabled={!text.trim() || session?.view.status === 'connecting'} onClick={() => void submit()}>
+                        <button
+                            type="button"
+                            className="cyber-btn cyber-btn--sm cyber-btn--filled htp-send"
+                            title="Send (Enter)"
+                            disabled={!text.trim() || session?.view.status === 'connecting'}
+                            onClick={() => void submit()}
+                        >
                             <Icon name="arrow-up" size={14} /> Send
                         </button>
                     )}

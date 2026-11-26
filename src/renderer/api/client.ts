@@ -41,14 +41,20 @@ export interface RuntimeConnection {
     token: string;
 }
 
-async function parseJson<T>(response: Response): Promise<T> {
-    const text = await response.text();
-    let parsed: unknown = undefined;
-    try {
-        parsed = text ? JSON.parse(text) : undefined;
-    } catch {
-        parsed = undefined;
+/** The JSON body of a response, or `undefined` when there is none or it is not JSON. */
+function parseBody(text: string): unknown {
+    if (!text) {
+        return undefined;
     }
+    try {
+        return JSON.parse(text);
+    } catch {
+        return undefined;
+    }
+}
+
+async function parseJson<T>(response: Response): Promise<T> {
+    const parsed = parseBody(await response.text());
     if (!response.ok) {
         const message =
             parsed && typeof parsed === 'object' && typeof (parsed as { error?: unknown }).error === 'string'
@@ -135,7 +141,10 @@ export class Api {
     }
 
     sendMessage(threadId: string, workspacePath: string | undefined, content: string): Promise<void> {
-        return this.#request('POST', `/htp/sessions/${encodeURIComponent(threadId)}/messages`, { workspacePath, content });
+        return this.#request('POST', `/htp/sessions/${encodeURIComponent(threadId)}/messages`, {
+            workspacePath,
+            content,
+        });
     }
 
     markDone(threadId: string, workspacePath: string | undefined, done: boolean): Promise<void> {
@@ -143,15 +152,24 @@ export class Api {
     }
 
     deleteSession(threadId: string, workspacePath: string | undefined): Promise<void> {
-        return this.#request('DELETE', `/htp/sessions/${encodeURIComponent(threadId)}${query({ workspace: workspacePath })}`);
+        return this.#request(
+            'DELETE',
+            `/htp/sessions/${encodeURIComponent(threadId)}${query({ workspace: workspacePath })}`,
+        );
     }
 
     sessionEdits(threadId: string, workspacePath: string | undefined): Promise<GitFileInfo[]> {
-        return this.#request('GET', `/htp/sessions/${encodeURIComponent(threadId)}/edits${query({ workspace: workspacePath })}`);
+        return this.#request(
+            'GET',
+            `/htp/sessions/${encodeURIComponent(threadId)}/edits${query({ workspace: workspacePath })}`,
+        );
     }
 
     plan(threadId: string, workspacePath: string | undefined, path: string): Promise<{ path: string; plan: string }> {
-        return this.#request('GET', `/htp/sessions/${encodeURIComponent(threadId)}/plan${query({ path, workspace: workspacePath })}`);
+        return this.#request(
+            'GET',
+            `/htp/sessions/${encodeURIComponent(threadId)}/plan${query({ path, workspace: workspacePath })}`,
+        );
     }
 
     automations(): Promise<ScheduleInfo[]> {
@@ -203,7 +221,10 @@ export class Api {
     }
 
     gitDiff(workspacePath: string, path: string, staged = false): Promise<GitDiff> {
-        return this.#request('GET', `/htp/git/diff${query({ workspace: workspacePath, path, staged: staged ? '1' : undefined })}`);
+        return this.#request(
+            'GET',
+            `/htp/git/diff${query({ workspace: workspacePath, path, staged: staged ? '1' : undefined })}`,
+        );
     }
 
     lsp(query: LspQuery): Promise<LspQueryResult> {
@@ -219,7 +240,10 @@ export class Api {
             while (!closed) {
                 controller = new AbortController();
                 try {
-                    const response = await fetch(`${this.serverUrl}/htp/events`, { headers: this.#headers, signal: controller.signal });
+                    const response = await fetch(`${this.serverUrl}/htp/events`, {
+                        headers: this.#headers,
+                        signal: controller.signal,
+                    });
                     if (!response.ok || !response.body) {
                         throw new Error(`Event stream failed: ${response.status}`);
                     }
@@ -234,7 +258,10 @@ export class Api {
                     console.warn('Runtime event stream dropped; reconnecting', error);
                 }
                 onStatus?.(false);
-                await new Promise((resolve) => setTimeout(resolve, retryDelay));
+                const delay = retryDelay;
+                await new Promise<void>((resolve) => {
+                    setTimeout(resolve, delay);
+                });
                 retryDelay = Math.min(retryDelay * 2, 15_000);
             }
         };

@@ -30,5 +30,9 @@ export class Store<T extends object> {
 }
 
 export function useStore<T extends object>(store: Store<T>): T {
-    return useSyncExternalStore(store.subscribe, () => store.state, () => store.state);
+    return useSyncExternalStore(
+        store.subscribe,
+        () => store.state,
+        () => store.state,
+    );
 }

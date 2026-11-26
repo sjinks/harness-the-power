@@ -26,5 +26,5 @@ export function createMastraLogger(log: Logger): IMastraLogger {
         getTransports: () => new Map(),
         listLogs: async () => ({ logs: [], total: 0, page: 0, perPage: 0, hasMore: false }),
         listLogsByRunId: async () => ({ logs: [], total: 0, page: 0, perPage: 0, hasMore: false }),
-    } as unknown as IMastraLogger;
+    };
 }

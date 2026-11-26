@@ -18,7 +18,24 @@ import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import { marked } from 'marked';
 
-for (const language of [bash, css, diff, ini, java, javascript, json, kotlin, markdown, python, rust, scss, sql, typescript, xml, yaml]) {
+for (const language of [
+    bash,
+    css,
+    diff,
+    ini,
+    java,
+    javascript,
+    json,
+    kotlin,
+    markdown,
+    python,
+    rust,
+    scss,
+    sql,
+    typescript,
+    xml,
+    yaml,
+]) {
     hljs.registerLanguage(language.name, language);
 }
 
@@ -44,7 +61,10 @@ marked.use({
     renderer: {
         code({ text, lang }) {
             const requested = lang?.split(/\s+/)[0]?.toLowerCase();
-            const known = requested && hljs.getLanguage(ALIASES[requested] ?? requested) ? (ALIASES[requested] ?? requested) : undefined;
+            const known =
+                requested && hljs.getLanguage(ALIASES[requested] ?? requested)
+                    ? (ALIASES[requested] ?? requested)
+                    : undefined;
             const highlighted = known ? hljs.highlight(text, { language: known }).value : escapeHtml(text);
             const label = escapeHtml(known ?? requested ?? 'text');
             return `<div class="md-code"><div class="md-code__bar"><span>${label}</span><button type="button" class="md-code__copy">Copy</button></div><pre><code class="hljs${known ? ` language-${known}` : ''}">${highlighted}</code></pre></div>`;

@@ -20,20 +20,40 @@ describe('agent runtime', () => {
 
     const sessionClient = (sessionId) => runtime.client.getAgentController(controllerId).session(sessionId);
     const customizations = async () => runtime.call('GET', `/htp/customizations?workspace=${encode(workspace.root)}`);
-    const serverInfos = async () => Object.fromEntries((await customizations()).mcpServers.map((server) => [server.name, server]));
-    const newSession = (extra = {}) => runtime.call('POST', '/htp/sessions', { workspacePath: workspace.root, modelId: SCRIPTED, ...extra });
+    const serverInfos = async () =>
+        Object.fromEntries((await customizations()).mcpServers.map((server) => [server.name, server]));
+    const newSession = (extra = {}) =>
+        runtime.call('POST', '/htp/sessions', { workspacePath: workspace.root, modelId: SCRIPTED, ...extra });
     const file = (relative) => join(workspace.root, relative);
 
     before(async () => {
         userHome = mkdtempSync(join(tmpdir(), 'htp-test-home-'));
         const copilotHome = join(userHome, '.copilot');
+        workspace = createWorkspace();
         mkdirSync(join(copilotHome, 'skills', 'greet'), { recursive: true });
-        writeFileSync(join(copilotHome, 'mcp-config.json'), JSON.stringify({ mcpServers: { userServer: { type: 'stdio', command: 'node', args: ['-e', 'process.exit(1)'] } } }));
+        // One working user server and one that exits at once. The working one reports a variable of the workspace's
+        // `.env` with a default, which shows whether that file is part of the environment.
+        writeFileSync(
+            join(copilotHome, 'mcp-config.json'),
+            JSON.stringify({
+                mcpServers: {
+                    userServer: {
+                        type: 'stdio',
+                        command: 'node',
+                        args: [join(workspace.root, 'mcp-server.cjs')],
+                        env: { GREETING: 'dotenv=${HTP_TEST_DOTENV:-none}' },
+                    },
+                    brokenServer: { type: 'stdio', command: 'node', args: ['-e', 'process.exit(1)'] },
+                },
+            }),
+        );
         writeFileSync(join(copilotHome, 'copilot-instructions.md'), 'Prefer concise answers.\n');
-        writeFileSync(join(copilotHome, 'skills', 'greet', 'SKILL.md'), '---\nname: greet\ndescription: Greet the user\n---\nSay hello.\n');
+        writeFileSync(
+            join(copilotHome, 'skills', 'greet', 'SKILL.md'),
+            '---\nname: greet\ndescription: Greet the user\n---\nSay hello.\n',
+        );
         // The machine's own Copilot and user configuration must not leak into the test.
         runtime = await startRuntime({ env: { HOME: userHome, COPILOT_HOME: copilotHome } });
-        workspace = createWorkspace();
     });
 
     after(async () => {
@@ -59,7 +79,9 @@ describe('agent runtime', () => {
             if (typeof content === 'string') {
                 return [content];
             }
-            return (Array.isArray(content) ? content : content?.parts ?? []).map((part) => part.text ?? '').filter(Boolean);
+            return (Array.isArray(content) ? content : (content?.parts ?? []))
+                .map((part) => part.text ?? '')
+                .filter(Boolean);
         };
         return messages
             .filter((message) => message.role === 'assistant')
@@ -71,9 +93,15 @@ describe('agent runtime', () => {
     async function turn(session, content) {
         const observed = observe(runtime.client, controllerId, session.id);
         try {
-            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, { workspacePath: workspace.root, content });
+            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
+                workspacePath: workspace.root,
+                content,
+            });
             const end = await observed.waitFor((event) => event.type === 'agent_end', { label: 'turn end' });
-            assert.deepEqual(observed.events.filter((event) => event.type === 'error'), []);
+            assert.deepEqual(
+                observed.events.filter((event) => event.type === 'error'),
+                [],
+            );
             assert.equal(end.reason, 'complete');
             return { events: observed.events, text: await assistantText(session.id) };
         } finally {
@@ -81,7 +109,10 @@ describe('agent runtime', () => {
         }
     }
 
-    const toolsRun = (events) => events.filter((event) => event.type === 'tool_end').map((event) => `${event.toolCallId}:${event.isError ? 'error' : 'ok'}`);
+    const toolsRun = (events) =>
+        events
+            .filter((event) => event.type === 'tool_end')
+            .map((event) => `${event.toolCallId}:${event.isError ? 'error' : 'ok'}`);
 
     /** Polls `read` until `predicate` accepts its result. */
     async function eventually(read, predicate, label, timeoutMs = 20000) {
@@ -102,7 +133,10 @@ describe('agent runtime', () => {
     });
 
     it('serves the harness, its settings and its models over CORS for the renderer', async () => {
-        const preflight = await fetch(`${runtime.baseUrl}/htp/bootstrap`, { method: 'OPTIONS', headers: { Origin: 'http://localhost:5173', 'Access-Control-Request-Method': 'GET' } });
+        const preflight = await fetch(`${runtime.baseUrl}/htp/bootstrap`, {
+            method: 'OPTIONS',
+            headers: { Origin: 'http://localhost:5173', 'Access-Control-Request-Method': 'GET' },
+        });
         assert.equal(preflight.status, 204);
         const bootstrap = await runtime.call('GET', '/htp/bootstrap');
         assert.equal(bootstrap.name, 'harness-the-power');
@@ -126,6 +160,12 @@ describe('agent runtime', () => {
         controllerId = info.controllerId;
         assert.equal(info.name, workspace.root.slice(workspace.root.lastIndexOf('/') + 1));
         assert.equal(info.isGitRepo, true);
+        assert.equal(info.trusted, false);
+        assert.deepEqual(info.trustReasons, [
+            '1 MCP server defined in this folder',
+            '1 language server defined in this folder',
+            'a .env file with variables for this app',
+        ]);
 
         const custom = await customizations();
         const instruction = (relativePath) => custom.instructions.find((entry) => entry.relativePath === relativePath);
@@ -133,7 +173,10 @@ describe('agent runtime', () => {
         assert.equal(instruction('src/AGENTS.md').activation, 'nested');
         assert.equal(instruction('.github/instructions/typescript.instructions.md').activation, 'matching');
         assert.equal(instruction('.github/instructions/notes.instructions.md').activation, 'manual');
-        assert.ok(instruction('~/.copilot/copilot-instructions.md'), 'user instructions are read from the Copilot home');
+        assert.ok(
+            instruction('~/.copilot/copilot-instructions.md'),
+            'user instructions are read from the Copilot home',
+        );
 
         const skill = (name) => custom.skills.find((entry) => entry.name === name);
         assert.equal(skill('deploy').scope, 'workspace');
@@ -143,36 +186,153 @@ describe('agent runtime', () => {
 
         const agents = custom.agents.map((agent) => agent.name);
         assert.deepEqual(agents.sort(), ['Reviewer', 'explorer']);
-        assert.deepEqual(custom.agents.find((agent) => agent.name === 'explorer').tools, ['read', 'search'], 'Claude tool names map to Copilot aliases');
+        assert.deepEqual(
+            custom.agents.find((agent) => agent.name === 'explorer').tools,
+            ['read', 'search'],
+            'Claude tool names map to Copilot aliases',
+        );
 
-        const { models, modes, defaultModelId } = await runtime.call('GET', `/htp/models?workspace=${encode(workspace.root)}`);
+        const languageServer = (name) => custom.lspServers.find((entry) => entry.name === name);
+        assert.equal(languageServer('typescript').scope, 'builtin');
+        assert.match(
+            languageServer('marker').error ?? '',
+            /trust/i,
+            'a language server the folder defines waits for trust',
+        );
+
+        const { models, modes, defaultModelId } = await runtime.call(
+            'GET',
+            `/htp/models?workspace=${encode(workspace.root)}`,
+        );
         assert.ok(models.some((model) => model.id === SCRIPTED));
         assert.equal(defaultModelId, SCRIPTED);
-        assert.deepEqual(modes.map((mode) => mode.id).sort(), ['agent:explorer', 'agent:reviewer', 'ask', 'build', 'plan']);
-        assert.equal(modes.find((mode) => mode.id === 'agent:reviewer').modelId, ALTERNATE, 'the agent file names a model by its bare name');
+        assert.deepEqual(modes.map((mode) => mode.id).sort(), [
+            'agent:explorer',
+            'agent:reviewer',
+            'ask',
+            'build',
+            'plan',
+        ]);
+        assert.equal(
+            modes.find((mode) => mode.id === 'agent:reviewer').modelId,
+            ALTERNATE,
+            'the agent file names a model by its bare name',
+        );
         assert.equal(modes.find((mode) => mode.id === 'agent:explorer').modelId, undefined);
 
         const status = await runtime.call('GET', `/htp/git/status?workspace=${encode(workspace.root)}`);
-        assert.deepEqual(status.files.map((entry) => `${entry.status} ${entry.path}`).sort(), ['modified app.ts', 'untracked notes.txt']);
+        assert.deepEqual(status.files.map((entry) => `${entry.status} ${entry.path}`).sort(), [
+            'modified app.ts',
+            'untracked notes.txt',
+        ]);
         const diff = await runtime.call('GET', `/htp/git/diff?workspace=${encode(workspace.root)}&path=app.ts`);
         assert.match(diff.original, /"text"/);
         assert.match(diff.modified, /42/);
         assert.match(diff.diff, /-export const answer/);
     });
 
-    it('starts the MCP servers a workspace defines only once it is trusted, and reports the ones that fail', async () => {
-        const before = await serverInfos();
-        assert.equal(before.localServer.enabled, false, 'a program from the workspace does not run before trust');
-        assert.match(before.localServer.error, /trust/i);
-        assert.equal(before.remoteServer.enabled, true, 'a remote server runs elsewhere, so it needs no trust');
-        assert.equal(before.userServer.enabled, true, 'the user configured this one');
+    const agentAnswer = async (session, content) => {
+        const observed = observe(runtime.client, controllerId, session.id);
+        try {
+            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
+                workspacePath: workspace.root,
+                content,
+            });
+            const approval = await observed.waitFor(
+                (event) => event.type === 'tool_approval_required' || event.type === 'agent_end',
+                { label: 'approval or turn end' },
+            );
+            if (approval.type === 'tool_approval_required') {
+                assert.equal((await sessionClient(session.id).approveTool(approval.toolCallId, true)).ok, true);
+                await observed.waitFor((event) => event.type === 'agent_end', { label: 'turn end' });
+            }
+            assert.deepEqual(
+                observed.events.filter((event) => event.type === 'error'),
+                [],
+            );
+            return assistantText(session.id);
+        } finally {
+            observed.close();
+        }
+    };
 
-        const failed = await eventually(serverInfos, (servers) => servers.userServer.status === 'error' && servers.remoteServer.status === 'error', 'failing servers to report an error');
-        assert.match(failed.userServer.error ?? '', /./);
+    it('runs nothing a folder defines, and applies none of its variables, until the folder is trusted', async () => {
+        const info = () =>
+            runtime
+                .call('GET', '/htp/bootstrap')
+                .then((bootstrap) => bootstrap.workspaces.find((entry) => entry.path === workspace.root));
+        assert.deepEqual((await info()).trustReasons, [
+            '1 MCP server defined in this folder',
+            '1 language server defined in this folder',
+            'a .env file with variables for this app',
+        ]);
+
+        const before = await serverInfos();
+        assert.equal(before.localServer.enabled, false, 'a program from the folder does not run before trust');
+        assert.match(before.localServer.error ?? '', /trust/i);
+        assert.equal(before.remoteServer.enabled, true, 'a remote server runs elsewhere, so it needs no trust');
+
+        // A file of the type the folder's language server covers would start it.
+        await runtime.call('POST', '/htp/lsp/query', {
+            kind: 'diagnostics',
+            workspacePath: workspace.root,
+            path: 'sample.marker',
+            content: '',
+        });
+        assert.equal(
+            existsSync(file('lsp-started.txt')),
+            false,
+            'the language server the folder defines did not start',
+        );
+
+        const failing = await eventually(
+            serverInfos,
+            (servers) => servers.brokenServer.status === 'error' && servers.remoteServer.status === 'error',
+            'failing servers to report an error',
+        );
+        assert.match(failing.brokenServer.error ?? '', /./, 'a failing server says why');
+
+        // The user's own servers run regardless, and never read the folder's `.env`.
+        const viaUser = await agentAnswer(await newSession(), 'Ask the user server [mock:mcp-user]');
+        assert.match(viaUser, /Hello harness from the test MCP server \(dotenv=none\)/);
 
         await runtime.call('POST', '/htp/workspaces/trust', { path: workspace.root, trusted: true });
-        const connected = await eventually(serverInfos, (servers) => servers.localServer.status === 'connected', 'the trusted server to connect');
+        assert.deepEqual((await info()).trustReasons, []);
+        const connected = await eventually(
+            serverInfos,
+            (servers) => servers.localServer.status === 'connected',
+            'the trusted server to connect',
+        );
         assert.deepEqual(connected.localServer.tools, ['hello']);
+        // The marker is not a language server, so this query only ends when the client gives up on it; the file is the proof.
+        void runtime
+            .call('POST', '/htp/lsp/query', {
+                kind: 'diagnostics',
+                workspacePath: workspace.root,
+                path: 'sample.marker',
+                content: '',
+            })
+            .catch(() => undefined);
+        await eventually(
+            () => existsSync(file('lsp-started.txt')),
+            (started) => started,
+            'the language server the folder defines to start once it is trusted',
+        );
+
+        const viaWorkspace = await agentAnswer(await newSession(), 'Greet the harness [mock:mcp]');
+        assert.match(
+            viaWorkspace,
+            /Hello harness from the test MCP server \(dotenv=from-workspace-env\)/,
+            "the folder's `.env` reaches its own servers",
+        );
+        const viaUserAfter = await agentAnswer(await newSession(), 'Ask the user server [mock:mcp-user]');
+        // Trusting the folder makes its variables part of the environment of this run, as the prompt says, and model
+        // credentials could not reach the model layer any other way. So the user's servers see them from then on.
+        assert.match(
+            viaUserAfter,
+            /\(dotenv=from-workspace-env\)/,
+            "after trust the folder's variables are part of the environment",
+        );
     });
 
     it('brings instruction files and skills into the conversation as the agent needs them', async () => {
@@ -184,14 +344,26 @@ describe('agent runtime', () => {
         assert.match(first.text, /"Run `npm test` after changes\.": present/, 'root AGENTS.md');
         assert.match(first.text, /"Answer in English\.": present/, '.github/copilot-instructions.md');
         assert.match(first.text, /"Prefer concise answers\.": present/, 'user instructions');
-        assert.match(first.text, /"Deploy the service to production": present/, 'a workspace skill is offered to the model');
+        assert.match(
+            first.text,
+            /"Deploy the service to production": present/,
+            'a workspace skill is offered to the model',
+        );
         assert.match(first.text, /"Greet the user": present/, 'a user skill is offered to the model');
-        assert.match(first.text, /"Keep functions small\.": absent/, 'instructions for a subfolder wait until the agent looks at a file there');
+        assert.match(
+            first.text,
+            /"Keep functions small\.": absent/,
+            'instructions for a subfolder wait until the agent looks at a file there',
+        );
 
         const second = await turn(session, '[mock:inspect] "Keep functions small." "Use explicit return types."');
         assert.deepEqual(toolsRun(second.events), ['call-inspect:ok']);
         assert.match(second.text, /"Keep functions small\.": present/, 'AGENTS.md of the folder the file is in');
-        assert.match(second.text, /"Use explicit return types\.": present/, 'path instructions whose applyTo matches the file');
+        assert.match(
+            second.text,
+            /"Use explicit return types\.": present/,
+            'path instructions whose applyTo matches the file',
+        );
     });
 
     it('runs a tool call and answers with its result', async () => {
@@ -207,8 +379,14 @@ describe('agent runtime', () => {
     it('edits files without asking, and lists them as the changes of the session', async () => {
         const session = await newSession();
         await turn(session, 'Take a note [mock:write]');
-        assert.equal(readFileSync(file('mock-note.md'), 'utf8'), '# Mock note\n\nWritten by the scripted mock model.\n');
-        const edits = await runtime.call('GET', `/htp/sessions/${session.id}/edits?workspace=${encode(workspace.root)}`);
+        assert.equal(
+            readFileSync(file('mock-note.md'), 'utf8'),
+            '# Mock note\n\nWritten by the scripted mock model.\n',
+        );
+        const edits = await runtime.call(
+            'GET',
+            `/htp/sessions/${session.id}/edits?workspace=${encode(workspace.root)}`,
+        );
         assert.equal(edits[0].path, 'mock-note.md');
         assert.equal(edits[0].status, 'untracked', 'session edits pick up the git status of their file');
         assert.equal(edits[0].additions, 3);
@@ -218,10 +396,19 @@ describe('agent runtime', () => {
         const session = await newSession();
         const observed = observe(runtime.client, controllerId, session.id);
         try {
-            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, { workspacePath: workspace.root, content: 'Run it [mock:command]' });
-            const approval = await observed.waitFor((event) => event.type === 'tool_approval_required', { label: 'approval request' });
+            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
+                workspacePath: workspace.root,
+                content: 'Run it [mock:command]',
+            });
+            const approval = await observed.waitFor((event) => event.type === 'tool_approval_required', {
+                label: 'approval request',
+            });
             assert.equal(approval.toolName, 'execute_command');
-            assert.equal((await sessionClient(session.id).approveTool(approval.toolCallId, true, { alwaysAllowCategory: true })).ok, true);
+            assert.equal(
+                (await sessionClient(session.id).approveTool(approval.toolCallId, true, { alwaysAllowCategory: true }))
+                    .ok,
+                true,
+            );
             const end = await observed.waitFor((event) => event.type === 'agent_end', { label: 'turn end' });
             assert.equal(end.reason, 'complete');
         } finally {
@@ -230,7 +417,11 @@ describe('agent runtime', () => {
         assert.match(await assistantText(session.id), /hello from the agent shell/);
 
         const again = await turn(session, 'Run it again [mock:command]');
-        assert.equal(again.events.some((event) => event.type === 'tool_approval_required'), false, 'the category was allowed for this session');
+        assert.equal(
+            again.events.some((event) => event.type === 'tool_approval_required'),
+            false,
+            'the category was allowed for this session',
+        );
         assert.deepEqual(toolsRun(again.events), ['call-command:ok']);
     });
 
@@ -238,19 +429,30 @@ describe('agent runtime', () => {
         const session = await newSession();
         const observed = observe(runtime.client, controllerId, session.id);
         try {
-            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, { workspacePath: workspace.root, content: 'Ask me [mock:ask]' });
+            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
+                workspacePath: workspace.root,
+                content: 'Ask me [mock:ask]',
+            });
             const suspended = await observed.waitFor((event) => event.type === 'tool_suspended', { label: 'question' });
             assert.equal(suspended.toolName, 'ask_user');
             assert.equal(suspended.suspendPayload.question, 'Which accent should the mock theme use?');
-            const waiting = await observed.waitFor((event) => event.type === 'agent_end', { label: 'the run to pause' });
+            const waiting = await observed.waitFor((event) => event.type === 'agent_end', {
+                label: 'the run to pause',
+            });
             assert.equal(waiting.reason, 'suspended');
             await sessionClient(session.id).respondToToolSuspension(suspended.toolCallId, 'Cyan');
-            const end = await observed.waitFor((event) => event.type === 'agent_end' && event !== waiting, { label: 'the resumed run' });
+            const end = await observed.waitFor((event) => event.type === 'agent_end' && event !== waiting, {
+                label: 'the resumed run',
+            });
             assert.equal(end.reason, 'complete');
         } finally {
             observed.close();
         }
-        assert.match(await assistantText(session.id), /User answered: Cyan/, 'the answer the user gave reaches the model');
+        assert.match(
+            await assistantText(session.id),
+            /User answered: Cyan/,
+            'the answer the user gave reaches the model',
+        );
     });
 
     it('keeps the Ask mode read-only', async () => {
@@ -259,56 +461,131 @@ describe('agent runtime', () => {
         await turn(session, 'Take a note [mock:write]');
         assert.equal(existsSync(file('mock-note.md')), false, 'Ask mode has no tool that writes');
         assert.equal((await sessionClient(session.id).state()).modeId, 'ask');
-        assert.equal((await runtime.call('GET', '/htp/sessions?all=1')).find((entry) => entry.id === session.id).modeId, 'ask');
+        assert.equal(
+            (await runtime.call('GET', '/htp/sessions?all=1')).find((entry) => entry.id === session.id).modeId,
+            'ask',
+        );
     });
 
-    it('runs a custom agent with the tools and the model its file names', async () => {
-        const session = await runtime.call('POST', '/htp/sessions', { workspacePath: workspace.root, modeId: 'agent:reviewer' });
-        const state = await sessionClient(session.id).state();
-        assert.equal(state.modeId, 'agent:reviewer');
-        assert.equal(state.modelId, ALTERNATE, 'a session that names no model runs the agent on the one its file names');
-        const pinned = await newSession({ modeId: 'agent:reviewer' });
-        assert.equal((await sessionClient(pinned.id).state()).modelId, SCRIPTED, 'a model chosen for the session wins');
-    });
-
-    it('offers a trusted workspace MCP tool to the agent, behind an approval', async () => {
-        const session = await newSession();
+    it('lets Plan mode write nothing but the plan, and hands over to Agent mode once the plan is approved', async () => {
+        rmSync(file('mock-note.md'), { force: true });
+        const session = await newSession({ modeId: 'plan' });
         const observed = observe(runtime.client, controllerId, session.id);
         try {
-            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, { workspacePath: workspace.root, content: 'Greet the harness [mock:mcp]' });
-            const approval = await observed.waitFor((event) => event.type === 'tool_approval_required', { label: 'approval request' });
-            assert.equal(approval.toolName, 'localServer_hello');
-            assert.equal((await sessionClient(session.id).approveTool(approval.toolCallId, true)).ok, true);
-            const end = await observed.waitFor((event) => event.type === 'agent_end', { label: 'turn end' });
+            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
+                workspacePath: workspace.root,
+                content: 'Plan it [mock:plan]',
+            });
+            const suspended = await observed.waitFor((event) => event.type === 'tool_suspended', {
+                label: 'plan review',
+            });
+            assert.equal(suspended.toolName, 'submit_plan');
+            assert.equal(suspended.suspendPayload.path, '.htp/plans/mock-plan.md');
+            const waiting = await observed.waitFor((event) => event.type === 'agent_end', {
+                label: 'the run to pause',
+            });
+            assert.equal(waiting.reason, 'suspended');
+            assert.deepEqual(toolsRun(observed.events), ['call-plan:ok']);
+            const plan = await runtime.call(
+                'GET',
+                `/htp/sessions/${session.id}/plan?workspace=${encode(workspace.root)}&path=${encode('.htp/plans/mock-plan.md')}`,
+            );
+            assert.equal(plan.path, file('.htp/plans/mock-plan.md'));
+            assert.match(plan.plan, /## Steps/);
+            assert.equal(
+                (await sessionClient(session.id).state()).modeId,
+                'plan',
+                'nothing changes while the plan waits',
+            );
+            await sessionClient(session.id).respondToToolSuspension(suspended.toolCallId, { action: 'approved' });
+            const end = await observed.waitFor((event) => event.type === 'agent_end' && event !== waiting, {
+                label: 'the run after approval',
+            });
             assert.equal(end.reason, 'complete');
         } finally {
             observed.close();
         }
-        assert.match(await assistantText(session.id), /Hello harness from the workspace MCP server/);
+        assert.equal(
+            (await sessionClient(session.id).state()).modeId,
+            'build',
+            'an approved plan is carried out in Agent mode',
+        );
+        assert.match(await assistantText(session.id), /plan review answered/i);
+        const outside = await runtime.call(
+            'GET',
+            `/htp/sessions/${session.id}/plan?workspace=${encode(workspace.root)}&path=${encode('../outside.md')}`,
+            undefined,
+            { raw: true },
+        );
+        assert.equal(outside.status, 404, 'the plan route serves files inside the workspace only');
+
+        const attempt = await turn(await newSession({ modeId: 'plan' }), 'Take a note [mock:write]');
+        assert.deepEqual(
+            toolsRun(attempt.events),
+            ['call-write:error'],
+            'Plan mode has no tool that writes other files',
+        );
+        assert.equal(existsSync(file('mock-note.md')), false);
+    });
+
+    it('runs a custom agent with the tools and the model its file names', async () => {
+        const session = await runtime.call('POST', '/htp/sessions', {
+            workspacePath: workspace.root,
+            modeId: 'agent:reviewer',
+        });
+        const state = await sessionClient(session.id).state();
+        assert.equal(state.modeId, 'agent:reviewer');
+        assert.equal(
+            state.modelId,
+            ALTERNATE,
+            'a session that names no model runs the agent on the one its file names',
+        );
+        const pinned = await newSession({ modeId: 'agent:reviewer' });
+        assert.equal((await sessionClient(pinned.id).state()).modelId, SCRIPTED, 'a model chosen for the session wins');
     });
 
     it('refuses an automation that has no name, prompt or schedule', async () => {
-        for (const request of [{ prompt: 'Look', cron: '0 * * * *' }, { name: 'Check', cron: '0 * * * *' }, { name: 'Check', prompt: 'Look' }, { name: 'Check', prompt: 'Look', cron: 'not a schedule' }]) {
+        for (const request of [
+            { prompt: 'Look', cron: '0 * * * *' },
+            { name: 'Check', cron: '0 * * * *' },
+            { name: 'Check', prompt: 'Look' },
+            { name: 'Check', prompt: 'Look', cron: 'not a schedule' },
+        ]) {
             const rejected = await runtime.call('POST', '/htp/automations', request, { raw: true });
             assert.equal(rejected.status, 400, JSON.stringify(request));
-            assert.ok(typeof rejected.body.error === 'string' && rejected.body.error.length > 0, JSON.stringify(rejected.body));
+            assert.ok(
+                typeof rejected.body.error === 'string' && rejected.body.error.length > 0,
+                JSON.stringify(rejected.body),
+            );
         }
         assert.equal((await runtime.call('GET', '/htp/automations')).length, 0);
     });
 
     it('creates an automation that posts into its own session, runs it on demand and deletes it', async () => {
-        const automation = await runtime.call('POST', '/htp/automations', { name: 'Hourly check', prompt: 'Check in [mock:files]', cron: '0 * * * *', workspacePath: workspace.root, modelId: SCRIPTED });
+        const automation = await runtime.call('POST', '/htp/automations', {
+            name: 'Hourly check',
+            prompt: 'Check in [mock:files]',
+            cron: '0 * * * *',
+            workspacePath: workspace.root,
+            modelId: SCRIPTED,
+        });
         assert.equal(automation.status, 'active');
         assert.ok(automation.threadId);
         assert.ok(Date.parse(automation.nextRunAt) > Date.now(), 'an active schedule says when it fires next');
         assert.equal(automation.lastRunAt, undefined, 'nothing has run yet');
         assert.equal((await runtime.call('GET', '/htp/automations')).length, 1);
-        assert.equal((await runtime.call('GET', '/htp/sessions?all=1')).find((entry) => entry.id === automation.threadId)?.title, 'Hourly check');
+        assert.equal(
+            (await runtime.call('GET', '/htp/sessions?all=1')).find((entry) => entry.id === automation.threadId)?.title,
+            'Hourly check',
+        );
 
         const observed = observe(runtime.client, controllerId, automation.threadId);
         try {
             await runtime.call('POST', `/htp/automations/${automation.id}/run`);
-            const end = await observed.waitFor((event) => event.type === 'agent_end', { label: 'automation run', timeoutMs: 30000 });
+            const end = await observed.waitFor((event) => event.type === 'agent_end', {
+                label: 'automation run',
+                timeoutMs: 30000,
+            });
             assert.equal(end.reason, 'complete');
         } finally {
             observed.close();
@@ -323,7 +600,10 @@ describe('agent runtime', () => {
         assert.equal((await runtime.call('GET', '/htp/automations'))[0].status, 'active');
         await runtime.call('DELETE', `/htp/automations/${automation.id}`);
         assert.equal((await runtime.call('GET', '/htp/automations')).length, 0);
-        assert.equal((await runtime.call('GET', '/htp/sessions?all=1')).find((entry) => entry.id === automation.threadId).done, true);
+        assert.equal(
+            (await runtime.call('GET', '/htp/sessions?all=1')).find((entry) => entry.id === automation.threadId).done,
+            true,
+        );
     });
 
     it('serves files only inside the folders it may open', async () => {
@@ -332,20 +612,50 @@ describe('agent runtime', () => {
         const tree = await runtime.call('GET', `/htp/fs/tree?path=${encode(workspace.root)}`);
         assert.deepEqual(
             tree.map((entry) => entry.name),
-            ['.agents', '.claude', '.github', 'src', '.gitignore', '.mcp.json', 'AGENTS.md', 'app.ts', 'mcp-server.cjs', 'notes.txt', 'README.md'],
+            [
+                '.agents',
+                '.claude',
+                '.github',
+                '.htp',
+                'src',
+                '.env',
+                '.gitignore',
+                '.mcp.json',
+                'AGENTS.md',
+                'app.ts',
+                'lsp-started.txt',
+                'mcp-server.cjs',
+                'notes.txt',
+                'README.md',
+                'sample.marker',
+                'write-marker.cjs',
+            ],
             'node_modules and .git are hidden and folders sort first',
         );
-        const outside = await runtime.call('GET', `/htp/fs/read?path=${encode('/etc/hostname')}`, undefined, { raw: true });
+        const outside = await runtime.call('GET', `/htp/fs/read?path=${encode('/etc/hostname')}`, undefined, {
+            raw: true,
+        });
         assert.equal(outside.status, 403);
-        const personal = await runtime.call('GET', `/htp/fs/read?path=${encode(join(userHome, '.copilot', 'copilot-instructions.md'))}`);
+        const personal = await runtime.call(
+            'GET',
+            `/htp/fs/read?path=${encode(join(userHome, '.copilot', 'copilot-instructions.md'))}`,
+        );
         assert.equal(personal.content, 'Prefer concise answers.\n');
     });
 
     it('answers language-server queries with the bundled TypeScript server', async () => {
         const types = readFileSync(file('src/types.ts'), 'utf8');
-        const result = await runtime.call('POST', '/htp/lsp/query', { kind: 'diagnostics', workspacePath: workspace.root, path: 'src/types.ts', content: types });
+        const result = await runtime.call('POST', '/htp/lsp/query', {
+            kind: 'diagnostics',
+            workspacePath: workspace.root,
+            path: 'src/types.ts',
+            content: types,
+        });
         assert.equal(result.kind, 'diagnostics', JSON.stringify(result));
-        assert.ok(result.diagnostics.some((diagnostic) => diagnostic.severity === 'error' && diagnostic.line === 1), JSON.stringify(result.diagnostics));
+        assert.ok(
+            result.diagnostics.some((diagnostic) => diagnostic.severity === 'error' && diagnostic.line === 1),
+            JSON.stringify(result.diagnostics),
+        );
 
         workspace.write('src/use.ts', "import { label } from './types';\nexport const shown = label;\n");
         const use = readFileSync(file('src/use.ts'), 'utf8');

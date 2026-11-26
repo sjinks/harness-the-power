@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { FileContent, FileEntryInfo } from '../shared/protocol.js';
 
@@ -27,7 +27,8 @@ export function listDirectory(directory: string): FileEntryInfo[] {
         if (HIDDEN_ENTRIES.has(entry.name)) {
             continue;
         }
-        const isDirectory = entry.isDirectory() || (entry.isSymbolicLink() && statSync(join(directory, entry.name)).isDirectory());
+        const isDirectory =
+            entry.isDirectory() || (entry.isSymbolicLink() && statSync(join(directory, entry.name)).isDirectory());
         entries.push({
             path: entry.name,
             name: entry.name,

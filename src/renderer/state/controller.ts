@@ -1,7 +1,22 @@
 import { Api, ApiError } from '../api/client';
-import type { CreateScheduleRequest, GitStatus, RuntimeEvent, ScheduleInfo, SessionSummary } from '../../shared/protocol';
+import type {
+    CreateScheduleRequest,
+    GitStatus,
+    RuntimeEvent,
+    ScheduleInfo,
+    SessionSummary,
+} from '../../shared/protocol';
 import { errorMessage } from '../lib/format';
-import { controllerIdFor as controllerIdOf, initialState, persistDraft, persistLayout, type EditorTab, type SessionDraft, type TabKind, type Toast } from './app';
+import {
+    type EditorTab,
+    type SessionDraft,
+    type TabKind,
+    type Toast,
+    controllerIdFor as controllerIdOf,
+    initialState,
+    persistDraft,
+    persistLayout,
+} from './app';
 import { Store } from './store';
 
 const SESSION_REFRESH_DEBOUNCE_MS = 250;
@@ -67,7 +82,11 @@ export class AppController {
                 if (runtime.type === 'ready' && runtime.url && this.#api?.serverUrl !== runtime.url) {
                     void this.boot();
                 } else if (runtime.type === 'restarting' || runtime.type === 'stopped') {
-                    this.toast('warning', runtime.type === 'stopped' ? 'Agent runtime stopped' : 'Agent runtime restarted', runtime.reason);
+                    this.toast(
+                        'warning',
+                        runtime.type === 'stopped' ? 'Agent runtime stopped' : 'Agent runtime restarted',
+                        runtime.reason,
+                    );
                 }
             });
             window.htp.onMenu((action) => void this.menuAction(action));
@@ -80,7 +99,9 @@ export class AppController {
             });
         }
         const params = new URLSearchParams(window.location.search);
-        const fromUrl = params.get('server') ? { serverUrl: params.get('server')!, token: params.get('token') ?? 'dev-token' } : undefined;
+        const fromUrl = params.get('server')
+            ? { serverUrl: params.get('server')!, token: params.get('token') ?? 'dev-token' }
+            : undefined;
         const connection = fromUrl ?? (await window.htp?.bootstrap());
         if (!connection?.serverUrl) {
             this.set({ phase: 'waiting-runtime' });
@@ -98,16 +119,20 @@ export class AppController {
                 (event) => this.handleEvent(event),
                 (open) => this.set({ eventStream: open ? 'open' : 'closed' }),
             );
-            // Models load in the background: a slow model catalog must not hold back the first paint.
-            void this.loadModels(this.state.draft.workspacePath);
             await this.refreshSessions();
+            // The workspace comes first. A runtime that has just started, or restarted, does not have it open yet, and
+            // nothing can be loaded for a workspace that is not open.
             if (this.#requestedWorkspace) {
                 await this.openWorkspace(this.#requestedWorkspace);
             } else if (runtime.workspaces.length === 0 && settings.recentWorkspaces[0]) {
                 await this.openWorkspace(settings.recentWorkspaces[0]);
             }
+            // Models load in the background: a slow model catalog must not hold back the first paint.
+            if (this.state.workspaces.some((workspace) => workspace.path === this.state.draft.workspacePath)) {
+                void this.loadModels(this.state.draft.workspacePath);
+            }
             if (!this.state.draft.workspacePath && runtime.workspaces[0]) {
-                this.set((state) => ({ draft: { ...state.draft, workspacePath: runtime.workspaces[0]!.path } }));
+                this.set((state) => ({ draft: { ...state.draft, workspacePath: runtime.workspaces[0].path } }));
             }
             this.set({ phase: 'ready' });
         } catch (error) {
@@ -163,7 +188,9 @@ export class AppController {
                 break;
             case 'mcp-status':
                 this.set((state) =>
-                    state.customizations ? { customizations: { ...state.customizations, mcpServers: event.servers } } : {},
+                    state.customizations
+                        ? { customizations: { ...state.customizations, mcpServers: event.servers } }
+                        : {},
                 );
                 break;
             case 'mcp-auth':
@@ -257,7 +284,9 @@ export class AppController {
         this.set({ busy: 'Creating the automation…' });
         try {
             const automation = await this.api.createAutomation(request);
-            this.set((state) => ({ automations: [...state.automations.filter((other) => other.id !== automation.id), automation] }));
+            this.set((state) => ({
+                automations: [...state.automations.filter((other) => other.id !== automation.id), automation],
+            }));
             // Each automation owns the session its runs are posted to, which belongs in the session list.
             await this.refreshSessions();
             this.toast('success', `Created "${automation.name}"`, 'Its runs appear in a session of their own.');
@@ -408,7 +437,7 @@ export class AppController {
             await this.api.deleteSession(id, session?.workspacePath);
             await this.refreshSessions();
             if (this.state.activeSessionId === id) {
-                this.selectSession(undefined);
+                this.selectSession();
             }
         } catch (error) {
             this.fail(error, 'Deleting the session');
@@ -448,7 +477,8 @@ export class AppController {
                 return {};
             }
             const tabs = state.tabs.filter((tab) => tab.id !== id);
-            const activeTabId = state.activeTabId === id ? tabs[Math.min(index, tabs.length - 1)]?.id : state.activeTabId;
+            const activeTabId =
+                state.activeTabId === id ? tabs[Math.min(index, tabs.length - 1)]?.id : state.activeTabId;
             return { tabs, activeTabId };
         });
     }
@@ -474,7 +504,13 @@ export class AppController {
     async revealFile(path: string, line?: number): Promise<void> {
         const workspace = this.state.workspaces.find((candidate) => path.startsWith(`${candidate.path}/`));
         const id = this.openTab(
-            { kind: 'file', title: path.slice(path.lastIndexOf('/') + 1), path, workspacePath: workspace?.path, relativePath: workspace ? path.slice(workspace.path.length + 1) : path },
+            {
+                kind: 'file',
+                title: path.slice(path.lastIndexOf('/') + 1),
+                path,
+                workspacePath: workspace?.path,
+                relativePath: workspace ? path.slice(workspace.path.length + 1) : path,
+            },
             { id: `file:${path}` },
         );
         if (line !== undefined) {
@@ -492,7 +528,12 @@ export class AppController {
                     path: `${workspacePath}/${path}`,
                     workspacePath,
                     relativePath: path,
-                    diff: { original: diff.original, modified: diff.modified, originalTitle: previousPath ?? `${path} (HEAD)`, modifiedTitle: path },
+                    diff: {
+                        original: diff.original,
+                        modified: diff.modified,
+                        originalTitle: previousPath ?? `${path} (HEAD)`,
+                        modifiedTitle: path,
+                    },
                 },
                 { id: `diff:${workspacePath}:${path}` },
             );
@@ -505,10 +546,22 @@ export class AppController {
         try {
             const { plan } = await this.api.plan(threadId, workspacePath, path);
             this.openTab(
-                { kind: 'plan', title: `${path.slice(path.lastIndexOf('/') + 1)} (plan)`, path, workspacePath, threadId },
+                {
+                    kind: 'plan',
+                    title: `${path.slice(path.lastIndexOf('/') + 1)} (plan)`,
+                    path,
+                    workspacePath,
+                    threadId,
+                },
                 { id: `plan:${threadId}` },
             );
-            this.set((state) => ({ tabs: state.tabs.map((tab) => (tab.id === `plan:${threadId}` ? { ...tab, diff: { original: '', modified: plan, originalTitle: '', modifiedTitle: path } } : tab)) }));
+            this.set((state) => ({
+                tabs: state.tabs.map((tab) =>
+                    tab.id === `plan:${threadId}`
+                        ? { ...tab, diff: { original: '', modified: plan, originalTitle: '', modifiedTitle: path } }
+                        : tab,
+                ),
+            }));
         } catch (error) {
             this.fail(error, 'Opening the plan');
         }

@@ -1,30 +1,71 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
 import { renderIcon } from 'cybercore-css/icons';
 
 /** Cybercore ships its icons as SVG strings; they come from the stylesheet package, never from user content. */
-export function Icon({ name, size = 16, label, className }: { name: string; size?: number; label?: string; className?: string }): React.ReactNode {
-    const html = renderIcon(name, { size: size as 16 | 20 | 24, 'aria-label': label, 'aria-hidden': label === undefined });
-    return <span className={`htp-icon ${className ?? ''}`} style={{ fontSize: size }} dangerouslySetInnerHTML={{ __html: html }} />;
+export function Icon({
+    name,
+    size = 16,
+    label,
+    className,
+}: {
+    readonly name: string;
+    readonly size?: number;
+    readonly label?: string;
+    readonly className?: string;
+}): React.ReactNode {
+    const html = renderIcon(name, {
+        size: size as 16 | 20 | 24,
+        'aria-label': label,
+        'aria-hidden': label === undefined,
+    });
+    return (
+        <span
+            className={`htp-icon ${className ?? ''}`}
+            style={{ fontSize: size }}
+            dangerouslySetInnerHTML={{ __html: html }}
+        />
+    );
 }
 
-export function Spinner({ size = 14, className }: { size?: number; className?: string }): React.ReactNode {
-    return <span className={`cyber-spinner cyber-spinner--xs htp-spinner ${className ?? ''}`} style={{ width: size, height: size }} aria-label="Working" />;
+export function Spinner({
+    size = 14,
+    className,
+}: {
+    readonly size?: number;
+    readonly className?: string;
+}): React.ReactNode {
+    return (
+        <span
+            className={`cyber-spinner cyber-spinner--xs htp-spinner ${className ?? ''}`}
+            style={{ width: size, height: size }}
+            aria-label="Working"
+        />
+    );
 }
 
 interface IconButtonProps {
-    icon: string;
-    label: string;
-    onClick: (event: React.MouseEvent) => void;
-    disabled?: boolean;
-    active?: boolean;
-    className?: string;
-    size?: number;
-    // eslint-disable-next-line react-hooks/refs -- the sidebar rows scroll themselves into view
-    buttonRef?: RefObject<HTMLButtonElement | null>;
+    readonly icon: string;
+    readonly label: string;
+    readonly onClick: (event: React.MouseEvent) => void;
+    readonly disabled?: boolean;
+    readonly active?: boolean;
+    readonly className?: string;
+    readonly size?: number;
+
+    readonly buttonRef?: RefObject<HTMLButtonElement | null>;
 }
 
 /** Borderless square button with a hover tooltip, used throughout the dense panels. */
-export function IconButton({ icon, label, onClick, disabled, active, className, size, buttonRef }: IconButtonProps): React.ReactNode {
+export function IconButton({
+    icon,
+    label,
+    onClick,
+    disabled,
+    active,
+    className,
+    size,
+    buttonRef,
+}: IconButtonProps): React.ReactNode {
     return (
         <button
             ref={buttonRef}
@@ -66,19 +107,28 @@ function useOutsideClose(ref: RefObject<HTMLElement | null>, open: boolean, onCl
 
 interface DropdownProps {
     /** Trigger content. */
-    label: ReactNode;
+    readonly label: ReactNode;
     /** Menu content; receives a function that closes the menu. */
-    children: (close: () => void) => ReactNode;
-    align?: 'start' | 'end';
-    up?: boolean;
-    className?: string;
-    triggerClass?: string;
-    triggerTitle?: string;
-    disabled?: boolean;
+    readonly children: (close: () => void) => ReactNode;
+    readonly align?: 'start' | 'end';
+    readonly up?: boolean;
+    readonly className?: string;
+    readonly triggerClass?: string;
+    readonly triggerTitle?: string;
+    readonly disabled?: boolean;
 }
 
 /** Cybercore dropdown in its scripted form: the page toggles `cyber-dropdown--open` and closes on outside click or Escape. */
-export function Dropdown({ label, children, align = 'start', up, className, triggerClass, triggerTitle, disabled }: DropdownProps): React.ReactNode {
+export function Dropdown({
+    label,
+    children,
+    align = 'start',
+    up,
+    className,
+    triggerClass,
+    triggerTitle,
+    disabled,
+}: DropdownProps): React.ReactNode {
     const [open, setOpen] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
     const close = (): void => setOpen(false);
@@ -108,7 +158,7 @@ export function Dropdown({ label, children, align = 'start', up, className, trig
     );
 }
 
-export function DropdownHeader({ children }: { children: ReactNode }): React.ReactNode {
+export function DropdownHeader({ children }: { readonly children: ReactNode }): React.ReactNode {
     return <li className="cyber-dropdown__header">{children}</li>;
 }
 
@@ -117,17 +167,26 @@ export function DropdownDivider(): React.ReactNode {
 }
 
 interface DropdownItemProps {
-    children: ReactNode;
-    onSelect: () => void;
-    icon?: string;
-    active?: boolean;
-    danger?: boolean;
-    disabled?: boolean;
-    detail?: ReactNode;
-    shortcut?: string;
+    readonly children: ReactNode;
+    readonly onSelect: () => void;
+    readonly icon?: string;
+    readonly active?: boolean;
+    readonly danger?: boolean;
+    readonly disabled?: boolean;
+    readonly detail?: ReactNode;
+    readonly shortcut?: string;
 }
 
-export function DropdownItem({ children, onSelect, icon, active, danger, disabled, detail, shortcut }: DropdownItemProps): React.ReactNode {
+export function DropdownItem({
+    children,
+    onSelect,
+    icon,
+    active,
+    danger,
+    disabled,
+    detail,
+    shortcut,
+}: DropdownItemProps): React.ReactNode {
     return (
         <li>
             <button
@@ -149,7 +208,15 @@ export function DropdownItem({ children, onSelect, icon, active, danger, disable
     );
 }
 
-export function Badge({ children, tone, title }: { children: ReactNode; tone?: 'green' | 'yellow' | 'magenta' | 'chrome'; title?: string }): React.ReactNode {
+export function Badge({
+    children,
+    tone,
+    title,
+}: {
+    readonly children: ReactNode;
+    readonly tone?: 'green' | 'yellow' | 'magenta' | 'chrome';
+    readonly title?: string;
+}): React.ReactNode {
     return (
         <span className={`cyber-badge cyber-badge--sm ${tone ? `cyber-badge--${tone}` : ''}`} title={title}>
             {children}
@@ -158,7 +225,17 @@ export function Badge({ children, tone, title }: { children: ReactNode; tone?: '
 }
 
 /** Inline alert that can be dismissed; used for errors and configuration hints. */
-export function Alert({ tone = 'info', title, children, onClose }: { tone?: 'info' | 'success' | 'warning' | 'error'; title?: ReactNode; children?: ReactNode; onClose?: () => void }): React.ReactNode {
+export function Alert({
+    tone = 'info',
+    title,
+    children,
+    onClose,
+}: {
+    readonly tone?: 'info' | 'success' | 'warning' | 'error';
+    readonly title?: ReactNode;
+    readonly children?: ReactNode;
+    readonly onClose?: () => void;
+}): React.ReactNode {
     return (
         <div className={`cyber-alert cyber-alert--${tone}`} role={tone === 'error' ? 'alert' : 'status'}>
             <div className="cyber-alert__body">
