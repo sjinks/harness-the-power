@@ -2,8 +2,8 @@ import { cpSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync
 import { createRequire } from 'node:module';
 import { dirname, extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineConfig, type Connect, type Plugin } from 'vite';
-import { MONACO_URL_PREFIX } from './src/shared/constants';
+import { type Connect, type Plugin, defineConfig } from 'vite';
+import { MONACO_URL_PREFIX } from './src/shared/constants.ts';
 
 const projectRoot = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -13,7 +13,8 @@ function findPackageRoot(entry: string, name: string): string {
     let dir = dirname(entry);
     for (;;) {
         try {
-            if (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).name === name) {
+            const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: string };
+            if (manifest.name === name) {
                 return dir;
             }
         } catch {

@@ -2,3 +2,8 @@ package.json
 package-lock.json
 yarn.lock
 dist
+.agents/
+skills-lock.json
+.htp/
+.sandbox/
+ui/
