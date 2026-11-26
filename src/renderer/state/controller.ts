@@ -1,0 +1,528 @@
+import { Api, ApiError } from '../api/client';
+import type { CreateScheduleRequest, GitStatus, RuntimeEvent, ScheduleInfo, SessionSummary } from '../../shared/protocol';
+import { errorMessage } from '../lib/format';
+import { controllerIdFor as controllerIdOf, initialState, persistDraft, persistLayout, type EditorTab, type SessionDraft, type TabKind, type Toast } from './app';
+import { Store } from './store';
+
+const SESSION_REFRESH_DEBOUNCE_MS = 250;
+const GIT_REFRESH_DEBOUNCE_MS = 600;
+
+/**
+ * Application controller: owns the API client, the global store, and every cross-cutting action
+ * (boot, sessions, workspaces, tabs, toasts). Components call these methods and read the store.
+ */
+export class AppController {
+    readonly store = new Store(initialState());
+    #api: Api | null = null;
+    #stopEvents: (() => void) | null = null;
+    #sessionTimer: ReturnType<typeof setTimeout> | undefined;
+    #gitTimer: ReturnType<typeof setTimeout> | undefined;
+    #toastId = 0;
+    #shellHooked = false;
+    #requestedWorkspace: string | undefined;
+
+    get state() {
+        return this.store.state;
+    }
+
+    /** The API client; throws while the runtime is not connected yet. */
+    get api(): Api {
+        if (!this.#api) {
+            throw new Error('The runtime is not connected');
+        }
+        return this.#api;
+    }
+
+    set(patch: Parameters<Store<typeof this.state>['set']>[0]): void {
+        this.store.set(patch);
+    }
+
+    toast(kind: Toast['kind'], message: string, detail?: string): void {
+        const toast: Toast = { id: ++this.#toastId, kind, message, detail };
+        this.set((state) => ({ toasts: [...state.toasts, toast] }));
+        setTimeout(() => this.dismissToast(toast.id), kind === 'error' ? 12_000 : 5_000);
+    }
+
+    dismissToast(id: number): void {
+        this.set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
+    }
+
+    /** Reports a failed action to the user instead of letting it vanish in the console. */
+    fail(error: unknown, what: string): void {
+        const message = error instanceof ApiError ? error.message : errorMessage(error);
+        console.error(`${what} failed:`, error);
+        this.toast('error', `${what} failed`, message);
+    }
+
+    /**
+     * Connects to the runtime: waits for the shell to report the runtime's address, then loads everything the
+     * first paint needs. Outside Electron the address can come from `?server=&token=` for UI development.
+     */
+    async boot(): Promise<void> {
+        if (window.htp && !this.#shellHooked) {
+            this.#shellHooked = true;
+            // The runtime may still be starting, or restart later: reconnect whenever its address changes.
+            window.htp.onRuntime((state) => {
+                const runtime = state as { type: string; url?: string; reason?: string };
+                if (runtime.type === 'ready' && runtime.url && this.#api?.serverUrl !== runtime.url) {
+                    void this.boot();
+                } else if (runtime.type === 'restarting' || runtime.type === 'stopped') {
+                    this.toast('warning', runtime.type === 'stopped' ? 'Agent runtime stopped' : 'Agent runtime restarted', runtime.reason);
+                }
+            });
+            window.htp.onMenu((action) => void this.menuAction(action));
+            window.htp.onOpenPath((path) => {
+                // A folder from the command line can arrive before the runtime is up; open it once connected.
+                this.#requestedWorkspace = path;
+                if (this.#api) {
+                    void this.openWorkspace(path);
+                }
+            });
+        }
+        const params = new URLSearchParams(window.location.search);
+        const fromUrl = params.get('server') ? { serverUrl: params.get('server')!, token: params.get('token') ?? 'dev-token' } : undefined;
+        const connection = fromUrl ?? (await window.htp?.bootstrap());
+        if (!connection?.serverUrl) {
+            this.set({ phase: 'waiting-runtime' });
+            return;
+        }
+        const requested = (connection as { requestedPath?: unknown }).requestedPath;
+        this.#requestedWorkspace ??= typeof requested === 'string' ? requested : undefined;
+        this.#api = new Api(connection);
+        this.set({ phase: 'connecting' });
+        try {
+            const [runtime, settings] = await Promise.all([this.api.bootstrap(), this.api.getSettings()]);
+            this.set({ runtime, settings });
+            this.#stopEvents?.();
+            this.#stopEvents = this.api.events(
+                (event) => this.handleEvent(event),
+                (open) => this.set({ eventStream: open ? 'open' : 'closed' }),
+            );
+            // Models load in the background: a slow model catalog must not hold back the first paint.
+            void this.loadModels(this.state.draft.workspacePath);
+            await this.refreshSessions();
+            if (this.#requestedWorkspace) {
+                await this.openWorkspace(this.#requestedWorkspace);
+            } else if (runtime.workspaces.length === 0 && settings.recentWorkspaces[0]) {
+                await this.openWorkspace(settings.recentWorkspaces[0]);
+            }
+            if (!this.state.draft.workspacePath && runtime.workspaces[0]) {
+                this.set((state) => ({ draft: { ...state.draft, workspacePath: runtime.workspaces[0]!.path } }));
+            }
+            this.set({ phase: 'ready' });
+        } catch (error) {
+            this.set({ phase: 'error', runtimeError: errorMessage(error) });
+        }
+    }
+
+    async menuAction(action: string): Promise<void> {
+        switch (action) {
+            case 'new-session':
+                await this.newSession();
+                break;
+            case 'open-folder':
+                await this.pickWorkspace();
+                break;
+            case 'open-settings':
+                this.openTab({ kind: 'settings', title: 'Settings' });
+                break;
+            case 'toggle-sidebar':
+                this.set((state) => {
+                    persistLayout({ ...state, sidebarOpen: !state.sidebarOpen });
+                    return { sidebarOpen: !state.sidebarOpen };
+                });
+                break;
+            case 'toggle-secondary':
+                this.set((state) => {
+                    persistLayout({ ...state, secondaryOpen: !state.secondaryOpen });
+                    return { secondaryOpen: !state.secondaryOpen };
+                });
+                break;
+            default:
+                break;
+        }
+    }
+
+    handleEvent(event: RuntimeEvent): void {
+        switch (event.type) {
+            case 'workspaces-changed':
+                void this.refreshWorkspaces();
+                break;
+            case 'sessions-changed':
+                clearTimeout(this.#sessionTimer);
+                this.#sessionTimer = setTimeout(() => void this.refreshSessions(), SESSION_REFRESH_DEBOUNCE_MS);
+                break;
+            case 'customizations-changed':
+                void this.loadCustomizations();
+                break;
+            case 'models-changed':
+                void this.loadModels(this.state.draft.workspacePath);
+                break;
+            case 'git-changed':
+                this.scheduleGitRefresh(event.workspacePath);
+                break;
+            case 'mcp-status':
+                this.set((state) =>
+                    state.customizations ? { customizations: { ...state.customizations, mcpServers: event.servers } } : {},
+                );
+                break;
+            case 'mcp-auth':
+                this.toast('info', `Sign in to the "${event.server}" MCP server in your browser.`, event.url);
+                break;
+            default:
+                break;
+        }
+    }
+
+    scheduleGitRefresh(workspacePath?: string): void {
+        clearTimeout(this.#gitTimer);
+        this.#gitTimer = setTimeout(() => void this.refreshGit(workspacePath), GIT_REFRESH_DEBOUNCE_MS);
+    }
+
+    async refreshWorkspaces(): Promise<void> {
+        const runtime = await this.api.bootstrap();
+        this.set({ runtime, workspaces: runtime.workspaces });
+        void this.loadModels(this.state.draft.workspacePath);
+        await this.loadCustomizations();
+    }
+
+    async refreshSessions(): Promise<void> {
+        const sessions = await this.api.sessions();
+        this.set((state) => {
+            const active = sessions.some((session) => session.id === state.activeSessionId);
+            return { sessions, activeSessionId: active ? state.activeSessionId : undefined };
+        });
+        const active = sessions.find((session) => session.id === this.state.activeSessionId);
+        if (active?.workspacePath) {
+            void this.loadSessionEdits(active.id, active.workspacePath);
+        }
+    }
+
+    async loadModels(workspacePath?: string): Promise<void> {
+        try {
+            const response = await this.api.models(workspacePath);
+            this.set({
+                models: response.models,
+                modes: response.modes,
+                defaultModelId: response.defaultModelId,
+            });
+        } catch (error) {
+            this.fail(error, 'Loading models');
+        }
+    }
+
+    async loadCustomizations(workspacePath?: string): Promise<void> {
+        const target = workspacePath ?? this.state.customizationsWorkspacePath ?? this.state.draft.workspacePath;
+        try {
+            const customizations = await this.api.customizations(target);
+            this.set({ customizations, customizationsWorkspacePath: target });
+        } catch (error) {
+            this.fail(error, 'Loading customizations');
+        }
+    }
+
+    async refreshGit(workspacePath?: string): Promise<void> {
+        const target = workspacePath ?? this.state.draft.workspacePath;
+        if (!target) {
+            this.set({ gitStatus: null, gitWorkspacePath: undefined });
+            return;
+        }
+        try {
+            const gitStatus: GitStatus = await this.api.gitStatus(target);
+            this.set({ gitStatus, gitWorkspacePath: target });
+        } catch (error) {
+            this.fail(error, 'Refreshing changes');
+        }
+    }
+
+    async loadSessionEdits(threadId: string, workspacePath: string | undefined): Promise<void> {
+        try {
+            const sessionEdits = await this.api.sessionEdits(threadId, workspacePath);
+            this.set({ sessionEdits });
+        } catch (error) {
+            this.fail(error, 'Loading session changes');
+        }
+    }
+
+    async loadAutomations(): Promise<void> {
+        try {
+            this.set({ automations: await this.api.automations() });
+        } catch (error) {
+            this.fail(error, 'Loading automations');
+        }
+    }
+
+    /** Creates an automation. Resolves to whether it was created. */
+    async createAutomation(request: CreateScheduleRequest): Promise<boolean> {
+        this.set({ busy: 'Creating the automation…' });
+        try {
+            const automation = await this.api.createAutomation(request);
+            this.set((state) => ({ automations: [...state.automations.filter((other) => other.id !== automation.id), automation] }));
+            // Each automation owns the session its runs are posted to, which belongs in the session list.
+            await this.refreshSessions();
+            this.toast('success', `Created "${automation.name}"`, 'Its runs appear in a session of their own.');
+            return true;
+        } catch (error) {
+            this.fail(error, 'Creating the automation');
+            return false;
+        } finally {
+            this.set({ busy: null });
+        }
+    }
+
+    /** Pauses, resumes, runs now or deletes an automation, then reloads the list. */
+    async automationAction(id: string, action: 'pause' | 'resume' | 'run' | 'delete'): Promise<void> {
+        const name = this.state.automations.find((automation) => automation.id === id)?.name ?? 'automation';
+        const verbs = { pause: 'Pausing', resume: 'Resuming', run: 'Starting', delete: 'Deleting' } as const;
+        try {
+            if (action === 'delete') {
+                await this.api.deleteAutomation(id);
+            } else {
+                await this.api.automationAction(id, action);
+            }
+            await this.loadAutomations();
+            if (action === 'delete') {
+                await this.refreshSessions();
+                this.toast('info', `Deleted "${name}"`);
+            }
+        } catch (error) {
+            this.fail(error, `${verbs[action]} the automation`);
+        }
+    }
+
+    /** Opens the session an automation posts its runs into. */
+    async openAutomationSession(automation: ScheduleInfo): Promise<void> {
+        if (automation.threadId && !this.state.sessions.some((session) => session.id === automation.threadId)) {
+            await this.refreshSessions();
+        }
+        this.selectSession(automation.threadId);
+    }
+
+    updateDraft(patch: Partial<SessionDraft>): void {
+        this.set((state) => {
+            const draft = { ...state.draft, ...patch };
+            persistDraft(draft);
+            if (patch.workspacePath !== undefined) {
+                void this.loadModels(draft.workspacePath);
+                void this.loadCustomizations(draft.workspacePath);
+            }
+            return { draft };
+        });
+        if (patch.workspacePath !== undefined) {
+            void this.refreshGit(patch.workspacePath);
+        }
+    }
+
+    async pickWorkspace(): Promise<void> {
+        const picked = await window.htp?.pickFolder('Open a workspace folder');
+        if (picked) {
+            await this.openWorkspace(picked);
+        }
+    }
+
+    async openWorkspace(path: string, trusted?: boolean): Promise<void> {
+        this.set({ busy: `Opening ${path.slice(path.lastIndexOf('/') + 1)}…` });
+        try {
+            await this.api.openWorkspace(path, trusted);
+            await this.refreshWorkspaces();
+            await this.refreshSessions();
+            this.set((state) => {
+                const draft = { ...state.draft, workspacePath: path };
+                persistDraft(draft);
+                return { draft, customizationsWorkspacePath: path };
+            });
+            await Promise.all([this.loadModels(path), this.loadCustomizations(path), this.refreshGit(path)]);
+        } catch (error) {
+            this.fail(error, 'Opening workspace');
+        } finally {
+            this.set({ busy: null });
+        }
+    }
+
+    async closeWorkspace(path: string): Promise<void> {
+        try {
+            await this.api.closeWorkspace(path);
+            await this.refreshWorkspaces();
+            this.set((state) => {
+                const remaining = state.workspaces[0]?.path;
+                const draft = { ...state.draft, workspacePath: remaining };
+                persistDraft(draft);
+                return { draft, customizationsWorkspacePath: remaining };
+            });
+            this.scheduleGitRefresh();
+        } catch (error) {
+            this.fail(error, 'Closing workspace');
+        }
+    }
+
+    /** Starts a new session with the current draft options, opens it and returns it. */
+    async newSession(draftOverride?: Partial<SessionDraft>): Promise<SessionSummary | undefined> {
+        const draft = { ...this.state.draft, ...draftOverride };
+        try {
+            const session = await this.api.createSession({
+                workspacePath: draft.workspacePath,
+                modeId: draft.modeId,
+                modelId: draft.modelId ?? this.state.defaultModelId,
+                permissions: draft.permissions,
+            });
+            this.set((state) => ({
+                sessions: [session, ...state.sessions.filter((other) => other.id !== session.id)],
+                activeSessionId: session.id,
+                activeTabId: undefined,
+                sessionEdits: [],
+            }));
+            if (draft.workspacePath) {
+                this.scheduleGitRefresh(draft.workspacePath);
+            }
+            return session;
+        } catch (error) {
+            this.fail(error, 'Starting the session');
+            return undefined;
+        }
+    }
+
+    async renameSession(id: string, title: string): Promise<void> {
+        const session = this.state.sessions.find((candidate) => candidate.id === id);
+        const controllerId = controllerIdOf(this.state, session?.workspacePath);
+        try {
+            await this.api.renameSession(controllerId, id, title);
+            await this.refreshSessions();
+        } catch (error) {
+            this.fail(error, 'Renaming the session');
+        }
+    }
+
+    async setSessionDone(id: string, done: boolean): Promise<void> {
+        const session = this.state.sessions.find((candidate) => candidate.id === id);
+        try {
+            await this.api.markDone(id, session?.workspacePath, done);
+            await this.refreshSessions();
+        } catch (error) {
+            this.fail(error, done ? 'Archiving the session' : 'Restoring the session');
+        }
+    }
+
+    async deleteSession(id: string): Promise<void> {
+        const session = this.state.sessions.find((candidate) => candidate.id === id);
+        try {
+            await this.api.deleteSession(id, session?.workspacePath);
+            await this.refreshSessions();
+            if (this.state.activeSessionId === id) {
+                this.selectSession(undefined);
+            }
+        } catch (error) {
+            this.fail(error, 'Deleting the session');
+        }
+    }
+
+    /** Shows a session, or the welcome screen when `id` is omitted. */
+    selectSession(id?: string): void {
+        this.set({ activeSessionId: id, activeTabId: undefined, sessionEdits: [] });
+        const session = this.state.sessions.find((candidate) => candidate.id === id);
+        if (session?.workspacePath) {
+            void this.refreshGit(session.workspacePath);
+            void this.loadSessionEdits(session.id, session.workspacePath);
+            if (session.workspacePath !== this.state.customizationsWorkspacePath) {
+                void this.loadCustomizations(session.workspacePath);
+            }
+        }
+    }
+
+    openTab(tab: Omit<EditorTab, 'id'>, options: { activate?: boolean; id?: string } = {}): string {
+        const id = options.id ?? (tab.kind === 'file' ? `file:${tab.path}` : `${tab.kind}:${tab.path ?? tab.title}`);
+        this.set((state) => {
+            const existing = state.tabs.find((open) => open.id === id);
+            const next: EditorTab = { ...tab, id, ...(existing ? { title: existing.title } : {}) };
+            return {
+                tabs: existing ? state.tabs.map((open) => (open.id === id ? next : open)) : [...state.tabs, next],
+                activeTabId: options.activate === false ? state.activeTabId : id,
+            };
+        });
+        return id;
+    }
+
+    closeTab(id: string): void {
+        this.set((state) => {
+            const index = state.tabs.findIndex((tab) => tab.id === id);
+            if (index < 0) {
+                return {};
+            }
+            const tabs = state.tabs.filter((tab) => tab.id !== id);
+            const activeTabId = state.activeTabId === id ? tabs[Math.min(index, tabs.length - 1)]?.id : state.activeTabId;
+            return { tabs, activeTabId };
+        });
+    }
+
+    activateTab(id?: string): void {
+        this.set({ activeTabId: id });
+    }
+
+    async openTabKind(kind: TabKind, title: string): Promise<void> {
+        this.openTab({ kind, title }, { id: kind });
+        if (kind === 'customizations') {
+            await this.loadCustomizations();
+        } else if (kind === 'automations') {
+            await this.loadAutomations();
+        }
+    }
+
+    async openFile(path: string, workspacePath?: string, relativePath?: string): Promise<void> {
+        this.openTab({ kind: 'file', title: path.slice(path.lastIndexOf('/') + 1), path, workspacePath, relativePath });
+    }
+
+    /** Opens a file at a 1-based line, e.g. from a tool call or a go-to-definition result. */
+    async revealFile(path: string, line?: number): Promise<void> {
+        const workspace = this.state.workspaces.find((candidate) => path.startsWith(`${candidate.path}/`));
+        const id = this.openTab(
+            { kind: 'file', title: path.slice(path.lastIndexOf('/') + 1), path, workspacePath: workspace?.path, relativePath: workspace ? path.slice(workspace.path.length + 1) : path },
+            { id: `file:${path}` },
+        );
+        if (line !== undefined) {
+            window.dispatchEvent(new CustomEvent('htp:reveal', { detail: { id, line } }));
+        }
+    }
+
+    async openDiff(workspacePath: string, path: string, previousPath?: string): Promise<void> {
+        try {
+            const diff = await this.api.gitDiff(workspacePath, path);
+            this.openTab(
+                {
+                    kind: 'diff',
+                    title: `${path.slice(path.lastIndexOf('/') + 1)} (diff)`,
+                    path: `${workspacePath}/${path}`,
+                    workspacePath,
+                    relativePath: path,
+                    diff: { original: diff.original, modified: diff.modified, originalTitle: previousPath ?? `${path} (HEAD)`, modifiedTitle: path },
+                },
+                { id: `diff:${workspacePath}:${path}` },
+            );
+        } catch (error) {
+            this.fail(error, 'Opening the diff');
+        }
+    }
+
+    async openPlan(threadId: string, workspacePath: string | undefined, path: string): Promise<void> {
+        try {
+            const { plan } = await this.api.plan(threadId, workspacePath, path);
+            this.openTab(
+                { kind: 'plan', title: `${path.slice(path.lastIndexOf('/') + 1)} (plan)`, path, workspacePath, threadId },
+                { id: `plan:${threadId}` },
+            );
+            this.set((state) => ({ tabs: state.tabs.map((tab) => (tab.id === `plan:${threadId}` ? { ...tab, diff: { original: '', modified: plan, originalTitle: '', modifiedTitle: path } } : tab)) }));
+        } catch (error) {
+            this.fail(error, 'Opening the plan');
+        }
+    }
+
+    /** The Mastra controller key that serves a workspace; quick chats use the controller without one. */
+    controllerFor(workspacePath: string | undefined): string {
+        return controllerIdOf(this.state, workspacePath);
+    }
+
+    filesChanged(): void {
+        this.set((state) => ({ fileRevision: state.fileRevision + 1 }));
+    }
+}
+
+/** The single application controller used by the component tree. */
+export const app = new AppController();

@@ -1,0 +1,223 @@
+import { useMemo, useState } from 'react';
+import type { ModeInfo, ModelInfo, PermissionPreset } from '../../shared/protocol';
+import { formatTokens, providerOf, shortModelName } from '../lib/format';
+import { Dropdown, DropdownHeader, DropdownItem, Icon } from './ui';
+
+const MODE_ICONS: Record<string, string> = { build: 'zap', ask: 'message', plan: 'file-text' };
+
+export function modeIcon(modeId: string | undefined, kind?: string): string {
+    if (kind === 'custom-agent') {
+        return 'users';
+    }
+    return (modeId && MODE_ICONS[modeId]) || 'sliders';
+}
+
+interface ModePickerProps {
+    modes: ModeInfo[];
+    value?: string;
+    onSelect: (modeId: string) => Promise<void> | void;
+    disabled?: boolean;
+}
+
+/** Agent / mode picker: the built-in Agent, Ask and Plan modes plus the workspace's custom agents. */
+export function ModePicker({ modes, value, onSelect, disabled }: ModePickerProps): React.ReactNode {
+    const active = modes.find((mode) => mode.id === value) ?? modes.find((mode) => mode.isDefault);
+    return (
+        <Dropdown
+            disabled={disabled || modes.length === 0}
+            align="start"
+            triggerClass="htp-chip"
+            triggerTitle={active?.description || 'Choose the agent'}
+            label={
+                <>
+                    <Icon name={modeIcon(active?.id, active?.kind)} size={15} />
+                    <span className="htp-truncate">{active?.name ?? 'Agent'}</span>
+                </>
+            }
+        >
+            {(close) => [
+                <DropdownHeader key="built-in">Built-in</DropdownHeader>,
+                ...modes
+                    .filter((mode) => mode.kind === 'builtin')
+                    .map((mode) => (
+                        <DropdownItem
+                            key={mode.id}
+                            active={mode.id === active?.id}
+                            icon={modeIcon(mode.id, mode.kind)}
+                            detail={mode.description}
+                            onSelect={() => {
+                                close();
+                                void onSelect(mode.id);
+                            }}
+                        >
+                            {mode.name}
+                        </DropdownItem>
+                    )),
+                ...(modes.some((mode) => mode.kind === 'custom-agent')
+                    ? [
+                          <DropdownHeader key="custom">Custom agents</DropdownHeader>,
+                          ...modes
+                              .filter((mode) => mode.kind === 'custom-agent')
+                              .map((mode) => (
+                                  <DropdownItem
+                                      key={mode.id}
+                                      active={mode.id === active?.id}
+                                      icon={modeIcon(mode.id, mode.kind)}
+                                      detail={mode.description}
+                                      onSelect={() => {
+                                          close();
+                                          void onSelect(mode.id);
+                                      }}
+                                  >
+                                      {mode.name}
+                                  </DropdownItem>
+                              )),
+                      ]
+                    : []),
+            ]}
+        </Dropdown>
+    );
+}
+
+interface ModelPickerProps {
+    models: ModelInfo[];
+    value?: string;
+    defaultModelId?: string;
+    onSelect: (modelId: string) => Promise<void> | void;
+    disabled?: boolean;
+}
+
+const MAX_ROWS = 200;
+
+/** Model picker with search. Only models whose provider has credentials, or that need none, are offered. */
+export function ModelPicker({ models, value, defaultModelId, onSelect, disabled }: ModelPickerProps): React.ReactNode {
+    const [query, setQuery] = useState('');
+    const available = useMemo(() => models.filter((model) => model.hasApiKey), [models]);
+    const active = available.find((model) => model.id === value);
+    const shown = useMemo(() => {
+        const needle = query.trim().toLowerCase();
+        const matching = needle ? available.filter((model) => model.id.toLowerCase().includes(needle)) : available;
+        return [...matching]
+            .sort((a, b) => {
+                if (a.id === defaultModelId) {
+                    return -1;
+                }
+                if (b.id === defaultModelId) {
+                    return 1;
+                }
+                return b.useCount - a.useCount || providerOf(a.id).localeCompare(providerOf(b.id)) || a.modelName.localeCompare(b.modelName);
+            })
+            .slice(0, MAX_ROWS);
+    }, [available, query, defaultModelId]);
+    let lastProvider = '';
+
+    return (
+        <Dropdown
+            disabled={disabled}
+            align="end"
+            className="htp-model-picker"
+            triggerClass="htp-chip"
+            triggerTitle={active ? `${active.id} at ${providerOf(active.id)}` : 'Choose a model'}
+            label={
+                <>
+                    <Icon name="chip" size={15} />
+                    <span className="htp-truncate">{active ? shortModelName(active.id) : 'Default model'}</span>
+                </>
+            }
+        >
+            {(close) => [
+                <li key="search" className="htp-menu__search">
+                    <Icon name="search" size={14} />
+                    <input
+                        className="cyber-input cyber-input--sm"
+                        type="search"
+                        placeholder={`Search ${available.length} models`}
+                        value={query}
+                        onChange={(event) => setQuery(event.target.value)}
+                        onClick={(event) => event.stopPropagation()}
+                        autoFocus
+                    />
+                </li>,
+                available.length === 0 ? (
+                    <DropdownHeader key="none">No model has credentials. Add an API key to the environment or start Ollama.</DropdownHeader>
+                ) : shown.length === 0 ? (
+                    <DropdownHeader key="empty">No model matches "{query}"</DropdownHeader>
+                ) : (
+                    <DropdownHeader key="count">
+                        {query ? `${shown.length} matches` : `${available.length} available · most used first`}
+                    </DropdownHeader>
+                ),
+                ...shown.map((model) => {
+                    const provider = providerOf(model.id);
+                    const header = provider !== lastProvider ? <DropdownHeader key={`h-${model.id}`}>{provider}</DropdownHeader> : null;
+                    lastProvider = provider;
+                    return [
+                        header,
+                        <DropdownItem
+                            key={model.id}
+                            active={model.id === active?.id}
+                            detail={
+                                <>
+                                    {model.useCount > 0 && <span className="htp-menu__count">{formatTokens(model.useCount)} uses</span>}
+                                    {model.releaseDate && <span>{model.releaseDate}</span>}
+                                </>
+                            }
+                            onSelect={() => {
+                                close();
+                                void onSelect(model.id);
+                            }}
+                        >
+                            {model.modelName}
+                        </DropdownItem>,
+                    ];
+                }),
+            ]}
+        </Dropdown>
+    );
+}
+
+export const PERMISSION_LABELS: Record<PermissionPreset, { label: string; detail: string }> = {
+    manual: { label: 'Manual permissions', detail: 'Commands and MCP tools ask for approval. Reading and editing files are allowed.' },
+    'allow-all': { label: 'Allow all', detail: 'Every tool runs without asking, including destructive ones.' },
+};
+
+interface PermissionPickerProps {
+    value: PermissionPreset;
+    onSelect: (preset: PermissionPreset) => Promise<void> | void;
+    disabled?: boolean;
+}
+
+/** Permission level of the session: manual review or allow-all. */
+export function PermissionPicker({ value, onSelect, disabled }: PermissionPickerProps): React.ReactNode {
+    return (
+        <Dropdown
+            disabled={disabled}
+            align="end"
+            up
+            triggerClass="htp-chip"
+            triggerTitle={PERMISSION_LABELS[value].detail}
+            label={
+                <>
+                    <Icon name={value === 'allow-all' ? 'unlock' : 'shield'} size={15} />
+                    <span>{PERMISSION_LABELS[value].label}</span>
+                </>
+            }
+        >
+            {(close) => (['manual', 'allow-all'] as const).map((preset) => (
+                <DropdownItem
+                    key={preset}
+                    active={preset === value}
+                    icon={preset === 'allow-all' ? 'unlock' : 'shield'}
+                    danger={preset === 'allow-all'}
+                    detail={PERMISSION_LABELS[preset].detail}
+                    onSelect={() => {
+                        close();
+                        void onSelect(preset);
+                    }}
+                >
+                    {PERMISSION_LABELS[preset].label}
+                </DropdownItem>
+            ))}
+        </Dropdown>
+    );
+}

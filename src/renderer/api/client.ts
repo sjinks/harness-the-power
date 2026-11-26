@@ -1,0 +1,284 @@
+import { MastraClient } from '@mastra/client-js';
+import type {
+    AppSettings,
+    CreateScheduleRequest,
+    CreateSessionRequest,
+    Customizations,
+    FileContent,
+    FileEntryInfo,
+    GitDiff,
+    GitFileInfo,
+    GitStatus,
+    LspQuery,
+    LspQueryResult,
+    ModeInfo,
+    ModelInfo,
+    RuntimeEvent,
+    RuntimeInfo,
+    ScheduleInfo,
+    SessionSummary,
+    WorkspaceInfo,
+} from '../../shared/protocol';
+
+export class ApiError extends Error {
+    constructor(
+        message: string,
+        readonly status: number,
+    ) {
+        super(message);
+    }
+}
+
+export interface ModelsResponse {
+    models: ModelInfo[];
+    defaultModelId?: string;
+    modes: ModeInfo[];
+    generation: number;
+}
+
+export interface RuntimeConnection {
+    serverUrl: string;
+    token: string;
+}
+
+async function parseJson<T>(response: Response): Promise<T> {
+    const text = await response.text();
+    let parsed: unknown = undefined;
+    try {
+        parsed = text ? JSON.parse(text) : undefined;
+    } catch {
+        parsed = undefined;
+    }
+    if (!response.ok) {
+        const message =
+            parsed && typeof parsed === 'object' && typeof (parsed as { error?: unknown }).error === 'string'
+                ? (parsed as { error: string }).error
+                : `${response.status} ${response.statusText}`;
+        throw new ApiError(message, response.status);
+    }
+    return parsed as T;
+}
+
+/**
+ * Typed client for the harness routes (`/htp`) plus a Mastra client for the agent-controller session API.
+ * Every request carries the per-launch bearer token.
+ */
+export class Api {
+    readonly serverUrl: string;
+    readonly mastra: MastraClient;
+
+    constructor(connection: RuntimeConnection) {
+        this.serverUrl = connection.serverUrl;
+        const headers = { Authorization: `Bearer ${connection.token}` };
+        this.mastra = new MastraClient({ baseUrl: connection.serverUrl, headers, retries: 0 });
+        this.#headers = headers;
+    }
+
+    readonly #headers: Record<string, string>;
+
+    async #request<T>(method: string, path: string, body?: unknown): Promise<T> {
+        const response = await fetch(`${this.serverUrl}${path}`, {
+            method,
+            headers: this.#headers,
+            body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        return parseJson<T>(response);
+    }
+
+    bootstrap(): Promise<RuntimeInfo> {
+        return this.#request('GET', '/htp/bootstrap');
+    }
+
+    getSettings(): Promise<AppSettings> {
+        return this.#request('GET', '/htp/settings');
+    }
+
+    updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
+        return this.#request('PUT', '/htp/settings', patch);
+    }
+
+    models(workspacePath?: string): Promise<ModelsResponse> {
+        return this.#request('GET', `/htp/models${query({ workspace: workspacePath })}`);
+    }
+
+    openWorkspace(path?: string, trusted?: boolean): Promise<WorkspaceInfo> {
+        return this.#request('POST', '/htp/workspaces/open', { path, trusted });
+    }
+
+    closeWorkspace(path: string): Promise<void> {
+        return this.#request('POST', '/htp/workspaces/close', { path });
+    }
+
+    trustWorkspace(path: string, trusted: boolean): Promise<WorkspaceInfo> {
+        return this.#request('POST', '/htp/workspaces/trust', { path, trusted });
+    }
+
+    refreshWorkspace(path?: string): Promise<{ rebuilt: boolean }> {
+        return this.#request('POST', '/htp/workspaces/refresh', { path });
+    }
+
+    customizations(workspacePath?: string): Promise<Customizations> {
+        return this.#request('GET', `/htp/customizations${query({ workspace: workspacePath })}`);
+    }
+
+    sessions(): Promise<SessionSummary[]> {
+        return this.#request('GET', '/htp/sessions?all=1');
+    }
+
+    createSession(request: CreateSessionRequest): Promise<SessionSummary> {
+        return this.#request('POST', '/htp/sessions', request);
+    }
+
+    /** Renames a stored session; the server resumes it first when it is no longer live. */
+    async renameSession(controllerId: string, threadId: string, title: string): Promise<void> {
+        await this.mastra.getAgentController(controllerId).session(threadId).renameThread(threadId, title);
+    }
+
+    sendMessage(threadId: string, workspacePath: string | undefined, content: string): Promise<void> {
+        return this.#request('POST', `/htp/sessions/${encodeURIComponent(threadId)}/messages`, { workspacePath, content });
+    }
+
+    markDone(threadId: string, workspacePath: string | undefined, done: boolean): Promise<void> {
+        return this.#request('POST', `/htp/sessions/${encodeURIComponent(threadId)}/done`, { workspacePath, done });
+    }
+
+    deleteSession(threadId: string, workspacePath: string | undefined): Promise<void> {
+        return this.#request('DELETE', `/htp/sessions/${encodeURIComponent(threadId)}${query({ workspace: workspacePath })}`);
+    }
+
+    sessionEdits(threadId: string, workspacePath: string | undefined): Promise<GitFileInfo[]> {
+        return this.#request('GET', `/htp/sessions/${encodeURIComponent(threadId)}/edits${query({ workspace: workspacePath })}`);
+    }
+
+    plan(threadId: string, workspacePath: string | undefined, path: string): Promise<{ path: string; plan: string }> {
+        return this.#request('GET', `/htp/sessions/${encodeURIComponent(threadId)}/plan${query({ path, workspace: workspacePath })}`);
+    }
+
+    automations(): Promise<ScheduleInfo[]> {
+        return this.#request('GET', '/htp/automations');
+    }
+
+    createAutomation(request: CreateScheduleRequest): Promise<ScheduleInfo> {
+        return this.#request('POST', '/htp/automations', request);
+    }
+
+    automationAction(id: string, action: 'pause' | 'resume' | 'run'): Promise<void> {
+        return this.#request('POST', `/htp/automations/${encodeURIComponent(id)}/${action}`, {});
+    }
+
+    deleteAutomation(id: string): Promise<void> {
+        return this.#request('DELETE', `/htp/automations/${encodeURIComponent(id)}`);
+    }
+
+    authenticateMcp(name: string, workspacePath?: string): Promise<void> {
+        return this.#request('POST', '/htp/mcp/authenticate', { workspacePath, name });
+    }
+
+    listDirectory(path: string): Promise<FileEntryInfo[]> {
+        return this.#request('GET', `/htp/fs/tree${query({ path })}`);
+    }
+
+    readFile(path: string): Promise<FileContent> {
+        return this.#request('GET', `/htp/fs/read${query({ path })}`);
+    }
+
+    writeFile(path: string, content: string): Promise<void> {
+        return this.#request('PUT', '/htp/fs/write', { path, content });
+    }
+
+    createEntry(path: string, type: 'file' | 'directory'): Promise<void> {
+        return this.#request('POST', '/htp/fs/create', { path, type });
+    }
+
+    deleteEntry(path: string): Promise<void> {
+        return this.#request('POST', '/htp/fs/delete', { path });
+    }
+
+    renameEntry(path: string, newPath: string): Promise<void> {
+        return this.#request('POST', '/htp/fs/rename', { path, newPath });
+    }
+
+    gitStatus(workspacePath: string): Promise<GitStatus> {
+        return this.#request('GET', `/htp/git/status${query({ workspace: workspacePath })}`);
+    }
+
+    gitDiff(workspacePath: string, path: string, staged = false): Promise<GitDiff> {
+        return this.#request('GET', `/htp/git/diff${query({ workspace: workspacePath, path, staged: staged ? '1' : undefined })}`);
+    }
+
+    lsp(query: LspQuery): Promise<LspQueryResult> {
+        return this.#request('POST', '/htp/lsp/query', query);
+    }
+
+    /** Subscribes to runtime events, reconnecting with backoff when the stream drops. */
+    events(onEvent: (event: RuntimeEvent) => void, onStatus?: (connected: boolean) => void): () => void {
+        let closed = false;
+        let controller: AbortController | undefined;
+        let retryDelay = 500;
+        const connect = async (): Promise<void> => {
+            while (!closed) {
+                controller = new AbortController();
+                try {
+                    const response = await fetch(`${this.serverUrl}/htp/events`, { headers: this.#headers, signal: controller.signal });
+                    if (!response.ok || !response.body) {
+                        throw new Error(`Event stream failed: ${response.status}`);
+                    }
+                    retryDelay = 500;
+                    onStatus?.(true);
+                    await pump(response.body, onEvent);
+                } catch (error) {
+                    if (closed || controller.signal.aborted) {
+                        return;
+                    }
+                    onStatus?.(false);
+                    console.warn('Runtime event stream dropped; reconnecting', error);
+                }
+                onStatus?.(false);
+                await new Promise((resolve) => setTimeout(resolve, retryDelay));
+                retryDelay = Math.min(retryDelay * 2, 15_000);
+            }
+        };
+        void connect();
+        return () => {
+            closed = true;
+            controller?.abort();
+        };
+    }
+}
+
+async function pump(body: ReadableStream<Uint8Array>, onEvent: (event: RuntimeEvent) => void): Promise<void> {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+        const { value, done } = await reader.read();
+        if (done) {
+            return;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        let index: number;
+        while ((index = buffer.indexOf('\n')) >= 0) {
+            const line = buffer.slice(0, index).trim();
+            buffer = buffer.slice(index + 1);
+            if (!line.startsWith('data:')) {
+                continue;
+            }
+            try {
+                onEvent(JSON.parse(line.slice(5).trim()) as RuntimeEvent);
+            } catch {
+                // Ignore malformed frames; the next event restores the view.
+            }
+        }
+    }
+}
+
+function query(params: Record<string, string | boolean | undefined>): string {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== '') {
+            search.set(key, String(value));
+        }
+    }
+    const text = search.toString();
+    return text ? `?${text}` : '';
+}

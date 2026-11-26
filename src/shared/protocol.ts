@@ -1,0 +1,332 @@
+/**
+ * Wire contracts shared by the Mastra runtime (`src/runtime`), the Electron shell (`src/electron`)
+ * and the renderer (`src/renderer`). Everything here is plain data so it survives JSON and IPC.
+ */
+
+/** Handed from the Electron shell to the renderer before it talks to the runtime. */
+export interface BootstrapInfo {
+    serverUrl: string;
+    token: string;
+    appVersion: string;
+    platform: string;
+    dataDir: string;
+    /** Renderer origin the runtime allows for CORS (the `app://` origin or the Vite dev server). */
+    rendererUrl: string;
+}
+
+export interface ModelProviderInfo {
+    /** Provider key as used in model ids, e.g. `zhipuai` or `llmgateway`. */
+    id: string;
+    name: string;
+    apiKeyEnvVar?: string;
+    /** Whether the provider's credential is present, or the provider needs none. */
+    configured: boolean;
+}
+
+export interface RuntimeInfo {
+    name: string;
+    version: string;
+    pid: number;
+    dataDir: string;
+    homeDir: string;
+    copilotHome: string;
+    /** Operating-system account name, for the greeting. */
+    userName: string;
+    providers: ModelProviderInfo[];
+    ollama: { url: string; reachable: boolean };
+    workspaces: WorkspaceInfo[];
+    recentWorkspaces: string[];
+}
+
+export type CustomizationScope = 'user' | 'workspace';
+
+export type InstructionKind = 'agents-md' | 'copilot-instructions' | 'instructions' | 'claude-md' | 'claude-rule';
+
+export interface InstructionFileInfo {
+    /** Absolute path of the file. */
+    path: string;
+    /** Path relative to the scope root, for display. */
+    relativePath: string;
+    scope: CustomizationScope;
+    kind: InstructionKind;
+    name: string;
+    description?: string;
+    /** `applyTo` globs for `*.instructions.md` / `paths` for Claude rules. */
+    applyTo?: string[];
+    /** How the harness activates the file. */
+    activation: 'always' | 'nested' | 'matching' | 'manual';
+    /** Where the file sits in the instruction stack; lower loads first. */
+    precedence: number;
+    error?: string;
+}
+
+export interface SkillInfo {
+    name: string;
+    description: string;
+    path: string;
+    relativePath: string;
+    scope: CustomizationScope;
+    /** True for skills the harness reads from Copilot/Claude/Codex user or workspace folders. */
+    userInvocable: boolean;
+    disableModelInvocation: boolean;
+    argumentHint?: string;
+    /** True when a workspace skill has the same name and is the one the agent resolves. */
+    shadowed?: boolean;
+    error?: string;
+}
+
+export interface AgentInfo {
+    /** Stable id used for the controller mode and subagent type. */
+    id: string;
+    name: string;
+    description: string;
+    path: string;
+    relativePath: string;
+    scope: CustomizationScope;
+    /** Tool references exactly as written in the file, e.g. `['read', 'search', 'github/*']`. */
+    tools?: string[];
+    model?: string[];
+    reasoningEffort?: string;
+    skills?: string[];
+    argumentHint?: string;
+    userInvocable: boolean;
+    disableModelInvocation: boolean;
+    error?: string;
+}
+
+export type McpTransport = 'stdio' | 'http' | 'sse';
+
+export type McpServerStatus = 'stopped' | 'connecting' | 'connected' | 'needs-auth' | 'error';
+
+export interface McpServerInfo {
+    name: string;
+    scope: CustomizationScope;
+    /** Absolute path of the configuration file that defines the server. */
+    sourceFile: string;
+    transport: McpTransport;
+    enabled: boolean;
+    command?: string;
+    args?: string[];
+    url?: string;
+    status: McpServerStatus;
+    error?: string;
+    tools: string[];
+}
+
+export interface LspServerInfo {
+    name: string;
+    scope: CustomizationScope | 'builtin';
+    command?: string;
+    args?: string[];
+    /** Extension → language id, as declared in the configuration. */
+    fileExtensions: Record<string, string>;
+    enabled: boolean;
+    status: 'idle' | 'starting' | 'ready' | 'error' | 'unavailable';
+    error?: string;
+}
+
+export interface Customizations {
+    workspacePath: string;
+    instructions: InstructionFileInfo[];
+    skills: SkillInfo[];
+    agents: AgentInfo[];
+    mcpServers: McpServerInfo[];
+    lspServers: LspServerInfo[];
+}
+
+export interface WorkspaceInfo {
+    path: string;
+    name: string;
+    /** Key the workspace's AgentController is registered under. */
+    controllerId: string;
+    isGitRepo: boolean;
+    branch?: string;
+    resourcePrefix: string;
+}
+
+export type SessionStatus = 'idle' | 'running' | 'needs-input' | 'error';
+
+export interface SessionSummary {
+    /** Thread id; sessions use one thread each, so it doubles as the session id. */
+    id: string;
+    workspacePath?: string;
+    title: string;
+    status: SessionStatus;
+    modeId?: string;
+    modelId?: string;
+    createdAt: string;
+    updatedAt: string;
+    done: boolean;
+}
+
+export interface CreateSessionRequest {
+    workspacePath?: string;
+    modeId?: string;
+    modelId?: string;
+    permissions?: PermissionPreset;
+}
+
+export type PermissionPreset = 'manual' | 'allow-all';
+
+export interface FileEntryInfo {
+    /** Path relative to the workspace root, using `/` separators. */
+    path: string;
+    name: string;
+    type: 'file' | 'directory';
+    size?: number;
+}
+
+export interface FileContent {
+    path: string;
+    /** UTF-8 text, or base64 for binary files. */
+    content: string;
+    encoding: 'utf8' | 'base64';
+    truncated: boolean;
+    size: number;
+}
+
+export type GitFileStatus = 'added' | 'modified' | 'deleted' | 'renamed' | 'untracked' | 'conflicted';
+
+export interface GitFileInfo {
+    path: string;
+    previousPath?: string;
+    status: GitFileStatus;
+    staged: boolean;
+    additions: number;
+    deletions: number;
+}
+
+export interface GitDiff {
+    /** Content on the base commit; empty for new files. */
+    original: string;
+    /** Current content; empty for deleted files. */
+    modified: string;
+    /** Unified diff from `git`. */
+    diff: string;
+    error?: string;
+}
+
+export interface GitStatus {
+    isRepo: boolean;
+    branch?: string;
+    files: GitFileInfo[];
+    error?: string;
+}
+
+export type LspQueryKind = 'diagnostics' | 'hover' | 'definition' | 'implementation';
+
+export interface LspQuery {
+    kind: LspQueryKind;
+    /** Absolute workspace folder; omit for quick chats, which have no language servers. */
+    workspacePath?: string;
+    /** Workspace-relative file path. */
+    path: string;
+    /** Current editor buffer content, so servers see unsaved changes. */
+    content: string;
+    /** 1-based position for hover, definition and implementation queries. */
+    line?: number;
+    character?: number;
+}
+
+export interface LspDiagnosticView {
+    severity: string;
+    message: string;
+    line: number;
+    character: number;
+    endLine?: number;
+    endCharacter?: number;
+    source?: string;
+}
+
+export interface LspLocationView {
+    /** Absolute path of the target file. */
+    path: string;
+    line: number;
+    character: number;
+}
+
+export type LspQueryResult =
+    | { kind: 'diagnostics'; diagnostics: LspDiagnosticView[] }
+    | { kind: 'hover'; hover: string | null }
+    | { kind: 'definition' | 'implementation'; locations: LspLocationView[] }
+    | { kind: 'error'; message: string };
+
+/** One row of the model picker. */
+export interface ModelInfo {
+    id: string;
+    provider: string;
+    modelName: string;
+    releaseDate?: string;
+    hasApiKey: boolean;
+    apiKeyEnvVar?: string;
+    useCount: number;
+}
+
+export type ModeKind = 'builtin' | 'custom-agent';
+
+export interface ModeInfo {
+    id: string;
+    name: string;
+    description: string;
+    isDefault: boolean;
+    kind: ModeKind;
+    /** Path of the custom agent file this mode comes from. */
+    path?: string;
+    argumentHint?: string;
+    /** Model a custom agent names in its file, when it is available. Sessions started without a model use it. */
+    modelId?: string;
+}
+
+/** Sent on the `/htp/events` SSE stream so panels refresh when the workspace changes underneath them. */
+export type RuntimeEvent =
+    | { type: 'workspaces-changed' }
+    | { type: 'models-changed' }
+    | { type: 'sessions-changed'; workspacePath?: string }
+    | { type: 'customizations-changed'; workspacePath: string }
+    | { type: 'git-changed'; workspacePath: string }
+    | { type: 'mcp-status'; workspacePath: string; servers: McpServerInfo[] }
+    | { type: 'mcp-auth'; workspacePath: string; server: string; url: string }
+    | { type: 'log'; level: 'info' | 'warn' | 'error'; message: string };
+
+/** A recurring prompt, backed by a Mastra schedule that posts into a dedicated session. */
+export interface ScheduleInfo {
+    id: string;
+    name: string;
+    prompt: string;
+    cron?: string;
+    status: 'active' | 'paused' | 'completed';
+    workspacePath?: string;
+    /** Session that receives each run, shown in the sidebar like any other. */
+    threadId?: string;
+    createdAt?: string;
+    updatedAt?: string;
+    lastRunAt?: string;
+    nextRunAt?: string;
+}
+
+export interface CreateScheduleRequest {
+    name: string;
+    prompt: string;
+    /** Cron expression, or empty for a one-off run at `runAt`. */
+    cron?: string;
+    runAt?: string;
+    workspacePath?: string;
+    modeId?: string;
+    modelId?: string;
+    permissions?: PermissionPreset;
+}
+
+export interface AppSettings {
+    recentWorkspaces: string[];
+    /** Workspaces whose own `.mcp.json` / `.vscode/mcp.json` servers may start without asking again. */
+    trustedWorkspaces: string[];
+    defaultModelId?: string;
+    permissionPreset: PermissionPreset;
+}
+
+export interface PermissionRulesView {
+    categories?: Record<string, PermissionPolicyView>;
+    tools?: Record<string, PermissionPolicyView>;
+}
+
+export type PermissionPolicyView = 'allow' | 'ask' | 'deny';

@@ -1,0 +1,153 @@
+import type {
+    AppSettings,
+    CreateScheduleRequest,
+    Customizations,
+    GitFileInfo,
+    GitStatus,
+    ModeInfo,
+    ModelInfo,
+    PermissionPreset,
+    RuntimeInfo,
+    ScheduleInfo,
+    SessionSummary,
+    WorkspaceInfo,
+} from '../../shared/protocol';
+import { CONTROLLER_KEY_QUICK } from '../../shared/constants';
+
+export type TabKind = 'file' | 'diff' | 'customizations' | 'automations' | 'settings' | 'plan';
+
+export interface EditorTab {
+    id: string;
+    kind: TabKind;
+    title: string;
+    /** Absolute file path for file tabs, and the target file for diffs and plans. */
+    path?: string;
+    workspacePath?: string;
+    /** Repository-relative path shown in the tab, when the file belongs to an open workspace. */
+    relativePath?: string;
+    diff?: { original: string; modified: string; originalTitle: string; modifiedTitle: string };
+    threadId?: string;
+}
+
+export interface Toast {
+    id: number;
+    kind: 'info' | 'success' | 'warning' | 'error';
+    message: string;
+    detail?: string;
+}
+
+/** Options for the next session, chosen on the welcome screen. */
+export interface SessionDraft {
+    /** `undefined` means no workspace (quick chat). */
+    workspacePath?: string;
+    modeId?: string;
+    modelId?: string;
+    permissions: PermissionPreset;
+}
+
+export interface AppState {
+    phase: 'waiting-runtime' | 'connecting' | 'ready' | 'error';
+    runtimeError?: string;
+    runtime: RuntimeInfo | null;
+    settings: AppSettings | null;
+    workspaces: WorkspaceInfo[];
+    sessions: SessionSummary[];
+    activeSessionId?: string;
+    draft: SessionDraft;
+    models: ModelInfo[];
+    modes: ModeInfo[];
+    defaultModelId?: string;
+    customizations: Customizations | null;
+    customizationsWorkspacePath?: string;
+    automations: ScheduleInfo[];
+    tabs: EditorTab[];
+    activeTabId?: string;
+    sidebarOpen: boolean;
+    secondaryOpen: boolean;
+    /** Bumped whenever a file changes so trees and editors can refresh. */
+    fileRevision: number;
+    gitStatus: GitStatus | null;
+    /** Workspace the cached `gitStatus` belongs to. */
+    gitWorkspacePath?: string;
+    sessionEdits: GitFileInfo[];
+    toasts: Toast[];
+    eventStream: 'connecting' | 'open' | 'closed';
+    /** Progress indicator shown in the status bar while an operation runs. */
+    busy: string | null;
+}
+
+const LAYOUT_KEY = 'htp.layout';
+const DRAFT_KEY = 'htp.draft';
+const THEME_KEY = 'htp.theme';
+
+export const DEFAULT_DRAFT: SessionDraft = { permissions: 'manual' };
+
+function readJson<T>(key: string): Partial<T> {
+    try {
+        return JSON.parse(localStorage.getItem(key) ?? '{}') as Partial<T>;
+    } catch {
+        return {};
+    }
+}
+
+export function loadTheme(): string {
+    return localStorage.getItem(THEME_KEY) ?? 'cyan';
+}
+
+export function saveTheme(theme: string): void {
+    localStorage.setItem(THEME_KEY, theme);
+    document.documentElement.dataset.theme = theme;
+}
+
+export function initialState(): AppState {
+    const layout = readJson<Pick<AppState, 'sidebarOpen' | 'secondaryOpen'>>(LAYOUT_KEY);
+    const draft = { ...DEFAULT_DRAFT, ...readJson<SessionDraft>(DRAFT_KEY) };
+    return {
+        phase: 'waiting-runtime',
+        runtime: null,
+        settings: null,
+        workspaces: [],
+        sessions: [],
+        draft,
+        models: [],
+        modes: [],
+        customizations: null,
+        automations: [],
+        tabs: [],
+        /** `undefined` shows the chat (or welcome screen) instead of an editor tab. */
+        activeTabId: undefined,
+        sidebarOpen: layout.sidebarOpen ?? true,
+        secondaryOpen: layout.secondaryOpen ?? true,
+        fileRevision: 0,
+        gitStatus: null,
+        gitWorkspacePath: undefined,
+        sessionEdits: [],
+        toasts: [],
+        eventStream: 'connecting',
+        busy: null,
+    };
+}
+
+export function persistLayout(state: AppState): void {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify({ sidebarOpen: state.sidebarOpen, secondaryOpen: state.secondaryOpen }));
+}
+
+export function persistDraft(draft: SessionDraft): void {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+}
+
+/** The Mastra controller key that serves a session's workspace. */
+export function controllerIdFor(state: AppState, workspacePath: string | undefined): string {
+    if (workspacePath === undefined) {
+        return CONTROLLER_KEY_QUICK;
+    }
+    return state.workspaces.find((workspace) => workspace.path === workspacePath)?.controllerId ?? CONTROLLER_KEY_QUICK;
+}
+
+export function workspaceName(path: string): string {
+    return path.slice(path.lastIndexOf('/') + 1) || path;
+}
+
+export function workspaceHome(path: string, home: string | undefined): string {
+    return home && path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path;
+}

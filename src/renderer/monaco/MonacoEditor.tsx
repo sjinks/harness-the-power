@@ -1,0 +1,261 @@
+import { useEffect, useImperativeHandle, useRef, useState, type ForwardedRef } from 'react';
+import type * as Monaco from 'monaco-editor';
+import type { LspQueryKind, LspQueryResult } from '../../shared/protocol';
+import { languageForPath, loadMonaco } from './loader';
+
+export interface EditorHandle {
+    revealLine(line: number): void;
+    focus(): void;
+}
+
+export type LspQueryFn = (query: { kind: LspQueryKind; path: string; content: string; line: number; character: number }) => Promise<LspQueryResult>;
+
+interface MonacoEditorProps {
+    value: string;
+    path: string;
+    onChange?: (value: string) => void;
+    readOnly?: boolean;
+    /** Language-server queries for the workspace the file belongs to. */
+    lsp?: LspQueryFn;
+    /** Called for definitions in another file; the editor opens it instead of navigating in place. */
+    onOpenFile?: (path: string, line: number) => void;
+}
+
+const DIAGNOSTICS_OWNER = 'htp-lsp';
+const DIAGNOSTICS_DELAY_MS = 600;
+/** Monaco languages whose hover and definition providers are already wired to the language servers. */
+const registered = new Set<string>();
+/** Props of every mounted editor by model URI. Providers are registered once per language, so they look the editor up here. */
+const editorsByUri = new Map<string, MonacoEditorProps>();
+
+/** Registers hover/definition providers once per Monaco language. Each call resolves the editor that owns the model. */
+function registerLanguageFeatures(monaco: typeof Monaco, language: string): void {
+    if (registered.has(language)) {
+        return;
+    }
+    registered.add(language);
+    const forModel = (model: Monaco.editor.ITextModel): MonacoEditorProps | undefined => editorsByUri.get(model.uri.toString());
+    monaco.languages.registerHoverProvider(language, {
+        provideHover: async (model, position) => {
+            const props = forModel(model);
+            if (!props?.lsp) {
+                return null;
+            }
+            const result = await props.lsp({ kind: 'hover', path: props.path, content: model.getValue(), line: position.lineNumber, character: position.column }).catch(() => undefined);
+            return result?.kind === 'hover' && result.hover ? { contents: [{ value: result.hover }], range: monaco.Range.fromPositions(position) } : null;
+        },
+    });
+    monaco.languages.registerDefinitionProvider(language, {
+        provideDefinition: async (model, position) => {
+            const props = forModel(model);
+            if (!props?.lsp) {
+                return null;
+            }
+            const result = await props.lsp({ kind: 'definition', path: props.path, content: model.getValue(), line: position.lineNumber, character: position.column }).catch(() => undefined);
+            if (result?.kind !== 'definition') {
+                return null;
+            }
+            // The editor shows one file: a definition elsewhere opens that file, as the Files panel would.
+            const first = result.locations[0];
+            if (!first) {
+                return null;
+            }
+            if (first.path !== props.path) {
+                props.onOpenFile?.(first.path, first.line);
+                return null;
+            }
+            return result.locations.map((location) => ({ uri: model.uri, range: new monaco.Range(location.line, location.character, location.line, location.character + 1) }));
+        },
+    });
+}
+
+/** Monaco's optional built-in TypeScript checker, when that contribution is present. */
+function typescriptDefaults(monaco: typeof Monaco, name: 'typescriptDefaults' | 'javascriptDefaults'): { setDiagnosticsOptions(options: Record<string, unknown>): void } | undefined {
+    const contribution = (monaco.languages as unknown as { typescript?: Record<string, { setDiagnosticsOptions(options: Record<string, unknown>): void } | undefined> }).typescript;
+    return contribution?.[name];
+}
+
+/** Monaco text editor for one file. Its model is keyed by the file's path, so each file has exactly one model. */
+export function MonacoEditor({ ref, value, path, onChange, readOnly, lsp, onOpenFile }: MonacoEditorProps & { ref?: ForwardedRef<EditorHandle> }): React.ReactNode {
+    const container = useRef<HTMLDivElement>(null);
+    const editor = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
+    const [error, setError] = useState<string>();
+    const [editorReady, setEditorReady] = useState(false);
+    const latest = useRef({ value, path, onChange, readOnly, lsp, onOpenFile });
+    latest.current = { value, path, onChange, readOnly, lsp, onOpenFile };
+    editorsByUri.set(`file://${path}`, latest.current);
+    /** The last text this editor reported upwards, so its own echoes are not pushed back in. */
+    const emitted = useRef<string | null>(null);
+
+    useImperativeHandle(ref, () => ({
+        revealLine: (line: number) => editor.current?.revealLineInCenter(line),
+        focus: () => editor.current?.focus(),
+    }), []);
+
+    useEffect(() => {
+        let disposed = false;
+        let instance: Monaco.editor.IStandaloneCodeEditor | undefined;
+        void loadMonaco().then(
+            (monaco) => {
+                if (disposed || !container.current) {
+                    return;
+                }
+                const initial = latest.current;
+                const language = languageForPath(initial.path);
+                const uri = monaco.Uri.file(initial.path);
+                const model = monaco.editor.createModel(initial.value, language, uri);
+                if (language === 'typescript' || language === 'javascript') {
+                    // A TypeScript language server reports the same problems; Monaco's built-in checker would double them.
+                    const defaults = language === 'typescript' ? typescriptDefaults(monaco, 'typescriptDefaults') : typescriptDefaults(monaco, 'javascriptDefaults');
+                    defaults?.setDiagnosticsOptions({ noSemanticValidation: Boolean(initial.lsp), noSyntaxValidation: Boolean(initial.lsp) });
+                }
+                const created = monaco.editor.create(container.current, {
+                    model,
+                    theme: 'htp-cyber',
+                    automaticLayout: true,
+                    fontFamily: 'JetBrains Mono, ui-monospace, monospace',
+                    fontSize: 13,
+                    minimap: { enabled: false },
+                    scrollBeyondLastLine: false,
+                    smoothScrolling: true,
+                    cursorBlinking: 'phase',
+                    padding: { top: 12, bottom: 12 },
+                    readOnly: initial.readOnly,
+                    tabSize: 4,
+                    fixedOverflowWidgets: true,
+                });
+                editor.current = created;
+                instance = created;
+                setEditorReady(true);
+                created.onDidChangeModelContent(() => {
+                    emitted.current = created.getValue();
+                    latest.current.onChange?.(created.getValue());
+                });
+                created.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => window.dispatchEvent(new CustomEvent('htp:save')));
+                registerLanguageFeatures(monaco, language);
+            },
+            (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
+        );
+        return (): void => {
+            disposed = true;
+            editor.current = null;
+            editorsByUri.delete(`file://${path}`);
+            // The model goes with its editor: a model left behind would block the file from being opened again.
+            instance?.getModel()?.dispose();
+            instance?.dispose();
+        };
+    }, [path]);
+
+    useEffect(() => {
+        const instance = editor.current;
+        const model = instance?.getModel();
+        // Reloads from disk arrive as new props; edits made here were already reported and are skipped.
+        if (!instance || !model || model.getValue() === value || emitted.current === value) {
+            return;
+        }
+        const position = instance.getPosition();
+        model.setValue(value);
+        if (position) {
+            instance.setPosition(position);
+        }
+    }, [value]);
+
+    // `editorReady` matters: Monaco can take longer to load than the delay below, and the first check would find no model.
+    useEffect(() => {
+        if (!lsp || !editorReady) {
+            return undefined;
+        }
+        let cancelled = false;
+        const timer = setTimeout(async () => {
+            const result = await lsp({ kind: 'diagnostics', path, content: value, line: 1, character: 1 }).catch(() => undefined);
+            if (cancelled || !result || result.kind !== 'diagnostics') {
+                return;
+            }
+            const monaco = await loadMonaco();
+            const model = editor.current?.getModel();
+            if (cancelled || !model) {
+                return;
+            }
+            const severity = { error: monaco.MarkerSeverity.Error, warning: monaco.MarkerSeverity.Warning, info: monaco.MarkerSeverity.Info, hint: monaco.MarkerSeverity.Hint } as const;
+            monaco.editor.setModelMarkers(
+                model,
+                DIAGNOSTICS_OWNER,
+                result.diagnostics.map((diagnostic) => ({
+                    severity: severity[diagnostic.severity as keyof typeof severity] ?? monaco.MarkerSeverity.Info,
+                    message: diagnostic.message,
+                    startLineNumber: diagnostic.line,
+                    startColumn: diagnostic.character,
+                    endLineNumber: diagnostic.endLine ?? diagnostic.line,
+                    endColumn: diagnostic.endCharacter ?? diagnostic.character + 1,
+                    source: diagnostic.source,
+                })),
+            );
+        }, DIAGNOSTICS_DELAY_MS);
+        return (): void => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [value, lsp, path, editorReady]);
+
+    return (
+        <div className="htp-monaco">
+            <div ref={container} className="htp-monaco__host" />
+            {error && <div className="cyber-alert cyber-alert--error">{error}</div>}
+        </div>
+    );
+}
+
+interface DiffEditorProps {
+    original: string;
+    modified: string;
+    language: string;
+}
+
+/** Inline diff for reviewing a change against its base. */
+export function DiffEditor({ original, modified, language }: DiffEditorProps): React.ReactNode {
+    const container = useRef<HTMLDivElement>(null);
+    const instance = useRef<Monaco.editor.IStandaloneDiffEditor | null>(null);
+    const [error, setError] = useState<string>();
+    useEffect(() => {
+        let disposed = false;
+        void loadMonaco().then(
+            (monaco) => {
+                if (disposed || !container.current) {
+                    return;
+                }
+                const editor = monaco.editor.createDiffEditor(container.current, {
+                    theme: 'htp-cyber',
+                    automaticLayout: true,
+                    readOnly: true,
+                    renderSideBySide: false,
+                    minimap: { enabled: false },
+                    fontFamily: 'JetBrains Mono, ui-monospace, monospace',
+                    fontSize: 12.5,
+                    scrollBeyondLastLine: false,
+                    lineNumbersMinChars: 4,
+                    renderOverviewRuler: false,
+                });
+                editor.setModel({
+                    original: monaco.editor.createModel(original, language),
+                    modified: monaco.editor.createModel(modified, language),
+                });
+                instance.current = editor;
+            },
+            (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
+        );
+        return (): void => {
+            disposed = true;
+            const editor = instance.current;
+            instance.current = null;
+            editor?.getOriginalEditor().getModel()?.dispose();
+            editor?.getModifiedEditor().getModel()?.dispose();
+            editor?.dispose();
+        };
+    }, [original, modified, language]);
+    return (
+        <div className="htp-monaco">
+            <div ref={container} className="htp-monaco__host" />
+            {error && <div className="cyber-alert cyber-alert--error">{error}</div>}
+        </div>
+    );
+}

@@ -1,0 +1,669 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { realpath, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import type { ToolsInput } from '@mastra/core/agent';
+import type { AgentController, AvailableModel, CustomAvailableModel, Session } from '@mastra/core/agent-controller';
+import type { MastraMemory } from '@mastra/core/memory';
+import type { Mastra } from '@mastra/core/mastra';
+import type { MastraModelGatewayInterface } from '@mastra/core/llm';
+import type { MastraCompositeStore } from '@mastra/core/storage';
+import type { CreateSessionRequest, GitFileInfo, LspServerInfo, McpServerInfo, SessionStatus, SessionSummary, WorkspaceInfo } from '../shared/protocol.js';
+import { discoverCustomizations, type CustomizationSnapshot } from './customizations/index.js';
+import { buildController, pickDefaultModel, type BuiltController } from './controller.js';
+import { runtimeEvents } from './events.js';
+import { loadEnvFile } from './env.js';
+import { gitBranch, gitIsRepo, gitStatus } from './git.js';
+import { loadLspServers, toMastraLspConfig, type LspServerConfig } from './lsp-config.js';
+import type { Logger } from './log.js';
+import type { McpManager } from './mcp.js';
+import { loadMcpServers, type McpServerConfig } from './mcp-config.js';
+import type { ModelUsageStore } from './model-usage.js';
+import type { OllamaGateway } from './models.js';
+import type { SettingsStore } from './settings.js';
+import { TOOL, permissionRulesFor } from './tools.js';
+import { displayRelative, loadDotEnv, RouteError, trimToSnippet } from './util.js';
+
+export const QUICK_CONTROLLER_ID = 'quick';
+
+/** Tools whose successful calls change the workspace and therefore count as a session's edits. */
+const EDIT_TOOLS = new Set<string>([TOOL.writeFile, TOOL.editFile, TOOL.deletePath, TOOL.mkdir, TOOL.applyPatch]);
+
+/** Length of the title derived from a session's first message. */
+const TITLE_SNIPPET_LENGTH = 80;
+
+type Variables = Record<string, string | undefined>;
+
+type CatalogModel = AvailableModel | CustomAvailableModel;
+
+const CATALOG_WAIT_MS = 8_000;
+/** Shape of a model id that names its provider, such as `ollama/qwen3:8b`. */
+const AVAILABLE_ID_PATTERN = /^[\w.-]+\/[\w:.-]+$/;
+
+export interface OpenWorkspace {
+    /** Resolved workspace folder; `undefined` for quick chats without a workspace. */
+    path?: string;
+    name: string;
+    controllerId: string;
+    /** Mastra memory resource that owns the workspace's threads. */
+    resourceId: string;
+    built: BuiltController;
+    customizations: CustomizationSnapshot;
+    mcpConfig: McpServerConfig[];
+    mcpServers: McpServerInfo[];
+    mcpTools: ToolsInput;
+    /** JSON of the MCP configuration the current connections were built from. */
+    mcpFingerprint: string;
+    lspServers: LspServerInfo[];
+    lspConfig?: LspServerConfig[];
+    isGitRepo: boolean;
+    branch?: string;
+    /** Whether workspace-defined MCP servers may start. */
+    trusted: boolean;
+    /** Changes whenever files or settings that shape the controller change. */
+    fingerprint: string;
+    /** True when a rebuild was deferred because a run was active. */
+    stale: boolean;
+    /** Bumped whenever the controller is replaced; clients resubscribe when it changes. */
+    generation: number;
+    unsubscribers: Array<() => void>;
+}
+
+export interface WorkspaceManagerOptions {
+    mastra: Mastra;
+    storage: MastraCompositeStore;
+    memory: MastraMemory;
+    mcp: McpManager;
+    ollama: OllamaGateway;
+    gateways: MastraModelGatewayInterface[];
+    settings: SettingsStore;
+    modelUsage: ModelUsageStore;
+    appRoot: string;
+    copilotHome: string;
+    home: string;
+    appVersion: string;
+    log: Logger;
+}
+
+function controllerIdFor(path: string): string {
+    return `ws-${createHash('sha256').update(path).digest('hex').slice(0, 12)}`;
+}
+
+function keyFor(path: string | undefined): string {
+    return path ? controllerIdFor(path) : QUICK_CONTROLLER_ID;
+}
+
+function sessionStatus(session: Session<HarnessStateLike>): SessionStatus {
+    if (session.run.isRunning()) {
+        return 'running';
+    }
+    return session.approval.isArmed() || session.suspensions.hasPending() ? 'needs-input' : 'idle';
+}
+
+interface HarnessStateLike {
+    permissionRules?: unknown;
+}
+
+/** File paths touched by a tool call, including the files named inside an `apply_patch` payload. */
+export function pathsOfEdit(toolName: string, args: unknown): string[] {
+    if (!args || typeof args !== 'object') {
+        return [];
+    }
+    const record = args as Record<string, unknown>;
+    if (typeof record.path === 'string') {
+        return [record.path];
+    }
+    if (toolName === TOOL.applyPatch && typeof record.patch === 'string') {
+        return record.patch
+            .split('\n')
+            .filter((line) => /^\*\*\* (Add|Update|Delete) File: /.test(line))
+            .map((line) => line.replace(/^\*\*\* (Add|Update|Delete) File: /, ''));
+    }
+    return [];
+}
+
+/**
+ * Owns one AgentController per open workspace. A workspace's controller is rebuilt whenever its customizations,
+ * MCP servers or LSP servers change, which is what picks up edits to AGENTS.md, skills or agent files.
+ */
+export class WorkspaceManager {
+    readonly #options: WorkspaceManagerOptions;
+    readonly #open = new Map<string, OpenWorkspace>();
+    #notifySessions: NodeJS.Timeout | undefined;
+    #modelCatalog: CatalogModel[] = [];
+    #catalogLoad: Promise<CatalogModel[]> | undefined;
+
+    constructor(options: WorkspaceManagerOptions) {
+        this.#options = options;
+    }
+
+    /** The controller for chats that are not tied to a folder: user instructions and user skills only. */
+    quick(): OpenWorkspace | undefined {
+        return this.#open.get(QUICK_CONTROLLER_ID);
+    }
+
+    find(path?: string): OpenWorkspace | undefined {
+        if (path === undefined) {
+            return this.quick();
+        }
+        return this.list().find((workspace) => workspace.path === path);
+    }
+
+    findByController(controllerId: string): OpenWorkspace | undefined {
+        return [...this.#open.values()].find((workspace) => workspace.controllerId === controllerId);
+    }
+
+    list(): OpenWorkspace[] {
+        return [...this.#open.values()].filter((workspace) => workspace.path !== undefined);
+    }
+
+    info(workspace: OpenWorkspace): WorkspaceInfo {
+        return {
+            path: workspace.path ?? '',
+            name: workspace.name,
+            controllerId: workspace.controllerId,
+            isGitRepo: workspace.isGitRepo,
+            branch: workspace.branch,
+            resourcePrefix: workspace.resourceId,
+        };
+    }
+
+    #scheduleSessionNotification(workspacePath?: string): void {
+        if (this.#notifySessions) {
+            return;
+        }
+        this.#notifySessions = setTimeout(() => {
+            this.#notifySessions = undefined;
+            runtimeEvents.emit({ type: 'sessions-changed', workspacePath });
+        }, 250);
+    }
+
+    #variablesFor(workspace: OpenWorkspace): Variables {
+        return { ...process.env, ...(workspace.path ? loadDotEnv(join(workspace.path, '.env')) : {}), workspaceFolder: workspace.path };
+    }
+
+    /** Resolves a model reference from a custom agent file: a bare name such as `gpt-5.4`, or a full `provider/model` id. */
+    resolveModelReference(reference: string): string | undefined {
+        const wanted = reference.trim();
+        return (
+            this.#modelCatalog.find((model) => model.hasApiKey && model.id === wanted)?.id ??
+            this.#modelCatalog.find((model) => model.hasApiKey && model.modelName.toLowerCase() === wanted.toLowerCase())?.id
+        );
+    }
+
+    #register(controller: AgentController): void {
+        // `Mastra` copies the controllers passed to its constructor, so later ones join its live registry here.
+        this.#options.mastra.listAgentControllers()[controller.id] = controller;
+        controller.__registerMastra(this.#options.mastra);
+    }
+
+    async #dispose(workspace: OpenWorkspace): Promise<void> {
+        const registry = this.#options.mastra.listAgentControllers();
+        if (registry[workspace.controllerId] === workspace.built.controller) {
+            delete registry[workspace.controllerId];
+        }
+        for (const unsubscribe of workspace.unsubscribers.splice(0)) {
+            unsubscribe();
+        }
+        await workspace.built.controller.destroy().catch(() => undefined);
+        await workspace.built.workspace?.destroy().catch(() => undefined);
+        // Destroying the controller leaves its agent registered under its id, and Mastra then skips the agent of the
+        // rebuilt controller, which shares that id. An agent Mastra does not know cannot use custom model gateways.
+        this.#options.mastra.removeAgent(workspace.built.agent.id);
+    }
+
+    #watchSessions(workspace: OpenWorkspace, controller: AgentController): void {
+        controller.onSessionCreated((session) => {
+            const toolNames = new Map<string, string>();
+            session.subscribe((event) => {
+                if (event.type === 'tool_start') {
+                    toolNames.set(event.toolCallId, event.toolName);
+                }
+                const edited = event.type === 'tool_end' && EDIT_TOOLS.has(toolNames.get(event.toolCallId) ?? '') && !event.denied && !event.isError;
+                if (edited || event.type === 'agent_end' || event.type === 'mode_changed' || event.type === 'model_changed' || event.type === 'thread_title_updated') {
+                    this.#scheduleSessionNotification(workspace.path);
+                }
+            });
+        });
+    }
+
+    /** After a session's first turn, replaces its placeholder title with one Mastra generates from the conversation. */
+    async #generateTitle(workspace: OpenWorkspace, session: Session): Promise<void> {
+        const threadId = session.thread.getId();
+        if (!threadId) {
+            return;
+        }
+        try {
+            if ((await session.thread.getSetting({ key: 'htpTitled' })) === true) {
+                return;
+            }
+            // The scripted test model cannot write titles; the first-message snippet set on send stays.
+            const title = session.model.get().startsWith('mock/')
+                ? undefined
+                : await workspace.built.controller.generateThreadTitle({ threadId, sessionId: session.identity.getId() });
+            await session.thread.setSetting({ key: 'htpTitled', value: true });
+            if (title) {
+                this.#scheduleSessionNotification(workspace.path);
+            }
+        } catch (error) {
+            this.#options.log.debug('Could not generate a session title', { error: String(error) });
+        }
+    }
+
+    #rescan(workspace: OpenWorkspace, variables: Variables): void {
+        const { copilotHome, home } = this.#options;
+        workspace.customizations = discoverCustomizations({ workspaceRoot: workspace.path, copilotHome, home });
+        workspace.mcpConfig = loadMcpServers({ workspaceRoot: workspace.path, copilotHome, variables, trusted: workspace.trusted }).servers;
+        workspace.lspConfig = workspace.path ? loadLspServers({ workspaceRoot: workspace.path, copilotHome, variables }).servers : [];
+        workspace.lspServers = workspace.lspConfig.map((server) => ({
+            name: server.name,
+            scope: server.scope,
+            command: server.command,
+            args: server.args,
+            fileExtensions: server.fileExtensions,
+            enabled: !server.disabled,
+            status: server.disabled ? 'unavailable' : server.error ? 'error' : 'idle',
+            error: server.error,
+        }));
+        workspace.fingerprint = JSON.stringify([workspace.customizations.fingerprint, workspace.mcpConfig, workspace.lspConfig]);
+    }
+
+    async #build(workspace: OpenWorkspace, variables: Variables): Promise<void> {
+        const log = this.#options.log.child({ workspace: workspace.name });
+        const mcpChanged = JSON.stringify(workspace.mcpConfig) !== workspace.mcpFingerprint;
+        if (mcpChanged || workspace.path === undefined) {
+            const connection = await this.#options.mcp.connect(workspace.path, workspace.mcpConfig, log);
+            workspace.mcpTools = connection.tools;
+            workspace.mcpServers = connection.servers;
+            workspace.mcpFingerprint = JSON.stringify(workspace.mcpConfig);
+        } else {
+            // The configuration did not change, so keep the live connections and just re-read their current tools.
+            workspace.mcpTools = this.#options.mcp.toolsOf(workspace.path);
+            workspace.mcpServers = this.#options.mcp.statuses(workspace.path);
+        }
+        workspace.unsubscribers.push(
+            this.#options.mcp.onStatus((changedPath, servers) => {
+                if (changedPath === workspace.path) {
+                    workspace.mcpServers = servers;
+                    runtimeEvents.emit({ type: 'mcp-status', workspacePath: workspace.path ?? '', servers });
+                }
+            }),
+        );
+        const built = buildController({
+            controllerId: workspace.controllerId,
+            workspacePath: workspace.path,
+            workspaceName: workspace.name,
+            gitBranch: workspace.branch,
+            customizations: workspace.customizations,
+            mcpTools: workspace.mcpTools,
+            storage: this.#options.storage,
+            memory: this.#options.memory,
+            appVersion: this.#options.appVersion,
+            defaultPermissions: permissionRulesFor(this.#options.settings.get().permissionPreset),
+            gateways: this.#options.gateways,
+            modelUseCount: this.#options.modelUsage,
+            lspSearchPaths: [this.#options.appRoot],
+            ...(workspace.path && workspace.lspConfig
+                ? { lsp: toMastraLspConfig(workspace.lspConfig, workspace.path, this.#options.appRoot) }
+                : {}),
+            resolveAgentModel: (reference) => this.resolveModelReference(reference),
+            log,
+        });
+        this.#register(built.controller);
+        await built.controller.init();
+        workspace.built = built;
+        workspace.generation += 1;
+        workspace.stale = false;
+        this.#watchSessions(workspace, built.controller);
+        built.setDefaultModel(this.defaultModel());
+        // The catalog may need a slow download from models.dev; the rest of the workspace does not wait for it.
+        this.#catalogLoad ??= this.#loadCatalog();
+    }
+
+    #all(): OpenWorkspace[] {
+        return [...this.#open.values()].filter((workspace) => workspace.built);
+    }
+
+    /** The model new sessions start with when neither they nor their agent names one. */
+    defaultModel(): string | undefined {
+        return pickDefaultModel(this.#modelCatalog, this.#options.settings.get().defaultModelId);
+    }
+
+    #applyDefaultModel(): void {
+        const model = this.defaultModel();
+        for (const workspace of this.#all()) {
+            workspace.built.setDefaultModel(model);
+        }
+    }
+
+    async #loadCatalog(refresh = false): Promise<CatalogModel[]> {
+        const source = this.quick() ?? [...this.#open.values()].find((candidate) => candidate.built);
+        try {
+            if (refresh && source) {
+                source.built.controller.invalidateAvailableModelsCache();
+            }
+            const models = source ? await source.built.controller.listAvailableModels() : [];
+            this.#modelCatalog = models;
+            this.#applyDefaultModel();
+            runtimeEvents.emit({ type: 'models-changed' });
+            return models;
+        } catch (error) {
+            // Leave the load uncached so that a later request tries again.
+            this.#catalogLoad = undefined;
+            this.#options.log.warn('Could not load the model catalog', { error: String(error) });
+            return this.#modelCatalog;
+        }
+    }
+
+    /**
+     * The models every workspace can use, the same for all of them. The first load may have to download the model
+     * catalog; `timeoutMs` bounds how long to wait for a load that is still running, and answers with what is known.
+     */
+    async models({ timeoutMs = Infinity, refresh = false } = {}): Promise<CatalogModel[]> {
+        if (refresh || (!this.#catalogLoad && this.#all().length > 0)) {
+            this.#catalogLoad = this.#loadCatalog(refresh);
+        }
+        if (this.#catalogLoad) {
+            await (Number.isFinite(timeoutMs) ? Promise.race([this.#catalogLoad, new Promise((resolve) => setTimeout(resolve, timeoutMs))]) : this.#catalogLoad);
+        }
+        return this.#modelCatalog;
+    }
+
+    /** The model a new session starts with: the one asked for, else the default. Fails with a reason when neither works. */
+    #sessionModel(requested: string | undefined): string {
+        if (!requested) {
+            const model = this.defaultModel();
+            if (!model) {
+                throw new RouteError('No model is available. Add a provider API key, or start Ollama, then try again.', 400);
+            }
+            return model;
+        }
+        const known = this.#modelCatalog.find((model) => model.id === requested);
+        if (known && !known.hasApiKey) {
+            throw new RouteError(`No API key is configured for ${known.provider}. Set ${known.apiKeyEnvVar}, then try again.`, 400);
+        }
+        if (known) {
+            return known.id;
+        }
+        const byName = this.resolveModelReference(requested);
+        if (byName) {
+            return byName;
+        }
+        if (AVAILABLE_ID_PATTERN.test(requested)) {
+            // A full id is taken as given: the catalog can lag behind, for example right after a model is pulled into Ollama.
+            return requested;
+        }
+        throw new RouteError(`Model "${requested}" is not available. Pick one from the model list.`, 400);
+    }
+
+    /** Rescans a workspace and rebuilds its controller when something changed. Returns whether it was rebuilt. */
+    async refresh(workspace: OpenWorkspace, options: { force?: boolean } = {}): Promise<boolean> {
+        if (!workspace.path || !workspace.built) {
+            return false;
+        }
+        const variables = this.#variablesFor(workspace);
+        const before = workspace.fingerprint;
+        workspace.branch = workspace.isGitRepo ? await gitBranch(workspace.path) : undefined;
+        this.#rescan(workspace, variables);
+        if (!options.force && before === workspace.fingerprint) {
+            return false;
+        }
+        if (workspace.built.controller.listActiveThreadRuns().length > 0) {
+            // Never interrupt a running agent; the next send or periodic refresh picks the change up.
+            workspace.stale = true;
+            return false;
+        }
+        await this.#dispose(workspace);
+        await this.#build(workspace, variables);
+        runtimeEvents.emit({ type: 'customizations-changed', workspacePath: workspace.path });
+        runtimeEvents.emit({ type: 'workspaces-changed' });
+        return true;
+    }
+
+    async #create(path: string | undefined, trusted: boolean): Promise<OpenWorkspace> {
+        let name = 'Quick chat';
+        let isGitRepo = false;
+        let branch: string | undefined;
+        if (path !== undefined) {
+            name = basename(path) || path;
+            isGitRepo = await gitIsRepo(path);
+            branch = isGitRepo ? await gitBranch(path) : undefined;
+            loadEnvFile(join(path, '.env'));
+        }
+        const empty: CustomizationSnapshot = { instructions: { files: [], always: [], nested: [], matching: [], manual: [] }, skills: [], agents: [], fingerprint: '' };
+        const workspace: OpenWorkspace = {
+            path,
+            name,
+            controllerId: keyFor(path),
+            resourceId: path ? `ws:${path}` : QUICK_CONTROLLER_ID,
+            built: undefined as unknown as BuiltController,
+            customizations: empty,
+            mcpConfig: [],
+            mcpServers: [],
+            mcpTools: {},
+            mcpFingerprint: '',
+            lspServers: [],
+            isGitRepo,
+            branch,
+            trusted,
+            fingerprint: '',
+            stale: false,
+            generation: 0,
+            unsubscribers: [],
+        };
+        this.#open.set(workspace.controllerId, workspace);
+        this.#rescan(workspace, this.#variablesFor(workspace));
+        await this.#build(workspace, this.#variablesFor(workspace));
+        if (path) {
+            this.#options.settings.rememberWorkspace(path);
+        }
+        runtimeEvents.emit({ type: 'workspaces-changed' });
+        return workspace;
+    }
+
+    /** Opens a folder, or makes sure the no-workspace "quick" controller exists when called without a path. */
+    async open(inputPath?: string, options: { trusted?: boolean } = {}): Promise<OpenWorkspace> {
+        if (inputPath === undefined) {
+            return this.quick() ?? this.#create(undefined, true);
+        }
+        const path = await realpath(inputPath);
+        if (!(await stat(path)).isDirectory()) {
+            throw new Error(`Not a folder: ${inputPath}`);
+        }
+        const existing = this.find(path);
+        if (existing) {
+            if (options.trusted !== undefined && options.trusted !== existing.trusted) {
+                return this.setTrusted(path, options.trusted);
+            }
+            return existing;
+        }
+        return this.#create(path, options.trusted ?? this.#options.settings.get().trustedWorkspaces.includes(path));
+    }
+
+    async close(path: string): Promise<void> {
+        const workspace = this.find(path);
+        if (!workspace?.path) {
+            return;
+        }
+        this.#open.delete(workspace.controllerId);
+        await this.#dispose(workspace);
+        await this.#options.mcp.disconnect(workspace.path);
+        runtimeEvents.emit({ type: 'workspaces-changed' });
+    }
+
+    /** Records that the user does or does not trust this workspace's own MCP server definitions. */
+    async setTrusted(path: string, trusted: boolean): Promise<OpenWorkspace> {
+        const workspace = this.find(path);
+        if (!workspace?.path) {
+            throw new Error('Workspace is not open');
+        }
+        const others = this.#options.settings.get().trustedWorkspaces.filter((entry) => entry !== workspace.path);
+        this.#options.settings.update({ trustedWorkspaces: trusted ? [...others, workspace.path] : others });
+        workspace.trusted = trusted;
+        await this.refresh(workspace, { force: true });
+        return workspace;
+    }
+
+    async sessions(workspace: OpenWorkspace): Promise<SessionSummary[]> {
+        const { controller } = workspace.built;
+        const summaries: SessionSummary[] = [];
+        for (const thread of await controller.queryThreads({ resourceId: workspace.resourceId })) {
+            const live = await controller.getSession(thread.id);
+            const metadata = thread.metadata ?? {};
+            summaries.push({
+                id: thread.id,
+                workspacePath: workspace.path,
+                title: thread.title || 'New session',
+                status: live ? sessionStatus(live as Session<HarnessStateLike>) : 'idle',
+                modeId: typeof metadata.currentModeId === 'string' ? metadata.currentModeId : undefined,
+                modelId: typeof metadata.currentModelId === 'string' ? metadata.currentModelId : undefined,
+                createdAt: thread.createdAt.toISOString(),
+                updatedAt: thread.updatedAt.toISOString(),
+                done: metadata.htpDone === true,
+            });
+        }
+        return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    }
+
+    /** Live session for a stored thread, recreated from storage when the runtime restarted in between. */
+    async resume(workspace: OpenWorkspace, threadId: string): Promise<Session | undefined> {
+        const live = await workspace.built.controller.getSession(threadId);
+        if (live) {
+            return live;
+        }
+        try {
+            return await workspace.built.controller.createSession({ id: threadId, resourceId: workspace.resourceId, threadId, resumeOnly: true });
+        } catch {
+            return undefined;
+        }
+    }
+
+    async createSession(request: CreateSessionRequest): Promise<SessionSummary> {
+        const workspace = request.workspacePath ? this.find(request.workspacePath) : this.quick();
+        if (!workspace) {
+            throw new Error('Open the workspace before starting a session in it');
+        }
+        await this.refresh(workspace);
+        // Without a named model there is nothing to choose from until the catalog has loaded at least once.
+        const models = await this.models({ timeoutMs: request.modelId ? CATALOG_WAIT_MS : 0 });
+        if (models.length === 0 && !request.modelId && this.#catalogLoad) {
+            await this.models();
+        }
+        const id = randomUUID();
+        const session = await workspace.built.controller.createSession({
+            id,
+            resourceId: workspace.resourceId,
+            threadId: id,
+            tags: workspace.path ? { projectPath: workspace.path } : undefined,
+        });
+        // A custom agent runs on the model its file names unless the session is started on one of its own.
+        const agentModel = request.modelId ? undefined : workspace.built.modes.find((mode) => mode.id === request.modeId)?.defaultModelId;
+        if (request.modeId && workspace.built.modes.some((mode) => mode.id === request.modeId)) {
+            await session.mode.switch({ modeId: request.modeId });
+        }
+        await session.model.switch(agentModel ?? this.#sessionModel(request.modelId));
+        if (request.permissions) {
+            await applyPermissions(session, request.permissions);
+        }
+        const summary = (await this.sessions(workspace)).find((candidate) => candidate.id === id);
+        if (!summary) {
+            throw new Error('The session could not be created');
+        }
+        runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
+        return summary;
+    }
+
+    /** Sends a user message through the in-process session so the workspace is rescanned first. */
+    async sendMessage(workspacePath: string | undefined, threadId: string, content: string): Promise<void> {
+        const workspace = workspacePath ? this.find(workspacePath) : this.quick();
+        if (!workspace || !(await workspace.built.controller.queryThreadById({ threadId }))) {
+            throw new Error(`Session "${threadId}" does not exist`);
+        }
+        await this.refresh(workspace);
+        const session = (await this.resume(workspace, threadId))!;
+        // Name the session after its first message right away; Mastra refines the title once the first turn completes.
+        if ((await session.thread.getSetting({ key: 'htpSnippet' })) !== true) {
+            await session.thread.rename({ title: trimToSnippet(content, TITLE_SNIPPET_LENGTH) || 'New session' });
+            await session.thread.setSetting({ key: 'htpSnippet', value: true });
+        }
+        // The turn runs on the session's event stream, so hand the message over instead of awaiting the whole run.
+        // A failure before the stream starts would otherwise be an unhandled rejection.
+        session.sendMessage({ content }).catch((error: unknown) => {
+            session.emit({ type: 'error', error: error instanceof Error ? error : new Error(String(error)) });
+        });
+    }
+
+    async markDone(workspacePath: string | undefined, threadId: string, done: boolean): Promise<void> {
+        const workspace = workspacePath ? this.find(workspacePath) : this.quick();
+        const session = workspace && (await this.resume(workspace, threadId));
+        if (!session) {
+            return;
+        }
+        await session.thread.setSetting({ key: 'htpDone', value: done });
+        await workspace.built.controller.deleteSession({ sessionId: threadId });
+        this.#scheduleSessionNotification(workspacePath);
+    }
+
+    async deleteSession(workspacePath: string | undefined, threadId: string): Promise<void> {
+        const workspace = workspacePath ? this.find(workspacePath) : this.quick();
+        if (!workspace) {
+            return;
+        }
+        const session = await workspace.built.controller.getSession(threadId) ?? (await this.resume(workspace, threadId));
+        if (!session) {
+            return;
+        }
+        session.abort();
+        await session.thread.delete({ threadId });
+        await workspace.built.controller.deleteSession({ sessionId: threadId });
+        this.#scheduleSessionNotification(workspacePath);
+    }
+
+    /** Files a session changed through edit tools, read from its stored tool calls. */
+    async sessionEdits(workspacePath: string | undefined, threadId: string): Promise<GitFileInfo[]> {
+        const workspace = workspacePath ? this.find(workspacePath) : this.quick();
+        if (!workspace?.path) {
+            return [];
+        }
+        const result = await workspace.built.controller.queryThreadMessages({ threadId, perPage: 500, page: 0, orderBy: { field: 'createdAt', direction: 'ASC' } });
+        const edited = new Map<string, GitFileInfo>();
+        for (const message of result.messages) {
+            for (const part of message.content.parts) {
+                if (part.type !== 'tool-invocation' || part.toolInvocation.state !== 'result' || part.toolInvocation.isError) {
+                    continue;
+                }
+                if (!EDIT_TOOLS.has(part.toolInvocation.toolName)) {
+                    continue;
+                }
+                for (const path of pathsOfEdit(part.toolInvocation.toolName, part.toolInvocation.args)) {
+                    edited.set(path, { path, status: 'modified', staged: false, additions: 0, deletions: 0 });
+                }
+            }
+        }
+        const status = await gitStatus(workspace.path);
+        for (const file of status.files) {
+            if (edited.has(file.path)) {
+                edited.set(file.path, file);
+            }
+        }
+        return [...edited.values()];
+    }
+
+    /** Absolute path of a file inside a workspace, or `undefined` when the path escapes it. */
+    resolveWorkspaceFile(workspacePath: string, relativePath: string): string | undefined {
+        const workspace = this.find(workspacePath);
+        if (!workspace?.path) {
+            return undefined;
+        }
+        const absolute = join(workspace.path, relativePath);
+        return displayRelative(workspace.path, absolute).startsWith('..') ? undefined : absolute;
+    }
+}
+
+async function applyPermissions(session: Session, preset: CreateSessionRequest['permissions']): Promise<void> {
+    const rules = permissionRulesFor(preset!);
+    for (const [category, policy] of Object.entries(rules.categories)) {
+        if (policy) {
+            await session.permissions.setForCategory({ category: category as Parameters<typeof session.permissions.setForCategory>[0]['category'], policy });
+        }
+    }
+}

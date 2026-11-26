@@ -1,0 +1,197 @@
+import type { PermissionRules, ToolCategory } from '@mastra/core/agent-controller';
+import { WORKSPACE_TOOLS, type WorkspaceToolName, type WorkspaceToolsConfig } from '@mastra/core/workspace';
+import type { PermissionPreset } from '../shared/protocol.js';
+
+/** Short names exposed to the model. Mastra's coding-agent base prompt refers to `view`, `find_files` and `search_content`. */
+export const TOOL = {
+    view: 'view',
+    findFiles: 'find_files',
+    searchContent: 'search_content',
+    writeFile: 'write_file',
+    editFile: 'edit_file',
+    astEdit: 'ast_edit',
+    deletePath: 'delete_path',
+    fileInfo: 'file_info',
+    mkdir: 'mkdir',
+    applyPatch: 'apply_patch',
+    executeCommand: 'execute_command',
+    getProcessOutput: 'get_process_output',
+    killProcess: 'kill_process',
+    lspInspect: 'lsp_inspect',
+    lspDiagnostics: 'lsp_diagnostics',
+    skill: 'skill',
+    skillRead: 'skill_read',
+    skillSearch: 'skill_search',
+    subagent: 'subagent',
+    askUser: 'ask_user',
+    submitPlan: 'submit_plan',
+    taskWrite: 'task_write',
+    taskUpdate: 'task_update',
+    taskComplete: 'task_complete',
+    taskCheck: 'task_check',
+} as const;
+
+interface ToolOptions {
+    enabled?: boolean;
+    name?: string;
+}
+
+const RENAMES: Partial<Record<WorkspaceToolName, string>> = {
+    [WORKSPACE_TOOLS.FILESYSTEM.READ_FILE]: TOOL.view,
+    [WORKSPACE_TOOLS.FILESYSTEM.WRITE_FILE]: TOOL.writeFile,
+    [WORKSPACE_TOOLS.FILESYSTEM.EDIT_FILE]: TOOL.editFile,
+    [WORKSPACE_TOOLS.FILESYSTEM.AST_EDIT]: TOOL.astEdit,
+    [WORKSPACE_TOOLS.FILESYSTEM.LIST_FILES]: TOOL.findFiles,
+    [WORKSPACE_TOOLS.FILESYSTEM.DELETE]: TOOL.deletePath,
+    [WORKSPACE_TOOLS.FILESYSTEM.FILE_STAT]: TOOL.fileInfo,
+    [WORKSPACE_TOOLS.FILESYSTEM.MKDIR]: TOOL.mkdir,
+    [WORKSPACE_TOOLS.FILESYSTEM.GREP]: TOOL.searchContent,
+    [WORKSPACE_TOOLS.FILESYSTEM.APPLY_PATCH]: TOOL.applyPatch,
+    [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: TOOL.executeCommand,
+    [WORKSPACE_TOOLS.SANDBOX.GET_PROCESS_OUTPUT]: TOOL.getProcessOutput,
+    [WORKSPACE_TOOLS.SANDBOX.KILL_PROCESS]: TOOL.killProcess,
+    [WORKSPACE_TOOLS.LSP.LSP_INSPECT]: TOOL.lspInspect,
+};
+
+/** Copilot's built-in tool aliases, mapped onto the tools this harness exposes. */
+export const TOOL_SETS: Record<string, readonly string[]> = {
+    read: [TOOL.view, TOOL.findFiles, TOOL.searchContent, TOOL.fileInfo, TOOL.lspInspect, TOOL.lspDiagnostics],
+    search: [TOOL.searchContent, TOOL.findFiles],
+    edit: [TOOL.writeFile, TOOL.editFile, TOOL.deletePath, TOOL.mkdir, TOOL.applyPatch],
+    execute: [TOOL.executeCommand, TOOL.getProcessOutput, TOOL.killProcess],
+    agent: [TOOL.subagent],
+    todo: [TOOL.taskWrite, TOOL.taskUpdate, TOOL.taskComplete, TOOL.taskCheck],
+};
+
+const CATEGORIES: Record<string, ToolCategory> = {
+    [TOOL.view]: 'read',
+    [TOOL.findFiles]: 'read',
+    [TOOL.searchContent]: 'read',
+    [TOOL.fileInfo]: 'read',
+    [TOOL.lspInspect]: 'read',
+    [TOOL.lspDiagnostics]: 'read',
+    [TOOL.skill]: 'read',
+    [TOOL.skillRead]: 'read',
+    [TOOL.skillSearch]: 'read',
+    [TOOL.writeFile]: 'edit',
+    [TOOL.editFile]: 'edit',
+    [TOOL.astEdit]: 'edit',
+    [TOOL.deletePath]: 'edit',
+    [TOOL.mkdir]: 'edit',
+    [TOOL.applyPatch]: 'edit',
+    [TOOL.executeCommand]: 'execute',
+    [TOOL.getProcessOutput]: 'execute',
+    [TOOL.killProcess]: 'execute',
+    [TOOL.subagent]: 'other',
+    [TOOL.askUser]: 'other',
+    [TOOL.submitPlan]: 'other',
+    [TOOL.taskWrite]: 'other',
+    [TOOL.taskUpdate]: 'other',
+    [TOOL.taskComplete]: 'other',
+    [TOOL.taskCheck]: 'other',
+};
+
+export function workspaceToolsConfig(): WorkspaceToolsConfig {
+    const config: Record<string, ToolOptions> = {};
+    for (const [canonical, name] of Object.entries(RENAMES) as [WorkspaceToolName, string][]) {
+        config[canonical] = { ...config[canonical], name };
+    }
+    return config as WorkspaceToolsConfig;
+}
+
+/** Workspace tools that only read, for Ask and Plan modes. */
+export const READ_ONLY_TOOLS: readonly string[] = [
+    TOOL.view,
+    TOOL.findFiles,
+    TOOL.searchContent,
+    TOOL.fileInfo,
+    TOOL.lspInspect,
+    TOOL.lspDiagnostics,
+    TOOL.skill,
+    TOOL.skillRead,
+    TOOL.skillSearch,
+    TOOL.askUser,
+];
+
+/** Planning tools: read-only access plus plan submission and the task list. */
+export const PLANNING_TOOLS: readonly string[] = [
+    ...READ_ONLY_TOOLS,
+    TOOL.submitPlan,
+    TOOL.taskWrite,
+    TOOL.taskUpdate,
+    TOOL.taskComplete,
+    TOOL.taskCheck,
+];
+
+/** Manual permissions: reading and editing are allowed, terminal commands and MCP tools are reviewed. */
+export const MANUAL_PERMISSIONS: PermissionRules = {
+    categories: { read: 'allow', other: 'allow', edit: 'allow', mcp: 'ask', execute: 'ask' },
+    tools: {},
+};
+
+export const ALLOW_ALL_PERMISSIONS: PermissionRules = {
+    categories: { read: 'allow', other: 'allow', edit: 'allow', mcp: 'allow', execute: 'allow' },
+    tools: {},
+};
+
+export function permissionRulesFor(preset: PermissionPreset): PermissionRules {
+    return structuredClone(preset === 'allow-all' ? ALLOW_ALL_PERMISSIONS : MANUAL_PERMISSIONS);
+}
+
+export function permissionPresetOf(rules: PermissionRules | undefined): PermissionPreset {
+    const categories = rules?.categories ?? {};
+    const asksForRiskyTools = categories.execute !== 'allow' || categories.mcp !== 'allow';
+    return asksForRiskyTools ? 'manual' : 'allow-all';
+}
+
+/** Builds the category resolver for a controller; MCP tools are the ones the controller adds beyond its built-ins. */
+export function createToolCategoryResolver(mcpToolNames: ReadonlySet<string>): (toolName: string) => ToolCategory | null {
+    return (toolName) => {
+        const category = CATEGORIES[toolName];
+        if (category) {
+            return category;
+        }
+        return mcpToolNames.has(toolName) ? 'mcp' : null;
+    };
+}
+
+/**
+ * Resolves the tool references a custom agent declares (`tools:` in its frontmatter) to exposed tool names.
+ * Unknown references are ignored, as in Copilot. Returns `undefined` when the agent gets every tool.
+ */
+export function resolveToolRefs(
+    refs: readonly string[] | undefined,
+    available: ReadonlySet<string>,
+    mcpToolNames: ReadonlySet<string>,
+): string[] | undefined {
+    if (!refs || refs.includes('*')) {
+        return undefined;
+    }
+    const resolved = new Set<string>();
+    for (const rawRef of refs) {
+        const ref = rawRef.trim();
+        if (!ref || ref === '*') {
+            continue;
+        }
+        if (ref.endsWith('/*')) {
+            const server = ref.slice(0, -2);
+            for (const name of mcpToolNames) {
+                if (name.startsWith(`${server}_`)) {
+                    resolved.add(name);
+                }
+            }
+            continue;
+        }
+        const set = TOOL_SETS[ref];
+        if (set) {
+            for (const name of set) {
+                resolved.add(name);
+            }
+            continue;
+        }
+        if (available.has(ref)) {
+            resolved.add(ref);
+        }
+    }
+    return [...resolved];
+}

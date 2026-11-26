@@ -1,0 +1,79 @@
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { FileContent, FileEntryInfo } from '../shared/protocol.js';
+
+const MAX_TEXT_BYTES = 3 * 1024 * 1024;
+const HIDDEN_ENTRIES = new Set(['.git', 'node_modules']);
+
+function sizeOf(file: string): number {
+    try {
+        return statSync(file).size;
+    } catch {
+        return 0;
+    }
+}
+
+/** True when the file holds text rather than binary data. */
+export function isTextFile(file: string): boolean {
+    const handle = readFileSync(file);
+    const sample = handle.subarray(0, Math.min(handle.length, 8192));
+    return !sample.includes(0);
+}
+
+/** One directory level for the Files panel: folders first, ignoring VCS internals and installed dependencies. */
+export function listDirectory(directory: string): FileEntryInfo[] {
+    const entries: FileEntryInfo[] = [];
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        if (HIDDEN_ENTRIES.has(entry.name)) {
+            continue;
+        }
+        const isDirectory = entry.isDirectory() || (entry.isSymbolicLink() && statSync(join(directory, entry.name)).isDirectory());
+        entries.push({
+            path: entry.name,
+            name: entry.name,
+            type: isDirectory ? 'directory' : 'file',
+            size: isDirectory ? undefined : sizeOf(join(directory, entry.name)),
+        });
+    }
+    return entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));
+}
+
+export function readFileContent(file: string): FileContent {
+    const raw = readFileSync(file);
+    const text = isTextFile(file);
+    const size = raw.length;
+    const limit = text ? Math.min(size, MAX_TEXT_BYTES) : size;
+    const data = raw.subarray(0, limit);
+    return {
+        path: file,
+        content: text ? data.toString('utf8') : data.toString('base64'),
+        encoding: text ? 'utf8' : 'base64',
+        truncated: size > limit,
+        size,
+    };
+}
+
+export function writeFileContent(file: string, content: string, encoding: 'utf8' | 'base64'): void {
+    mkdirSync(dirname(file), { recursive: true });
+    const temporary = `${file}.htp-${process.pid}.tmp`;
+    writeFileSync(temporary, encoding === 'base64' ? Buffer.from(content, 'base64') : content, { mode: 0o644 });
+    renameSync(temporary, file);
+}
+
+export function createEntry(file: string, type: 'file' | 'directory'): void {
+    if (type === 'directory') {
+        mkdirSync(file, { recursive: true });
+        return;
+    }
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, '', { flag: 'wx' });
+}
+
+export function deleteEntry(file: string): void {
+    rmSync(file, { recursive: true, force: true });
+}
+
+export function renameEntry(from: string, to: string): void {
+    mkdirSync(dirname(to), { recursive: true });
+    renameSync(from, to);
+}

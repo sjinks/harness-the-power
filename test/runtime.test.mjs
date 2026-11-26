@@ -1,0 +1,361 @@
+// End-to-end tests of the agent runtime process: its HTTP surface, the controller sessions behind it, and the
+// Copilot-compatible configuration it picks up from a workspace and from the user's home.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createWorkspace } from './helpers/fixture.mjs';
+import { delay, observe, startRuntime } from './helpers/runtime.mjs';
+
+const SCRIPTED = 'mock/scripted';
+const ALTERNATE = 'mock/alternate';
+const encode = encodeURIComponent;
+
+describe('agent runtime', () => {
+    let runtime;
+    let workspace;
+    let controllerId;
+    let userHome;
+
+    const sessionClient = (sessionId) => runtime.client.getAgentController(controllerId).session(sessionId);
+    const customizations = async () => runtime.call('GET', `/htp/customizations?workspace=${encode(workspace.root)}`);
+    const serverInfos = async () => Object.fromEntries((await customizations()).mcpServers.map((server) => [server.name, server]));
+    const newSession = (extra = {}) => runtime.call('POST', '/htp/sessions', { workspacePath: workspace.root, modelId: SCRIPTED, ...extra });
+    const file = (relative) => join(workspace.root, relative);
+
+    before(async () => {
+        userHome = mkdtempSync(join(tmpdir(), 'htp-test-home-'));
+        const copilotHome = join(userHome, '.copilot');
+        mkdirSync(join(copilotHome, 'skills', 'greet'), { recursive: true });
+        writeFileSync(join(copilotHome, 'mcp-config.json'), JSON.stringify({ mcpServers: { userServer: { type: 'stdio', command: 'node', args: ['-e', 'process.exit(1)'] } } }));
+        writeFileSync(join(copilotHome, 'copilot-instructions.md'), 'Prefer concise answers.\n');
+        writeFileSync(join(copilotHome, 'skills', 'greet', 'SKILL.md'), '---\nname: greet\ndescription: Greet the user\n---\nSay hello.\n');
+        // The machine's own Copilot and user configuration must not leak into the test.
+        runtime = await startRuntime({ env: { HOME: userHome, COPILOT_HOME: copilotHome } });
+        workspace = createWorkspace();
+    });
+
+    after(async () => {
+        if (runtime) {
+            const log = await runtime.stop();
+            if (process.env.HTP_TEST_LOG) {
+                console.log(log);
+            }
+        }
+        for (const dir of [workspace?.root, userHome]) {
+            if (dir) {
+                rmSync(dir, { recursive: true, force: true });
+            }
+        }
+    });
+
+    /** Text the assistant wrote in a session so far. */
+    async function assistantText(sessionId) {
+        const page = await sessionClient(sessionId).listMessages(sessionId);
+        const messages = Array.isArray(page) ? page : page.messages;
+        const parts = (message) => {
+            const { content } = message;
+            if (typeof content === 'string') {
+                return [content];
+            }
+            return (Array.isArray(content) ? content : content?.parts ?? []).map((part) => part.text ?? '').filter(Boolean);
+        };
+        return messages
+            .filter((message) => message.role === 'assistant')
+            .flatMap((message) => parts(message))
+            .join('\n');
+    }
+
+    /** Sends one message and resolves when its turn has ended without a failed step. */
+    async function turn(session, content) {
+        const observed = observe(runtime.client, controllerId, session.id);
+        try {
+            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, { workspacePath: workspace.root, content });
+            const end = await observed.waitFor((event) => event.type === 'agent_end', { label: 'turn end' });
+            assert.deepEqual(observed.events.filter((event) => event.type === 'error'), []);
+            assert.equal(end.reason, 'complete');
+            return { events: observed.events, text: await assistantText(session.id) };
+        } finally {
+            observed.close();
+        }
+    }
+
+    const toolsRun = (events) => events.filter((event) => event.type === 'tool_end').map((event) => `${event.toolCallId}:${event.isError ? 'error' : 'ok'}`);
+
+    /** Polls `read` until `predicate` accepts its result. */
+    async function eventually(read, predicate, label, timeoutMs = 20000) {
+        for (const start = performance.now(); ; await delay(200)) {
+            const value = await read();
+            if (predicate(value)) {
+                return value;
+            }
+            if (performance.now() - start > timeoutMs) {
+                throw new Error(`Timed out waiting for ${label}. Last value: ${JSON.stringify(value)}`);
+            }
+        }
+    }
+
+    it('rejects requests without the launch token', async () => {
+        const response = await fetch(`${runtime.baseUrl}/htp/bootstrap`);
+        assert.equal(response.status, 401);
+    });
+
+    it('serves the harness, its settings and its models over CORS for the renderer', async () => {
+        const preflight = await fetch(`${runtime.baseUrl}/htp/bootstrap`, { method: 'OPTIONS', headers: { Origin: 'http://localhost:5173', 'Access-Control-Request-Method': 'GET' } });
+        assert.equal(preflight.status, 204);
+        const bootstrap = await runtime.call('GET', '/htp/bootstrap');
+        assert.equal(bootstrap.name, 'harness-the-power');
+        assert.ok(bootstrap.providers.some((provider) => provider.id === 'mock'));
+        assert.equal(bootstrap.copilotHome, join(userHome, '.copilot'));
+        const settings = await runtime.call('GET', '/htp/settings');
+        assert.equal(settings.permissionPreset, 'manual');
+    });
+
+    it('refuses a session on a model that does not exist, and says why', async () => {
+        const unknownName = await runtime.call('POST', '/htp/sessions', { modelId: 'no-such-model' }, { raw: true });
+        assert.equal(unknownName.status, 400);
+        assert.match(unknownName.body.error, /not available/);
+        // A full id is taken as given: the catalog can lag behind, for example right after a model is pulled into Ollama.
+        const unknownId = await runtime.call('POST', '/htp/sessions', { modelId: 'mock/not-listed' });
+        assert.equal(unknownId.modelId, 'mock/not-listed');
+    });
+
+    it('opens a workspace and reports its customizations, models and git status', async () => {
+        const info = await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root });
+        controllerId = info.controllerId;
+        assert.equal(info.name, workspace.root.slice(workspace.root.lastIndexOf('/') + 1));
+        assert.equal(info.isGitRepo, true);
+
+        const custom = await customizations();
+        const instruction = (relativePath) => custom.instructions.find((entry) => entry.relativePath === relativePath);
+        assert.equal(instruction('AGENTS.md').activation, 'always');
+        assert.equal(instruction('src/AGENTS.md').activation, 'nested');
+        assert.equal(instruction('.github/instructions/typescript.instructions.md').activation, 'matching');
+        assert.equal(instruction('.github/instructions/notes.instructions.md').activation, 'manual');
+        assert.ok(instruction('~/.copilot/copilot-instructions.md'), 'user instructions are read from the Copilot home');
+
+        const skill = (name) => custom.skills.find((entry) => entry.name === name);
+        assert.equal(skill('deploy').scope, 'workspace');
+        assert.equal(skill('audit').scope, 'workspace');
+        assert.equal(skill('greet').scope, 'user');
+        assert.match(skill('broken').error, /name/i);
+
+        const agents = custom.agents.map((agent) => agent.name);
+        assert.deepEqual(agents.sort(), ['Reviewer', 'explorer']);
+        assert.deepEqual(custom.agents.find((agent) => agent.name === 'explorer').tools, ['read', 'search'], 'Claude tool names map to Copilot aliases');
+
+        const { models, modes, defaultModelId } = await runtime.call('GET', `/htp/models?workspace=${encode(workspace.root)}`);
+        assert.ok(models.some((model) => model.id === SCRIPTED));
+        assert.equal(defaultModelId, SCRIPTED);
+        assert.deepEqual(modes.map((mode) => mode.id).sort(), ['agent:explorer', 'agent:reviewer', 'ask', 'build', 'plan']);
+        assert.equal(modes.find((mode) => mode.id === 'agent:reviewer').modelId, ALTERNATE, 'the agent file names a model by its bare name');
+        assert.equal(modes.find((mode) => mode.id === 'agent:explorer').modelId, undefined);
+
+        const status = await runtime.call('GET', `/htp/git/status?workspace=${encode(workspace.root)}`);
+        assert.deepEqual(status.files.map((entry) => `${entry.status} ${entry.path}`).sort(), ['modified app.ts', 'untracked notes.txt']);
+        const diff = await runtime.call('GET', `/htp/git/diff?workspace=${encode(workspace.root)}&path=app.ts`);
+        assert.match(diff.original, /"text"/);
+        assert.match(diff.modified, /42/);
+        assert.match(diff.diff, /-export const answer/);
+    });
+
+    it('starts the MCP servers a workspace defines only once it is trusted, and reports the ones that fail', async () => {
+        const before = await serverInfos();
+        assert.equal(before.localServer.enabled, false, 'a program from the workspace does not run before trust');
+        assert.match(before.localServer.error, /trust/i);
+        assert.equal(before.remoteServer.enabled, true, 'a remote server runs elsewhere, so it needs no trust');
+        assert.equal(before.userServer.enabled, true, 'the user configured this one');
+
+        const failed = await eventually(serverInfos, (servers) => servers.userServer.status === 'error' && servers.remoteServer.status === 'error', 'failing servers to report an error');
+        assert.match(failed.userServer.error ?? '', /./);
+
+        await runtime.call('POST', '/htp/workspaces/trust', { path: workspace.root, trusted: true });
+        const connected = await eventually(serverInfos, (servers) => servers.localServer.status === 'connected', 'the trusted server to connect');
+        assert.deepEqual(connected.localServer.tools, ['hello']);
+    });
+
+    it('brings instruction files and skills into the conversation as the agent needs them', async () => {
+        const session = await newSession();
+        const first = await turn(
+            session,
+            '[mock:prompt] "Run `npm test` after changes." "Answer in English." "Prefer concise answers." "Deploy the service to production" "Greet the user" "Keep functions small."',
+        );
+        assert.match(first.text, /"Run `npm test` after changes\.": present/, 'root AGENTS.md');
+        assert.match(first.text, /"Answer in English\.": present/, '.github/copilot-instructions.md');
+        assert.match(first.text, /"Prefer concise answers\.": present/, 'user instructions');
+        assert.match(first.text, /"Deploy the service to production": present/, 'a workspace skill is offered to the model');
+        assert.match(first.text, /"Greet the user": present/, 'a user skill is offered to the model');
+        assert.match(first.text, /"Keep functions small\.": absent/, 'instructions for a subfolder wait until the agent looks at a file there');
+
+        const second = await turn(session, '[mock:inspect] "Keep functions small." "Use explicit return types."');
+        assert.deepEqual(toolsRun(second.events), ['call-inspect:ok']);
+        assert.match(second.text, /"Keep functions small\.": present/, 'AGENTS.md of the folder the file is in');
+        assert.match(second.text, /"Use explicit return types\.": present/, 'path instructions whose applyTo matches the file');
+    });
+
+    it('runs a tool call and answers with its result', async () => {
+        const session = await newSession();
+        const { events, text } = await turn(session, 'List the files [mock:files]');
+        assert.deepEqual(toolsRun(events), ['call-files:ok']);
+        assert.ok(events.some((event) => event.type === 'tool_start' && event.toolName === 'find_files'));
+        assert.ok(events.some((event) => event.type === 'message_update' && event.event.type === 'text-delta'));
+        assert.match(text, /I listed the workspace root/);
+        assert.match(text, /README\.md/, 'the answer repeats what the tool returned');
+    });
+
+    it('edits files without asking, and lists them as the changes of the session', async () => {
+        const session = await newSession();
+        await turn(session, 'Take a note [mock:write]');
+        assert.equal(readFileSync(file('mock-note.md'), 'utf8'), '# Mock note\n\nWritten by the scripted mock model.\n');
+        const edits = await runtime.call('GET', `/htp/sessions/${session.id}/edits?workspace=${encode(workspace.root)}`);
+        assert.equal(edits[0].path, 'mock-note.md');
+        assert.equal(edits[0].status, 'untracked', 'session edits pick up the git status of their file');
+        assert.equal(edits[0].additions, 3);
+    });
+
+    it('asks before a terminal command, and remembers the answer for the rest of the session', async () => {
+        const session = await newSession();
+        const observed = observe(runtime.client, controllerId, session.id);
+        try {
+            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, { workspacePath: workspace.root, content: 'Run it [mock:command]' });
+            const approval = await observed.waitFor((event) => event.type === 'tool_approval_required', { label: 'approval request' });
+            assert.equal(approval.toolName, 'execute_command');
+            assert.equal((await sessionClient(session.id).approveTool(approval.toolCallId, true, { alwaysAllowCategory: true })).ok, true);
+            const end = await observed.waitFor((event) => event.type === 'agent_end', { label: 'turn end' });
+            assert.equal(end.reason, 'complete');
+        } finally {
+            observed.close();
+        }
+        assert.match(await assistantText(session.id), /hello from the agent shell/);
+
+        const again = await turn(session, 'Run it again [mock:command]');
+        assert.equal(again.events.some((event) => event.type === 'tool_approval_required'), false, 'the category was allowed for this session');
+        assert.deepEqual(toolsRun(again.events), ['call-command:ok']);
+    });
+
+    it('stops for a question, and continues with the answer', async () => {
+        const session = await newSession();
+        const observed = observe(runtime.client, controllerId, session.id);
+        try {
+            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, { workspacePath: workspace.root, content: 'Ask me [mock:ask]' });
+            const suspended = await observed.waitFor((event) => event.type === 'tool_suspended', { label: 'question' });
+            assert.equal(suspended.toolName, 'ask_user');
+            assert.equal(suspended.suspendPayload.question, 'Which accent should the mock theme use?');
+            const waiting = await observed.waitFor((event) => event.type === 'agent_end', { label: 'the run to pause' });
+            assert.equal(waiting.reason, 'suspended');
+            await sessionClient(session.id).respondToToolSuspension(suspended.toolCallId, 'Cyan');
+            const end = await observed.waitFor((event) => event.type === 'agent_end' && event !== waiting, { label: 'the resumed run' });
+            assert.equal(end.reason, 'complete');
+        } finally {
+            observed.close();
+        }
+        assert.match(await assistantText(session.id), /User answered: Cyan/, 'the answer the user gave reaches the model');
+    });
+
+    it('keeps the Ask mode read-only', async () => {
+        rmSync(file('mock-note.md'));
+        const session = await newSession({ modeId: 'ask' });
+        await turn(session, 'Take a note [mock:write]');
+        assert.equal(existsSync(file('mock-note.md')), false, 'Ask mode has no tool that writes');
+        assert.equal((await sessionClient(session.id).state()).modeId, 'ask');
+        assert.equal((await runtime.call('GET', '/htp/sessions?all=1')).find((entry) => entry.id === session.id).modeId, 'ask');
+    });
+
+    it('runs a custom agent with the tools and the model its file names', async () => {
+        const session = await runtime.call('POST', '/htp/sessions', { workspacePath: workspace.root, modeId: 'agent:reviewer' });
+        const state = await sessionClient(session.id).state();
+        assert.equal(state.modeId, 'agent:reviewer');
+        assert.equal(state.modelId, ALTERNATE, 'a session that names no model runs the agent on the one its file names');
+        const pinned = await newSession({ modeId: 'agent:reviewer' });
+        assert.equal((await sessionClient(pinned.id).state()).modelId, SCRIPTED, 'a model chosen for the session wins');
+    });
+
+    it('offers a trusted workspace MCP tool to the agent, behind an approval', async () => {
+        const session = await newSession();
+        const observed = observe(runtime.client, controllerId, session.id);
+        try {
+            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, { workspacePath: workspace.root, content: 'Greet the harness [mock:mcp]' });
+            const approval = await observed.waitFor((event) => event.type === 'tool_approval_required', { label: 'approval request' });
+            assert.equal(approval.toolName, 'localServer_hello');
+            assert.equal((await sessionClient(session.id).approveTool(approval.toolCallId, true)).ok, true);
+            const end = await observed.waitFor((event) => event.type === 'agent_end', { label: 'turn end' });
+            assert.equal(end.reason, 'complete');
+        } finally {
+            observed.close();
+        }
+        assert.match(await assistantText(session.id), /Hello harness from the workspace MCP server/);
+    });
+
+    it('refuses an automation that has no name, prompt or schedule', async () => {
+        for (const request of [{ prompt: 'Look', cron: '0 * * * *' }, { name: 'Check', cron: '0 * * * *' }, { name: 'Check', prompt: 'Look' }, { name: 'Check', prompt: 'Look', cron: 'not a schedule' }]) {
+            const rejected = await runtime.call('POST', '/htp/automations', request, { raw: true });
+            assert.equal(rejected.status, 400, JSON.stringify(request));
+            assert.ok(typeof rejected.body.error === 'string' && rejected.body.error.length > 0, JSON.stringify(rejected.body));
+        }
+        assert.equal((await runtime.call('GET', '/htp/automations')).length, 0);
+    });
+
+    it('creates an automation that posts into its own session, runs it on demand and deletes it', async () => {
+        const automation = await runtime.call('POST', '/htp/automations', { name: 'Hourly check', prompt: 'Check in [mock:files]', cron: '0 * * * *', workspacePath: workspace.root, modelId: SCRIPTED });
+        assert.equal(automation.status, 'active');
+        assert.ok(automation.threadId);
+        assert.ok(Date.parse(automation.nextRunAt) > Date.now(), 'an active schedule says when it fires next');
+        assert.equal(automation.lastRunAt, undefined, 'nothing has run yet');
+        assert.equal((await runtime.call('GET', '/htp/automations')).length, 1);
+        assert.equal((await runtime.call('GET', '/htp/sessions?all=1')).find((entry) => entry.id === automation.threadId)?.title, 'Hourly check');
+
+        const observed = observe(runtime.client, controllerId, automation.threadId);
+        try {
+            await runtime.call('POST', `/htp/automations/${automation.id}/run`);
+            const end = await observed.waitFor((event) => event.type === 'agent_end', { label: 'automation run', timeoutMs: 30000 });
+            assert.equal(end.reason, 'complete');
+        } finally {
+            observed.close();
+        }
+        assert.match(await assistantText(automation.threadId), /I listed the workspace root/);
+        const ran = (await runtime.call('GET', '/htp/automations'))[0];
+        assert.ok(Date.parse(ran.lastRunAt) <= Date.now(), 'a run on demand is recorded');
+
+        await runtime.call('POST', `/htp/automations/${automation.id}/pause`);
+        assert.equal((await runtime.call('GET', '/htp/automations'))[0].status, 'paused');
+        await runtime.call('POST', `/htp/automations/${automation.id}/resume`);
+        assert.equal((await runtime.call('GET', '/htp/automations'))[0].status, 'active');
+        await runtime.call('DELETE', `/htp/automations/${automation.id}`);
+        assert.equal((await runtime.call('GET', '/htp/automations')).length, 0);
+        assert.equal((await runtime.call('GET', '/htp/sessions?all=1')).find((entry) => entry.id === automation.threadId).done, true);
+    });
+
+    it('serves files only inside the folders it may open', async () => {
+        const inside = await runtime.call('GET', `/htp/fs/read?path=${encode(file('README.md'))}`);
+        assert.equal(inside.content, '# Sample\n');
+        const tree = await runtime.call('GET', `/htp/fs/tree?path=${encode(workspace.root)}`);
+        assert.deepEqual(
+            tree.map((entry) => entry.name),
+            ['.agents', '.claude', '.github', 'src', '.gitignore', '.mcp.json', 'AGENTS.md', 'app.ts', 'mcp-server.cjs', 'notes.txt', 'README.md'],
+            'node_modules and .git are hidden and folders sort first',
+        );
+        const outside = await runtime.call('GET', `/htp/fs/read?path=${encode('/etc/hostname')}`, undefined, { raw: true });
+        assert.equal(outside.status, 403);
+        const personal = await runtime.call('GET', `/htp/fs/read?path=${encode(join(userHome, '.copilot', 'copilot-instructions.md'))}`);
+        assert.equal(personal.content, 'Prefer concise answers.\n');
+    });
+
+    it('answers language-server queries with the bundled TypeScript server', async () => {
+        const types = readFileSync(file('src/types.ts'), 'utf8');
+        const result = await runtime.call('POST', '/htp/lsp/query', { kind: 'diagnostics', workspacePath: workspace.root, path: 'src/types.ts', content: types });
+        assert.equal(result.kind, 'diagnostics', JSON.stringify(result));
+        assert.ok(result.diagnostics.some((diagnostic) => diagnostic.severity === 'error' && diagnostic.line === 1), JSON.stringify(result.diagnostics));
+
+        workspace.write('src/use.ts', "import { label } from './types';\nexport const shown = label;\n");
+        const use = readFileSync(file('src/use.ts'), 'utf8');
+        const position = { workspacePath: workspace.root, path: 'src/use.ts', content: use, line: 2, character: 23 };
+        const hover = await runtime.call('POST', '/htp/lsp/query', { kind: 'hover', ...position });
+        assert.equal(hover.kind, 'hover', JSON.stringify(hover));
+        assert.match(hover.hover, /label/);
+        const definition = await runtime.call('POST', '/htp/lsp/query', { kind: 'definition', ...position });
+        assert.equal(definition.kind, 'definition', JSON.stringify(definition));
+        assert.equal(definition.locations[0]?.path, file('src/types.ts'));
+        assert.equal(definition.locations[0]?.line, 1);
+    });
+});

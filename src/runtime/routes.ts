@@ -1,0 +1,471 @@
+import { existsSync, statSync } from 'node:fs';
+import { userInfo } from 'node:os';
+import { basename, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { ApiRoute } from '@mastra/core/server';
+import { registerApiRoute } from '@mastra/core/server';
+import type { Context } from 'hono';
+import type {
+    AppSettings,
+    CreateSessionRequest,
+    Customizations,
+    GitDiff,
+    GitFileInfo,
+    LspQuery,
+    LspQueryResult,
+    ModeInfo,
+    CreateScheduleRequest,
+    RuntimeInfo,
+    ScheduleInfo,
+    SessionSummary,
+} from '../shared/protocol.js';
+import { createEntry, deleteEntry, listDirectory, readFileContent, renameEntry, writeFileContent } from './files.js';
+import { gitDiff, gitShow, gitStatus } from './git.js';
+import { isLspServerAvailable } from './lsp-config.js';
+import { runtimeEvents } from './events.js';
+import { editableRoots, type RuntimeServices } from './services.js';
+import type { OpenWorkspace } from './workspaces.js';
+import { isAllowedPath, isInside, RouteError } from './util.js';
+
+type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
+
+/** The slice of a Hono context the handlers use. */
+interface RouteContext {
+    req: {
+        param: (name: string) => string;
+        query: (name: string) => string | undefined;
+        json: () => Promise<unknown>;
+        raw: Request;
+    };
+    json: (data: unknown, status?: number) => Response;
+}
+
+type Handler = (c: RouteContext) => Promise<Response>;
+
+function asRouteContext(c: Context): RouteContext {
+    return c as unknown as RouteContext;
+}
+
+function route(path: string, method: Method, handler: Handler): ApiRoute {
+    return registerApiRoute(path, {
+        method,
+        handler: async (c: Context) => {
+            try {
+                return await handler(asRouteContext(c));
+            } catch (error) {
+                const status = error instanceof RouteError ? error.status : 500;
+                const message = error instanceof RouteError ? error.message : error instanceof Error ? error.message : String(error);
+                return new Response(JSON.stringify({ error: message }), {
+                    status,
+                    headers: { 'Content-Type': 'application/json' },
+                });
+            }
+        },
+    });
+}
+
+async function body<T extends object>(c: RouteContext): Promise<T> {
+    const parsed = (await c.req.json().catch(() => undefined)) as T | undefined;
+    if (!parsed || typeof parsed !== 'object') {
+        throw new RouteError('Expected a JSON object in the request body', 400);
+    }
+    return parsed;
+}
+
+function workspaceOf(services: RuntimeServices, c: RouteContext): OpenWorkspace {
+    const path = c.req.query('workspace');
+    const workspace = path ? services.workspaces.find(path) : services.workspaces.quick();
+    if (!workspace) {
+        throw new RouteError(`Workspace is not open: ${path || '(quick chat)'}`, 404);
+    }
+    return workspace;
+}
+
+function editableFile(services: RuntimeServices, requested: string): string {
+    if (!isAbsolute(requested)) {
+        throw new RouteError('Expected an absolute path', 400);
+    }
+    const file = join(requested);
+    if (!isAllowedPath(file, editableRoots(services))) {
+        throw new RouteError('This path is outside the folders the harness may open', 403);
+    }
+    return file;
+}
+
+function workspaceFile(workspace: OpenWorkspace, relativePath: string): string {
+    const file = join(workspace.path!, relativePath);
+    if (!isInside(workspace.path!, file)) {
+        throw new RouteError('This path is outside the workspace', 403);
+    }
+    return file;
+}
+
+function customizationView(services: RuntimeServices, workspace: OpenWorkspace): Customizations {
+    return {
+        workspacePath: workspace.path ?? '',
+        instructions: workspace.customizations.instructions.files.map(({ content: _content, ...info }) => info),
+        skills: workspace.customizations.skills,
+        agents: workspace.customizations.agents,
+        mcpServers: workspace.mcpServers,
+        lspServers: workspace.lspServers.map((server) => ({
+            ...server,
+            status:
+                server.status === 'error'
+                    ? 'error'
+                    : isLspServerAvailable(workspace.lspConfig?.find((candidate) => candidate.name === server.name)!, workspace.path, services.paths.appRoot)
+                      ? server.status
+                      : 'unavailable',
+        })),
+    };
+}
+
+function modeInfos(workspace: OpenWorkspace): ModeInfo[] {
+    return workspace.built.modes.map((mode) => ({
+        id: mode.id,
+        name: mode.name ?? mode.id,
+        description: mode.description ?? '',
+        isDefault: mode.metadata?.default === true,
+        kind: mode.metadata?.kind === 'custom-agent' ? 'custom-agent' : 'builtin',
+        path: typeof mode.metadata?.path === 'string' ? mode.metadata.path : undefined,
+        argumentHint: typeof mode.metadata?.argumentHint === 'string' ? mode.metadata.argumentHint : undefined,
+        modelId: mode.defaultModelId,
+    }));
+}
+
+function renderHover(hover: unknown): string | null {
+    if (!hover || typeof hover !== 'object') {
+        return null;
+    }
+    const contents = (hover as { contents?: unknown }).contents;
+    if (typeof contents === 'string') {
+        return contents;
+    }
+    if (Array.isArray(contents)) {
+        return contents
+            .map((item) => (typeof item === 'string' ? item : typeof (item as { value?: unknown })?.value === 'string' ? (item as { value: string }).value : ''))
+            .filter(Boolean)
+            .join('\n\n');
+    }
+    const value = (contents as { value?: unknown } | null)?.value;
+    return typeof value === 'string' ? value : null;
+}
+
+function toLocation(location: unknown): { path: string; line: number; character: number } | undefined {
+    const record = location as { uri?: string; targetUri?: string; range?: { start?: { line?: number; character?: number } }; targetRange?: { start?: { line?: number; character?: number } } };
+    const uri = record?.uri ?? record?.targetUri;
+    const start = (record?.range ?? record?.targetRange)?.start;
+    if (typeof uri !== 'string' || typeof start?.line !== 'number' || typeof start.character !== 'number') {
+        return undefined;
+    }
+    let path = uri;
+    try {
+        path = uri.startsWith('file:') ? fileURLToPath(uri) : uri;
+    } catch {
+        path = uri;
+    }
+    return { path, line: start.line + 1, character: start.character + 1 };
+}
+
+/** Runs an editor language query through the workspace's Mastra LSP manager. */
+async function runLspQuery(services: RuntimeServices, query: LspQuery): Promise<LspQueryResult> {
+    const workspace = query.workspacePath ? services.workspaces.find(query.workspacePath) : undefined;
+    const lsp = workspace?.built.workspace?.lsp;
+    if (!workspace?.path || !lsp) {
+        return { kind: 'error', message: 'No language servers are configured for this workspace.' };
+    }
+    const file = workspaceFile(workspace, query.path);
+    if (query.kind === 'diagnostics') {
+        try {
+            const diagnostics = await lsp.getDiagnosticsMulti(file, query.content);
+            return {
+                kind: 'diagnostics',
+                diagnostics: diagnostics.map((diagnostic) => ({
+                    severity: diagnostic.severity,
+                    message: diagnostic.message,
+                    line: diagnostic.line,
+                    character: diagnostic.character,
+                    source: diagnostic.source,
+                })),
+            };
+        } catch (error) {
+            return { kind: 'error', message: error instanceof Error ? error.message : String(error) };
+        }
+    }
+    const prepared = await lsp.prepareQuery(file);
+    if (!prepared) {
+        return { kind: 'error', message: `No language server handles ${basename(file)} files.` };
+    }
+    const position = { line: Math.max((query.line ?? 1) - 1, 0), character: Math.max((query.character ?? 1) - 1, 0) };
+    try {
+        prepared.client.notifyChange(file, query.content, Date.now());
+        if (query.kind === 'hover') {
+            return { kind: 'hover', hover: renderHover(await prepared.client.queryHover(prepared.uri, position)) };
+        }
+        const result =
+            query.kind === 'definition'
+                ? await prepared.client.queryDefinition(prepared.uri, position)
+                : await prepared.client.queryImplementation(prepared.uri, position);
+        const locations = (Array.isArray(result) ? result : result ? [result] : [])
+            .map(toLocation)
+            .filter((location): location is NonNullable<typeof location> => location !== undefined);
+        return { kind: query.kind, locations };
+    } catch (error) {
+        return { kind: 'error', message: error instanceof Error ? error.message : String(error) };
+    } finally {
+        prepared.client.notifyClose(file);
+        prepared.release();
+    }
+}
+
+function eventStream(request: Request): Response {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+            const send = (event: unknown): void => {
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+            };
+            const unsubscribe = runtimeEvents.on(send);
+            const heartbeat = setInterval(() => controller.enqueue(encoder.encode(': ping\n\n')), 25_000);
+            send({ type: 'hello' });
+            request.signal.addEventListener(
+                'abort',
+                () => {
+                    clearInterval(heartbeat);
+                    unsubscribe();
+                    try {
+                        controller.close();
+                    } catch {
+                        // The stream may already be closed.
+                    }
+                },
+                { once: true },
+            );
+        },
+    });
+    return new Response(stream, {
+        headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' },
+    });
+}
+
+/** How long the bootstrap request waits for the model catalog, whose first load may have to download it. */
+const BOOTSTRAP_MODEL_WAIT_MS = 5_000;
+
+/** Application routes under `/htp`. Mastra's own `/api` routes serve the agent-controller session stream. */
+export function createRoutes(services: RuntimeServices): ApiRoute[] {
+    const recentWorkspaces = (): string[] => services.settings.get().recentWorkspaces.filter((path) => existsSync(path));
+
+    return [
+        route('/htp/bootstrap', 'GET', async (c) => {
+            const models = await services.workspaces.models({ timeoutMs: BOOTSTRAP_MODEL_WAIT_MS });
+            const providers = new Map<string, RuntimeInfo['providers'][number]>();
+            for (const model of models) {
+                if (model.hasApiKey && !providers.has(model.provider)) {
+                    providers.set(model.provider, { id: model.provider, name: model.provider, apiKeyEnvVar: model.apiKeyEnvVar, configured: true });
+                }
+            }
+            const ollama = await services.ollama.listModels();
+            const info: RuntimeInfo = {
+                name: 'harness-the-power',
+                version: services.appVersion,
+                pid: process.pid,
+                dataDir: services.paths.dataDir,
+                homeDir: services.paths.home,
+                copilotHome: services.paths.copilotHome,
+                userName: capitalize(userInfo().username),
+                providers: [...providers.values()].sort((a, b) => a.id.localeCompare(b.id)),
+                ollama: { url: services.ollama.baseUrl, reachable: ollama.reachable },
+                workspaces: services.workspaces.list().map((workspace) => services.workspaces.info(workspace)),
+                recentWorkspaces: recentWorkspaces(),
+            };
+            return c.json(info);
+        }),
+
+        route('/htp/settings', 'GET', async (c) => c.json(services.settings.get())),
+        route('/htp/settings', 'PUT', async (c) => c.json(services.settings.update(await body<Partial<AppSettings>>(c)))),
+
+        route('/htp/workspaces/open', 'POST', async (c) => {
+            const { path, trusted } = await body<{ path?: string; trusted?: boolean }>(c);
+            const workspace = await services.workspaces.open(path, trusted === undefined ? {} : { trusted });
+            return c.json(services.workspaces.info(workspace));
+        }),
+        route('/htp/workspaces/close', 'POST', async (c) => {
+            const { path } = await body<{ path: string }>(c);
+            await services.workspaces.close(path);
+            return c.json({ ok: true });
+        }),
+        route('/htp/workspaces/trust', 'POST', async (c) => {
+            const { path, trusted } = await body<{ path: string; trusted: boolean }>(c);
+            return c.json(services.workspaces.info(await services.workspaces.setTrusted(path, trusted)));
+        }),
+        route('/htp/workspaces/refresh', 'POST', async (c) => {
+            const { path } = await body<{ path?: string }>(c);
+            const workspace = path ? services.workspaces.find(path) : services.workspaces.quick();
+            if (!workspace) {
+                throw new RouteError('Workspace is not open', 404);
+            }
+            return c.json({ rebuilt: await services.workspaces.refresh(workspace, { force: true }), info: services.workspaces.info(workspace) });
+        }),
+
+        route('/htp/models', 'GET', async (c) => {
+            const workspace = workspaceOf(services, c);
+            const models = await services.workspaces.models({ refresh: c.req.query('refresh') === '1' });
+            return c.json({ models, defaultModelId: services.workspaces.defaultModel(), modes: modeInfos(workspace), generation: workspace.generation });
+        }),
+
+        route('/htp/customizations', 'GET', async (c) => c.json(customizationView(services, workspaceOf(services, c)))),
+
+        route('/htp/sessions', 'GET', async (c) => {
+            const workspaces = c.req.query('all') === '1' ? [services.workspaces.quick()!, ...services.workspaces.list()].filter(Boolean) : [workspaceOf(services, c)];
+            const sessions = await Promise.all(workspaces.map((workspace) => services.workspaces.sessions(workspace)));
+            return c.json(sessions.flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+        }),
+        route('/htp/sessions', 'POST', async (c) => c.json(await services.workspaces.createSession(await body<CreateSessionRequest>(c)))),
+        route('/htp/sessions/:threadId', 'GET', async (c) => {
+            const sessions = await services.workspaces.sessions(workspaceOf(services, c));
+            const session = sessions.find((candidate) => candidate.id === c.req.param('threadId'));
+            if (!session) {
+                throw new RouteError('Session not found', 404);
+            }
+            return c.json(session satisfies SessionSummary);
+        }),
+        route('/htp/sessions/:threadId/messages', 'POST', async (c) => {
+            const { workspacePath, content } = await body<{ workspacePath?: string; content: string }>(c);
+            if (!content.trim()) {
+                throw new RouteError('The message is empty', 400);
+            }
+            await services.workspaces.sendMessage(workspacePath, c.req.param('threadId'), content);
+            return c.json({ ok: true });
+        }),
+        route('/htp/sessions/:threadId/done', 'POST', async (c) => {
+            const { workspacePath, done } = await body<{ workspacePath?: string; done: boolean }>(c);
+            await services.workspaces.markDone(workspacePath, c.req.param('threadId'), done);
+            return c.json({ ok: true });
+        }),
+        route('/htp/sessions/:threadId/edits', 'GET', async (c) => {
+            const edits = await services.workspaces.sessionEdits(c.req.query('workspace') || undefined, c.req.param('threadId'));
+            return c.json(edits satisfies GitFileInfo[]);
+        }),
+        route('/htp/sessions/:threadId/plan', 'GET', async (c) => {
+            const workspace = workspaceOf(services, c);
+            const file = editableFile(services, c.req.query('path') ?? '');
+            if (!workspace.path || !existsSync(file)) {
+                throw new RouteError('Plan file not found', 404);
+            }
+            return c.json({ path: file, plan: readFileContent(file).content });
+        }),
+        route('/htp/sessions/:threadId', 'DELETE', async (c) => {
+            await services.workspaces.deleteSession(c.req.query('workspace') || undefined, c.req.param('threadId'));
+            return c.json({ ok: true });
+        }),
+
+        route('/htp/mcp/authenticate', 'POST', async (c) => {
+            const { workspacePath, name } = await body<{ workspacePath?: string; name: string }>(c);
+            // The browser round trip takes minutes; progress arrives on the event stream instead of this response.
+            void services.mcp.authenticate(workspacePath || undefined, name, services.log);
+            return c.json({ started: true });
+        }),
+
+        route('/htp/fs/tree', 'GET', async (c) => {
+            const directory = editableFile(services, c.req.query('path') ?? '');
+            if (!existsSync(directory) || !statSync(directory).isDirectory()) {
+                throw new RouteError('Folder not found', 404);
+            }
+            return c.json(listDirectory(directory));
+        }),
+        route('/htp/fs/read', 'GET', async (c) => {
+            const file = editableFile(services, c.req.query('path') ?? '');
+            if (!existsSync(file) || !statSync(file).isFile()) {
+                throw new RouteError('File not found', 404);
+            }
+            return c.json(readFileContent(file));
+        }),
+        route('/htp/fs/write', 'PUT', async (c) => {
+            const { path, content, encoding } = await body<{ path: string; content: string; encoding?: 'utf8' | 'base64' }>(c);
+            writeFileContent(editableFile(services, path), content, encoding ?? 'utf8');
+            return c.json({ ok: true });
+        }),
+        route('/htp/fs/create', 'POST', async (c) => {
+            const { path, type } = await body<{ path: string; type: 'file' | 'directory' }>(c);
+            createEntry(editableFile(services, path), type);
+            return c.json({ ok: true });
+        }),
+        route('/htp/fs/delete', 'POST', async (c) => {
+            const { path } = await body<{ path: string }>(c);
+            deleteEntry(editableFile(services, path));
+            return c.json({ ok: true });
+        }),
+        route('/htp/fs/rename', 'POST', async (c) => {
+            const { path, newPath } = await body<{ path: string; newPath: string }>(c);
+            renameEntry(editableFile(services, path), editableFile(services, newPath));
+            return c.json({ ok: true });
+        }),
+
+        route('/htp/git/status', 'GET', async (c) => {
+            const workspace = workspaceOf(services, c);
+            return c.json(workspace.path ? await gitStatus(workspace.path) : { isRepo: false, files: [] });
+        }),
+        route('/htp/git/diff', 'GET', async (c) => {
+            const workspace = workspaceOf(services, c);
+            const relativePath = c.req.query('path') ?? '';
+            const root = workspace.path;
+            if (!root) {
+                throw new RouteError('This chat has no workspace', 400);
+            }
+            const file = workspaceFile(workspace, relativePath);
+            const original = (await gitShow(root, 'HEAD', relativePath)) ?? '';
+            const current = existsSync(file) && statSync(file).isFile() ? readFileContent(file) : undefined;
+            const result: GitDiff = {
+                original,
+                modified: current?.encoding === 'utf8' ? current.content : '',
+                diff: await gitDiff(root, relativePath, c.req.query('staged') === '1'),
+            };
+            return c.json(result);
+        }),
+
+        route('/htp/lsp/query', 'POST', async (c) => c.json(await runLspQuery(services, await body<LspQuery>(c)))),
+
+        route('/htp/automations', 'GET', async (c) => c.json(await services.automations.list() satisfies ScheduleInfo[])),
+        route('/htp/automations', 'POST', async (c) => {
+            const request = await body<CreateScheduleRequest>(c);
+            const name = request.name?.trim() ?? '';
+            const prompt = request.prompt?.trim() ?? '';
+            if (!name) {
+                throw new RouteError('Give the automation a name.', 400);
+            }
+            if (!prompt) {
+                throw new RouteError('Describe what the automation should do.', 400);
+            }
+            if (!request.cron?.trim() && !request.runAt) {
+                throw new RouteError('Say when it runs: a schedule, or a date and time.', 400);
+            }
+            try {
+                return c.json(await services.automations.create({ ...request, name, prompt, cron: request.cron?.trim() || undefined }));
+            } catch (error) {
+                // The schedule itself was refused, most often a schedule expression Mastra could not read.
+                throw new RouteError(error instanceof Error ? error.message : String(error), 400);
+            }
+        }),
+        route('/htp/automations/:id/pause', 'POST', async (c) => {
+            await services.automations.pause(c.req.param('id'));
+            return c.json({ ok: true });
+        }),
+        route('/htp/automations/:id/resume', 'POST', async (c) => {
+            await services.automations.resume(c.req.param('id'));
+            return c.json({ ok: true });
+        }),
+        route('/htp/automations/:id/run', 'POST', async (c) => {
+            await services.automations.runNow(c.req.param('id'));
+            return c.json({ ok: true });
+        }),
+        route('/htp/automations/:id', 'DELETE', async (c) => {
+            await services.automations.remove(c.req.param('id'));
+            return c.json({ ok: true });
+        }),
+
+        route('/htp/events', 'GET', async (c) => eventStream(c.req.raw)),
+    ];
+}
+
+function capitalize(name: string): string {
+    return name ? name.charAt(0).toUpperCase() + name.slice(1) : name;
+}

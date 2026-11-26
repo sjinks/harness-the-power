@@ -1,0 +1,345 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, shell } from 'electron';
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { RuntimeHost, type RuntimeReady, type RuntimeState } from './runtime-process.js';
+
+const APP_SCHEMA = 'app';
+const APP_HOST = 'harness';
+const APP_ORIGIN = `${APP_SCHEMA}://${APP_HOST}`;
+/** Vite dev server URL; when unset the packaged renderer is served from the `app://` scheme. */
+const DEV_RENDERER_URL = process.env.HTP_RENDERER_URL;
+const here = dirname(fileURLToPath(import.meta.url));
+
+const MIME_TYPES: Record<string, string> = {
+    '.css': 'text/css; charset=utf-8',
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.map': 'application/json; charset=utf-8',
+    '.png': 'image/png',
+    '.svg': 'image/svg+xml',
+    '.ttf': 'font/ttf',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+};
+
+/** defense in depth behind the `<meta>` CSP in index.html. */
+const CONTENT_SECURITY_POLICY = [
+    "default-src 'self'",
+    // The Monaco AMD loader builds a blob worker that imports the worker script.
+    "script-src 'self' blob:",
+    // Monaco injects inline styles.
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "worker-src 'self' blob:",
+    // The Mastra runtime listens on a random loopback port; the Vite dev server is allowed for HMR.
+    "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'self'",
+].join('; ');
+
+function dirname(path: string): string {
+    return path.slice(0, path.lastIndexOf(sep));
+}
+
+/** A workspace folder given on the command line, e.g. `electron . ~/project` or `harness-the-power .`. */
+function workspaceArgument(argv: string[] = process.argv): string | undefined {
+    const args = argv.slice(app.isPackaged ? 1 : 2);
+    const candidate = args.find((arg) => !arg.startsWith('-') && (arg === '.' || isAbsolute(arg)));
+    if (!candidate) {
+        return undefined;
+    }
+    const path = resolve(app.getAppPath(), candidate);
+    return existsSync(path) && statSync(path).isDirectory() ? path : undefined;
+}
+
+/** Folder requested on launch; handed to the renderer with its bootstrap information. */
+let requestedPath: string | undefined = workspaceArgument();
+
+interface WindowState {
+    bounds: { x?: number; y?: number; width: number; height: number };
+    maximized: boolean;
+}
+
+const windowStateFile = (): string => join(app.getPath('userData'), 'window-state.json');
+
+function loadWindowState(): WindowState {
+    try {
+        return JSON.parse(readFileSync(windowStateFile(), 'utf8')) as WindowState;
+    } catch {
+        return { bounds: { width: 1440, height: 900 }, maximized: false };
+    }
+}
+
+function saveWindowState(window: BrowserWindow): void {
+    if (window.isMinimized() && !window.isMaximized()) {
+        return;
+    }
+    const state: WindowState = { bounds: window.getBounds(), maximized: window.isMaximized() };
+    try {
+        writeFileSync(windowStateFile(), JSON.stringify(state));
+    } catch {
+        // Window state is a convenience; ignore write failures.
+    }
+}
+
+let runtimeHost: RuntimeHost | undefined;
+let mainWindow: BrowserWindow | undefined;
+
+if (!app.requestSingleInstanceLock()) {
+    app.quit();
+} else {
+    startApp().catch((error: unknown) => {
+        console.error('[htp] Failed to start the shell:', error);
+        app.exit(1);
+    });
+}
+
+async function startApp(): Promise<void> {
+    app.setName('harness-the-power');
+    // Lets tests and `npm start` run with an isolated profile.
+    if (process.env.HTP_USER_DATA_DIR) {
+        app.setPath('userData', process.env.HTP_USER_DATA_DIR);
+    }
+    app.enableSandbox();
+    protocol.registerSchemesAsPrivileged([
+        { scheme: APP_SCHEMA, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+    ]);
+    await app.whenReady();
+    app.setAppUserModelId('dev.harness-the-power');
+
+    const uiDir = resolve(here, '..', '..', 'ui');
+    protocol.handle(APP_SCHEMA, async (request) => {
+        const url = new URL(request.url);
+        const relative = decodeURIComponent(url.pathname) === '/' ? '/index.html' : decodeURIComponent(url.pathname);
+        const file = resolve(uiDir, `.${relative}`);
+        if (!file.startsWith(`${uiDir}${sep}`) || !existsSync(file)) {
+            return new Response('Not found', { status: 404 });
+        }
+        return new Response(readFileSync(file), {
+            headers: {
+                'Content-Type': MIME_TYPES[extname(file)] ?? 'application/octet-stream',
+                'Content-Security-Policy': CONTENT_SECURITY_POLICY,
+            },
+        });
+    });
+
+    const rendererUrl = DEV_RENDERER_URL ?? APP_ORIGIN;
+    const runtime = new RuntimeHost({
+        entry: resolve(here, '..', 'runtime', 'main.js'),
+        // `URL.origin` is "null" for custom schemes, so the app origin is assembled from its parts.
+        env: { ...process.env, HTP_APP_ROOT: app.getAppPath(), HTP_DATA_DIR: app.getPath('userData'), HTP_RENDERER_ORIGIN: DEV_RENDERER_URL ? new URL(DEV_RENDERER_URL).origin : APP_ORIGIN },
+        logFile: join(app.getPath('userData'), 'logs', 'runtime.log'),
+    });
+
+    hardenSession();
+    runtimeHost = runtime;
+    mainWindow = createWindow(rendererUrl);
+    registerIpc();
+    Menu.setApplicationMenu(buildMenu());
+    runtime.start();
+    app.on('activate', () => {
+        // macOS keeps the app alive without windows; re-open one on demand.
+        if (BrowserWindow.getAllWindows().length === 0 && runtimeHost) {
+            mainWindow = createWindow(rendererUrl);
+        }
+    });
+}
+
+function hardenSession(): void {
+    // The renderer never needs ambient device or filesystem permissions.
+    session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    session.defaultSession.setPermissionCheckHandler(() => false);
+}
+
+function createWindow(rendererUrl: string): BrowserWindow {
+    const state = loadWindowState();
+    const window = new BrowserWindow({
+        ...state.bounds,
+        minWidth: 940,
+        minHeight: 600,
+        show: false,
+        backgroundColor: nativeTheme.shouldUseDarkColors ? '#07090d' : '#07090d',
+        title: 'Harness the Power',
+        autoHideMenuBar: false,
+        webPreferences: {
+            preload: resolve(here, 'preload.cjs'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            webviewTag: false,
+            spellcheck: true,
+        },
+    });
+    if (state.maximized) {
+        window.maximize();
+    }
+    window.once('ready-to-show', () => window.show());
+    window.on('close', () => saveWindowState(window));
+    window.webContents.setWindowOpenHandler(({ url }) => {
+        openExternalUrl(url);
+        return { action: 'deny' };
+    });
+    window.webContents.on('will-navigate', (event, url) => {
+        if (new URL(url).host !== new URL(rendererUrl).host) {
+            event.preventDefault();
+            openExternalUrl(url);
+        }
+    });
+    window.webContents.on('render-process-gone', (_event, details) => {
+        console.error(`[htp] Renderer gone: ${details.reason} (${details.exitCode})`);
+    });
+    void window.loadURL(rendererUrl);
+    return window;
+}
+
+function openExternalUrl(url: string): void {
+    // Only let the browser handle web links; anything else would be a request from page content.
+    if (/^https?:\/\//i.test(url)) {
+        void shell.openExternal(url);
+    }
+}
+
+function buildMenu(): Menu {
+    const send = (action: string): void => BrowserWindow.getAllWindows()[0]?.webContents.send('htp:menu', action);
+    const template: Electron.MenuItemConstructorOptions[] = [
+        ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
+        {
+            label: '&File',
+            submenu: [
+                { label: 'New &Session', accelerator: 'CmdOrCtrl+N', click: () => send('new-session') },
+                { label: 'Open &Folder…', accelerator: 'CmdOrCtrl+O', click: () => send('open-folder') },
+                { type: 'separator' },
+                { label: '&Settings', accelerator: 'CmdOrCtrl+,', click: () => send('open-settings') },
+                { type: 'separator' },
+                { role: 'close', label: '&Close Window' },
+            ],
+        },
+        {
+            label: '&Edit',
+            submenu: [
+                { role: 'undo' },
+                { role: 'redo' },
+                { type: 'separator' },
+                { role: 'cut' },
+                { role: 'copy' },
+                { role: 'paste' },
+                { role: 'selectAll' },
+            ],
+        },
+        {
+            label: '&View',
+            submenu: [
+                { label: 'Toggle &Primary Sidebar', accelerator: 'CmdOrCtrl+B', click: () => send('toggle-sidebar') },
+                { label: 'Toggle Se&condary Sidebar', accelerator: 'CmdOrCtrl+Alt+B', click: () => send('toggle-secondary') },
+                { type: 'separator' },
+                { role: 'resetZoom' },
+                { role: 'zoomIn' },
+                { role: 'zoomOut' },
+                { type: 'separator' },
+                { role: 'togglefullscreen' },
+                { role: 'toggleDevTools' },
+                { role: 'reload' },
+            ],
+        },
+        {
+            label: '&Help',
+            submenu: [
+                { label: 'Open &Logs Folder', click: () => void shell.openPath(join(app.getPath('userData'), 'logs')) },
+                { label: '&Documentation', click: () => openExternalUrl('https://github.com/volodymyr-lut/harness-the-power') },
+            ],
+        },
+    ];
+    return Menu.buildFromTemplate(template);
+}
+
+/** Latest runtime state; kept across windows and renderer reloads. */
+let runtimeState: RuntimeState = { type: 'starting' };
+
+function sendToRenderer(channel: string, payload: unknown): void {
+    for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed()) {
+            window.webContents.send(channel, payload);
+        }
+    }
+}
+
+function isTrusted(event: Electron.IpcMainInvokeEvent): boolean {
+    return event.senderFrame === mainWindow?.webContents.mainFrame;
+}
+
+function registerIpc(): void {
+    runtimeHost?.onState((state) => {
+        runtimeState = state;
+        sendToRenderer('htp:runtime', state satisfies RuntimeState);
+    });
+    ipcMain.handle('htp:bootstrap', (): unknown => ({
+        serverUrl: runtimeState.url ?? '',
+        token: runtimeState.token ?? '',
+        requestedPath: requestedPath,
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        dataDir: app.getPath('userData'),
+        rendererUrl: DEV_RENDERER_URL ?? APP_ORIGIN,
+        devMode: DEV_RENDERER_URL !== undefined,
+    }));
+    ipcMain.handle('htp:pick-folder', async (event, title: unknown): Promise<unknown> => {
+        if (!isTrusted(event) || !mainWindow) {
+            return undefined;
+        }
+        const result = await dialog.showOpenDialog(mainWindow, { title: String(title ?? 'Open folder'), properties: ['openDirectory'] });
+        return result.canceled ? undefined : result.filePaths[0];
+    });
+    ipcMain.handle('htp:open-external', (event, url: unknown): unknown => {
+        if (isTrusted(event) && typeof url === 'string') {
+            openExternalUrl(url);
+        }
+        return undefined;
+    });
+    ipcMain.handle('htp:show-item', (event, path: unknown): unknown => {
+        if (isTrusted(event) && typeof path === 'string' && path.startsWith('/')) {
+            shell.showItemInFolder(path);
+        }
+        return undefined;
+    });
+    ipcMain.handle('htp:window-action', (event, action: unknown): unknown => {
+        if (!isTrusted(event) || !mainWindow || mainWindow.isDestroyed()) {
+            return undefined;
+        }
+        if (action === 'close') {
+            mainWindow.close();
+        } else if (action === 'minimize') {
+            mainWindow.minimize();
+        } else if (action === 'maximize') {
+            mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize();
+        }
+        return undefined;
+    });
+}
+
+// Launching the app again with a folder opens that folder in the running window.
+app.on('second-instance', (_event, argv) => {
+    const path = workspaceArgument(argv);
+    if (path) {
+        sendToRenderer('htp:open-path', path);
+    }
+    for (const window of BrowserWindow.getAllWindows()) {
+        if (window.isMinimized()) {
+            window.restore();
+        }
+        window.focus();
+    }
+});
+
+// The runtime outlives the window; stop it once the whole app goes away.
+app.on('will-quit', () => runtimeHost?.stop());
+
+app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+        app.quit();
+    }
+});

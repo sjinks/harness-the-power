@@ -1,0 +1,34 @@
+import { join } from 'node:path';
+import type { McpManager } from './mcp.js';
+import type { OllamaGateway } from './models.js';
+import type { SettingsStore } from './settings.js';
+import type { Logger } from './log.js';
+import type { RuntimePaths } from './paths.js';
+import type { AutomationService } from './automations.js';
+import type { WorkspaceManager } from './workspaces.js';
+
+/** Everything the HTTP routes need. Created once per runtime process and handed to the routes before Mastra exists. */
+export interface RuntimeServices {
+    appVersion: string;
+    paths: RuntimePaths;
+    settings: SettingsStore;
+    mcp: McpManager;
+    ollama: OllamaGateway;
+    log: Logger;
+    /** Set once the Mastra instance exists; the controller registry lives on it. */
+    workspaces: WorkspaceManager;
+    automations: AutomationService;
+}
+
+/** Roots the renderer may read and write: open workspaces and the user's agent configuration folders. */
+export function editableRoots(services: RuntimeServices): string[] {
+    const { paths } = services;
+    return [
+        ...services.workspaces.list().map((workspace) => workspace.path!),
+        paths.copilotHome,
+        join(paths.home, '.agents'),
+        join(paths.home, '.claude'),
+        join(paths.home, '.codex'),
+        paths.dataDir,
+    ];
+}

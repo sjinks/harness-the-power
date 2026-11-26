@@ -1,0 +1,306 @@
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import type { PermissionPreset, SkillInfo } from '../../shared/protocol';
+import type { SessionConnection, SessionViewState } from '../hooks/useSession';
+import { workspaceHome, workspaceName, type AppState } from '../state/app';
+import type { AppController } from '../state/controller';
+import { useStore } from '../state/store';
+import { ModePicker, ModelPicker, PermissionPicker, modeIcon } from './pickers';
+import { Dropdown, DropdownDivider, DropdownHeader, DropdownItem, Icon, Spinner } from './ui';
+
+interface ComposerProps {
+    app: AppController;
+    /** Present for an existing session; absent on the welcome screen, where the first message creates one. */
+    session?: { connection: SessionConnection; view: SessionViewState };
+    placeholder: string;
+    autoFocus?: boolean;
+}
+
+interface SlashCommand {
+    id: string;
+    label: string;
+    detail: string;
+    icon: string;
+    /** Replaces the text when the command is chosen. */
+    apply: (text: string) => string;
+}
+
+/** Permission presets as the session API expects them: a policy per tool category. */
+const PRESET_POLICIES: Record<PermissionPreset, Record<string, 'allow' | 'ask'>> = {
+    manual: { read: 'allow', edit: 'allow', other: 'allow', execute: 'ask', mcp: 'ask' },
+    'allow-all': { read: 'allow', edit: 'allow', other: 'allow', execute: 'allow', mcp: 'allow' },
+};
+
+async function applyPreset(connection: SessionConnection, preset: PermissionPreset, onError: (error: unknown, what: string) => void): Promise<void> {
+    for (const [category, policy] of Object.entries(PRESET_POLICIES[preset])) {
+        try {
+            await connection.setPermissionPolicy({ category }, policy);
+        } catch (error) {
+            onError(error, 'Changing permissions');
+        }
+    }
+}
+
+function presetOf(view: SessionViewState): PermissionPreset {
+    const categories = view.permissions.categories ?? {};
+    return categories.execute === 'allow' && categories.mcp === 'allow' ? 'allow-all' : 'manual';
+}
+
+function buildCommands(state: AppState, skills: SkillInfo[], selectMode: (modeId: string) => void): SlashCommand[] {
+    return [
+        ...skills.map((skill) => ({
+            id: `/${skill.name}`,
+            label: `/${skill.name}`,
+            detail: skill.description,
+            icon: 'zap',
+            apply: (text: string) => `/${skill.name} `,
+        })),
+        ...state.modes
+            .filter((mode) => mode.id !== 'build')
+            .map((mode) => ({
+                id: `/${mode.id}`,
+                label: `/${mode.id}`,
+                detail: `Switch to ${mode.name}: ${mode.description}`,
+                icon: modeIcon(mode.id, mode.kind),
+                apply: () => {
+                    selectMode(mode.id);
+                    return '';
+                },
+            })),
+    ];
+}
+
+/** Turns `/skill-name request` into an explicit request to use that skill, as Copilot's slash invocation does. */
+function expandSlash(text: string, skills: SkillInfo[]): string {
+    const match: RegExpExecArray | null = /^\/([a-z0-9_-]+)\s*([\s\S]*)$/.exec(text);
+    if (!match) {
+        return text;
+    }
+    const skill = skills.find((candidate) => candidate.name === match[1]);
+    if (!skill) {
+        return text;
+    }
+    const request = match[2].trim();
+    return [`Use the \`${skill.name}\` skill for this request: load it with the \`skill\` tool and follow its instructions.`, request].filter(Boolean).join('\n\n');
+}
+
+const MAX_HEIGHT = 360;
+
+/** The prompt box. Its controls target the open session, or the options for the next one on the welcome screen. */
+export function Composer({ app, session, placeholder, autoFocus }: ComposerProps): React.ReactNode {
+    const state = useStore(app.store);
+    const [text, setText] = useState('');
+    const [highlight, setHighlight] = useState(0);
+    const [dismissed, setDismissed] = useState(false);
+    const textarea = useRef<HTMLTextAreaElement>(null);
+    const running = Boolean(session?.view.running);
+
+    useEffect(() => {
+        const element = textarea.current;
+        if (!element) {
+            return;
+        }
+        element.style.height = '0px';
+        element.style.height = `${Math.min(element.scrollHeight, MAX_HEIGHT)}px`;
+    }, [text]);
+
+    const skills = useMemo(() => (state.customizations?.skills ?? []).filter((skill) => skill.userInvocable && !skill.error && !skill.shadowed), [state.customizations]);
+    const slash = dismissed ? null : /^\/([a-zA-Z0-9:_-]*)$/.exec(text);
+    const query = slash?.[1].toLowerCase() ?? '';
+
+    const selectMode = (modeId: string): void => {
+        if (session) {
+            const modelId = state.modes.find((mode) => mode.id === modeId)?.modelId;
+            session.connection.switchMode(modeId, modelId).catch((error: unknown) => app.fail(error, 'Switching the agent'));
+        } else {
+            // A custom agent runs on the model its file names, so picking it picks that model too.
+            const modelId = state.modes.find((mode) => mode.id === modeId)?.modelId;
+            const previous = state.modes.find((mode) => mode.id === draft.modeId)?.modelId;
+            app.updateDraft(modelId || previous ? { modeId, modelId } : { modeId });
+        }
+    };
+    const commands = useMemo(
+        () => buildCommands(state, skills, selectMode),
+        // `selectMode` closes over the session; the command list is rebuilt when it changes.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [state.modes, skills, session],
+    );
+    const matches = slash ? commands.filter((command) => command.id.toLowerCase().includes(query)) : [];
+
+    const submit = async (): Promise<void> => {
+        const raw = text.trim();
+        if (!raw) {
+            return;
+        }
+        const content = expandSlash(raw, skills);
+        setText('');
+        setDismissed(false);
+        try {
+            if (session) {
+                if (session.view.running) {
+                    await session.connection.followUp(content);
+                } else {
+                    await session.connection.send(content);
+                }
+            } else {
+                const created = await app.newSession();
+                if (created) {
+                    await app.api.sendMessage(created.id, created.workspacePath, content);
+                }
+            }
+        } catch (error) {
+            app.fail(error, 'Sending the message');
+        }
+    };
+
+    const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+        if (slash && matches.length > 0) {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                setHighlight((current) => (current + (event.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length);
+                return;
+            }
+            if (event.key === 'Enter' || event.key === 'Tab') {
+                event.preventDefault();
+                setText(matches[highlight % matches.length].apply(text));
+                setDismissed(true);
+                return;
+            }
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                setDismissed(true);
+                return;
+            }
+        }
+        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            void submit();
+        }
+    };
+
+    const draft = state.draft;
+    const modeId = session ? session.view.modeId : draft.modeId;
+    const modelId = session ? session.view.modelId : draft.modelId ?? state.defaultModelId;
+    const permissions = session ? presetOf(session.view) : draft.permissions;
+    const workspacePath = session ? session.connection.workspacePath : draft.workspacePath;
+    const workspace = state.workspaces.find((candidate) => candidate.path === workspacePath);
+
+    const workspaceMenu = (
+        <Dropdown
+            align="start"
+            up
+            triggerClass={`htp-chip ${workspace ? '' : 'htp-chip--muted'}`}
+            triggerTitle={workspacePath ? `Workspace: ${workspacePath}` : 'Quick chat without a workspace'}
+            label={
+                <>
+                    <Icon name="folder" size={15} />
+                    <span className="htp-truncate">{workspace ? workspaceName(workspace.path) : 'No workspace'}</span>
+                    {workspace?.branch && <span className="htp-chip__hint">{workspace.branch}</span>}
+                </>
+            }
+        >
+            {(close) => [
+                <DropdownItem key="quick" active={workspacePath === undefined} icon="message" detail="Chat without file access" onSelect={() => { close(); app.updateDraft({ workspacePath: undefined }); }}>
+                    No workspace
+                </DropdownItem>,
+                ...(state.workspaces.length > 0
+                    ? [<DropdownHeader key="open">Open</DropdownHeader>]
+                    : []),
+                ...state.workspaces.map((candidate) => (
+                    <DropdownItem key={candidate.path} active={candidate.path === workspacePath} icon="folder" detail={workspaceHome(candidate.path, state.runtime?.homeDir)} onSelect={() => { close(); app.updateDraft({ workspacePath: candidate.path }); }}>
+                        {workspaceName(candidate.path)}
+                    </DropdownItem>
+                )),
+                ...(state.runtime && state.runtime.recentWorkspaces.some((path) => !state.workspaces.some((candidate) => candidate.path === path))
+                    ? [
+                          <DropdownDivider key="d" />,
+                          <DropdownHeader key="recent">Recent</DropdownHeader>,
+                          ...state.runtime.recentWorkspaces.filter((path) => !state.workspaces.some((candidate) => candidate.path === path)).map((path) => (
+                              <DropdownItem key={path} icon="folder" detail={workspaceHome(path, state.runtime?.homeDir)} onSelect={() => { close(); void app.openWorkspace(path); }}>
+                                  {workspaceName(path)}
+                              </DropdownItem>
+                          )),
+                      ]
+                    : []),
+                <DropdownDivider key="d2" />,
+                <DropdownItem key="pick" icon="folder-open" onSelect={() => { close(); void app.pickWorkspace(); }}>
+                    Open folder…
+                </DropdownItem>,
+            ]}
+        </Dropdown>
+    );
+
+    return (
+        <div className={`htp-composer ${session ? '' : 'htp-composer--welcome'}`}>
+            <div className="htp-composer__context">
+                {workspaceMenu}
+                <ModePicker modes={state.modes} value={modeId} onSelect={selectMode} />
+                <PermissionPicker
+                    value={permissions}
+                    onSelect={(preset) => {
+                        if (session) {
+                            void applyPreset(session.connection, preset, app.fail.bind(app));
+                        } else {
+                            app.updateDraft({ permissions: preset });
+                        }
+                    }}
+                />
+            </div>
+            <div className="htp-composer__box">
+                {slash && matches.length > 0 && (
+                    <ul className="htp-slash" role="listbox" aria-label="Commands">
+                        {matches.slice(0, 12).map((command, index) => (
+                            <li key={command.id}>
+                                <button
+                                    type="button"
+                                    role="option"
+                                    aria-selected={index === highlight % matches.length}
+                                    className={`htp-slash__item ${index === highlight % matches.length ? 'htp-slash__item--active' : ''}`}
+                                    onMouseDown={(event) => event.preventDefault()}
+                                    onClick={() => {
+                                        setText(command.apply(text));
+                                        setDismissed(true);
+                                        textarea.current?.focus();
+                                    }}
+                                >
+                                    <Icon name={command.icon} size={15} />
+                                    <span className="htp-slash__label">{command.label}</span>
+                                    <span className="htp-slash__detail">{command.detail}</span>
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                )}
+                <textarea
+                    ref={textarea}
+                    className="htp-composer__input"
+                    value={text}
+                    placeholder={running ? 'Queue a follow-up for after this turn…' : placeholder}
+                    autoFocus={autoFocus}
+                    disabled={session?.view.status === 'connecting'}
+                    onChange={(event) => {
+                        setText(event.target.value);
+                        setDismissed(false);
+                        setHighlight(0);
+                    }}
+                    onKeyDown={onKeyDown}
+                />
+                <div className="htp-composer__bar">
+                    <span className="htp-composer__hint">
+                        {session?.view.status === 'error' ? 'Reconnecting…' : running ? <><Spinner /> Agent is working · Enter queues a message</> : 'Enter to send · Shift+Enter for a new line · / for skills'}
+                    </span>
+                    <span className="htp-grow" />
+                    <ModelPicker models={state.models} value={modelId} defaultModelId={state.defaultModelId} onSelect={(id) => (session ? session.connection.switchModel(id).catch((error: unknown) => app.fail(error, 'Switching the model')) : app.updateDraft({ modelId: id }))} />
+                    {running && session ? (
+                        <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--magenta htp-send" title="Stop the agent (Esc)" onClick={() => void session.connection.abort().catch((error: unknown) => app.fail(error, 'Stopping the agent'))}>
+                            <Icon name="stop" size={14} /> Stop
+                        </button>
+                    ) : (
+                        <button type="button" className="cyber-btn cyber-btn--sm cyber-btn--filled htp-send" title="Send (Enter)" disabled={!text.trim() || session?.view.status === 'connecting'} onClick={() => void submit()}>
+                            <Icon name="arrow-up" size={14} /> Send
+                        </button>
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+}

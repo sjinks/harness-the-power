@@ -1,0 +1,170 @@
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { serve, type ServerType } from '@hono/node-server';
+import { MastraServer, type HonoBindings, type HonoVariables } from '@mastra/hono';
+import { Mastra } from '@mastra/core/mastra';
+import { SimpleAuth } from '@mastra/core/server';
+import { LibSQLStore } from '@mastra/libsql';
+import { Memory } from '@mastra/memory';
+import { AutomationService } from './automations.js';
+import { runtimeEvents } from './events.js';
+import { loadEnvFile } from './env.js';
+import { createLogger, setLogLevel, type LogLevel, type Logger } from './log.js';
+import { createMastraLogger } from './logger-adapter.js';
+import { McpManager, openInBrowser } from './mcp.js';
+import { ModelUsageStore } from './model-usage.js';
+import { resolvePaths, type RuntimePaths } from './paths.js';
+import { createRoutes } from './routes.js';
+import { SettingsStore } from './settings.js';
+import type { RuntimeServices } from './services.js';
+import { WorkspaceManager } from './workspaces.js';
+import { OllamaGateway } from './models.js';
+import { ScriptedMockGateway } from './mock-model.js';
+
+export interface RuntimeOptions {
+    /** Shared secret every request must present as a bearer token. */
+    token: string;
+    rendererOrigin: string;
+    port?: number;
+    dataDir?: string;
+    appRoot?: string;
+    logLevel?: LogLevel;
+}
+
+export interface RunningRuntime {
+    url: string;
+    port: number;
+    paths: RuntimePaths;
+    log: Logger;
+    mastra: Mastra;
+    services: RuntimeServices;
+    shutdown: () => Promise<void>;
+}
+
+/**
+ * The agent runtime: one Mastra instance with storage, memory and one AgentController per workspace, served over
+ * HTTP on loopback. It has no Electron dependency, so it also runs headless for tests and CLI use.
+ */
+export async function startRuntime(options: RuntimeOptions): Promise<RunningRuntime> {
+    if (options.logLevel) {
+        setLogLevel(options.logLevel);
+    }
+    const log = createLogger('runtime');
+    const paths = options.dataDir ? { ...resolvePaths(), dataDir: options.dataDir, appRoot: options.appRoot ?? resolvePaths().appRoot } : resolvePaths();
+    if (options.appRoot) {
+        paths.appRoot = options.appRoot;
+    }
+    mkdirSync(paths.dataDir, { recursive: true });
+    loadEnvFile(join(paths.appRoot, '.env'));
+    loadEnvFile(join(paths.dataDir, '.env'));
+
+    const settings = new SettingsStore(join(paths.dataDir, 'settings.json'));
+    const ollama = new OllamaGateway();
+    const storage = new LibSQLStore({ id: 'htp-storage', url: `file:${join(paths.dataDir, 'htp.db')}` });
+    // The scripted model exists for deterministic tests and demos; it is never registered otherwise.
+    const gateways = [ollama, ...(process.env.HTP_MOCK_MODEL === '1' ? [new ScriptedMockGateway()] : [])];
+    const memory = new Memory({ storage });
+    const appVersion = readAppVersion(paths.appRoot);
+    // The routes close over this object before Mastra exists; the manager is attached right after.
+    const services = {
+        appVersion,
+        paths,
+        settings,
+        ollama,
+        log,
+    } as unknown as RuntimeServices;
+
+    const mastra = new Mastra({
+        storage,
+        logger: createMastraLogger(log.child({ source: 'mastra' })),
+        gateways: Object.fromEntries(gateways.map((gateway) => [gateway.id, gateway])),
+        server: {
+            auth: new SimpleAuth({
+                tokens: { [options.token]: { id: 'local-user', name: 'Local user' } },
+                protected: ['/api/', '/htp/'],
+            }),
+            apiRoutes: createRoutes(services),
+            handleShutdownSignals: false,
+        },
+    });
+
+    const app = new Hono<{ Bindings: HonoBindings; Variables: HonoVariables }>();
+    // The renderer and the runtime have different origins, so every route answers preflights for the renderer only.
+    app.use(
+        '*',
+        cors({
+            origin: (origin) => (origin === options.rendererOrigin ? origin : ''),
+            allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+            allowHeaders: ['Content-Type', 'Authorization', 'x-mastra-client-type', 'x-mastra-client-version'],
+            maxAge: 3600,
+        }),
+    );
+    const server = new MastraServer({ app, mastra });
+    await server.init();
+    const http: ServerType = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: options.port ?? 0 });
+    if (!http.listening) {
+        await new Promise<void>((resolve) => http.once('listening', resolve));
+    }
+    const port = (http.address() as { port: number }).port;
+
+    services.mcp = new McpManager({
+        oauthRedirectUrl: `http://127.0.0.1:${port}/oauth/callback`,
+        tokenDir: join(paths.dataDir, 'mcp-oauth'),
+        appVersion,
+        onAuthUrl: (url) => {
+            openInBrowser(url);
+            runtimeEvents.emit({ type: 'log', level: 'info', message: `Sign in to the MCP server in your browser: ${url}` });
+        },
+    });
+    services.workspaces = new WorkspaceManager({
+        mastra,
+        storage,
+        memory,
+        mcp: services.mcp,
+        ollama,
+        gateways,
+        settings,
+        modelUsage: new ModelUsageStore(join(paths.dataDir, 'model-usage.json')),
+        appRoot: paths.appRoot,
+        copilotHome: paths.copilotHome,
+        home: paths.home,
+        appVersion,
+        log,
+    });
+    services.mcp.onToolsChanged((workspacePath) => {
+        // A sign-in can add tools to servers the agent could not use before; rebuild so the agent sees them.
+        const workspace = workspacePath ? services.workspaces.find(workspacePath) : services.workspaces.quick();
+        if (workspace) {
+            void services.workspaces.refresh(workspace, { force: true }).catch(() => undefined);
+        }
+    });
+    await services.workspaces.open();
+    services.automations = new AutomationService(mastra, services.workspaces, log.child({ source: 'automations' }));
+    services.automations.register();
+    // Schedules only fire in a process whose background workers run.
+    await mastra.startWorkers();
+
+    let closing: Promise<void> | undefined;
+    const shutdown = (): Promise<void> => {
+        closing ??= (async () => {
+            await mastra.shutdown().catch(() => undefined);
+            await new Promise<void>((resolve) => http.close(() => resolve()));
+            log.info('Runtime stopped');
+        })();
+        return closing;
+    };
+    log.info('Runtime listening', { port, dataDir: paths.dataDir });
+    return { url: `http://127.0.0.1:${port}`, port, paths, log, mastra, services, shutdown };
+}
+
+function readAppVersion(appRoot: string): string {
+    try {
+        const parsed: unknown = JSON.parse(readFileSync(join(appRoot, 'package.json'), 'utf8'));
+        const version = (parsed as { version?: unknown }).version;
+        return typeof version === 'string' ? version : '0.0.0';
+    } catch {
+        return '0.0.0';
+    }
+}
