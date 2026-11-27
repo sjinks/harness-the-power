@@ -207,6 +207,9 @@ export function Dropdown({
         };
         const onKeyDown = (event: KeyboardEvent): void => {
             if (event.key === 'Escape') {
+                // The key closed this menu, and nothing else may act on it: not the stop of a running agent, which
+                // listens on the whole window.
+                event.preventDefault();
                 close();
             }
         };

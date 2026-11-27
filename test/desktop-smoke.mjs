@@ -507,6 +507,79 @@ try {
     }
     console.log('✓ renderer is sandboxed');
 
+    // While the agent works, Escape closes a menu or the `/` commands and does nothing more: what it closed took the
+    // key. It stops the agent only when nothing nearer took it, and only for the conversation that is on screen. The
+    // slow scripted reply keeps the agent busy for all of that.
+    const agentWorks = () =>
+        evaluate(
+            "(() => { const send = document.querySelector('.htp-send'); return Boolean(send && /stop/i.test(send.innerText)); })()",
+        );
+    /** Presses Escape for something that is open, and checks that the agent is still working afterwards. */
+    const escapeKeepsAgent = async (label, open) => {
+        await open();
+        if (!(await agentWorks())) {
+            throw new Error(`The agent stopped working before Escape for ${label}`);
+        }
+        await press('Escape', 'Escape', 27);
+        await waitFor(`${label} to close`, () =>
+            evaluate("!document.querySelector('.htp-menu--floating') && !document.querySelector('.htp-slash')"),
+        );
+        await delay(900);
+        if (!(await agentWorks())) {
+            throw new Error(`Escape for ${label} stopped the agent as well`);
+        }
+    };
+    await click('.htp-new-session');
+    await waitFor('the welcome screen before a slow reply', async () => (await text()).includes("what's the move"));
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type('Keep going [mock:slow]');
+    await press('Enter', 'Enter', 13);
+    await waitFor('the agent to work on a slow reply', agentWorks, 20000);
+    await shot('03c-agent-working');
+    await escapeKeepsAgent('the menu of the agent picker', async () => {
+        await click('.htp-composer__context .cyber-dropdown__trigger', 'Agent');
+        await waitFor('the menu of the agent picker', () =>
+            evaluate("!!document.querySelector('.htp-menu--floating')"),
+        );
+    });
+    await escapeKeepsAgent('the menu of the model picker', async () => {
+        await click('.htp-model-picker .cyber-dropdown__trigger');
+        await waitFor('the menu of the model picker', () =>
+            evaluate("!!document.querySelector('.htp-menu--floating')"),
+        );
+    });
+    await escapeKeepsAgent('the / commands', async () => {
+        await evaluate("document.querySelector('.htp-composer__input').focus()");
+        await type('/');
+        await waitFor('the / commands', () => evaluate("!!document.querySelector('.htp-slash')"));
+    });
+    await press('Backspace', 'Backspace', 8);
+    await waitFor('the / commands to go away', () => evaluate("!document.querySelector('.htp-slash')"), 5000);
+    // A conversation that is not on screen is not stopped from somewhere else.
+    const conversation = "[...document.querySelectorAll('.htp-chat')].find((pane) => pane.querySelector('.htp-send'))";
+    await click('.htp-destination', 'Automations');
+    await waitFor(
+        'the conversation to leave the screen',
+        () => evaluate(`Boolean(${conversation} && !${conversation}.checkVisibility())`),
+        10000,
+    );
+    await press('Escape', 'Escape', 27);
+    await delay(900);
+    if (!(await agentWorks())) {
+        throw new Error('Escape on another page stopped the agent of a conversation that is not on screen');
+    }
+    await evaluate("document.querySelector('.htp-tabs > button.htp-tab').click()");
+    await waitFor('the conversation back on screen', () => evaluate(`Boolean(${conversation}?.checkVisibility())`));
+    if (!(await agentWorks())) {
+        throw new Error('The agent stopped working before Escape alone was pressed');
+    }
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await press('Escape', 'Escape', 27);
+    await waitFor('Escape alone to stop the agent', async () => !(await agentWorks()), 10000);
+    console.log(
+        '✓ while the agent works, Escape closes a menu or the / commands without stopping it, stops nothing from another page, and alone it stops the agent',
+    );
+
     // A question from the agent renders as an interactive card; answering continues the run.
     await click('.htp-new-session');
     await waitFor('the welcome screen again', async () => (await text()).includes("what's the move"));

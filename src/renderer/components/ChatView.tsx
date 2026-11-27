@@ -159,6 +159,7 @@ function SessionPane({
     );
     const view = useStore(connection.view);
     const running = view.running;
+    const pane = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         runningRef.current = running;
@@ -171,16 +172,20 @@ function SessionPane({
         return (): void => connection.close();
     }, [connection]);
 
-    // Escape stops a running agent, as in the VS Code Agents window.
+    // Escape stops a running agent, as in the VS Code Agents window. The conversation has to be the one on screen,
+    // and nothing nearer may have taken the key: a menu or the `/` commands that closed on it closed on that key.
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent): void => {
             if (
-                event.key === 'Escape' &&
-                connection.view.state.running &&
-                !(document.activeElement instanceof HTMLInputElement)
+                event.key !== 'Escape' ||
+                event.defaultPrevented ||
+                !connection.view.state.running ||
+                !pane.current?.checkVisibility() ||
+                document.activeElement instanceof HTMLInputElement
             ) {
-                connection.abort().catch((error: unknown) => app.fail(error, 'Stopping the agent'));
+                return;
             }
+            connection.abort().catch((error: unknown) => app.fail(error, 'Stopping the agent'));
         };
         window.addEventListener('keydown', onKeyDown);
         return (): void => window.removeEventListener('keydown', onKeyDown);
@@ -188,7 +193,7 @@ function SessionPane({
 
     const workspace = state.workspaces.find((candidate) => candidate.path === session.workspacePath);
     return (
-        <div className="htp-chat">
+        <div className="htp-chat" ref={pane}>
             <header className="htp-chat__header">
                 {session.status === 'running' ? (
                     <Spinner />
