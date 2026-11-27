@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import type { AgentInfo } from '../../shared/protocol.js';
+import type { AgentInfo, HookIssue } from '../../shared/protocol.js';
 import { asArgumentHint, asBoolean, asString, asStringList, parseFrontmatter } from './frontmatter.js';
+import { type HookConfig, parseAgentHooks } from './hooks.js';
 import { type CustomizationRoot, displayPath, isDirectory } from './skills.js';
 
 export const WORKSPACE_AGENT_DIRS = ['.github/agents', '.claude/agents'] as const;
@@ -40,7 +41,14 @@ export function agentId(name: string): string {
     return `agent:${name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}`;
 }
 
-function loadAgent(root: CustomizationRoot, file: string): AgentInfo {
+/** An agent file as it was read: what the Customizations view lists, and the hooks its front matter declares. */
+interface LoadedAgent {
+    info: AgentInfo;
+    hooks: HookConfig[];
+    issues: HookIssue[];
+}
+
+function loadAgent(root: CustomizationRoot, file: string): LoadedAgent {
     const name = basename(file)
         .replace(/\.agent\.md$/i, '')
         .replace(/\.md$/i, '');
@@ -54,15 +62,16 @@ function loadAgent(root: CustomizationRoot, file: string): AgentInfo {
         userInvocable: true,
         disableModelInvocation: false,
     };
+    const failed = (error: string): LoadedAgent => ({ info: { ...info, error }, hooks: [], issues: [] });
     let text: string;
     try {
         text = readFileSync(file, 'utf8');
     } catch (error) {
-        return { ...info, error: `Cannot read agent file: ${error instanceof Error ? error.message : String(error)}` };
+        return failed(`Cannot read agent file: ${error instanceof Error ? error.message : String(error)}`);
     }
     const { data, content, error } = parseFrontmatter(text);
     if (error) {
-        return { ...info, error: `Invalid frontmatter: ${error}` };
+        return failed(`Invalid frontmatter: ${error}`);
     }
     info.name = asString(data.name) ?? name;
     info.id = agentId(info.name);
@@ -74,12 +83,21 @@ function loadAgent(root: CustomizationRoot, file: string): AgentInfo {
     info.userInvocable = asBoolean(data['user-invocable']) ?? true;
     info.disableModelInvocation = asBoolean(data['disable-model-invocation']) ?? false;
     info.tools = normalizeToolRefs(asStringList(data.tools), root.label === '.claude/agents');
+    const parsedHooks = parseAgentHooks(data, {
+        id: info.id,
+        name: info.name,
+        scope: root.scope,
+        sourceFile: file,
+    });
+    if (parsedHooks.hooks.length > 0) {
+        info.hooks = [...new Set(parsedHooks.hooks.map((hook) => hook.event))];
+    }
     if (content.trim().length === 0) {
         info.error = 'Agent file has no instructions';
     } else if (!info.description) {
         info.error = 'Agent file has no description';
     }
-    return info;
+    return { info, hooks: parsedHooks.hooks, issues: parsedHooks.issues };
 }
 
 function normalizeToolRefs(refs: string[] | undefined, claudeFormat: boolean): string[] | undefined {
@@ -95,9 +113,17 @@ function normalizeToolRefs(refs: string[] | undefined, claudeFormat: boolean): s
     });
 }
 
+export interface DiscoveredAgents {
+    agents: AgentInfo[];
+    /** Hooks the agents declare in their front matter, by agent id. */
+    agentHooks: Map<string, HookConfig[]>;
+    /** What was wrong with those hooks. */
+    hookIssues: HookIssue[];
+}
+
 /** Finds custom agent definition files. When two agents share a name, the workspace one wins, as in Copilot. */
-export function discoverAgents(roots: CustomizationRoot[]): AgentInfo[] {
-    const agents: AgentInfo[] = [];
+export function discoverAgentsWithHooks(roots: CustomizationRoot[]): DiscoveredAgents {
+    const result: DiscoveredAgents = { agents: [], agentHooks: new Map(), hookIssues: [] };
     const seen = new Set<string>();
     for (const root of roots) {
         if (!isDirectory(root.dir)) {
@@ -107,15 +133,24 @@ export function discoverAgents(roots: CustomizationRoot[]): AgentInfo[] {
             if (!/\.(agent\.md|md)$/i.test(file)) {
                 continue;
             }
-            const agent = loadAgent(root, join(root.dir, file));
-            if (seen.has(agent.id)) {
+            const loaded = loadAgent(root, join(root.dir, file));
+            // The first file that names an agent wins, so what a later file with the same name declares is not its own.
+            if (seen.has(loaded.info.id)) {
                 continue;
             }
-            seen.add(agent.id);
-            agents.push(agent);
+            seen.add(loaded.info.id);
+            result.agents.push(loaded.info);
+            result.hookIssues.push(...loaded.issues);
+            if (loaded.hooks.length > 0) {
+                result.agentHooks.set(loaded.info.id, loaded.hooks);
+            }
         }
     }
-    return agents;
+    return result;
+}
+
+export function discoverAgents(roots: CustomizationRoot[]): AgentInfo[] {
+    return discoverAgentsWithHooks(roots).agents;
 }
 
 export function readAgentInstructions(agent: AgentInfo): string | undefined {

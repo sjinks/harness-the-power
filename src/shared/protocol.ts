@@ -40,6 +40,57 @@ export interface RuntimeInfo {
 
 export type CustomizationScope = 'user' | 'workspace';
 
+/** Every hook event Copilot defines, by its runtime name. The PascalCase spellings are aliases of these. */
+export type HookEvent =
+    | 'sessionStart'
+    | 'sessionEnd'
+    | 'userPromptSubmitted'
+    | 'userPromptTransformed'
+    | 'preToolUse'
+    | 'postToolUse'
+    | 'postToolUseFailure'
+    | 'permissionRequest'
+    | 'agentStop'
+    | 'subagentStart'
+    | 'subagentStop'
+    | 'preCompact'
+    | 'notification'
+    | 'errorOccurred';
+
+/**
+ * Where a hook comes from. Policy hooks are the machine administrator's and always run; user hooks are the user's
+ * own; workspace hooks come from the open folder and wait for trust; agent hooks belong to one custom agent.
+ */
+export type HookSource = 'policy' | 'user' | 'workspace' | 'agent';
+
+export type HookKind = 'command' | 'http' | 'prompt';
+
+/** One hook as the Customizations view lists it. */
+export interface HookInfo {
+    event: HookEvent;
+    kind: HookKind;
+    source: HookSource;
+    /** Configuration file, or the agent file for an agent's own hook. */
+    sourceFile: string;
+    /** What runs: the command, the executable with its arguments, the URL, or the prompt. */
+    summary: string;
+    matcher?: string;
+    /** The custom agent whose front matter declares the hook, which runs only while that agent is selected. */
+    agent?: { id: string; name: string };
+    /** False while the workspace is not trusted, or when the hook is disabled. */
+    enabled: boolean;
+    /** Why a hook does not run: it waits for trust, a setting disables it, or its definition is invalid. */
+    error?: string;
+}
+
+/** A hook file or block that was skipped, or an entry that was dropped, with the reason. */
+export interface HookIssue {
+    file: string;
+    /** Event of the dropped entry; absent when a whole file or block was rejected. */
+    event?: string;
+    reason: string;
+}
+
 export type InstructionKind = 'agents-md' | 'copilot-instructions' | 'instructions' | 'claude-md' | 'claude-rule';
 
 export interface InstructionFileInfo {
@@ -91,6 +142,8 @@ export interface AgentInfo {
     argumentHint?: string;
     userInvocable: boolean;
     disableModelInvocation: boolean;
+    /** Events of the `hooks` block in the agent's front matter, which run only while this agent is selected. */
+    hooks?: HookEvent[];
     error?: string;
 }
 
@@ -132,6 +185,8 @@ export interface Customizations {
     agents: AgentInfo[];
     mcpServers: McpServerInfo[];
     lspServers: LspServerInfo[];
+    hooks: HookInfo[];
+    hookIssues: HookIssue[];
 }
 
 export interface WorkspaceInfo {
@@ -144,7 +199,7 @@ export interface WorkspaceInfo {
     resourcePrefix: string;
     /** False until the user trusts the folder. Nothing it defines runs or applies before that. */
     trusted: boolean;
-    /** What the folder defines that waits for trust: MCP servers, language servers, a `.env` file. Empty once trusted. */
+    /** What the folder defines that waits for trust: MCP servers, language servers, hooks, a `.env` file. Empty once trusted. */
     trustReasons: string[];
 }
 

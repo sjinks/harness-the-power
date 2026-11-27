@@ -125,6 +125,7 @@ function customizationView(services: RuntimeServices, workspace: OpenWorkspace):
         skills: workspace.customizations.skills,
         agents: workspace.customizations.agents,
         mcpServers: workspace.mcpServers,
+        ...WorkspaceManager.hookView(workspace),
         lspServers: workspace.lspServers.map((server) => {
             if (server.status === 'error') {
                 return { ...server, status: 'error' as const };

@@ -2,6 +2,7 @@ import { type ReactNode, useState } from 'react';
 import type {
     AgentInfo,
     Customizations,
+    HookInfo,
     InstructionFileInfo,
     LspServerInfo,
     McpServerInfo,
@@ -13,7 +14,7 @@ import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
 import { Dropdown, DropdownItem, Icon, IconButton } from './ui';
 
-type Section = 'instructions' | 'skills' | 'agents' | 'mcp' | 'lsp';
+type Section = 'instructions' | 'skills' | 'agents' | 'mcp' | 'lsp' | 'hooks';
 type Scope = 'user' | 'workspace' | 'builtin';
 
 const SECTIONS: { id: Section; label: string; count: (view: Customizations) => number }[] = [
@@ -26,6 +27,7 @@ const SECTIONS: { id: Section; label: string; count: (view: Customizations) => n
         label: 'Language servers',
         count: (view) => view.lspServers.filter((server) => server.scope !== 'builtin').length,
     },
+    { id: 'hooks', label: 'Hooks', count: (view) => view.hooks.length },
 ];
 
 const ACTIVATION_LABELS: Record<InstructionFileInfo['activation'], string> = {
@@ -223,6 +225,7 @@ function AgentsTable({ view, home, open }: ViewProps): React.ReactNode {
                                 agent.description,
                                 agent.tools ? `tools: ${agent.tools.join(', ')}` : undefined,
                                 agent.model ? `model: ${agent.model.join(', ')}` : undefined,
+                                agent.hooks ? `hooks: ${agent.hooks.join(', ')}` : undefined,
                             ]
                                 .filter(Boolean)
                                 .join(' · ')}
@@ -350,6 +353,65 @@ function LspTable({ view }: { readonly view: Customizations }): React.ReactNode 
     );
 }
 
+/** Where a hook comes from, and whose it is when a custom agent declares it. */
+function HookScope({ hook }: { readonly hook: HookInfo }): React.ReactNode {
+    const tone = hook.source === 'workspace' ? 'cyan' : hook.source === 'policy' ? 'magenta' : 'chrome';
+    return (
+        <Badge tone={tone} title={hook.agent ? `Declared in the front matter of ${hook.agent.name}` : undefined}>
+            {hook.source === 'agent' ? `agent: ${hook.agent?.name ?? ''}` : hook.source}
+        </Badge>
+    );
+}
+
+function HooksTable({ view, home, open }: ViewProps): React.ReactNode {
+    return (
+        <>
+            <Table head={['Event', 'Scope', 'What runs', 'Matcher', 'Status', 'Source']}>
+                {view.hooks.map((hook) => (
+                    <tr key={`${hook.source}:${hook.sourceFile}:${hook.event}:${hook.summary}`}>
+                        <td className="htp-text-muted">{hook.event}</td>
+                        <td>
+                            <HookScope hook={hook} />
+                        </td>
+                        <td>
+                            <NameCell name={hook.kind} detail={hook.summary} />
+                        </td>
+                        <td className="htp-text-muted htp-truncate" title={hook.matcher}>
+                            {hook.matcher ?? '—'}
+                        </td>
+                        <td>
+                            {hook.enabled ? (
+                                <Badge tone="green">Runs</Badge>
+                            ) : waitsForTrust({ error: hook.error }) ? (
+                                <Badge tone="yellow" title={hook.error}>
+                                    Waiting for trust
+                                </Badge>
+                            ) : (
+                                <Badge tone="chrome" title={hook.error}>
+                                    Disabled
+                                </Badge>
+                            )}
+                        </td>
+                        <td>
+                            <FileLink path={hook.sourceFile} home={home} onOpen={open} />
+                        </td>
+                    </tr>
+                ))}
+            </Table>
+            {view.hookIssues.length > 0 && (
+                <ul className="htp-view__intro" aria-label="Problems in hook configuration">
+                    {view.hookIssues.map((issue) => (
+                        <li key={`${issue.file}:${issue.event}:${issue.reason}`} title={issue.file}>
+                            Invalid hook configuration in {homeRelative(issue.file, home)}
+                            {issue.event ? `, ${issue.event}` : ''}: {issue.reason}
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </>
+    );
+}
+
 interface FileTemplate {
     title: string;
     icon: string;
@@ -418,6 +480,30 @@ const TEMPLATES: FileTemplate[] = [
             workspacePath ? [`${workspacePath}/.github/agents/NAME.agent.md`] : [`${copilotHome}/agents/NAME.agent.md`],
         content: (name) =>
             `---\nname: ${name}\ndescription: Describe what this agent does and when to use it.\ntools: ['read', 'search']\n---\n\nDescribe the agent's role and the instructions it must follow.\n`,
+    },
+    {
+        title: 'Hooks config',
+        icon: 'signal',
+        name: { label: 'File name', title: 'New hooks file', placeholder: 'my-hooks' },
+        targets: ({ workspacePath, copilotHome }) =>
+            workspacePath ? [`${workspacePath}/.github/hooks/NAME.json`] : [`${copilotHome}/hooks/NAME.json`],
+        content: () =>
+            `${JSON.stringify(
+                {
+                    version: 1,
+                    hooks: {
+                        sessionStart: [
+                            {
+                                command:
+                                    'echo \'{"additionalContext": "Describe what the agent should keep in mind in every session."}\'',
+                                timeoutSec: 30,
+                            },
+                        ],
+                    },
+                },
+                null,
+                4,
+            )}\n`,
     },
     {
         title: 'MCP servers config',
@@ -582,6 +668,8 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                     <AgentsTable {...props} />
                 ) : section === 'mcp' ? (
                     <McpTable {...props} />
+                ) : section === 'hooks' ? (
+                    <HooksTable {...props} />
                 ) : (
                     <LspTable view={view} />
                 )}
@@ -591,5 +679,14 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
 }
 
 function emptyView(): Customizations {
-    return { workspacePath: '', instructions: [], skills: [], agents: [], mcpServers: [], lspServers: [] };
+    return {
+        workspacePath: '',
+        instructions: [],
+        skills: [],
+        agents: [],
+        mcpServers: [],
+        lspServers: [],
+        hooks: [],
+        hookIssues: [],
+    };
 }

@@ -64,6 +64,34 @@ if (existsSync(smokeMcp)) {
     writeFileSync(smokeMcp, JSON.stringify(SMOKE_MCP, null, 4) + '\n');
     workspaceMcpWritten = true;
 }
+// Workspace hooks for the trust check and the Hooks table, written into the project for the duration of the test:
+// one that is well formed, and one a hook file cannot be read from.
+const smokeHooks = join(projectRoot, '.github', 'hooks');
+const smokeHook = join(smokeHooks, 'htp-smoke.json');
+const smokeHookFiles = [smokeHook, join(smokeHooks, 'htp-smoke-broken.json')];
+const removeSmokeHooks = () => {
+    for (const file of smokeHookFiles) {
+        rmSync(file, { force: true });
+    }
+    try {
+        rmdirSync(smokeHooks);
+    } catch {
+        // The folder is not empty, so it is the project's own, or it is already gone.
+    }
+};
+removeSmokeHooks();
+let workspaceHooksWritten = false;
+if (existsSync(smokeHooks)) {
+    console.warn('The project has its own .github/hooks: the Hooks table check is skipped.');
+} else {
+    mkdirSync(smokeHooks, { recursive: true });
+    writeFileSync(
+        smokeHook,
+        `${JSON.stringify({ version: 1, hooks: { sessionEnd: [{ command: 'true' }] } }, null, 4)}\n`,
+    );
+    writeFileSync(smokeHookFiles[1], '{ "version": 2, "hooks": {} }\n');
+    workspaceHooksWritten = true;
+}
 // A file with a type error, placed in the workspace for the language-server check and removed again.
 const smokeFile = join(projectRoot, '__htp_smoke_lsp__.ts');
 /** Made through the `New` menu of the Files panel; removed again afterwards. */
@@ -102,6 +130,7 @@ const createdCustomizations = [
     join(projectRoot, '.github', 'instructions', `${createdName}.instructions.md`),
     join(projectRoot, '.github', 'skills', createdName, 'SKILL.md'),
     join(projectRoot, '.github', 'agents', `${createdName}.agent.md`),
+    join(projectRoot, '.github', 'hooks', `${createdName}.json`),
 ];
 const removeCreatedCustomizations = () => {
     for (const file of createdCustomizations) {
@@ -113,6 +142,7 @@ const removeCreatedCustomizations = () => {
         join(projectRoot, '.github', 'skills'),
         join(projectRoot, '.github', 'instructions'),
         join(projectRoot, '.github', 'agents'),
+        join(projectRoot, '.github', 'hooks'),
     ]) {
         try {
             rmdirSync(folder);
@@ -148,6 +178,7 @@ const cleanupProject = () => {
     removeSmokeMcp();
     removeMockNote();
     removeSmokePlan();
+    removeSmokeHooks();
     removeCreatedCustomizations();
 };
 const child = spawn(require('electron'), ['.', `--remote-debugging-port=${debugPort}`, '.'], {
@@ -443,6 +474,9 @@ try {
     if (workspaceMcpWritten && !/1 MCP server/.test(reasons)) {
         throw new Error(`The trust prompt does not name what waits: ${reasons}`);
     }
+    if (workspaceHooksWritten && !/1 hook defined in this folder/.test(reasons)) {
+        throw new Error(`The trust prompt does not name the hooks of the folder: ${reasons}`);
+    }
     await click('.htp-destination', 'Customizations');
     await waitFor('the customizations view', async () => {
         const body = await text();
@@ -481,6 +515,25 @@ try {
         /typescript/i.test(await rowText('typescript')) ? true : false,
     );
     console.log('✓ language servers table lists the bundled TypeScript server');
+    // The row of the workspace hook, as the text of its cells without the space between them.
+    const hookRow = async () => (await rowText('htp-smoke.json')).replace(/\s+/g, '').toLowerCase();
+    if (workspaceHooksWritten) {
+        await click('[role=tab]', 'Hooks');
+        await waitFor(
+            'the workspace hook in the table, waiting for trust',
+            async () => (/sessionend/.test(await hookRow()) && /waitingfortrust/.test(await hookRow()) ? true : false),
+            10000,
+        );
+        // What was wrong with a hook file is listed under the table, with the file and the reason.
+        const problems = await evaluate(
+            "[...document.querySelectorAll('.htp-view__body li')].map((item) => item.textContent).join('\\n')",
+        );
+        if (!/htp-smoke-broken\.json.*?"version" must be 1/.test(problems)) {
+            throw new Error(`The hook file that cannot be read is not reported: ${problems}`);
+        }
+        await shot('01c-hooks');
+        console.log('✓ hooks table: a workspace hook waits for trust, and a file that cannot be read says why');
+    }
     if (workspaceMcpWritten) {
         await evaluate("document.querySelector('.htp-trust')?.click()");
         await click('[role=tab]', 'MCP servers');
@@ -491,6 +544,15 @@ try {
         );
         await waitFor('the trust prompt to disappear', () => evaluate("!document.querySelector('.htp-trust')"));
         console.log('✓ trusting the workspace starts its server');
+        if (workspaceHooksWritten) {
+            await click('[role=tab]', 'Hooks');
+            await waitFor(
+                'the workspace hook to run once the folder is trusted',
+                async () => (/runs/.test(await hookRow()) && !/waiting/.test(await hookRow()) ? true : false),
+                10000,
+            );
+            console.log('✓ trusting the workspace lets its hooks run');
+        }
     }
     // Back to the conversation, which is the first tab.
     await evaluate("document.querySelector('.htp-tabs > button.htp-tab')?.click()");
@@ -866,7 +928,7 @@ try {
         evaluate(
             "[...document.querySelectorAll('.htp-tabs > .htp-tab')].map((tab) => tab.innerText.replace(/\\s+/g, ' ').trim())",
         );
-    const create = async (entry, file) => {
+    const create = async (entry, file, onScreen = `name:${createdName}`) => {
         await click('.htp-tabs > .htp-tab', 'Customizations');
         await click('.htp-view .cyber-dropdown__trigger', 'New');
         await click('.htp-menu--floating [role=menuitem]', entry);
@@ -908,11 +970,8 @@ try {
             },
             10000,
         );
-        // What is on screen is the new file, made from the template: the instruction file by its front matter, the
-        // skill and the agent by the name they were given.
-        const onScreen = file.endsWith('.instructions.md')
-            ? 'Describewhattheagentshouldkeepinmind'
-            : `name:${createdName}`;
+        // What is on screen is the new file, made from the template: the instruction file and the hooks file by a
+        // line of theirs, the skill and the agent by the name they were given.
         await waitFor(`the content of ${file} on screen`, () => visibleEditorHas(onScreen));
     };
     // Escape leaves the dialog without making anything.
@@ -927,12 +986,13 @@ try {
     if (existsSync(join(projectRoot, '.github', 'agents', 'not-made.agent.md'))) {
         throw new Error('Escape in the dialog still made the file');
     }
-    for (const [entry, file] of [
-        ['Instruction file', createdCustomizations[0]],
+    for (const [entry, file, onScreen] of [
+        ['Instruction file', createdCustomizations[0], 'Describewhattheagentshouldkeepinmind'],
         ['Skill', createdCustomizations[1]],
         ['Custom agent', createdCustomizations[2]],
+        ['Hooks config', createdCustomizations[3], '"version":1'],
     ]) {
-        await create(entry, file);
+        await create(entry, file, onScreen);
     }
     // The new files are picked up: they are listed now.
     await click('.htp-destination', 'Customizations');

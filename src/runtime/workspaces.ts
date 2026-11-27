@@ -10,6 +10,8 @@ import type { MastraCompositeStore } from '@mastra/core/storage';
 import type {
     CreateSessionRequest,
     GitFileInfo,
+    HookInfo,
+    HookIssue,
     LspServerInfo,
     McpServerInfo,
     ModelInfo,
@@ -18,6 +20,7 @@ import type {
     WorkspaceInfo,
 } from '../shared/protocol.js';
 import { type CustomizationSnapshot, discoverCustomizations } from './customizations/index.js';
+import { type HookConfig, emptyHookSet, hookInfos } from './customizations/hooks.js';
 import { type BuiltController, buildController, pickDefaultModel } from './controller.js';
 import type { CompactionMemory } from './compaction.js';
 import { runtimeEvents } from './events.js';
@@ -70,7 +73,7 @@ export interface OpenWorkspace {
     branch?: string;
     /**
      * Whether the folder is trusted. Until it is, nothing the folder defines runs in this process: its MCP servers,
-     * its language servers, and the variables of its `.env` file.
+     * its language servers and hooks, and the variables of its `.env` file.
      */
     trusted: boolean;
     /** What the folder defines that waits for trust; empty once it is trusted. */
@@ -176,6 +179,24 @@ export class WorkspaceManager {
 
     list(): OpenWorkspace[] {
         return [...this.#open.values()].filter((workspace) => workspace.path !== undefined);
+    }
+
+    /** The hooks of a workspace as the Customizations view lists them, and what was wrong with their files. */
+    static hookView(workspace: OpenWorkspace): { hooks: HookInfo[]; hookIssues: HookIssue[] } {
+        const { hooks, agentHooks } = workspace.customizations;
+        const disabledBy = new Map(hooks.disabled.map((entry) => [entry.hook, entry.by]));
+        return {
+            hooks: hookInfos(
+                [
+                    ...hooks.always,
+                    ...hooks.workspace,
+                    ...[...agentHooks.values()].flat(),
+                    ...hooks.disabled.map(({ hook }) => hook),
+                ],
+                { trusted: workspace.trusted, disabledBy },
+            ),
+            hookIssues: [...hooks.errors, ...hooks.dropped],
+        };
     }
 
     static info(workspace: OpenWorkspace): WorkspaceInfo {
@@ -365,6 +386,10 @@ export class WorkspaceManager {
             servers.filter((server) => server.error === WAITING_FOR_TRUST).length;
         const servers = waiting(workspace.mcpConfig);
         const languageServers = waiting(workspace.lspConfig);
+        const hooks =
+            workspace.customizations.hooks.workspace.length +
+            [...workspace.customizations.agentHooks.values()].flat().filter((hook) => hook.agent?.scope === 'workspace')
+                .length;
         const count = (amount: number, noun: string) =>
             `${amount} ${noun}${amount === 1 ? '' : 's'} defined in this folder`;
         workspace.trustReasons = workspace.trusted
@@ -372,6 +397,7 @@ export class WorkspaceManager {
             : [
                   ...(servers > 0 ? [count(servers, 'MCP server')] : []),
                   ...(languageServers > 0 ? [count(languageServers, 'language server')] : []),
+                  ...(hooks > 0 ? [count(hooks, 'hook')] : []),
                   ...(workspace.path && existsSync(join(workspace.path, '.env'))
                       ? ['a .env file with variables for this app']
                       : []),
@@ -577,6 +603,8 @@ export class WorkspaceManager {
             instructions: { files: [], always: [], nested: [], matching: [], manual: [] },
             skills: [],
             agents: [],
+            hooks: emptyHookSet(),
+            agentHooks: new Map<string, HookConfig[]>(),
             fingerprint: '',
         };
         const workspace: OpenWorkspace = {
