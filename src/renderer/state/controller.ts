@@ -127,9 +127,11 @@ export class AppController {
             } else if (runtime.workspaces.length === 0 && settings.recentWorkspaces[0]) {
                 await this.openWorkspace(settings.recentWorkspaces[0]);
             }
-            // Models load in the background: a slow model catalog must not hold back the first paint.
-            if (this.state.workspaces.some((workspace) => workspace.path === this.state.draft.workspacePath)) {
-                void this.loadModels(this.state.draft.workspacePath);
+            // Models load in the background: a slow model catalog must not hold back the first paint. A chat without a
+            // folder needs no workspace, so its models are ready to load; a folder that is not open yet is not.
+            const folder = this.state.draft.workspacePath;
+            if (!folder || this.state.workspaces.some((workspace) => workspace.path === folder)) {
+                void this.loadModels(folder);
             }
             if (!this.state.draft.workspacePath && runtime.workspaces[0]) {
                 this.set((state) => ({ draft: { ...state.draft, workspacePath: runtime.workspaces[0].path } }));
