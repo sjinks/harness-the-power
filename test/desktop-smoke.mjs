@@ -66,7 +66,10 @@ if (existsSync(smokeMcp)) {
 }
 // A file with a type error, placed in the workspace for the language-server check and removed again.
 const smokeFile = join(projectRoot, '__htp_smoke_lsp__.ts');
+/** Made through the `New` menu of the Files panel; removed again afterwards. */
+const panelFile = join(projectRoot, '__htp_smoke_panel__.txt');
 rmSync(smokeFile, { force: true });
+rmSync(panelFile, { force: true });
 // The plan the scripted model writes in Plan mode. `.htp/` is the harness's own folder in a workspace.
 const smokePlan = join(projectRoot, '.htp', 'plans', 'mock-plan.md');
 const removeSmokePlan = () => {
@@ -93,12 +96,40 @@ const removeMockNote = () => {
     }
 };
 removeMockNote();
+// The files the `New` menu of Customizations makes, with a name of the test's own; removed again afterwards.
+const createdName = 'smoke-made';
+const createdCustomizations = [
+    join(projectRoot, '.github', 'instructions', `${createdName}.instructions.md`),
+    join(projectRoot, '.github', 'skills', createdName, 'SKILL.md'),
+    join(projectRoot, '.github', 'agents', `${createdName}.agent.md`),
+];
+const removeCreatedCustomizations = () => {
+    for (const file of createdCustomizations) {
+        rmSync(file, { force: true });
+    }
+    // The folders of the project are left as they were; only empty ones of the test's go.
+    for (const folder of [
+        join(projectRoot, '.github', 'skills', createdName),
+        join(projectRoot, '.github', 'skills'),
+        join(projectRoot, '.github', 'instructions'),
+        join(projectRoot, '.github', 'agents'),
+    ]) {
+        try {
+            rmdirSync(folder);
+        } catch {
+            // It is not empty, so it holds something else and stays.
+        }
+    }
+};
+removeCreatedCustomizations();
 /** Removes everything the test writes into the project itself. Safe to call more than once. */
 const cleanupProject = () => {
     rmSync(smokeFile, { force: true });
+    rmSync(panelFile, { force: true });
     removeSmokeMcp();
     removeMockNote();
     removeSmokePlan();
+    removeCreatedCustomizations();
 };
 const child = spawn(require('electron'), ['.', `--remote-debugging-port=${debugPort}`, '.'], {
     cwd: projectRoot,
@@ -137,12 +168,14 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => process.exit(1));
 }
 const finish = async (code) => {
-    cleanupProject();
+    // The app goes first. Removed while it still runs, a file that is open in a tab is asked for once more before
+    // the window is gone, and its being missing counts as a problem of the renderer.
     child.kill('SIGTERM');
     await delay(1500);
     if (child.exitCode === null) {
         child.kill('SIGKILL');
     }
+    cleanupProject();
     // The process ends with this function, so nothing after the call would run: clean up here.
     cleanupProfile();
     console.log(code === 0 ? 'DESKTOP SMOKE PASSED' : 'DESKTOP SMOKE FAILED');
@@ -242,6 +275,28 @@ try {
         });
     };
     const type = (value) => command('Input.insertText', { text: value });
+    /** The dialog on screen: its title, the value of its field, whether the field has the keyboard, its buttons. */
+    const dialogFacts = () =>
+        evaluate(
+            `(() => {
+                const box = document.querySelector('.htp-dialog__box');
+                if (!box) return null;
+                const input = box.querySelector('input');
+                const buttons = [...box.querySelectorAll('.cyber-modal__footer button')];
+                const selected = input ? input.value.slice(input.selectionStart, input.selectionEnd) : null;
+                return {
+                    role: box.getAttribute('role'),
+                    title: box.querySelector('.htp-dialog__title')?.innerText,
+                    message: box.querySelector('.htp-dialog__message')?.innerText ?? null,
+                    value: input?.value ?? null,
+                    selected,
+                    focus: document.activeElement === input ? 'input' : document.activeElement === buttons.at(-1) ? 'confirm' : 'other',
+                    buttons: buttons.map((button) => button.innerText),
+                    confirmDisabled: buttons.at(-1)?.disabled ?? null,
+                };
+            })()`,
+        );
+    const dialogIsClosed = () => evaluate("!document.querySelector('.htp-dialog__box')");
     /**
      * Whether an editor on screen shows `needle`, compared without whitespace: Monaco positions tokens with CSS, so the
      * spacing between them is not part of the text. Tabs stay mounted while hidden, so hidden editors are left out.
@@ -331,6 +386,31 @@ try {
     }
     await shot('01-welcome');
     console.log('✓ welcome screen with a running runtime and the workspace open');
+
+    // A button shows its label: cybercore gives it the accent, or a dark label on the accent when it is filled. A
+    // rule of the app once took that colour from every button, and Send and Create looked blank.
+    const labelColours = JSON.parse(
+        await evaluate(`(() => {
+            const luminance = (color) => color.match(/[\\d.]+/g).slice(0, 3).map(Number).map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; }).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+            const contrast = (first, second) => { const [hi, lo] = [luminance(first), luminance(second)].sort((a, b) => b - a); return (hi + 0.05) / (lo + 0.05); };
+            const cssColor = (name) => { const probe = document.createElement('span'); probe.style.color = name; document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; };
+            const make = (className) => { const button = document.createElement('button'); button.type = 'button'; button.className = className; button.textContent = 'label'; document.body.append(button); return button; };
+            const filled = make('cyber-btn cyber-btn--sm cyber-btn--filled');
+            const outlined = make('cyber-btn cyber-btn--sm');
+            const facts = {
+                filledOnAccent: contrast(getComputedStyle(filled).color, cssColor(getComputedStyle(filled).getPropertyValue('--btn-color'))),
+                accentOnPage: contrast(cssColor(getComputedStyle(outlined).getPropertyValue('--btn-color')), cssColor(getComputedStyle(document.querySelector('.htp-root') ?? document.body).backgroundColor)),
+                outlinedKeepsAccent: getComputedStyle(outlined).color === cssColor(getComputedStyle(outlined).getPropertyValue('--btn-color')),
+            };
+            filled.remove();
+            outlined.remove();
+            return JSON.stringify(facts);
+        })()`),
+    );
+    if (!(labelColours.filledOnAccent >= 4.5 && labelColours.outlinedKeepsAccent && labelColours.accentOnPage >= 4.5)) {
+        throw new Error(`A button does not show its label: ${JSON.stringify(labelColours)}`);
+    }
+    console.log('✓ buttons show their labels: a filled one on its accent, an outlined one in the accent');
 
     // Nothing a folder defines runs before it is trusted. The sidebar says what is waiting, and the tables show the servers.
     await waitFor(
@@ -507,6 +587,58 @@ try {
     }
     console.log('✓ renderer is sandboxed');
 
+    // The same dialog where a name or a decision is asked elsewhere: renaming and deleting a session, and a new file
+    // in the Files panel. Each of them did nothing at all while the window asked the browser, which has no dialog.
+    const sessionRow = '.htp-session--active';
+    const sessionTitle = () =>
+        evaluate(`document.querySelector('${sessionRow}')?.innerText.replace(/\\s+/g, ' ').trim()`);
+    const openSessionMenu = async () => {
+        await click(`${sessionRow} .cyber-dropdown__trigger`);
+        await waitFor('the menu of the session', () =>
+            evaluate("!!document.querySelector('.htp-menu--floating [role=menuitem]')"),
+        );
+    };
+    await openSessionMenu();
+    await click('.htp-menu--floating [role=menuitem]', 'Rename');
+    const renameDialog = await waitFor('the dialog that renames the session', dialogFacts);
+    if (!(
+        renameDialog.role === 'form' &&
+        renameDialog.value === renameDialog.selected &&
+        renameDialog.value?.includes('List the root files') &&
+        renameDialog.focus === 'input' &&
+        renameDialog.buttons.join() === 'CANCEL,RENAME'
+    )) {
+        throw new Error(`The rename dialog is not as it should be: ${JSON.stringify(renameDialog)}`);
+    }
+    await shot('03d-rename-dialog');
+    await type('Renamed in a dialog');
+    await press('Enter', 'Enter', 13);
+    await waitFor('the rename dialog to close', dialogIsClosed, 5000);
+    await waitFor('the session to be renamed', async () =>
+        (await sessionTitle()).includes('Renamed in a dialog') ? true : false,
+    );
+    await openSessionMenu();
+    await click('.htp-menu--floating [role=menuitem]', 'Delete');
+    const deleteDialog = await waitFor('the dialog that deletes the session', dialogFacts);
+    if (!(
+        deleteDialog.role === 'alertdialog' &&
+        deleteDialog.focus === 'confirm' &&
+        deleteDialog.message?.includes('Renamed in a dialog') &&
+        deleteDialog.buttons.join() === 'CANCEL,DELETE'
+    )) {
+        throw new Error(`The delete dialog is not as it should be: ${JSON.stringify(deleteDialog)}`);
+    }
+    await shot('03e-delete-dialog');
+    await press('Escape', 'Escape', 27);
+    await waitFor('the delete dialog to close on Escape', dialogIsClosed, 5000);
+    await delay(500);
+    if (!(await sessionTitle())) {
+        throw new Error('Escape in the delete dialog deleted the session');
+    }
+    console.log(
+        '✓ renaming a session asks in a dialog of the window, and deleting asks before it; Escape keeps the session',
+    );
+
     // While the agent works, Escape closes a menu or the `/` commands and does nothing more: what it closed took the
     // key. It stops the agent only when nothing nearer took it, and only for the conversation that is on screen. The
     // slow scripted reply keeps the agent busy for all of that.
@@ -672,6 +804,35 @@ try {
     await shot('05-editor');
     console.log('✓ Monaco opened a file from the workspace');
 
+    // A new file from the `New` menu of the Files panel asks for its name in the dialog as well, and the tree shows
+    // the file made.
+    await click('.htp-filerow--entry .cyber-dropdown__trigger');
+    await click('.htp-menu--floating [role=menuitem]', 'New file');
+    const newFile = await waitFor('the dialog for a new file', dialogFacts);
+    if (!(
+        newFile.role === 'form' &&
+        newFile.value === 'notes.md' &&
+        newFile.selected === 'notes.md' &&
+        newFile.focus === 'input' &&
+        newFile.buttons.join() === 'CANCEL,CREATE'
+    )) {
+        throw new Error(`The dialog for a new file is not as it should be: ${JSON.stringify(newFile)}`);
+    }
+    await shot('05a-new-file-dialog');
+    await type('__htp_smoke_panel__.txt');
+    await press('Enter', 'Enter', 13);
+    await waitFor('the dialog for a new file to close', dialogIsClosed, 5000);
+    await waitFor('the new file to be made', () => (existsSync(panelFile) ? true : false), 10000);
+    await waitFor(
+        'the new file in the tree',
+        () =>
+            evaluate(
+                "[...document.querySelectorAll('.htp-filerow')].some((row) => row.textContent.includes('__htp_smoke_panel__.txt'))",
+            ),
+        10000,
+    );
+    console.log('✓ a new file from the Files panel asks for its name in the dialog, and the tree shows it');
+
     await click('.htp-destination', 'Customizations');
     await waitFor('the customizations view', async () => {
         const body = await text();
@@ -679,6 +840,91 @@ try {
     });
     await shot('06-customizations');
     console.log('✓ customizations view lists discovered configuration');
+
+    // The `New` menu: an entry with a name to choose asks for it in a dialog of the window. Electron has no
+    // `window.prompt`, which threw here and left nothing happen at all.
+    const tabTitles = () =>
+        evaluate(
+            "[...document.querySelectorAll('.htp-tabs > .htp-tab')].map((tab) => tab.innerText.replace(/\\s+/g, ' ').trim())",
+        );
+    const create = async (entry, file) => {
+        await click('.htp-tabs > .htp-tab', 'Customizations');
+        await click('.htp-view .cyber-dropdown__trigger', 'New');
+        await click('.htp-menu--floating [role=menuitem]', entry);
+        const opened = await waitFor(`the dialog that asks for a name for ${entry}`, dialogFacts);
+        const problemsWithDialog = [];
+        if (opened.role !== 'form') {
+            problemsWithDialog.push('the dialog is not a form');
+        }
+        if (!opened.focus) {
+            problemsWithDialog.push('the field does not have the keyboard');
+        }
+        if (opened.buttons.length !== 2 || opened.buttons.some((label) => label.trim().length === 0)) {
+            problemsWithDialog.push(`the buttons are not both labelled: ${JSON.stringify(opened.buttons)}`);
+        }
+        if (opened.confirmDisabled !== true) {
+            problemsWithDialog.push('an empty name can be confirmed');
+        }
+        if (!opened.title) {
+            problemsWithDialog.push('the dialog has no title');
+        }
+        if (problemsWithDialog.length > 0) {
+            throw new Error(`For "${entry}", ${problemsWithDialog.join('; ')}: ${JSON.stringify(opened)}`);
+        }
+        await type(createdName);
+        await delay(200);
+        const typed = await dialogFacts();
+        if (typed?.confirmDisabled !== false) {
+            throw new Error(`For "${entry}", a typed name cannot be confirmed: ${JSON.stringify(typed)}`);
+        }
+        await shot(`06a-new-${file.slice(projectRoot.length + 1).replace(/[^\w]+/g, '-')}`);
+        await press('Enter', 'Enter', 13);
+        await waitFor(`the dialog for ${entry} to close`, dialogIsClosed, 10000);
+        await waitFor(`${file} to be made`, () => (existsSync(file) ? true : false), 10000);
+        await waitFor(
+            `${file} to open in a tab`,
+            async () => {
+                const titles = await tabTitles();
+                return titles.some((tabTitle) => tabTitle.startsWith(file.split('/').at(-1))) ? titles : false;
+            },
+            10000,
+        );
+        // What is on screen is the new file, made from the template: the instruction file by its front matter, the
+        // skill and the agent by the name they were given.
+        const onScreen = file.endsWith('.instructions.md')
+            ? 'Describewhattheagentshouldkeepinmind'
+            : `name:${createdName}`;
+        await waitFor(`the content of ${file} on screen`, () => visibleEditorHas(onScreen));
+    };
+    // Escape leaves the dialog without making anything.
+    await click('.htp-tabs > .htp-tab', 'Customizations');
+    await click('.htp-view .cyber-dropdown__trigger', 'New');
+    await click('.htp-menu--floating [role=menuitem]', 'Custom agent');
+    await waitFor('the dialog of the custom agent', dialogFacts);
+    await type('not-made');
+    await press('Escape', 'Escape', 27);
+    await waitFor('the dialog to close on Escape', dialogIsClosed, 5000);
+    await delay(600);
+    if (existsSync(join(projectRoot, '.github', 'agents', 'not-made.agent.md'))) {
+        throw new Error('Escape in the dialog still made the file');
+    }
+    for (const [entry, file] of [
+        ['Instruction file', createdCustomizations[0]],
+        ['Skill', createdCustomizations[1]],
+        ['Custom agent', createdCustomizations[2]],
+    ]) {
+        await create(entry, file);
+    }
+    // The new files are picked up: they are listed now.
+    await click('.htp-destination', 'Customizations');
+    await waitFor(
+        'the new skill to be listed',
+        async () => ((await text()).includes(createdName) ? true : false),
+        10000,
+    );
+    console.log(
+        '✓ the New menu asks for a name in a dialog of the window, makes the file and opens it; Escape makes nothing',
+    );
 
     // Language servers: a type error is marked in Monaco, and hovering it shows the server's message.
     // Monaco 0.57 takes typing through a native edit context, and falls back to a hidden textarea where the browser lacks one.
