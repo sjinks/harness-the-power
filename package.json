@@ -23,7 +23,7 @@
         "dev:node": "tsc -p tsconfig.node.json --watch",
         "pretest": "npm run build:node",
         "test": "node --test --test-concurrency=1 test/*.test.mjs",
-        "test:desktop": "node test/desktop-smoke.mjs",
+        "test:desktop": "node test/desktop-startup.mjs && node test/desktop-smoke.mjs",
         "postinstall": "install-electron",
         "dev": "node scripts/dev.mjs"
     },

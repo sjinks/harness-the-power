@@ -90,8 +90,10 @@ function saveWindowState(window: BrowserWindow): void {
 let runtimeHost: RuntimeHost | undefined;
 let mainWindow: BrowserWindow | undefined;
 
-app.setName('harness-the-power');
-// Lets tests and `npm start` run with an isolated profile.
+// The data folder is the one Electron names after the product, under the config folder. Nothing may rename the app
+// before that folder is first used: `app.setName` would give the folder the new name, and with it every setting and
+// conversation a new place, as if they were gone.
+// Lets tests and `npm run dev` run with an isolated profile.
 if (process.env.HTP_USER_DATA_DIR) {
     app.setPath('userData', process.env.HTP_USER_DATA_DIR);
 }

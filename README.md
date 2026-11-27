@@ -140,20 +140,21 @@ turn ends. Chat without a folder uses a controller of its own with your personal
 
 ### Environment variables
 
-| Variable                | Effect                                                                                              |
-| ----------------------- | --------------------------------------------------------------------------------------------------- |
-| `COPILOT_HOME`          | Where the personal configuration is read from. Default `~/.copilot`.                                |
-| `OLLAMA_HOST`           | Address of the Ollama server. Default `http://127.0.0.1:11434`.                                     |
-| `HTP_MOCK_MODEL`        | `1` adds the scripted model.                                                                        |
-| `HTP_MOCK_DUMP`         | `1` writes every prompt the scripted model receives to the log.                                     |
-| `HTP_OFFSCREEN`         | `1` renders the window off screen instead of showing it. Used by the desktop test.                  |
-| `HTP_DATA_DIR`          | Data folder: database, settings, logs. Default is Electron's user-data folder.                      |
-| `HTP_LOG_LEVEL`         | `debug`, `info` (default) or `warn`.                                                                |
-| `HTP_TOKEN`, `HTP_PORT` | Token and port of the runtime when it is run by hand. Default token `dev-token`, random port.       |
-| `HTP_RENDERER_URL`      | Address of the Vite dev server. The shell loads the renderer from there instead of the built files. |
+| Variable                | Effect                                                                                                                                             |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `COPILOT_HOME`          | Where the personal configuration is read from. Default `~/.copilot`.                                                                               |
+| `OLLAMA_HOST`           | Address of the Ollama server. Default `http://127.0.0.1:11434`.                                                                                    |
+| `HTP_MOCK_MODEL`        | `1` adds the scripted model.                                                                                                                       |
+| `HTP_MOCK_DUMP`         | `1` writes every prompt the scripted model receives to the log.                                                                                    |
+| `HTP_OFFSCREEN`         | `1` renders the window off screen instead of showing it. Used by the desktop test.                                                                 |
+| `HTP_DATA_DIR`          | Data folder: database, settings, logs. Default is Electron's user-data folder, `Harness the Power` under the config folder (`~/.config` on Linux). |
+| `HTP_LOG_LEVEL`         | `debug`, `info` (default) or `warn`.                                                                                                               |
+| `HTP_TOKEN`, `HTP_PORT` | Token and port of the runtime when it is run by hand. Default token `dev-token`, random port.                                                      |
+| `HTP_RENDERER_URL`      | Address of the Vite dev server. The shell loads the renderer from there instead of the built files.                                                |
 
 The runtime reads `.env` files from the app folder and from the data folder. The data folder holds the conversations
-(`htp.db`), `settings.json`, the runtime log and the stored model usage.
+(`htp.db`), `settings.json`, the runtime log and the stored model usage. Its name comes from `productName` in
+`package.json`: renaming the product gives the app a new, empty data folder.
 
 ## Keyboard shortcuts
 
