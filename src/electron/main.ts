@@ -90,6 +90,13 @@ function saveWindowState(window: BrowserWindow): void {
 let runtimeHost: RuntimeHost | undefined;
 let mainWindow: BrowserWindow | undefined;
 
+app.setName('harness-the-power');
+// Lets tests and `npm start` run with an isolated profile.
+if (process.env.HTP_USER_DATA_DIR) {
+    app.setPath('userData', process.env.HTP_USER_DATA_DIR);
+}
+// The lock belongs to the data folder, so it is taken after the folder is set: an isolated profile runs next to
+// the app proper instead of making it quit, or quitting itself and pulling the app's window to the front.
 if (!app.requestSingleInstanceLock()) {
     app.quit();
 } else {
@@ -100,11 +107,6 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 async function startApp(): Promise<void> {
-    app.setName('harness-the-power');
-    // Lets tests and `npm start` run with an isolated profile.
-    if (process.env.HTP_USER_DATA_DIR) {
-        app.setPath('userData', process.env.HTP_USER_DATA_DIR);
-    }
     app.enableSandbox();
     protocol.registerSchemesAsPrivileged([
         {
