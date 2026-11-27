@@ -60,6 +60,13 @@ button,
 input,
 textarea {
     font: inherit;
+}
+
+/* Only fields take the text colour of the page. A button gets its colour from cybercore, and this rule lies outside
+ * cybercore's layer, where it would win over it: the label of a filled button on its accent had next to no contrast,
+ * and an outlined button lost its accent altogether. */
+input,
+textarea {
     color: inherit;
 }
 
