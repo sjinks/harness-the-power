@@ -2147,6 +2147,42 @@ button {
     border-color: var(--htp-line);
 }
 
+/*
+ * A question for the user, on top of everything. cybercore shows a modal when it has `cyber-modal--open`, which a
+ * dialog of ours has from the start.
+ */
+.htp-dialog__title {
+    text-transform: none;
+    letter-spacing: 0;
+    font-family: var(--font-body);
+    font-size: var(--text-base);
+}
+
+.htp-dialog__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2xs);
+}
+
+.htp-dialog__label {
+    font-family: var(--font-body);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--color-text);
+}
+
+.htp-dialog__body .cyber-input {
+    width: 100%;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+}
+
+.htp-dialog__message {
+    margin: 0;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+
 .htp-toasts {
     max-width: min(30rem, 80vw);
 }

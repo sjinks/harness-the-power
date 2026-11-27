@@ -200,6 +200,11 @@ export class Api {
         return this.#request('GET', `/htp/fs/read${query({ path })}`);
     }
 
+    /** Whether a file or folder is there. Unlike a read of a missing file, this is no failed request. */
+    async pathExists(path: string): Promise<boolean> {
+        return (await this.#request<{ exists: boolean }>('GET', `/htp/fs/exists${query({ path })}`)).exists;
+    }
+
     writeFile(path: string, content: string): Promise<void> {
         return this.#request('PUT', '/htp/fs/write', { path, content });
     }

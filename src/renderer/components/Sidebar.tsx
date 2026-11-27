@@ -62,10 +62,17 @@ function SessionRow({
                         icon="edit"
                         onSelect={() => {
                             close();
-                            const title = window.prompt('Session title', session.title);
-                            if (title?.trim()) {
-                                void app.renameSession(session.id, title.trim());
-                            }
+                            void (async () => {
+                                const title = await app.askText({
+                                    title: 'Rename the session',
+                                    label: 'Session title',
+                                    value: session.title,
+                                    confirmLabel: 'Rename',
+                                });
+                                if (title) {
+                                    await app.renameSession(session.id, title);
+                                }
+                            })();
                         }}
                     >
                         Rename
@@ -87,13 +94,17 @@ function SessionRow({
                         danger
                         onSelect={() => {
                             close();
-                            if (
-                                window.confirm(
-                                    `Delete the session "${session.title}"? Its conversation is removed for good.`,
-                                )
-                            ) {
-                                void app.deleteSession(session.id);
-                            }
+                            void (async () => {
+                                const yes = await app.confirm({
+                                    title: 'Delete the session',
+                                    message: `Delete the session "${session.title}"? Its conversation is removed for good.`,
+                                    confirmLabel: 'Delete',
+                                    danger: true,
+                                });
+                                if (yes) {
+                                    await app.deleteSession(session.id);
+                                }
+                            })();
                         }}
                     >
                         Delete

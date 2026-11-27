@@ -356,15 +356,19 @@ interface FileTemplate {
     /** Absolute paths to try, in order of preference; `NAME` is replaced by the chosen name. */
     targets: (context: { workspacePath?: string; copilotHome: string }) => string[];
     content: (name: string) => string;
-    /** Shown to ask for the name; templates without it have a fixed file name. */
-    prompt?: string;
+    /** Asks for the name; templates without it have a fixed file name. */
+    name?: { label: string; title: string; placeholder: string };
 }
 
 const TEMPLATES: FileTemplate[] = [
     {
         title: 'Instruction file (.instructions.md)',
         icon: 'file-text',
-        prompt: 'Name for the new instruction file',
+        name: {
+            label: 'Name',
+            title: 'New instruction file',
+            placeholder: 'coding-style',
+        },
         targets: ({ workspacePath }) =>
             workspacePath ? [`${workspacePath}/.github/instructions/NAME.instructions.md`] : [],
         content: () =>
@@ -380,7 +384,11 @@ const TEMPLATES: FileTemplate[] = [
     {
         title: 'Skill',
         icon: 'zap',
-        prompt: 'Skill name (lowercase letters, digits and hyphens)',
+        name: {
+            label: 'Skill name',
+            title: 'New skill',
+            placeholder: 'lowercase-letters-digits-and-hyphens',
+        },
         targets: ({ workspacePath, copilotHome }) =>
             workspacePath ? [`${workspacePath}/.github/skills/NAME/SKILL.md`] : [`${copilotHome}/skills/NAME/SKILL.md`],
         content: (name) =>
@@ -389,7 +397,11 @@ const TEMPLATES: FileTemplate[] = [
     {
         title: 'Personal skill',
         icon: 'zap',
-        prompt: 'Skill name (lowercase letters, digits and hyphens)',
+        name: {
+            label: 'Skill name',
+            title: 'New personal skill',
+            placeholder: 'lowercase-letters-digits-and-hyphens',
+        },
         targets: ({ copilotHome }) => [`${copilotHome}/skills/NAME/SKILL.md`],
         content: (name) =>
             `---\nname: ${name}\ndescription: Describe what the skill does and when to use it.\n---\n\n# ${name}\n\n1. Describe the steps the agent should follow.\n`,
@@ -397,7 +409,11 @@ const TEMPLATES: FileTemplate[] = [
     {
         title: 'Custom agent',
         icon: 'users',
-        prompt: 'Agent name',
+        name: {
+            label: 'Agent name',
+            title: 'New custom agent',
+            placeholder: 'reviewer',
+        },
         targets: ({ workspacePath, copilotHome }) =>
             workspacePath ? [`${workspacePath}/.github/agents/NAME.agent.md`] : [`${copilotHome}/agents/NAME.agent.md`],
         content: (name) =>
@@ -437,25 +453,37 @@ const TEMPLATES: FileTemplate[] = [
     },
 ];
 
-/** Creates a customization file from a template in the first location that does not have it yet, then opens it. */
+/**
+ * Creates a customization file from a template in the first location that does not have it yet, then opens it.
+ * Templates with a name to choose ask for it first, and give up when the user does.
+ */
 async function createFromTemplate(
     app: AppController,
     template: FileTemplate,
     context: { workspacePath?: string; copilotHome: string },
 ): Promise<void> {
-    const answer = template.prompt ? window.prompt(template.prompt)?.trim() : undefined;
-    if (template.prompt && !answer) {
-        return;
+    let answer: string | undefined;
+    if (template.name) {
+        try {
+            answer = await app.askText({
+                title: template.name.title,
+                label: template.name.label,
+                placeholder: template.name.placeholder,
+                confirmLabel: 'Create',
+            });
+        } catch (error) {
+            app.fail(error, 'Asking for a name');
+            return;
+        }
+        if (!answer) {
+            return;
+        }
     }
     const slug = (answer ?? 'item').toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
     const name = trimDashes(slug) || 'item';
     for (const candidate of template.targets(context)) {
         const path = candidate.replace('NAME', name);
-        const exists = await app.api.readFile(path).then(
-            () => true,
-            () => false,
-        );
-        if (exists) {
+        if (await app.api.pathExists(path)) {
             continue;
         }
         try {

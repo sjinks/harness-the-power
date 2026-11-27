@@ -188,13 +188,23 @@ function Directory({
                             icon="file-plus"
                             onSelect={() => {
                                 close();
-                                const file = window.prompt('New file name', 'notes.md');
-                                if (file) {
-                                    void app.api
-                                        .createEntry(`${path}/${file}`, 'file')
-                                        .then(() => app.filesChanged())
-                                        .catch((cause: unknown) => app.fail(cause, 'Creating the file'));
-                                }
+                                void (async () => {
+                                    const file = await app.askText({
+                                        title: 'New file',
+                                        label: 'File name',
+                                        value: 'notes.md',
+                                        confirmLabel: 'Create',
+                                    });
+                                    if (!file) {
+                                        return;
+                                    }
+                                    try {
+                                        await app.api.createEntry(`${path}/${file}`, 'file');
+                                        app.filesChanged();
+                                    } catch (cause) {
+                                        app.fail(cause, 'Creating the file');
+                                    }
+                                })();
                             }}
                         >
                             New file
@@ -204,13 +214,22 @@ function Directory({
                             icon="folder-plus"
                             onSelect={() => {
                                 close();
-                                const folder = window.prompt('New folder name');
-                                if (folder) {
-                                    void app.api
-                                        .createEntry(`${path}/${folder}`, 'directory')
-                                        .then(() => app.filesChanged())
-                                        .catch((cause: unknown) => app.fail(cause, 'Creating the folder'));
-                                }
+                                void (async () => {
+                                    const folder = await app.askText({
+                                        title: 'New folder',
+                                        label: 'Folder name',
+                                        confirmLabel: 'Create',
+                                    });
+                                    if (!folder) {
+                                        return;
+                                    }
+                                    try {
+                                        await app.api.createEntry(`${path}/${folder}`, 'directory');
+                                        app.filesChanged();
+                                    } catch (cause) {
+                                        app.fail(cause, 'Creating the folder');
+                                    }
+                                })();
                             }}
                         >
                             New folder

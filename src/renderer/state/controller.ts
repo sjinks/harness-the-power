@@ -8,9 +8,12 @@ import type {
 } from '../../shared/protocol';
 import { errorMessage } from '../lib/format';
 import {
+    type ConfirmRequest,
+    type DialogRequest,
     type EditorTab,
     type SessionDraft,
     type TabKind,
+    type TextRequest,
     type Toast,
     controllerIdFor as controllerIdOf,
     initialState,
@@ -21,6 +24,9 @@ import { Store } from './store';
 
 const SESSION_REFRESH_DEBOUNCE_MS = 250;
 const GIT_REFRESH_DEBOUNCE_MS = 600;
+
+/** What a dialog resolves with: a name, a yes or no, or `undefined` for a cancel. */
+type DialogAnswer = string | boolean | undefined;
 
 /**
  * Application controller: owns the API client, the global store, and every cross-cutting action
@@ -33,6 +39,8 @@ export class AppController {
     #sessionTimer: ReturnType<typeof setTimeout> | undefined;
     #gitTimer: ReturnType<typeof setTimeout> | undefined;
     #toastId = 0;
+    /** Resolves the dialog on screen, in the order the dialogs were asked. */
+    readonly #dialogAnswers: ((answer: DialogAnswer) => void)[] = [];
     #shellHooked = false;
     #requestedWorkspace: string | undefined;
 
@@ -60,6 +68,35 @@ export class AppController {
 
     dismissToast(id: number): void {
         this.set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
+    }
+
+    /** Asks for a name in a dialog of the window. Resolves with it, or with `undefined` when the user cancels. */
+    askText(request: Omit<TextRequest, 'kind'>): Promise<string | undefined> {
+        return this.#ask({ kind: 'text', ...request }).then((answer) =>
+            typeof answer === 'string' ? answer : undefined,
+        );
+    }
+
+    /** Asks a yes-or-no question in a dialog of the window. Resolves with the answer. */
+    confirm(request: Omit<ConfirmRequest, 'kind'>): Promise<boolean> {
+        return this.#ask({ kind: 'confirm', ...request }).then((answer) => answer === true);
+    }
+
+    #ask(request: DialogRequest): Promise<DialogAnswer> {
+        return new Promise((resolve) => {
+            this.#dialogAnswers.push(resolve);
+            this.set((state) => ({ dialogs: [...state.dialogs, request] }));
+        });
+    }
+
+    /** Called by the dialog on screen with the user's answer; `undefined` is a cancel. */
+    answerDialog(answer: DialogAnswer): void {
+        const request = this.state.dialogs[0];
+        if (!request) {
+            return;
+        }
+        this.set((state) => ({ dialogs: state.dialogs.slice(1) }));
+        this.#dialogAnswers.shift()?.(answer);
     }
 
     /** Reports a failed action to the user instead of letting it vanish in the console. */

@@ -76,7 +76,9 @@ How instruction files apply:
 - A `.instructions.md` file with `applyTo` is added when the agent works with a file that matches the pattern.
 - A `.instructions.md` file with only a `description` is listed for the agent, which reads it when a task matches.
 
-The Customizations view shows every file that was found, how it applies, and anything wrong with it.
+The Customizations view shows every file that was found, how it applies, and anything wrong with it. Its **New**
+menu makes a file from a template and opens it: an instruction file, `AGENTS.md`, a skill, a personal skill, a custom
+agent, or the MCP and language server configs.
 
 Type `/` in the prompt box to invoke a skill or switch to a custom agent.
 

@@ -1,0 +1,105 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import type { DialogRequest } from '../state/app';
+
+/**
+ * A question for the user, answered in the window. Electron has no `window.prompt`: it throws, and `window.confirm`
+ * answers no without asking. So a name or a decision is asked here, and the field has the keyboard from the start.
+ */
+export function Dialog({
+    request,
+    onAnswer,
+}: {
+    readonly request: DialogRequest;
+    readonly onAnswer: (answer: string | boolean | undefined) => void;
+}): React.ReactNode {
+    const asking = request.kind === 'text';
+    const titleId = useId();
+    const input = useRef<HTMLInputElement>(null);
+    const [value, setValue] = useState(request.kind === 'text' ? (request.value ?? '') : '');
+    const danger = !asking && request.danger;
+    const confirmLabel = request.confirmLabel ?? 'OK';
+    const cancelLabel = request.cancelLabel ?? 'Cancel';
+    const fieldId = useId();
+    const confirmButton = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+        // Something in the dialog has the keyboard from the start: the field, with its text selected so that a new
+        // name replaces it, or else the button that confirms.
+        if (asking) {
+            input.current?.focus();
+            input.current?.select();
+        } else {
+            confirmButton.current?.focus();
+        }
+    }, [asking]);
+
+    return (
+        <div
+            className="cyber-modal cyber-modal--sm cyber-modal--open htp-dialog"
+            role="presentation"
+            onPointerDown={(event) => {
+                if (event.target === event.currentTarget) {
+                    onAnswer(undefined);
+                }
+            }}
+        >
+            <div
+                className="cyber-modal__dialog htp-dialog__box"
+                role={asking ? 'form' : 'alertdialog'}
+                aria-modal="true"
+                aria-labelledby={titleId}
+                onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        onAnswer(undefined);
+                    } else if (asking && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        onAnswer(value.trim());
+                    }
+                }}
+            >
+                <header className="cyber-modal__header">
+                    <h2 className="cyber-modal__title htp-dialog__title" id={titleId}>
+                        {request.title}
+                    </h2>
+                </header>
+                <div className="cyber-modal__body htp-dialog__body">
+                    {request.kind === 'text' ? (
+                        <>
+                            <label className="htp-dialog__label" htmlFor={fieldId}>
+                                {request.label}
+                            </label>
+                            <input
+                                ref={input}
+                                id={fieldId}
+                                className="cyber-input"
+                                type="text"
+                                value={value}
+                                spellCheck={false}
+                                autoComplete="off"
+                                placeholder={request.placeholder}
+                                onChange={(event) => setValue(event.target.value)}
+                            />
+                        </>
+                    ) : (
+                        <p className="htp-dialog__message">{request.message}</p>
+                    )}
+                </div>
+                <footer className="cyber-modal__footer">
+                    <button type="button" className="cyber-btn cyber-btn--sm" onClick={() => onAnswer(undefined)}>
+                        {cancelLabel}
+                    </button>
+                    <button
+                        ref={confirmButton}
+                        type="button"
+                        className={`cyber-btn cyber-btn--sm ${danger ? 'cyber-btn--magenta' : 'cyber-btn--filled'}`}
+                        disabled={asking && value.trim().length === 0}
+                        onClick={() => onAnswer(asking ? value.trim() : true)}
+                    >
+                        {confirmLabel}
+                    </button>
+                </footer>
+            </div>
+        </div>
+    );
+}

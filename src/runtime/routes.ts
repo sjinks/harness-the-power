@@ -424,6 +424,12 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ started: true });
         }),
 
+        // Whether a path exists is a question with an answer, not a failed request: a missing file is what a caller
+        // may be asking about, as before making a file.
+        route('/htp/fs/exists', 'GET', async (c) => {
+            const path = editableFile(services, c.req.query('path') ?? '');
+            return c.json({ exists: existsSync(path) });
+        }),
         route('/htp/fs/tree', 'GET', async (c) => {
             const directory = editableFile(services, c.req.query('path') ?? '');
             if (!existsSync(directory) || !statSync(directory).isDirectory()) {

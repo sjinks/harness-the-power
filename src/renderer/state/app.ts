@@ -35,6 +35,35 @@ export interface Toast {
     detail?: string;
 }
 
+/** A name asked of the user, in a dialog of the window. */
+export interface TextRequest {
+    kind: 'text';
+    title: string;
+    /** Shown above the field: what is to be named. */
+    label: string;
+    value?: string;
+    placeholder?: string;
+    /** `OK` when left out. */
+    confirmLabel?: string;
+    /** `Cancel` when left out. */
+    cancelLabel?: string;
+}
+
+/** A yes-or-no question, in a dialog of the window. */
+export interface ConfirmRequest {
+    kind: 'confirm';
+    title: string;
+    message: string;
+    /** `OK` when left out. */
+    confirmLabel?: string;
+    /** `Cancel` when left out. */
+    cancelLabel?: string;
+    /** For a choice that cannot be taken back, which the confirming button shows. */
+    danger?: boolean;
+}
+
+export type DialogRequest = TextRequest | ConfirmRequest;
+
 /** Options for the next session, chosen on the welcome screen. */
 export interface SessionDraft {
     /** `undefined` means no workspace (quick chat). */
@@ -70,6 +99,8 @@ export interface AppState {
     gitWorkspacePath?: string;
     sessionEdits: GitFileInfo[];
     toasts: Toast[];
+    /** Questions waiting for the user; the first one is on screen. */
+    dialogs: DialogRequest[];
     eventStream: 'connecting' | 'open' | 'closed';
     /** Progress indicator shown in the status bar while an operation runs. */
     busy: string | null;
@@ -122,6 +153,7 @@ export function initialState(): AppState {
         gitWorkspacePath: undefined,
         sessionEdits: [],
         toasts: [],
+        dialogs: [],
         eventStream: 'connecting',
         busy: null,
     };
