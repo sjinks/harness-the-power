@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MCP_SERVER_SOURCE } from './helpers/fixture.mjs';
@@ -271,7 +271,8 @@ try {
         },
         60000,
     );
-    if (!(await text()).includes('harness-the-power')) {
+    // The shell shows the folder by its name, which is not fixed: a Git worktree, for one, has another.
+    if (!(await text()).includes(basename(projectRoot).toLowerCase())) {
         const bootstrap = await evaluate('window.htp.bootstrap()').catch((cause) => String(cause));
         throw new Error(
             `The workspace passed on the command line was not opened. Bootstrap: ${JSON.stringify(bootstrap)}\nPage: ${(await text()).slice(0, 900)}`,
@@ -287,7 +288,9 @@ try {
         15000,
     );
     const reasons = await evaluate("document.querySelector('.htp-trust')?.title ?? ''");
-    if (!/\.env file/.test(reasons) || (workspaceMcpWritten && !/1 MCP server/.test(reasons))) {
+    // The prompt names what the folder holds. Only the server this test wrote is certain to be there: a `.env` in the
+    // developer's own checkout is not part of the repository, and a fresh checkout has none.
+    if (workspaceMcpWritten && !/1 MCP server/.test(reasons)) {
         throw new Error(`The trust prompt does not name what waits: ${reasons}`);
     }
     await click('.htp-destination', 'Customizations');
