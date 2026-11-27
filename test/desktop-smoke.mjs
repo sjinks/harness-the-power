@@ -25,11 +25,7 @@ const shots = process.env.HTP_SMOKE_SHOTS
     ? (mkdirSync(process.env.HTP_SMOKE_SHOTS, { recursive: true }), process.env.HTP_SMOKE_SHOTS)
     : undefined;
 /** Removes the browser profile, which keeps a copy of the app and is of no use once the test is over. */
-const cleanupProfile = () => {
-    if (!shots) {
-        rmSync(profile, { recursive: true, force: true });
-    }
-};
+const cleanupProfile = () => rmSync(profile, { recursive: true, force: true });
 
 const debugPort = 9400 + Math.floor(Math.random() * 400);
 // The test reads its own Copilot folder, so the user's MCP servers and instructions never take part in it.
