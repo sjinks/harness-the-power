@@ -1,6 +1,6 @@
 // Drives the real Electron shell through the DevTools protocol and checks the renderer end to end.
 // The agent runtime runs with its scripted model, so the flow is deterministic and needs no API key.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
     existsSync,
     mkdirSync,
@@ -122,8 +122,27 @@ const removeCreatedCustomizations = () => {
     }
 };
 removeCreatedCustomizations();
+/** Files of fixed name that the `New` menu makes, which the step makes only where the project has none. */
+const fixedCustomizations = [
+    join(projectRoot, 'AGENTS.md'),
+    join(projectRoot, '.mcp.json'),
+    join(projectRoot, '.github', 'lsp.json'),
+];
+const madeFixedCustomizations = new Set();
+/** Removes what the step made of those, and nothing the project had. Safe to call more than once. */
+const removeFixedCustomizations = () => {
+    for (const file of madeFixedCustomizations) {
+        rmSync(file, { force: true });
+    }
+    try {
+        rmdirSync(join(projectRoot, '.github'));
+    } catch {
+        // It is not empty, so it holds something else and stays.
+    }
+};
 /** Removes everything the test writes into the project itself. Safe to call more than once. */
 const cleanupProject = () => {
+    removeFixedCustomizations();
     rmSync(smokeFile, { force: true });
     rmSync(panelFile, { force: true });
     removeSmokeMcp();
@@ -924,6 +943,75 @@ try {
     );
     console.log(
         '✓ the New menu asks for a name in a dialog of the window, makes the file and opens it; Escape makes nothing',
+    );
+
+    // The entries with a fixed name make their file without asking. They go where a project may have its own file,
+    // so each is made only where the project has none, and only what was made is removed afterwards.
+    // The project's formatter, run by the interpreter the test runs on.
+    const formatter = (file) =>
+        execFileSync(process.execPath, [require.resolve('prettier/bin/prettier.cjs'), '--check', file], {
+            stdio: 'pipe',
+        }).toString();
+    const skippedFixed = [];
+    for (const [entry, file, onScreen] of [
+        ['AGENTS.md', fixedCustomizations[0], '#Projectinstructions'],
+        ['MCP servers config', fixedCustomizations[1], 'mcpServers'],
+        ['Language servers config', fixedCustomizations[2], 'lspServers'],
+    ]) {
+        if (existsSync(file)) {
+            skippedFixed.push(file.slice(projectRoot.length + 1));
+            continue;
+        }
+        await click('.htp-tabs > .htp-tab', 'Customizations');
+        await click('.htp-view .cyber-dropdown__trigger', 'New');
+        await click('.htp-menu--floating [role=menuitem]', entry);
+        await waitFor(`${file} to be made`, () => (existsSync(file) ? true : false), 10000);
+        madeFixedCustomizations.add(file);
+        await waitFor(`the content of ${file} on screen`, () => visibleEditorHas(onScreen), 10000);
+        // No dialog came up for these, and none is open.
+        if (!(await dialogIsClosed())) {
+            throw new Error(`"${entry}" asked for a name although its file name is fixed`);
+        }
+        // What a template writes is as the project's formatter would write it: a project checks its files against it.
+        let formatted = '';
+        try {
+            formatted = formatter(file);
+        } catch (error) {
+            formatted = `${error.stdout?.toString() ?? ''}${error.message}`;
+        }
+        if (!/All matched files use Prettier code style/.test(formatted)) {
+            throw new Error(`"${entry}" wrote a file the formatter of the project rejects:\n${formatted}`);
+        }
+    }
+    if (skippedFixed.length > 0) {
+        console.log(`  (the project has its own ${skippedFixed.join(', ')}; those entries were left alone)`);
+    }
+    console.log('✓ the entries of the New menu with a fixed name make their file, as the formatter would write it');
+    // What the New menu made goes before the next step, which needs the workspace as it was: a language server
+    // config of the project's own names a server that is not installed here, in place of the built-in one. The tabs
+    // of those files close first, or each would ask once more for its file once it is gone and log an error. The
+    // workspace is rescanned so that the agent's configuration matches the files again.
+    // The tab of a file carries the path in its title; the tab of the same file that is on screen is the one to go.
+    for (const file of [...createdCustomizations, ...madeFixedCustomizations]) {
+        const stillOpen = `[...document.querySelectorAll('.htp-tab__select')].some((tab) => tab.getAttribute('title') === ${JSON.stringify(file)})`;
+        if (await evaluate(stillOpen)) {
+            await evaluate(
+                `[...document.querySelectorAll('.htp-tab__select')].find((tab) => tab.getAttribute('title') === ${JSON.stringify(file)}).parentElement.querySelector('.htp-tab__close').click()`,
+            );
+            await waitFor(`the tab of ${file.slice(projectRoot.length + 1)} to close`, () => evaluate(`!${stillOpen}`));
+        }
+    }
+    removeCreatedCustomizations();
+    removeFixedCustomizations();
+    await evaluate(
+        `(async () => {
+            const { serverUrl, token } = await window.htp.bootstrap();
+            await fetch(serverUrl + '/htp/workspaces/refresh', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: ${JSON.stringify(projectRoot)} }),
+            });
+        })()`,
     );
 
     // Language servers: a type error is marked in Monaco, and hovering it shows the server's message.

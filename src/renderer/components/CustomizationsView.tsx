@@ -436,20 +436,18 @@ const TEMPLATES: FileTemplate[] = [
             `${workspacePath ?? ''}/.github/lsp.json`,
             `${copilotHome}/lsp-config.json`,
         ],
-        content: () =>
-            `${JSON.stringify(
-                {
-                    lspServers: {
-                        typescript: {
-                            command: 'typescript-language-server',
-                            args: ['--stdio'],
-                            fileExtensions: { '.ts': 'typescript', '.tsx': 'typescriptreact', '.js': 'javascript' },
-                        },
-                    },
-                },
-                null,
-                4,
-            )}\n`,
+        // Written out by hand where the formatter of a project would not keep `JSON.stringify`: it puts an array
+        // with one short entry over three lines.
+        content: () => `{
+    "lspServers": {
+        "typescript": {
+            "command": "typescript-language-server",
+            "args": ["--stdio"],
+            "fileExtensions": { ".ts": "typescript", ".tsx": "typescriptreact", ".js": "javascript" }
+        }
+    }
+}
+`,
     },
 ];
 
