@@ -158,17 +158,17 @@ The runtime reads `.env` files from the app folder and from the data folder. The
 
 ## Keyboard shortcuts
 
-| Keys                   | Action                                                                |
-| ---------------------- | --------------------------------------------------------------------- |
-| `Ctrl+N`               | New session                                                           |
-| `Ctrl+O`               | Open a folder                                                         |
-| `Ctrl+,`               | Settings                                                              |
-| `Ctrl+B`, `Ctrl+Alt+B` | Show or hide the side panel, the Changes and Files panel              |
-| `Ctrl+S`               | Save the open file                                                    |
-| `Enter`, `Shift+Enter` | Send, insert a new line                                               |
-| `Esc`                  | Stop the agent. An open menu or the `/` commands take the key instead |
-| `/`                    | Skills and agents in the prompt box                                   |
-| `↑`, `↓`, `Tab`, `Esc` | Move in an open menu; `Esc` closes it and returns to its button       |
+| Keys                   | Action                                                                                              |
+| ---------------------- | --------------------------------------------------------------------------------------------------- |
+| `Ctrl+N`               | New session                                                                                         |
+| `Ctrl+O`               | Open a folder                                                                                       |
+| `Ctrl+,`               | Settings                                                                                            |
+| `Ctrl+B`, `Ctrl+Alt+B` | Show or hide the side panel, the Changes and Files panel                                            |
+| `Ctrl+S`               | Save the open file                                                                                  |
+| `Enter`, `Shift+Enter` | Send, insert a new line                                                                             |
+| `Esc`                  | Stop the agent of the conversation on screen. An open menu or the `/` commands take the key instead |
+| `/`                    | Skills and agents in the prompt box                                                                 |
+| `↑`, `↓`, `Tab`, `Esc` | Move in an open menu; `Esc` closes it and returns to its button                                     |
 
 ## Known limits
 
