@@ -295,7 +295,7 @@ try {
         }
         await clickAt(trigger.x, trigger.y);
         const menu = await waitFor(
-            `the menu of ${triggerSelector} to open`,
+            `the menu of ${triggerSelector} to open in a layer of its own`,
             async () => (await menuFacts()) ?? false,
             5000,
         );
@@ -397,18 +397,36 @@ try {
     await evaluate("document.querySelector('.htp-tabs > button.htp-tab')?.click()");
 
     // A menu of the prompt box is drawn in a layer of its own. The box used to cut it off, and so did the edge of the
-    // window. Here the box is in the middle of the window, so the model menu opens under its picker.
+    // window. Here the box is in the middle of the window, so a model menu that fits under its picker opens there.
+    // A checkout with provider keys in its `.env` lists their models as well, once the workspace is trusted above:
+    // that menu is taller than the room under the picker and opens over it, as it should. So the search of the menu,
+    // which has the keyboard from the start, narrows the list to the scripted model first.
     const welcomePicker = await openMenu('.htp-model-picker .cyber-dropdown__trigger');
-    const { trigger, menu } = welcomePicker;
-    if (!(menu.inside && menu.firstRowReachable && menu.top >= trigger.bottom && menu.top <= trigger.bottom + 12)) {
-        throw new Error(
-            `The model menu is not under its picker and inside the window: ${JSON.stringify(welcomePicker)}`,
-        );
+    if (!(welcomePicker.menu.inside && welcomePicker.menu.firstRowReachable)) {
+        throw new Error(`The model menu is not shown where it can be pointed at: ${JSON.stringify(welcomePicker)}`);
+    }
+    await type('scripted');
+    const under = await waitFor(
+        'the narrowed model menu under its picker',
+        async () => {
+            const menu = await menuFacts();
+            return menu && menu.top >= welcomePicker.trigger.bottom && menu.top <= welcomePicker.trigger.bottom + 12
+                ? menu
+                : false;
+        },
+        5000,
+    );
+    if (!(under.inside && under.firstRowReachable)) {
+        throw new Error(`The model menu is not inside the window where it can be pointed at: ${JSON.stringify(under)}`);
     }
     await shot('02a-model-picker');
-    const currentModel = await placeOf('.htp-menu--floating [role=menuitem][aria-checked="true"]');
-    await clickAt(currentModel.x, currentModel.y);
+    const row = await placeOf('.htp-menu--floating [role=menuitem]');
+    await clickAt(row.x, row.y);
     await waitFor('the model menu to close after a choice', menuIsClosed, 5000);
+    const chosen = await evaluate("document.querySelector('.htp-model-picker .cyber-dropdown__trigger').innerText");
+    if (!/scripted/i.test(chosen ?? '')) {
+        throw new Error(`A click on a row did not choose that model: ${chosen}`);
+    }
     console.log('✓ on the welcome screen the model menu opens under its picker, and a click on a row chooses it');
 
     await evaluate("document.querySelector('.htp-composer__input').focus()");
