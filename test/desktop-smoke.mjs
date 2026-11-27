@@ -1,7 +1,16 @@
 // Drives the real Electron shell through the DevTools protocol and checks the renderer end to end.
 // The agent runtime runs with its scripted model, so the flow is deterministic and needs no API key.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmdirSync,
+    rmSync,
+    writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -251,6 +260,52 @@ try {
         await command('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
         await command('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
     };
+    /** Centre and edges of the first element matching `selector`, or `null` when there is none. */
+    const placeOf = (selector) =>
+        evaluate(
+            `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
+        );
+    /** The open menu: where it is, whether it is inside the window, and whether a pointer reaches its first row. */
+    const menuFacts = () =>
+        evaluate(
+            `(() => {
+                const menu = document.querySelector('.htp-menu--floating');
+                if (!menu) return null;
+                const r = menu.getBoundingClientRect();
+                const first = menu.querySelector('[role=menuitem]');
+                const fr = first?.getBoundingClientRect();
+                const last = [...menu.querySelectorAll('[role=menuitem]')].at(-1);
+                const lr = last?.getBoundingClientRect();
+                const hit = fr ? document.elementFromPoint(fr.x + fr.width / 2, fr.y + fr.height / 2) : null;
+                const hitLast = lr ? document.elementFromPoint(lr.x + lr.width / 2, lr.y + lr.height / 2) : null;
+                return {
+                    top: r.top,
+                    bottom: r.bottom,
+                    left: r.left,
+                    right: r.right,
+                    inside: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth,
+                    firstRowReachable: Boolean(first) && (hit === first || first.contains(hit)),
+                    lastRowReachable: Boolean(last) && (hitLast === last || last.contains(hitLast)),
+                    scrolls: menu.scrollHeight > menu.clientHeight + 1,
+                    scrollTop: menu.scrollTop,
+                };
+            })()`,
+        );
+    /** Opens a menu the way a user does, with a pointer click on its trigger, and waits for it. */
+    const openMenu = async (triggerSelector) => {
+        const trigger = await placeOf(triggerSelector);
+        if (!trigger) {
+            throw new Error(`No trigger for ${triggerSelector}`);
+        }
+        await clickAt(trigger.x, trigger.y);
+        const menu = await waitFor(
+            `the menu of ${triggerSelector} to open`,
+            async () => (await menuFacts()) ?? false,
+            5000,
+        );
+        return { trigger, menu };
+    };
+    const menuIsClosed = () => evaluate("!document.querySelector('.htp-menu--floating')");
     /** Clicks the first element matching a CSS selector whose text includes `contains`. */
     const click = (selector, contains) =>
         evaluate(
@@ -345,6 +400,21 @@ try {
     // Back to the conversation, which is the first tab.
     await evaluate("document.querySelector('.htp-tabs > button.htp-tab')?.click()");
 
+    // A menu of the prompt box is drawn in a layer of its own. The box used to cut it off, and so did the edge of the
+    // window. Here the box is in the middle of the window, so the model menu opens under its picker.
+    const welcomePicker = await openMenu('.htp-model-picker .cyber-dropdown__trigger');
+    const { trigger, menu } = welcomePicker;
+    if (!(menu.inside && menu.firstRowReachable && menu.top >= trigger.bottom && menu.top <= trigger.bottom + 12)) {
+        throw new Error(
+            `The model menu is not under its picker and inside the window: ${JSON.stringify(welcomePicker)}`,
+        );
+    }
+    await shot('02a-model-picker');
+    const currentModel = await placeOf('.htp-menu--floating [role=menuitem][aria-checked="true"]');
+    await clickAt(currentModel.x, currentModel.y);
+    await waitFor('the model menu to close after a choice', menuIsClosed, 5000);
+    console.log('✓ on the welcome screen the model menu opens under its picker, and a click on a row chooses it');
+
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('List the root files [mock:files]');
     await shot('02-composer');
@@ -361,6 +431,58 @@ try {
     }
     await shot('03-session');
     console.log('✓ session created, tool call rendered, reply streamed');
+
+    // In a session the prompt box is at the bottom of the window, with no room under the picker: its menu opens over it.
+    const sessionPicker = await openMenu('.htp-model-picker .cyber-dropdown__trigger');
+    const over = sessionPicker.menu;
+    if (!(
+        over.inside &&
+        over.firstRowReachable &&
+        over.bottom <= sessionPicker.trigger.top &&
+        over.bottom >= sessionPicker.trigger.top - 12
+    )) {
+        throw new Error(
+            `The model menu is not over its picker and inside the window: ${JSON.stringify(sessionPicker)}`,
+        );
+    }
+    await shot('03a-model-picker');
+    await press('Escape', 'Escape', 27);
+    await waitFor('the model menu to close on Escape', menuIsClosed, 5000);
+    if (
+        !(await evaluate(
+            "document.activeElement === document.querySelector('.htp-model-picker .cyber-dropdown__trigger')",
+        ))
+    ) {
+        throw new Error('Closing the menu with Escape did not hand the keyboard back to its picker');
+    }
+    // The `/` commands belong to the prompt box as well, and are drawn over the input.
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type('/');
+    const commands = await waitFor(
+        'the / commands',
+        () =>
+            evaluate(
+                `(() => {
+                    const list = document.querySelector('.htp-slash');
+                    if (!list) return false;
+                    const r = list.getBoundingClientRect();
+                    const option = list.querySelector('[role=option]');
+                    const or = option.getBoundingClientRect();
+                    const hit = document.elementFromPoint(or.x + or.width / 2, or.y + or.height / 2);
+                    return { inside: r.top >= 0 && r.bottom <= innerHeight, firstReachable: hit === option || option.contains(hit) };
+                })()`,
+            ),
+        5000,
+    );
+    if (!(commands.inside && commands.firstReachable)) {
+        throw new Error(`The / commands are not shown where they can be pointed at: ${JSON.stringify(commands)}`);
+    }
+    await shot('03b-slash-commands');
+    await press('Backspace', 'Backspace', 8);
+    await waitFor('the / commands to go away', () => evaluate("!document.querySelector('.htp-slash')"), 5000);
+    console.log(
+        '✓ in a session the model menu opens over its picker, Escape returns to it, and the / commands can be pointed at',
+    );
 
     await waitFor('the session in the sidebar', () => evaluate("!!document.querySelector('.htp-session--active')"));
     const sandbox = JSON.parse(
@@ -618,6 +740,135 @@ try {
     await click('.htp-automations__item .cyber-btn', 'Delete it');
     await waitFor('the automation deleted', async () => (await text()).includes('no automations yet'));
     console.log('✓ automation deleted');
+
+    // A menu taller than the room around its trigger takes the room there is and scrolls. The menu of the workspace
+    // chip lists every recent workspace, so the runtime is given many of them, and the page is shown in a viewport
+    // not much taller than that menu wants to be.
+    const packages = readdirSync(join(projectRoot, 'node_modules'))
+        .filter((name) => !name.startsWith('.'))
+        .slice(0, 60)
+        .map((name) => join(projectRoot, 'node_modules', name));
+    await evaluate(
+        `(async () => {
+            const { serverUrl, token } = await window.htp.bootstrap();
+            await fetch(serverUrl + '/htp/settings', {
+                method: 'PUT',
+                headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ recentWorkspaces: ${JSON.stringify(packages)} }),
+            });
+        })()`,
+    );
+    // The page is shown in a smaller viewport than the window, which the page cannot tell from a smaller window.
+    const small = { width: 980, height: 600, deviceScaleFactor: 1, mobile: false };
+    await command('Emulation.setDeviceMetricsOverride', small);
+    await command('Page.reload');
+    await waitFor(
+        'the welcome screen in the small window',
+        async () => {
+            const body = await text();
+            return body.includes("what's the move") && body.includes('runtime online') && !body.includes('opening ')
+                ? body
+                : false;
+        },
+        60000,
+    );
+    await delay(1000);
+    const long = await openMenu('.htp-composer__context .cyber-dropdown__trigger');
+    if (!(long.menu.inside && long.menu.scrolls && long.menu.firstRowReachable)) {
+        throw new Error(`A long menu does not fit the window and scroll: ${JSON.stringify(long)}`);
+    }
+    await shot('10-long-menu');
+    // The mouse wheel scrolls it, up to its last entry, which can then be pointed at.
+    const overMenu = await evaluate(
+        `(() => {
+            const r = document.querySelector('.htp-menu--floating').getBoundingClientRect();
+            return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        })()`,
+    );
+    await command('Input.dispatchMouseEvent', {
+        type: 'mouseWheel',
+        x: overMenu.x,
+        y: overMenu.y,
+        deltaX: 0,
+        deltaY: 10000,
+    });
+    await delay(600);
+    const end = await menuFacts();
+    if (!(end.scrollTop > 0 && end.lastRowReachable && end.inside)) {
+        throw new Error(`The mouse wheel does not scroll a long menu: ${JSON.stringify(end)}`);
+    }
+    // The keyboard turns around at both ends of the menu instead of leaving it, and the arrow keys move in it. It
+    // ends on the first row, with the menu scrolled back to the top.
+    const focusedRow = () =>
+        evaluate(
+            `(() => {
+                const rows = [...document.querySelectorAll('.htp-menu--floating [role=menuitem]')];
+                return rows.indexOf(document.activeElement?.closest('[role=menuitem]'));
+            })()`,
+        );
+    const rowQuery = "document.querySelectorAll('.htp-menu--floating [role=menuitem]')";
+    const lastRow = await evaluate(`${rowQuery}.length - 1`);
+    await evaluate(`[...${rowQuery}].at(-1).focus()`);
+    const step = async (key, code, keyCode, modifiers = 0) => {
+        await press(key, code, keyCode, modifiers);
+        await delay(200);
+        return focusedRow();
+    };
+    const keyboard = {
+        tabFromLast: await step('Tab', 'Tab', 9),
+        backFromFirst: await step('Shift+Tab', 'Tab', 9, 8),
+        downFromLast: await step('ArrowDown', 'ArrowDown', 40),
+        upFromFirst: await step('ArrowUp', 'ArrowUp', 38),
+        downAgain: await step('ArrowDown', 'ArrowDown', 40),
+    };
+    if (!(keyboard.tabFromLast === 0 && keyboard.backFromFirst === lastRow && keyboard.downFromLast === 0)) {
+        throw new Error(`The keyboard does not stay in a menu: ${JSON.stringify(keyboard)}`);
+    }
+    if (!(keyboard.upFromFirst === lastRow && keyboard.downAgain === 0)) {
+        throw new Error(`The arrow keys do not move in a menu: ${JSON.stringify(keyboard)}`);
+    }
+    // It stays next to its trigger when the window changes size. Now there is more room
+    // below the chip than above it, so the menu changes sides.
+    await command('Emulation.setDeviceMetricsOverride', { ...small, width: 1100, height: 820 });
+    await delay(800);
+    const chip = await placeOf('.htp-composer__context .cyber-dropdown__trigger');
+    const moved = await menuFacts();
+    const nextToTrigger = Math.abs(moved.bottom - chip.top) <= 12 || Math.abs(moved.top - chip.bottom) <= 12;
+    if (!(moved.inside && nextToTrigger && moved.scrolls && moved.firstRowReachable)) {
+        throw new Error(
+            `The menu did not follow its trigger to the new window size: ${JSON.stringify({ chip, moved })}`,
+        );
+    }
+    // A change of layout that is neither a scroll nor a resize moves the chip, and the menu with it: text in the
+    // prompt box makes it taller, which moves the row of chips above it.
+    const setPrompt = (value) =>
+        evaluate(
+            `(() => {
+                const input = document.querySelector('.htp-composer__input');
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            })()`,
+        );
+    await setPrompt('one\ntwo\nthree\nfour\nfive\nsix\nseven\neight');
+    await delay(600);
+    const shifted = await placeOf('.htp-composer__context .cyber-dropdown__trigger');
+    const followed = await menuFacts();
+    await setPrompt('');
+    const movedWithIt =
+        Boolean(shifted && followed) &&
+        Math.abs(shifted.y - chip.y) > 20 &&
+        Math.abs(followed.top - shifted.bottom) <= 12 &&
+        followed.inside;
+    if (!movedWithIt) {
+        throw new Error(
+            `The menu did not follow its trigger through a change of layout: ${JSON.stringify({ chip, shifted, moved, followed })}`,
+        );
+    }
+    await press('Escape', 'Escape', 27);
+    await waitFor('the long menu to close', menuIsClosed, 5000);
+    console.log(
+        '✓ a long menu takes the room there is, scrolls, keeps the keyboard, and follows its trigger when the window or the layout changes',
+    );
 
     const problemsAfterBoot = problems.filter((problem) => !/MESA-LOADER|Vaapi|vaapi|GPU process|dbus/i.test(problem));
     if (problemsAfterBoot.length > 0) {

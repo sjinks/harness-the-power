@@ -288,6 +288,21 @@ button {
     user-select: none;
 }
 
+/*
+ * A menu in a layer of its own, above whatever contains its trigger. cybercore keeps `.cyber-dropdown__menu` hidden
+ * until the open dropdown is around it, which is never the case for a menu drawn elsewhere, and pins it inside the
+ * dropdown. So it is shown here, and the dropdown positions it from the script.
+ */
+.htp-menu--floating {
+    --dropdown-accent: var(--color-accent, var(--cyber-cyan-500));
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    opacity: 1;
+    visibility: visible;
+    transform: none;
+}
+
 .htp-menu__item {
     min-height: 30px;
     font-family: var(--font-body);
@@ -1413,6 +1428,19 @@ button {
     position: relative;
     display: flex;
     flex-direction: column;
+    isolation: isolate;
+}
+
+/*
+ * The frame of the prompt box, with its cut corner, is drawn behind the content instead of around it. A clip on the
+ * box itself would cut off everything that reaches past it: the focus glow, the `/` commands and the menus of the
+ * chips in its bottom row.
+ */
+.htp-composer__box::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
     background: var(--htp-panel);
     border: 1px solid var(--cyber-cyan-700);
     border-radius: var(--radius-md);
@@ -1422,7 +1450,7 @@ button {
         0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
-.htp-composer__box:focus-within {
+.htp-composer__box:focus-within::before {
     border-color: var(--cyber-cyan-500);
     box-shadow:
         0 0 0 1px color-mix(in srgb, var(--cyber-cyan-500) 30%, transparent),

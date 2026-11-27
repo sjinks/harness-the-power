@@ -1,4 +1,14 @@
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
+import {
+    type ReactNode,
+    type RefObject,
+    useCallback,
+    useEffect,
+    useId,
+    useLayoutEffect,
+    useRef,
+    useState,
+} from 'react';
+import { createPortal } from 'react-dom';
 import { renderIcon } from 'cybercore-css/icons';
 
 /** Cybercore ships its icons as SVG strings; they come from the stylesheet package, never from user content. */
@@ -81,41 +91,85 @@ export function IconButton({
     );
 }
 
-function useOutsideClose(ref: RefObject<HTMLElement | null>, open: boolean, onClose: () => void): void {
-    useEffect(() => {
-        if (!open) {
-            return undefined;
-        }
-        const onPointerDown = (event: PointerEvent): void => {
-            if (ref.current && event.target instanceof Node && !ref.current.contains(event.target)) {
-                onClose();
-            }
-        };
-        const onKeyDown = (event: KeyboardEvent): void => {
-            if (event.key === 'Escape') {
-                onClose();
-            }
-        };
-        document.addEventListener('pointerdown', onPointerDown);
-        document.addEventListener('keydown', onKeyDown);
-        return (): void => {
-            document.removeEventListener('pointerdown', onPointerDown);
-            document.removeEventListener('keydown', onKeyDown);
-        };
-    }, [ref, open, onClose]);
-}
-
 interface DropdownProps {
     /** Trigger content. */
     readonly label: ReactNode;
     /** Menu content; receives a function that closes the menu. */
     readonly children: (close: () => void) => ReactNode;
     readonly align?: 'start' | 'end';
+    /** Opens over the trigger when there is room for it there, which matters for a menu right above an input. */
     readonly up?: boolean;
     readonly className?: string;
     readonly triggerClass?: string;
     readonly triggerTitle?: string;
     readonly disabled?: boolean;
+}
+
+/** Space between a trigger and its menu, and between a menu and the edge of the window. */
+const MENU_GAP = 4;
+const WINDOW_MARGIN = 8;
+/** What a menu shows at the very least, when the window is too crowded to give it more room. */
+const MIN_MENU_HEIGHT = 96;
+
+type MenuSide = 'below' | 'above';
+
+/**
+ * Puts a menu next to its trigger: on the side it prefers, or on the other side when that one has no room for it.
+ * A menu that does not fit in the room it has becomes shorter and scrolls. The trigger's rectangle is relative to
+ * the window, and so is a menu in the layer of its own that `Dropdown` draws it in.
+ */
+function placeMenu(
+    trigger: DOMRect,
+    menu: HTMLElement,
+    { cap, prefer, align }: { cap: number; prefer: MenuSide; align: 'start' | 'end' },
+): void {
+    const windowHeight = window.innerHeight;
+    const windowWidth = document.documentElement.clientWidth;
+    const room: Record<MenuSide, number> = {
+        below: windowHeight - trigger.bottom - MENU_GAP - WINDOW_MARGIN,
+        above: trigger.top - MENU_GAP - WINDOW_MARGIN,
+    };
+    // What the menu wants is the height of its content. The box it is shown in may be shorter and scrolled, and
+    // lifting its limit to measure it would scroll it back to the top.
+    const frame = getComputedStyle(menu);
+    const wanted =
+        menu.scrollHeight +
+        (Number.parseFloat(frame.borderTopWidth) || 0) +
+        (Number.parseFloat(frame.borderBottomWidth) || 0);
+    const other: MenuSide = prefer === 'below' ? 'above' : 'below';
+    const side = room[prefer] >= wanted || room[prefer] >= room[other] ? prefer : other;
+    menu.style.maxHeight = `${Math.max(Math.min(wanted, cap, room[side]), MIN_MENU_HEIGHT)}px`;
+    menu.style.top = side === 'below' ? `${trigger.bottom + MENU_GAP}px` : 'auto';
+    menu.style.bottom = side === 'above' ? `${windowHeight - trigger.top + MENU_GAP}px` : 'auto';
+    const left = align === 'end' ? trigger.right - menu.offsetWidth : trigger.left;
+    const furthest = Math.max(windowWidth - menu.offsetWidth - WINDOW_MARGIN, WINDOW_MARGIN);
+    menu.style.left = `${Math.min(Math.max(left, WINDOW_MARGIN), furthest)}px`;
+}
+
+/** What the keyboard can reach in a menu. */
+function menuStops(menu: HTMLElement): HTMLElement[] {
+    return [
+        ...menu.querySelectorAll<HTMLElement>(
+            'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+    ].filter((element) => element.tabIndex >= 0 && !element.closest('[hidden], [inert]'));
+}
+
+/**
+ * The keyboard stays in an open menu, which is drawn at the end of the page and so is not next to its trigger in
+ * the order of the page: the arrow keys move between its stops, and Tab turns around at both ends of the menu.
+ */
+function onMenuKeyDown(event: React.KeyboardEvent<HTMLUListElement>): void {
+    const stops = menuStops(event.currentTarget);
+    const at = stops.indexOf(document.activeElement as HTMLElement);
+    const atEnd = event.shiftKey ? at === 0 : at === stops.length - 1;
+    const turns = at !== -1 && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || (event.key === 'Tab' && atEnd));
+    if (!turns) {
+        return;
+    }
+    event.preventDefault();
+    const step = event.key === 'ArrowUp' || event.shiftKey ? -1 : 1;
+    stops[(at + step + stops.length) % stops.length]?.focus();
 }
 
 /** Cybercore dropdown in its scripted form: the page toggles `cyber-dropdown--open` and closes on outside click or Escape. */
@@ -130,31 +184,114 @@ export function Dropdown({
     disabled,
 }: DropdownProps): React.ReactNode {
     const [open, setOpen] = useState(false);
-    const ref = useRef<HTMLDivElement>(null);
-    const close = (): void => setOpen(false);
-    useOutsideClose(ref, open, close);
+    const wrapper = useRef<HTMLDivElement>(null);
+    const trigger = useRef<HTMLButtonElement>(null);
+    const menu = useRef<HTMLUListElement>(null);
+    const menuId = useId();
+    /** Set by the menu's own focus events, so that closing it can give the keyboard back to its trigger. */
+    const focusIsInMenu = useRef(false);
+    const close = useCallback((): void => setOpen(false), []);
+
+    useEffect(() => {
+        if (!open) {
+            return undefined;
+        }
+        const onPointerDown = (event: PointerEvent): void => {
+            const target = event.target;
+            if (!(target instanceof Node) || wrapper.current?.contains(target) || menu.current?.contains(target)) {
+                return;
+            }
+            // Whatever was pressed takes the focus, if it wants it; the trigger must not pull it back.
+            focusIsInMenu.current = false;
+            setOpen(false);
+        };
+        const onKeyDown = (event: KeyboardEvent): void => {
+            if (event.key === 'Escape') {
+                close();
+            }
+        };
+        document.addEventListener('pointerdown', onPointerDown);
+        document.addEventListener('keydown', onKeyDown);
+        return (): void => {
+            document.removeEventListener('pointerdown', onPointerDown);
+            document.removeEventListener('keydown', onKeyDown);
+        };
+    }, [open, close]);
+
+    useLayoutEffect(() => {
+        const list = menu.current;
+        const button = trigger.current;
+        if (!open || !list || !button) {
+            return undefined;
+        }
+        const position = {
+            cap: Number.parseFloat(getComputedStyle(list).maxHeight) || Number.POSITIVE_INFINITY,
+            prefer: up ? ('above' as const) : ('below' as const),
+            align,
+        };
+        const place = (): void => placeMenu(button.getBoundingClientRect(), list, position);
+        place();
+        // The menu has focus from the start, so that the keyboard reaches it: in its own layer it is not next to
+        // its trigger in the order of the page.
+        menuStops(list)[0]?.focus();
+        // The menu follows its trigger wherever that goes: the window is resized, something scrolls, a panel
+        // is dragged, a list above it changes. Setting a style to the value it already has draws nothing.
+        let frame = requestAnimationFrame(function follow(): void {
+            place();
+            frame = requestAnimationFrame(follow);
+        });
+        return (): void => {
+            cancelAnimationFrame(frame);
+            // Closing the menu, or choosing from it, hands the keyboard back to the trigger, unless something else
+            // has taken the focus. The browser has already dropped the focus with the removed menu by now, which is
+            // why the menu's own focus events are tracked.
+            const wasInMenu = focusIsInMenu.current;
+            focusIsInMenu.current = false;
+            if (wasInMenu && document.activeElement === document.body) {
+                button.focus();
+            }
+        };
+    }, [open, up, align]);
+
     return (
-        <div
-            ref={ref}
-            className={`cyber-dropdown ${open ? 'cyber-dropdown--open' : ''} ${align === 'end' ? 'cyber-dropdown--end' : ''} ${up ? 'cyber-dropdown--up' : ''} ${className ?? ''}`}
-        >
-            <button
-                type="button"
-                className={`cyber-dropdown__trigger ${triggerClass ?? ''}`}
-                aria-haspopup="menu"
-                aria-expanded={open}
-                title={triggerTitle}
-                disabled={disabled}
-                onClick={() => setOpen((current) => !current)}
-            >
-                {label}
-            </button>
-            {open && (
-                <ul className="cyber-dropdown__menu htp-menu" role="menu">
-                    {children(close)}
-                </ul>
-            )}
-        </div>
+        <>
+            <div ref={wrapper} className={`cyber-dropdown ${open ? 'cyber-dropdown--open' : ''} ${className ?? ''}`}>
+                <button
+                    ref={trigger}
+                    type="button"
+                    className={`cyber-dropdown__trigger ${triggerClass ?? ''}`}
+                    aria-haspopup="menu"
+                    aria-expanded={open}
+                    aria-controls={open ? menuId : undefined}
+                    title={triggerTitle}
+                    disabled={disabled}
+                    onClick={() => setOpen((current) => !current)}
+                >
+                    {label}
+                </button>
+            </div>
+            {open &&
+                createPortal(
+                    // In a layer of its own: a prompt box with a cut corner, a scrolling list or a panel edge must
+                    // not cut the menu off. `placeMenu` positions it next to its trigger.
+                    <ul
+                        ref={menu}
+                        id={menuId}
+                        className="cyber-dropdown__menu htp-menu htp-menu--floating"
+                        role="menu"
+                        onKeyDown={onMenuKeyDown}
+                        onFocus={() => {
+                            focusIsInMenu.current = true;
+                        }}
+                        onBlur={() => {
+                            focusIsInMenu.current = false;
+                        }}
+                    >
+                        {children(close)}
+                    </ul>,
+                    document.body,
+                )}
+        </>
     );
 }
 
