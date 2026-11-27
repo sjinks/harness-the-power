@@ -24,6 +24,8 @@ interface Scenario {
     args?: Record<string, unknown>;
     /** `context` is the text of the whole conversation as the model receives it, for scenarios that report on it. */
     reply: (output: unknown, context: string, userText: string) => string;
+    /** Pause between the parts of the reply. The `slow` scenario streams for a while, so that a test finds the agent busy. */
+    chunkDelayInMs?: number;
 }
 
 /** Reports, for each double-quoted phrase in the user's message, whether the conversation given to the model contains it. */
@@ -144,6 +146,14 @@ const SCENARIOS: Record<string, Scenario> = {
         tool: 'view',
         args: { path: 'src/feature/feature.ts' },
         reply: (_output, context, userText) => contextReport(context, userText),
+    },
+    slow: {
+        chunkDelayInMs: 150,
+        reply: () =>
+            `${Array.from(
+                { length: 60 },
+                (_, line) => `Still working, line ${String(line + 1).padStart(2, '0')} of 60.\n`,
+            ).join('')}Done working slowly.`,
     },
 };
 
@@ -332,7 +342,11 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                 );
             }
             return {
-                stream: simulateReadableStream({ chunks: chunks as never, chunkDelayInMs: 40, initialDelayInMs: 0 }),
+                stream: simulateReadableStream({
+                    chunks: chunks as never,
+                    chunkDelayInMs: scenario?.chunkDelayInMs ?? 40,
+                    initialDelayInMs: 0,
+                }),
             };
         };
         this.#model = new MastraLanguageModelV2Mock({
