@@ -95,6 +95,7 @@ export class AutomationService {
                 this.#log.info('Automation skipped because its session is still running', { threadId: input.threadId });
                 return false;
             }
+            await this.#workspaces.announce(input.workspacePath, session, input.prompt);
             await session.sendMessage({ content: input.prompt });
             return true;
         });

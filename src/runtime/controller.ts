@@ -22,6 +22,7 @@ import {
     LocalSandbox,
     PermissionError,
     Workspace,
+    createWorkspaceTools,
 } from '@mastra/core/workspace';
 import { z } from 'zod';
 import type { InputProcessor } from '@mastra/core/processors';
@@ -30,6 +31,7 @@ import type { CompactionMemory } from './compaction.js';
 import { readAgentInstructions } from './customizations/agents.js';
 import { PathInstructionsInjector } from './customizations/path-instructions.js';
 import { type CustomizationSnapshot, type InstructionSet, renderInstructionContext } from './customizations/index.js';
+import { type Execute, HookRuntime, HookToolsProcessor } from './hook-events.js';
 import { REASONING_SETTING, reasoningProviderOptions } from './reasoning.js';
 import { sandboxEnvironment } from './sandbox-env.js';
 import { firstNonEmpty } from './util.js';
@@ -61,6 +63,30 @@ class WorkspaceFilesystem extends LocalFilesystem {
                 return false;
             }
             throw error;
+        }
+    }
+}
+
+/**
+ * The workspace with Mastra's tool hooks attached, which is how a subagent's tool calls meet Copilot hooks: Mastra
+ * builds those tools on its own, away from the main agent's input processor. A subagent's call is then run here with
+ * its hooks, on the same tool without them.
+ */
+class HookWorkspace extends Workspace {
+    #plain = false;
+
+    override getToolsConfig() {
+        const config = super.getToolsConfig();
+        return config && this.#plain ? { ...config, hooks: undefined } : config;
+    }
+
+    /** The workspace tools without the hooks. */
+    async plainTools(): Promise<Record<string, { execute?: Execute } | undefined>> {
+        this.#plain = true;
+        try {
+            return await createWorkspaceTools(this, { workspace: this });
+        } finally {
+            this.#plain = false;
         }
     }
 }
@@ -132,6 +158,8 @@ export interface ControllerInputs {
     defaultPermissions: PermissionRules;
     gateways: MastraModelGatewayInterface[];
     modelUseCount: ModelUseCounts;
+    /** Runs the Copilot hooks of the workspace's sessions. */
+    hooks: HookRuntime;
     /** Finds the model id to use for a model reference written in a custom agent file. */
     resolveAgentModel: (reference: string) => string | undefined;
     log: { warn: (message: string, details?: Record<string, unknown>) => void };
@@ -391,16 +419,22 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         ...customModes,
     ];
 
-    let workspace: Workspace | undefined;
+    // A subagent's call of a workspace tool runs on the tool without the hooks, with the hooks around it.
+    let plainTools: Promise<Record<string, { execute?: Execute } | undefined>> | undefined;
+    inputs.hooks.setRawTool(async (toolName) => {
+        plainTools ??= hookWorkspace ? hookWorkspace.plainTools().catch(() => ({})) : Promise.resolve({});
+        return (await plainTools)?.[toolName]?.execute;
+    });
+    let hookWorkspace: HookWorkspace | undefined;
     if (workspacePath) {
-        workspace = new Workspace({
+        hookWorkspace = new HookWorkspace({
             id: `ws:${inputs.controllerId}`,
             name: inputs.workspaceName,
             filesystem: new WorkspaceFilesystem({ basePath: workspacePath }),
             sandbox: new LocalSandbox({ workingDirectory: workspacePath, env: sandboxEnvironment(), timeout: 600_000 }),
             skills: existingWorkspaceSkillDirs(workspacePath),
             checkSkillFileMtime: true,
-            tools: workspaceToolsConfig(),
+            tools: { ...workspaceToolsConfig(), ...inputs.hooks.workspaceToolConfig() },
             ...(inputs.lsp
                 ? {
                       lsp: {
@@ -416,6 +450,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 : {}),
         });
     }
+    const workspace: Workspace | undefined = hookWorkspace;
 
     const userSkillDirs = customizations.skills
         .filter((skill) => skill.scope === 'user' && !skill.shadowed && !skill.error)
@@ -443,6 +478,10 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             workspacePath ? { instructions: customizations.instructions, workspaceRoot: workspacePath } : undefined,
         ),
     ];
+    // Last, so that what the other processors add to the conversation is there when the hooks see it.
+    if (!inputs.hooks.empty) {
+        inputProcessorsList.push(new HookToolsProcessor(inputs.hooks));
+    }
 
     // The model follows the session's selection, which the controller exposes on the request context of every run.
     let fallbackModel: string | undefined;
@@ -506,7 +545,10 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         workspace,
         modes,
         defaultModeId: 'build',
-        tools: controllerTools,
+        // Subagents run the controller's tools without the processor, so those carry the hooks for that path.
+        tools: inputs.hooks.empty
+            ? controllerTools
+            : () => Object.fromEntries(inputs.hooks.patchTools(controllerTools)) as ToolsInput,
         subagents,
         initialState,
         toolCategoryResolver: createToolCategoryResolver(new Set(mcpToolNames)),

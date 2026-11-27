@@ -132,6 +132,12 @@ const SCENARIOS: Record<string, Scenario> = {
     prompt: {
         reply: (_output, context, userText) => contextReport(context, userText),
     },
+    // A call that fails for the tool: the file lies outside the workspace, which the filesystem refuses.
+    crash: {
+        tool: 'view',
+        args: { path: '../outside-the-workspace.txt' },
+        reply: () => 'The tool call failed, as requested.',
+    },
     mcp: {
         tool: 'localServer_hello',
         args: { name: 'harness' },
@@ -146,6 +152,17 @@ const SCENARIOS: Record<string, Scenario> = {
         tool: 'view',
         args: { path: 'src/feature/feature.ts' },
         reply: (_output, context, userText) => contextReport(context, userText),
+    },
+    // For a subagent: reads a file, then repeats the task it was given, which shows what reached it.
+    delegate: {
+        tool: 'view',
+        args: { path: 'src/feature/feature.ts' },
+        reply: (_output, _context, userText) => `Task received: ${userText}`,
+    },
+    subagent: {
+        tool: 'subagent',
+        args: { agentType: 'agent:reviewer', task: '[mock:delegate] Review the change.' },
+        reply: (output) => `The subagent answered: ${asText(output).trim()}`,
     },
     slow: {
         chunkDelayInMs: 150,

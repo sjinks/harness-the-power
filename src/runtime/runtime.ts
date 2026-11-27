@@ -171,6 +171,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
     let closing: Promise<void> | undefined;
     const shutdown = (): Promise<void> => {
         closing ??= (async () => {
+            await services.workspaces.shutdown().catch(() => undefined);
             await mastra.shutdown().catch(() => undefined);
             await new Promise<void>((resolve) => {
                 http.close(() => resolve());

@@ -2,7 +2,7 @@
 
 A desktop coding-agent harness built on [Mastra](https://mastra.ai) and Electron, with the look of the VS Code Agents
 window. It runs an agent on a folder you open and reads the customization files you already use with GitHub Copilot,
-Claude Code and Codex: `AGENTS.md`, skills, custom agents, MCP servers and language servers.
+Claude Code and Codex: `AGENTS.md`, skills, custom agents, hooks, MCP servers and language servers.
 
 > **Status: working prototype.** Everything below is verified by automated tests against a scripted test model.
 > Not verified yet: a run in which a real model edits a repository, and completing an OpenID sign-in for an MCP
@@ -20,6 +20,8 @@ Claude Code and Codex: `AGENTS.md`, skills, custom agents, MCP servers and langu
   go-to-definition from the language servers.
 - **Automations**: a prompt that runs on a schedule, each run being a turn of the agent in a session of its own.
 - **Copilot-compatible configuration**, read from the folder and from your home directory (see below).
+- **Hooks**: commands or HTTP endpoints that run when the agent calls a tool, when a turn starts or ends, around
+  subagents and at the start and end of a session, in the format of Copilot's hooks.
 
 ## Quick start
 
@@ -85,6 +87,7 @@ the same name, the folder's wins.
 | Custom agents    | `.github/agents/*.agent.md`, `.claude/agents/*.md`                                                                                                                                 | `$COPILOT_HOME/agents`, `~/.claude/agents`                                                                                                                        |
 | MCP servers      | `.mcp.json` (`mcpServers`), `.vscode/mcp.json` (`servers`)                                                                                                                         | `$COPILOT_HOME/mcp-config.json`                                                                                                                                   |
 | Language servers | `.github/lsp.json`                                                                                                                                                                 | `$COPILOT_HOME/lsp-config.json`                                                                                                                                   |
+| Hooks            | `.github/hooks/*.json`, and the `hooks` block of `.github/copilot/settings.json`, `settings.local.json`, `.claude/settings.json`, `.claude/settings.local.json`                    | `$COPILOT_HOME/hooks/*.json`, and the `hooks` block of `$COPILOT_HOME/settings.json`                                                                              |
 
 How instruction files apply:
 
@@ -95,7 +98,7 @@ How instruction files apply:
 
 The Customizations view shows every file that was found, how it applies, and anything wrong with it. Its **New**
 menu makes a file from a template and opens it: an instruction file, `AGENTS.md`, a skill, a personal skill, a custom
-agent, or the MCP and language server configs.
+agent, a hooks file, or the MCP and language server configs.
 
 Type `/` in the prompt box to invoke a skill or switch to a custom agent.
 
@@ -105,11 +108,111 @@ Nothing a folder defines runs in the harness until you trust it:
 
 - Its stdio MCP servers stay off. (Remote MCP servers from the folder are used: they run elsewhere.)
 - Its language servers stay off. The bundled TypeScript server is always available.
+- Its hooks do not run, nor do the hooks a custom agent of the folder declares.
 - Its `.env` file is not loaded.
 
 The sidebar shows a **Trust this workspace** prompt that lists what is waiting. Trusting a folder makes its `.env`
 part of the environment of that run, which is also how a folder can provide a model key. Variables that are already
 set keep their values. Trust is remembered; the workspace menu has **Stop trusting this workspace**.
+
+## Hooks
+
+A hook is a shell command, an executable or an HTTP endpoint that runs at a fixed point of a session. The format is
+that of the
+[Copilot hooks reference](https://docs.github.com/en/copilot/reference/hooks-reference), so the hooks you already
+have run here too. Where they are read from:
+
+| Source | Location                                                                                                                                                                           | Runs                                                |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| Policy | `/etc/github-copilot/policy.d/*.json` (Linux, macOS), `%ProgramData%\GitHub\Copilot\policy.d\*.json` (Windows)                                                                     | Always; no setting switches them off                |
+| User   | `$COPILOT_HOME/hooks/*.json`, and the `hooks` block of `$COPILOT_HOME/settings.json`                                                                                               | Always                                              |
+| Folder | `.github/hooks/*.json`, and the `hooks` block of `.github/copilot/settings.json`, `.github/copilot/settings.local.json`, `.claude/settings.json` and `.claude/settings.local.json` | Once the folder is trusted                          |
+| Agent  | `hooks:` in the front matter of a custom agent                                                                                                                                     | While that agent is selected, or runs as a subagent |
+
+A hook file is `{ "version": 1, "hooks": { <event>: [ ...entries ] } }`. The **Hooks** tab of the Customizations view
+lists every hook with whether it runs, and what is wrong with a file that could not be read. The **New** menu makes a
+hooks file from a template.
+
+```json
+{
+    "version": 1,
+    "hooks": {
+        "preToolUse": [
+            {
+                "matcher": "edit|create",
+                "command": "scripts/check-edit.sh",
+                "timeoutSec": 10
+            },
+            {
+                "type": "http",
+                "url": "https://hooks.example.com/policy",
+                "headers": { "X-Source": "harness-the-power" }
+            }
+        ],
+        "postToolUse": [{ "matcher": "edit|create", "command": "scripts/format-changed.sh" }],
+        "sessionStart": [{ "command": "echo '{\"additionalContext\": \"Keep answers short.\"}'" }]
+    }
+}
+```
+
+### Events
+
+| Event                   | Fires                                                          | A hook can                                                                                               |
+| ----------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `sessionStart`          | A session is created, or one from an earlier run is used again | Add context to the conversation (`additionalContext`). A `prompt` hook sends its text as if you typed it |
+| `sessionEnd`            | A session is deleted, or the app closes                        | Nothing: it is told why (`reason`)                                                                       |
+| `userPromptSubmitted`   | You send a message                                             | Nothing: command and HTTP hooks cannot change a prompt                                                   |
+| `userPromptTransformed` | Before the model receives a new message of yours               | Replace what the model receives (`modifiedTransformedPrompt`); the conversation keeps what you wrote     |
+| `preToolUse`            | Before a tool call                                             | `permissionDecision`: `allow`, `deny` (with a reason) or `ask`; replace the arguments (`modifiedArgs`)   |
+| `permissionRequest`     | Before you would be asked to approve a call                    | `behavior`: `allow` or `deny`; `deny` with `interrupt` stops the agent                                   |
+| `postToolUse`           | A tool call succeeded                                          | Replace its result (`modifiedResult`) or add to it (`additionalContext`)                                 |
+| `postToolUseFailure`    | A tool call failed                                             | Add guidance to the failure the model sees (`additionalContext`)                                         |
+| `agentStop`             | A turn of the agent ended                                      | `decision: block` with a `reason` starts another turn; after 8 in a row the turn ends anyway             |
+| `subagentStart`         | A subagent is about to run                                     | Add context in front of its task (`additionalContext`)                                                   |
+| `subagentStop`          | A subagent finished                                            | `block` with a `reason` continues it; `modifiedResponse` rewrites the answer the agent receives          |
+| `notification`          | The agent waits for your approval, or asks you a question      | Send context back as a message (`additionalContext`)                                                     |
+| `errorOccurred`         | A tool call or the model call failed                           | Nothing: it is told about the error                                                                      |
+
+### What a hook receives and answers
+
+The input is JSON on stdin (for an HTTP hook, the body of a POST) and the answer is a JSON object on stdout (for an
+HTTP hook, the body of the response). Spell an event in camelCase, `preToolUse`, for camelCase fields and a
+millisecond timestamp; spell it the VS Code way, `PreToolUse`, for snake_case fields, an ISO timestamp and a
+`hook_event_name`.
+
+- **Command hooks** run through `bash` (or `powershell` on Windows); `command` is the fallback and `windows`, `linux`
+  and `osx` name a platform. `exec` with `args` runs an executable without a shell. `cwd` and `env` are applied, with
+  `${VAR}` expanded. A hook runs with the environment of the harness, which includes the keys its `.env` files hold.
+- **Exit codes**: `0` is the answer. `2` denies a `preToolUse` or `permissionRequest` call, and is the guidance of a
+  `postToolUseFailure` hook; elsewhere it is a warning. Any other exit denies a `preToolUse` call ("fails closed");
+  elsewhere it is logged and skipped. A hook that exceeds `timeoutSec` (30 by default) is killed and counts as no
+  answer, everywhere.
+- **HTTP hooks** need `https`. Plain `http` reaches `localhost` only, only with `COPILOT_HOOK_ALLOW_LOCALHOST=1`, and
+  never for `preToolUse` or `permissionRequest`. `allowedEnvVars` names the variables that may be expanded in header
+  values; with it, the address has to be `https`. A request that fails counts as no answer.
+- **Output** that is not one JSON object counts as no output. Lines of `{"type": "progress", "message": "..."}` are
+  shown in the log and left out of the output.
+- **Matchers** are regular expressions that have to fit the whole name. Tools are named as Copilot names them:
+  `view`, `create` (write_file), `edit` (edit_file, ast_edit, apply_patch, delete_path, mkdir), `bash`
+  (execute_command and the other process tools), `grep`, `glob`, `ask_user`, `task` (subagent), `update_todo`; other
+  tools keep the name they have here, such as an MCP tool's. A hook written the VS Code way for `PreToolUse` or
+  `PermissionRequest` uses Claude Code's matcher rules and tool names (`Bash`, `Read`, `Write`, `Edit`, `Grep`,
+  `Glob`, `AskUserQuestion`, `Agent`), as does a `.claude/settings.json`, whose hooks it also groups by matcher.
+
+### Differences from Copilot CLI
+
+- `preCompact` never fires: the harness does not compact the context of a conversation.
+- `notification` fires for a permission prompt and for a question of the agent, not for background shells or agents,
+  which the harness does not have.
+- `transcriptPath` is a JSON Lines file in `transcripts/` of the data folder, written before each hook that takes it:
+  one message per line as `{ "type": "user" | "assistant", "message": { "role", "content" } }`, with a tool result on
+  the line after its call.
+- The reason of a blocking `agentStop` hook, and the context a `notification` hook returns, go into the conversation
+  as a message of its own, as if you had typed it.
+- A subagent continued by `subagentStop` starts again with its first task, its previous answer and the reason. Nobody
+  is asked to approve what a subagent does, so inside a subagent a hook can only allow, deny or rewrite a call.
+- Hooks of plugins, the Windows registry as a policy source, and the managed restrictions of Copilot (`strictPluginOnlyCustomization`,
+  `allowManagedHooksOnly`) are not read.
 
 ## Automations
 
@@ -137,13 +240,13 @@ uses a configuration folder of its own, and writes a few temporary files into th
 
 ### Layout
 
-| Folder         | Contents                                                                                                                                                             |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/runtime`  | The agent runtime: one Mastra `AgentController` per folder, the configuration readers, MCP servers, language servers, automations, and the HTTP routes under `/htp`. |
-| `src/electron` | The window, the sandboxed preload bridge, and the process that hosts the runtime.                                                                                    |
-| `src/renderer` | The interface: React with cybercore-css, Monaco, talking to the runtime with `@mastra/client-js`.                                                                    |
-| `src/shared`   | Types shared by the two sides.                                                                                                                                       |
-| `test`         | Unit tests, runtime integration tests, and the desktop test.                                                                                                         |
+| Folder         | Contents                                                                                                                                                                    |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/runtime`  | The agent runtime: one Mastra `AgentController` per folder, the configuration readers, hooks, MCP servers, language servers, automations, and the HTTP routes under `/htp`. |
+| `src/electron` | The window, the sandboxed preload bridge, and the process that hosts the runtime.                                                                                           |
+| `src/renderer` | The interface: React with cybercore-css, Monaco, talking to the runtime with `@mastra/client-js`.                                                                           |
+| `src/shared`   | Types shared by the two sides.                                                                                                                                              |
+| `test`         | Unit tests, runtime integration tests, and the desktop test.                                                                                                                |
 
 Mastra owns the agent loop, tools, sessions, permissions, memory, schedules and model routing. The harness supplies
 the configuration, the permission presets and the interface.
@@ -159,17 +262,18 @@ turn ends. Chat without a folder uses a controller of its own with your personal
 
 ### Environment variables
 
-| Variable                | Effect                                                                                                                                             |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `COPILOT_HOME`          | Where the personal configuration is read from. Default `~/.copilot`.                                                                               |
-| `OLLAMA_HOST`           | Address of the Ollama server. Default `http://127.0.0.1:11434`.                                                                                    |
-| `HTP_MOCK_MODEL`        | `1` adds the scripted model.                                                                                                                       |
-| `HTP_MOCK_DUMP`         | `1` writes every prompt the scripted model receives to the log.                                                                                    |
-| `HTP_OFFSCREEN`         | `1` renders the window off screen instead of showing it. Used by the desktop test.                                                                 |
-| `HTP_DATA_DIR`          | Data folder: database, settings, logs. Default is Electron's user-data folder, `Harness the Power` under the config folder (`~/.config` on Linux). |
-| `HTP_LOG_LEVEL`         | `debug`, `info` (default) or `warn`.                                                                                                               |
-| `HTP_TOKEN`, `HTP_PORT` | Token and port of the runtime when it is run by hand. Default token `dev-token`, random port.                                                      |
-| `HTP_RENDERER_URL`      | Address of the Vite dev server. The shell loads the renderer from there instead of the built files.                                                |
+| Variable                       | Effect                                                                                                                                             |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `COPILOT_HOME`                 | Where the personal configuration is read from. Default `~/.copilot`.                                                                               |
+| `OLLAMA_HOST`                  | Address of the Ollama server. Default `http://127.0.0.1:11434`.                                                                                    |
+| `COPILOT_HOOK_ALLOW_LOCALHOST` | `1` lets an HTTP hook call `localhost` over plain `http`, as in Copilot.                                                                           |
+| `HTP_MOCK_MODEL`               | `1` adds the scripted model.                                                                                                                       |
+| `HTP_MOCK_DUMP`                | `1` writes every prompt the scripted model receives to the log.                                                                                    |
+| `HTP_OFFSCREEN`                | `1` renders the window off screen instead of showing it. Used by the desktop test.                                                                 |
+| `HTP_DATA_DIR`                 | Data folder: database, settings, logs. Default is Electron's user-data folder, `Harness the Power` under the config folder (`~/.config` on Linux). |
+| `HTP_LOG_LEVEL`                | `debug`, `info` (default) or `warn`.                                                                                                               |
+| `HTP_TOKEN`, `HTP_PORT`        | Token and port of the runtime when it is run by hand. Default token `dev-token`, random port.                                                      |
+| `HTP_RENDERER_URL`             | Address of the Vite dev server. The shell loads the renderer from there instead of the built files.                                                |
 
 The runtime reads `.env` files from the app folder and from the data folder. The data folder holds the conversations
 (`htp.db`), `settings.json`, the runtime log and the stored model usage. Its name comes from `productName` in
@@ -195,6 +299,8 @@ The runtime reads `.env` files from the app folder and from the data folder. The
   conversation.
 - **MCP sign-in** is implemented with the OAuth flow of Mastra's MCP client, but no test completes it in a browser.
 - **Steering and the follow-up queue** are wired to the session API and not covered by a test.
+- **Hooks** are verified against the scripted model only. `powershell` command hooks have not been run, since only
+  Linux has been tried.
 - The folder is rescanned before each message, so a very large repository slows sending down.
 - `npm audit` reports two low-severity advisories for the DOMPurify copy bundled inside Monaco 0.57. They concern
   options this app does not use; upgrading to Monaco 0.58 is the fix.

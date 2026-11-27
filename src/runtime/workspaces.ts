@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { realpath, stat } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { mkdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import type { ToolsInput } from '@mastra/core/agent';
 import type { AgentController, AvailableModel, CustomAvailableModel, Session } from '@mastra/core/agent-controller';
 import type { Mastra } from '@mastra/core/mastra';
@@ -23,6 +23,8 @@ import { type CustomizationSnapshot, discoverCustomizations } from './customizat
 import { type HookConfig, emptyHookSet, hookInfos } from './customizations/hooks.js';
 import { type BuiltController, buildController, pickDefaultModel } from './controller.js';
 import type { CompactionMemory } from './compaction.js';
+import { HookRuntime, HookSessions } from './hook-events.js';
+import { type TranscriptMessage, transcriptLines } from './hook-transcript.js';
 import { runtimeEvents } from './events.js';
 import { loadEnvFile, unloadEnvFile } from './env.js';
 import { gitBranch, gitIsRepo, gitStatus } from './git.js';
@@ -34,13 +36,16 @@ import type { ModelUsageStore } from './model-usage.js';
 import type { OllamaGateway } from './models.js';
 import { REASONING_SETTING, reasoningEfforts, reasoningSelection, validateEffort } from './reasoning.js';
 import type { SettingsStore } from './settings.js';
-import { TOOL, permissionRulesFor } from './tools.js';
+import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
 import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, loadDotEnv, trimToSnippet } from './util.js';
 
 export const QUICK_CONTROLLER_ID = 'quick';
 
 /** Tools whose successful calls change the workspace and therefore count as a session's edits. */
 const EDIT_TOOLS = new Set<string>([TOOL.writeFile, TOOL.editFile, TOOL.deletePath, TOOL.mkdir, TOOL.applyPatch]);
+
+/** How long the app waits at shutdown for the `sessionEnd` hooks of its sessions. */
+const SHUTDOWN_HOOK_GRACE_MS = 1500;
 
 /** Length of the title derived from a session's first message. */
 const TITLE_SNIPPET_LENGTH = 80;
@@ -71,6 +76,10 @@ export interface OpenWorkspace {
     lspConfig?: LspServerConfig[];
     isGitRepo: boolean;
     branch?: string;
+    /** Runs the Copilot hooks of the workspace's sessions; replaced together with the controller. */
+    hooks: HookRuntime;
+    /** What the hooks know about each session. It outlives the controller, so a rebuild does not replay a session. */
+    hookSessions: HookSessions;
     /**
      * Whether the folder is trusted. Until it is, nothing the folder defines runs in this process: its MCP servers,
      * its language servers and hooks, and the variables of its `.env` file.
@@ -283,6 +292,7 @@ export class WorkspaceManager {
         for (const unsubscribe of workspace.unsubscribers.splice(0)) {
             unsubscribe();
         }
+        workspace.hooks.destroy();
         await workspace.built.controller.destroy().catch(() => undefined);
         await workspace.built.workspace?.destroy().catch(() => undefined);
         // Destroying the controller leaves its agent registered under its id, and Mastra then skips the agent of the
@@ -315,8 +325,152 @@ export class WorkspaceManager {
                 if (event.type === 'agent_end' && event.reason === 'complete') {
                     void this.#generateTitle(workspace, session);
                 }
+                this.#onSessionEvent(workspace, session, event);
             });
         });
+    }
+
+    /** The session events that are hook events: the end of a turn, a tool the user refused, and an error. */
+    #onSessionEvent(
+        workspace: OpenWorkspace,
+        session: Session,
+        event: { type: string; reason?: string; denied?: boolean; error?: unknown },
+    ): void {
+        const { hooks } = workspace;
+        if (hooks.empty) {
+            return;
+        }
+        const sessionId = session.identity.getId();
+        const agentId =
+            workspace.built.modes.find((mode) => mode.id === session.mode.get())?.metadata?.kind === 'custom-agent'
+                ? session.mode.get()
+                : undefined;
+        if (event.type === 'tool_end' && event.denied) {
+            // The user refused the call: its decision is not waiting for an execution anymore.
+            hooks.forgetCalls(sessionId);
+        } else if (event.type === 'agent_end') {
+            hooks.forgetCalls(sessionId);
+            if (event.reason === 'complete') {
+                void hooks
+                    .agentStopped(sessionId, agentId)
+                    .catch((error: unknown) =>
+                        this.#options.log.warn('agentStop hooks did not finish', { error: String(error) }),
+                    );
+            }
+        } else if (event.type === 'error') {
+            void hooks.errorOccurred(sessionId, agentId, event.error, 'model_call', true);
+        }
+    }
+
+    /** The hooks of a workspace's sessions, with what they need from the manager. */
+    #createHooks(workspace: OpenWorkspace): HookRuntime {
+        const agents = new Map(
+            workspace.customizations.agents
+                .filter((agent) => !agent.error)
+                .map((agent) => [
+                    agent.id,
+                    {
+                        id: agent.id,
+                        name: agent.name,
+                        description: agent.description,
+                        scope: agent.scope,
+                        sourceFile: agent.path,
+                    },
+                ]),
+        );
+        return new HookRuntime({
+            set: workspace.customizations.hooks,
+            agentHooks: workspace.customizations.agentHooks,
+            agents,
+            root: workspace.path ?? this.#options.home,
+            trusted: workspace.trusted,
+            categoryOf: createToolCategoryResolver(new Set(Object.keys(workspace.mcpTools))),
+            sessions: workspace.hookSessions,
+            log: this.#options.log.child({ source: 'hooks' }),
+            approvalOf: async (sessionId, toolName, requestContext) => {
+                const session = workspace.built && (await workspace.built.controller.getSession(sessionId));
+                return session ? session.resolveToolApproval(toolName, requestContext) : 'ask';
+            },
+            abort: (sessionId) => {
+                void WorkspaceManager.#liveSession(workspace, sessionId).then((session) => session?.abort());
+            },
+            send: async (sessionId, content) => {
+                const session = await WorkspaceManager.#liveSession(workspace, sessionId);
+                if (session) {
+                    await session.queueMessage({ content });
+                }
+            },
+            transcriptPath: (sessionId) => this.#transcript(workspace, sessionId),
+        });
+    }
+
+    static async #liveSession(workspace: OpenWorkspace, sessionId: string): Promise<Session | undefined> {
+        return workspace.built && WorkspaceManager.resume(workspace, sessionId);
+    }
+
+    /**
+     * Writes the transcript of a session for hooks that read `transcriptPath`, and returns its path. `undefined` when
+     * the session's messages cannot be read.
+     */
+    async #transcript(workspace: OpenWorkspace, sessionId: string): Promise<string | undefined> {
+        const controller = workspace.built?.controller;
+        if (!controller) {
+            return undefined;
+        }
+        try {
+            const messages: TranscriptMessage[] = [];
+            for (let page = 0; ; page += 1) {
+                const result = await controller.queryThreadMessages({
+                    threadId: sessionId,
+                    perPage: 200,
+                    page,
+                    orderBy: { field: 'createdAt', direction: 'ASC' },
+                });
+                messages.push(...result.messages);
+                if (result.messages.length < 200) {
+                    break;
+                }
+            }
+            const file = join(this.#options.dataDir, 'transcripts', `${sessionId}.jsonl`);
+            const lines = transcriptLines(messages, {
+                sessionId,
+                cwd: workspace.path ?? this.#options.home,
+            });
+            await mkdir(dirname(file), { recursive: true });
+            await writeFile(file, `${lines.join('\n')}\n`);
+            return file;
+        } catch (error) {
+            this.#options.log.debug('Could not write a session transcript', { error: String(error) });
+            return undefined;
+        }
+    }
+
+    /** Lets the hooks see a prompt that is about to reach a session by another way than the user typing it. */
+    async announce(workspacePath: string | undefined, session: Session, content: string): Promise<void> {
+        const workspace = workspacePath ? this.find(workspacePath) : this.quick();
+        if (workspace) {
+            await announcePrompt(workspace, session, content);
+        }
+    }
+
+    /**
+     * Ends the sessions this process still has open, for their `sessionEnd` hooks, and stops the hooks. The hooks
+     * get a moment to finish, as they would be cut off with the process.
+     */
+    async shutdown(): Promise<void> {
+        const open = [...this.#open.values()].filter((candidate) => candidate.built);
+        const ends = open.flatMap((workspace) =>
+            workspace.hookSessions.ids().map((sessionId) => workspace.hooks.sessionEnded(sessionId, 'user_exit')),
+        );
+        await Promise.race([
+            Promise.all(ends),
+            new Promise<void>((resolve) => {
+                setTimeout(resolve, SHUTDOWN_HOOK_GRACE_MS);
+            }),
+        ]);
+        for (const workspace of open) {
+            workspace.hooks.destroy();
+        }
     }
 
     /** After a session's first turn, replaces its placeholder title with one Mastra generates from the conversation. */
@@ -417,6 +571,9 @@ export class WorkspaceManager {
             workspace.mcpTools = this.#options.mcp.toolsOf(workspace.path);
             workspace.mcpServers = this.#options.mcp.statuses(workspace.path);
         }
+        // The hooks are read again with everything else, and they need the tools their matchers are tested against.
+        workspace.hooks.destroy();
+        workspace.hooks = this.#createHooks(workspace);
         workspace.unsubscribers.push(
             this.#options.mcp.onStatus((changedPath, servers) => {
                 if (changedPath === workspace.path) {
@@ -432,6 +589,7 @@ export class WorkspaceManager {
             gitBranch: workspace.branch,
             customizations: workspace.customizations,
             mcpTools: workspace.mcpTools,
+            hooks: workspace.hooks,
             storage: this.#options.storage,
             memory: this.#options.memory,
             appVersion: this.#options.appVersion,
@@ -613,6 +771,8 @@ export class WorkspaceManager {
             controllerId: keyFor(path),
             resourceId: path ? `ws:${path}` : QUICK_CONTROLLER_ID,
             built: undefined as unknown as BuiltController,
+            hooks: undefined as unknown as HookRuntime,
+            hookSessions: new HookSessions(),
             customizations: empty,
             mcpConfig: [],
             mcpServers: [],
@@ -628,6 +788,7 @@ export class WorkspaceManager {
             generation: 0,
             unsubscribers: [],
         };
+        workspace.hooks = this.#createHooks(workspace);
         this.#open.set(workspace.controllerId, workspace);
         await WorkspaceManager.#applyDotEnv(workspace);
         this.#rescan(workspace, WorkspaceManager.#variablesFor(workspace));
@@ -768,6 +929,8 @@ export class WorkspaceManager {
         if (!summary) {
             throw new Error('The session could not be created');
         }
+        // A session begins when it is created: its hooks may add context to it, or send a prompt of their own.
+        await workspace.hooks.sessionStarted(id, 'startup');
         runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
         return summary;
     }
@@ -812,6 +975,7 @@ export class WorkspaceManager {
         }
         // The turn runs on the session's event stream, so hand the message over instead of awaiting the whole run.
         // A failure before the stream starts would otherwise be an unhandled rejection.
+        await announcePrompt(workspace, session, content);
         session.sendMessage({ content }).catch((error: unknown) => {
             session.emit({ type: 'error', error: error instanceof Error ? error : new Error(String(error)) });
         });
@@ -840,6 +1004,9 @@ export class WorkspaceManager {
             return;
         }
         session.abort();
+        // Like `/clear` in Copilot CLI: the hooks run in the background and the session is not held for them.
+        void workspace.hooks.sessionEnded(threadId, 'user_exit');
+        await unlink(join(this.#options.dataDir, 'transcripts', `${threadId}.jsonl`)).catch(() => undefined);
         await session.thread.delete({ threadId });
         await workspace.built.controller.deleteSession({ sessionId: threadId });
         this.#scheduleSessionNotification(workspacePath);
@@ -893,6 +1060,21 @@ export class WorkspaceManager {
         const absolute = join(workspace.path, relativePath);
         return displayRelative(workspace.path, absolute).startsWith('..') ? undefined : absolute;
     }
+}
+
+/** A message of the user's own, as the hooks see it: its session may be resumed, and it is announced first. */
+async function announcePrompt(workspace: OpenWorkspace, session: Session, content: string): Promise<void> {
+    const { hooks } = workspace;
+    if (hooks.empty) {
+        return;
+    }
+    const sessionId = session.identity.getId();
+    if (!workspace.hookSessions.get(sessionId)) {
+        // A session this process has not seen begins again where it was left.
+        await hooks.sessionStarted(sessionId, 'resume');
+    }
+    hooks.noteUserTurn(sessionId);
+    await hooks.promptSubmitted(sessionId, content);
 }
 
 async function applyPermissions(session: Session, preset: CreateSessionRequest['permissions']): Promise<void> {
