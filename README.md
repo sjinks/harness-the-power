@@ -133,6 +133,9 @@ A hook file is `{ "version": 1, "hooks": { <event>: [ ...entries ] } }`. The **H
 lists every hook with whether it runs, and what is wrong with a file that could not be read. The **New** menu makes a
 hooks file from a template.
 
+An open folder reads its hooks again before each message you send. A chat without a folder reads your hooks when the
+app starts, so a hook you add while it runs reaches those chats after a restart.
+
 ```json
 {
     "version": 1,
