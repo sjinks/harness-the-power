@@ -43,6 +43,11 @@ export class AppController {
     readonly #dialogAnswers: ((answer: DialogAnswer) => void)[] = [];
     #shellHooked = false;
     #requestedWorkspace: string | undefined;
+    readonly #closingWorkspaces = new Set<string>();
+    #workspaceRefresh = 0;
+    #modelLoad = 0;
+    #sessionLoad = 0;
+    #customizationLoad = 0;
 
     get state() {
         return this.store.state;
@@ -150,7 +155,7 @@ export class AppController {
         this.set({ phase: 'connecting' });
         try {
             const [runtime, settings] = await Promise.all([this.api.bootstrap(), this.api.getSettings()]);
-            this.set({ runtime, settings });
+            this.set({ runtime, settings, workspaces: runtime.workspaces });
             this.#stopEvents?.();
             this.#stopEvents = this.api.events(
                 (event) => this.handleEvent(event),
@@ -246,14 +251,46 @@ export class AppController {
     }
 
     async refreshWorkspaces(): Promise<void> {
+        const refresh = ++this.#workspaceRefresh;
         const runtime = await this.api.bootstrap();
-        this.set({ runtime, workspaces: runtime.workspaces });
+        if (refresh !== this.#workspaceRefresh) {
+            return;
+        }
+        const openPaths = new Set(runtime.workspaces.map((workspace) => workspace.path));
+        this.set((state) => {
+            let draft = state.draft;
+            if (draft.workspacePath !== undefined && !openPaths.has(draft.workspacePath)) {
+                draft = { ...draft, workspacePath: runtime.workspaces[0]?.path };
+                persistDraft(draft);
+            }
+            const selected = state.customizationsWorkspacePath;
+            const customizationsClosed = selected !== undefined && !openPaths.has(selected);
+            return {
+                runtime,
+                workspaces: runtime.workspaces,
+                draft,
+                ...(customizationsClosed
+                    ? { customizations: null, customizationsWorkspacePath: draft.workspacePath }
+                    : {}),
+            };
+        });
         void this.loadModels(this.state.draft.workspacePath);
         await this.loadCustomizations();
     }
 
+    #isWorkspaceAvailable(path: string | undefined): boolean {
+        return (
+            path === undefined ||
+            (!this.#closingWorkspaces.has(path) && this.state.workspaces.some((workspace) => workspace.path === path))
+        );
+    }
+
     async refreshSessions(): Promise<void> {
+        const load = ++this.#sessionLoad;
         const sessions = await this.api.sessions();
+        if (load !== this.#sessionLoad) {
+            return;
+        }
         this.set((state) => {
             const active = sessions.some((session) => session.id === state.activeSessionId);
             return { sessions, activeSessionId: active ? state.activeSessionId : undefined };
@@ -265,25 +302,42 @@ export class AppController {
     }
 
     async loadModels(workspacePath?: string): Promise<void> {
+        if (!this.#isWorkspaceAvailable(workspacePath)) {
+            return;
+        }
+        const load = ++this.#modelLoad;
         try {
             const response = await this.api.models(workspacePath);
+            if (load !== this.#modelLoad || !this.#isWorkspaceAvailable(workspacePath)) {
+                return;
+            }
             this.set({
                 models: response.models,
                 modes: response.modes,
                 defaultModelId: response.defaultModelId,
             });
         } catch (error) {
-            this.fail(error, 'Loading models');
+            if (load === this.#modelLoad && this.#isWorkspaceAvailable(workspacePath)) {
+                this.fail(error, 'Loading models');
+            }
         }
     }
 
     async loadCustomizations(workspacePath?: string): Promise<void> {
         const target = workspacePath ?? this.state.customizationsWorkspacePath ?? this.state.draft.workspacePath;
+        if (!this.#isWorkspaceAvailable(target)) {
+            return;
+        }
+        const load = ++this.#customizationLoad;
         try {
             const customizations = await this.api.customizations(target);
-            this.set({ customizations, customizationsWorkspacePath: target });
+            if (load === this.#customizationLoad && this.#isWorkspaceAvailable(target)) {
+                this.set({ customizations, customizationsWorkspacePath: target });
+            }
         } catch (error) {
-            this.fail(error, 'Loading customizations');
+            if (load === this.#customizationLoad && this.#isWorkspaceAvailable(target)) {
+                this.fail(error, 'Loading customizations');
+            }
         }
     }
 
@@ -367,17 +421,15 @@ export class AppController {
     }
 
     updateDraft(patch: Partial<SessionDraft>): void {
-        this.set((state) => {
-            const draft = { ...state.draft, ...patch };
-            persistDraft(draft);
-            if (patch.workspacePath !== undefined) {
-                void this.loadModels(draft.workspacePath);
-                void this.loadCustomizations(draft.workspacePath);
-            }
-            return { draft };
-        });
-        if (patch.workspacePath !== undefined) {
-            void this.refreshGit(patch.workspacePath);
+        const previous = this.state.draft;
+        const draft = { ...previous, ...patch };
+        const workspaceChanged = previous.workspacePath !== draft.workspacePath;
+        persistDraft(draft);
+        this.set({ draft, ...(workspaceChanged ? { customizationsWorkspacePath: draft.workspacePath } : {}) });
+        if (workspaceChanged) {
+            void this.loadModels(draft.workspacePath);
+            void this.loadCustomizations(draft.workspacePath);
+            void this.refreshGit(draft.workspacePath);
         }
     }
 
@@ -391,15 +443,20 @@ export class AppController {
     async openWorkspace(path: string, trusted?: boolean): Promise<void> {
         this.set({ busy: `Opening ${path.slice(path.lastIndexOf('/') + 1)}…` });
         try {
-            await this.api.openWorkspace(path, trusted);
+            const workspace = await this.api.openWorkspace(path, trusted);
+            const openPath = workspace.path;
             await this.refreshWorkspaces();
             await this.refreshSessions();
             this.set((state) => {
-                const draft = { ...state.draft, workspacePath: path };
+                const draft = { ...state.draft, workspacePath: openPath };
                 persistDraft(draft);
-                return { draft, customizationsWorkspacePath: path };
+                return { draft, customizationsWorkspacePath: openPath };
             });
-            await Promise.all([this.loadModels(path), this.loadCustomizations(path), this.refreshGit(path)]);
+            await Promise.all([
+                this.loadModels(openPath),
+                this.loadCustomizations(openPath),
+                this.refreshGit(openPath),
+            ]);
         } catch (error) {
             this.fail(error, 'Opening workspace');
         } finally {
@@ -408,18 +465,19 @@ export class AppController {
     }
 
     async closeWorkspace(path: string): Promise<void> {
+        if (this.#closingWorkspaces.has(path)) {
+            return;
+        }
+        this.#closingWorkspaces.add(path);
         try {
             await this.api.closeWorkspace(path);
             await this.refreshWorkspaces();
-            this.set((state) => {
-                const remaining = state.workspaces[0]?.path;
-                const draft = { ...state.draft, workspacePath: remaining };
-                persistDraft(draft);
-                return { draft, customizationsWorkspacePath: remaining };
-            });
+            await this.refreshSessions();
             this.scheduleGitRefresh();
         } catch (error) {
             this.fail(error, 'Closing workspace');
+        } finally {
+            this.#closingWorkspaces.delete(path);
         }
     }
 
