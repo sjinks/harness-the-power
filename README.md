@@ -96,6 +96,25 @@ How instruction files apply:
 - A `.instructions.md` file with `applyTo` is added when the agent works with a file that matches the pattern.
 - A `.instructions.md` file with only a `description` is listed for the agent, which reads it when a task matches.
 
+A language server entry names a `command` with `args`, and `fileExtensions` for the files it handles. In a folder's
+own config, name the server where the project installed it, as the New menu's template does:
+
+```json
+{
+    "lspServers": {
+        "typescript": {
+            "command": "${workspaceFolder}/node_modules/.bin/typescript-language-server",
+            "args": ["--stdio"],
+            "fileExtensions": { ".ts": "typescript", ".tsx": "typescriptreact", ".js": "javascript" }
+        }
+    }
+}
+```
+
+A bare `typescript-language-server` works only when that command is on the `PATH` of the process that started the
+app, which is so from a shell and rarely so from a desktop launcher; the server then fails to start. The bundled
+TypeScript server needs no entry.
+
 The Customizations view shows every file that was found, how it applies, and anything wrong with it. Its **New**
 menu makes a file from a template and opens it: an instruction file, `AGENTS.md`, a skill, a personal skill, a custom
 agent, a hooks file, or the MCP and language server configs.

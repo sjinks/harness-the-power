@@ -417,7 +417,7 @@ interface FileTemplate {
     icon: string;
     /** Absolute paths to try, in order of preference; `NAME` is replaced by the chosen name. */
     targets: (context: { workspacePath?: string; copilotHome: string }) => string[];
-    content: (name: string) => string;
+    content: (name: string, target: string) => string;
     /** Asks for the name; templates without it have a fixed file name. */
     name?: { label: string; title: string; placeholder: string };
 }
@@ -524,16 +524,15 @@ const TEMPLATES: FileTemplate[] = [
         ],
         // Written out by hand where the formatter of a project would not keep `JSON.stringify`: it puts an array
         // with one short entry over three lines.
-        content: () => `{
-    "lspServers": {
-        "typescript": {
-            "command": "typescript-language-server",
-            "args": ["--stdio"],
-            "fileExtensions": { ".ts": "typescript", ".tsx": "typescriptreact", ".js": "javascript" }
-        }
-    }
-}
-`,
+        // A config of the workspace names the server where the project installed it, so it starts however the app
+        // is launched; `workspaceFolder` means nothing in a personal config, which applies to every folder, so
+        // that one names the command and relies on it being on the PATH.
+        content: (_name, target) =>
+            `{\n    "lspServers": {\n        "typescript": {\n            "command": ${JSON.stringify(
+                /[/\\]\.github[/\\]lsp\.json$/.test(target)
+                    ? '${workspaceFolder}/node_modules/.bin/typescript-language-server'
+                    : 'typescript-language-server',
+            )},\n            "args": ["--stdio"],\n            "fileExtensions": { ".ts": "typescript", ".tsx": "typescriptreact", ".js": "javascript" }\n        }\n    }\n}\n`,
     },
 ];
 
@@ -572,7 +571,7 @@ async function createFromTemplate(
         }
         try {
             await app.api.createEntry(path, 'file');
-            await app.api.writeFile(path, template.content(name));
+            await app.api.writeFile(path, template.content(name, path));
             app.filesChanged();
             await app.api.refreshWorkspace(context.workspacePath).catch(() => undefined);
             await app.loadCustomizations(context.workspacePath);
