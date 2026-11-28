@@ -534,6 +534,54 @@ try {
         await shot('01c-hooks');
         console.log('✓ hooks table: a workspace hook waits for trust, and a file that cannot be read says why');
     }
+    // The Tools tab lists what each mode is given, taken from the agent rather than from a list of its own. The
+    // scripted model is the only one here, and it is enough for the tab to list.
+    await click('[role=tab]', 'Tools');
+    /** Facts about the row of a tool: its text without spaces, and whether the mode leaves it out. */
+    const toolRow = async (name) =>
+        evaluate(
+            `[...document.querySelectorAll('table tr')]
+                .filter((row) => !row.querySelector('th'))
+                .map((row) => ({ text: row.textContent.replace(/\\s+/g, ''), excluded: row.classList.contains('htp-tools__excluded') }))
+                .find((row) => row.text.startsWith(${JSON.stringify(name)})) ?? null`,
+        );
+    await waitFor(
+        'the tools of Agent mode in the table',
+        async () => {
+            const row = await toolRow('execute_command');
+            return row && !row.excluded ? row : false;
+        },
+        20000,
+    );
+    const runCommands = await toolRow('execute_command');
+    if (!/workspace/i.test(runCommands.text) || !/runscommands/i.test(runCommands.text)) {
+        throw new Error(`Agent mode should be able to run commands: ${JSON.stringify(runCommands)}`);
+    }
+    if ((await toolRow('view'))?.excluded !== false) {
+        throw new Error('Agent mode should be able to read files');
+    }
+    const modes = await evaluate(
+        `[...document.querySelectorAll('#htp-tools-mode option')].map((option) => option.value).join(',')`,
+    );
+    if (!/^build,ask,plan(,|$)/.test(modes)) {
+        throw new Error(`The mode filter does not list the modes: ${modes}`);
+    }
+    await evaluate(
+        `(() => { const select = document.querySelector('#htp-tools-mode'); select.value = 'ask'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
+    await waitFor(
+        'Ask mode to leave the command tool out',
+        async () => {
+            const row = await toolRow('execute_command');
+            return row?.excluded === true ? row : false;
+        },
+        10000,
+    );
+    if ((await toolRow('view'))?.excluded !== false) {
+        throw new Error('Ask mode should still be able to read files');
+    }
+    await shot('01d-tools');
+    console.log('✓ tools table: a filter by mode, and the tools a mode leaves out are marked as such');
     if (workspaceMcpWritten) {
         await evaluate("document.querySelector('.htp-trust')?.click()");
         await click('[role=tab]', 'MCP servers');

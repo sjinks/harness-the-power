@@ -2368,3 +2368,56 @@ button {
         animation: none;
     }
 }
+
+/* The Tools table has a short name, a long description and two columns of badges: the reverse of the usual. */
+.htp-table--tools {
+    table-layout: fixed;
+}
+
+.htp-table--tools th:nth-child(1) {
+    width: 11.5rem;
+}
+
+.htp-table--tools th:nth-child(2) {
+    width: auto;
+}
+
+.htp-table--tools th:nth-child(3) {
+    width: 5.5rem;
+}
+
+.htp-table--tools th:nth-child(4) {
+    width: 9.5rem;
+}
+
+.htp-table--tools td {
+    min-width: 0;
+    max-width: none;
+    width: auto;
+    overflow-wrap: anywhere;
+}
+
+.htp-table--tools td:nth-child(2) {
+    white-space: normal;
+}
+
+/* The mode filter of the Tools tab, and the rows of the tools a mode leaves out. */
+.htp-tools__filter {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-sm);
+    margin-block: var(--space-xs) var(--space-sm);
+}
+
+.htp-tools__divider td {
+    padding-top: var(--space-sm);
+    color: var(--htp-warning, #d9a521);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.htp-tools__excluded td {
+    opacity: 0.5;
+}

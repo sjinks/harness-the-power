@@ -17,6 +17,7 @@ import type {
     ModelInfo,
     SessionStatus,
     SessionSummary,
+    ToolListing,
     WorkspaceInfo,
 } from '../shared/protocol.js';
 import { type CustomizationSnapshot, discoverCustomizations } from './customizations/index.js';
@@ -37,6 +38,7 @@ import type { OllamaGateway } from './models.js';
 import { REASONING_SETTING, reasoningEfforts, reasoningSelection, validateEffort } from './reasoning.js';
 import type { SettingsStore } from './settings.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
+import { listTools } from './tool-listing.js';
 import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, loadDotEnv, trimToSnippet } from './util.js';
 
 export const QUICK_CONTROLLER_ID = 'quick';
@@ -78,6 +80,11 @@ export interface OpenWorkspace {
     branch?: string;
     /** Runs the Copilot hooks of the workspace's sessions; replaced together with the controller. */
     hooks: HookRuntime;
+    /**
+     * The listing of {@link WorkspaceManager.toolListing} for the current controller: `undefined` until one has
+     * been made, and after one that failed.
+     */
+    toolListing?: ToolListing;
     /** What the hooks know about each session. It outlives the controller, so a rebuild does not replay a session. */
     hookSessions: HookSessions;
     /**
@@ -620,6 +627,42 @@ export class WorkspaceManager {
         this.#catalogLoad ??= this.#loadCatalog();
     }
 
+    /**
+     * What each mode and custom agent of a workspace is given, as a run of it would be. It is asked of the controller
+     * the first time it is wanted, and kept for as long as that controller lives. The tools can only change with
+     * what the controller is rebuilt from (the custom agents, the MCP servers and their tools), and a rebuild makes
+     * a new workspace state, which starts without a listing.
+     */
+    async toolListing(workspace: OpenWorkspace): Promise<ToolListing> {
+        if (workspace.toolListing?.ok) {
+            return workspace.toolListing;
+        }
+        // Assembling the tools asks the agent for a model, and which model that is awaits the model catalog, whose
+        // first load may have to download it.
+        if (!this.#catalogLoad && this.#all().length > 0) {
+            this.#catalogLoad = this.#loadCatalog();
+        }
+        if (this.#catalogLoad) {
+            await Promise.race([
+                this.#catalogLoad.catch(() => undefined),
+                new Promise<void>((resolve) => {
+                    setTimeout(resolve, CATALOG_WAIT_MS);
+                }),
+            ]);
+        }
+        const listing: ToolListing = workspace.built
+            ? await listTools(workspace.built.controller, {
+                  modelId: this.defaultModel(),
+                  categoryOf: createToolCategoryResolver(new Set(Object.keys(workspace.mcpTools))),
+              })
+            : { ok: false, reason: 'failed', detail: 'The workspace is not open' };
+        // A failure is not kept: the next request tries again, since its cause may have gone.
+        if (listing.ok) {
+            workspace.toolListing = listing;
+        }
+        return listing;
+    }
+
     #all(): OpenWorkspace[] {
         return [...this.#open.values()].filter((workspace) => workspace.built);
     }
@@ -773,6 +816,7 @@ export class WorkspaceManager {
             built: undefined as unknown as BuiltController,
             hooks: undefined as unknown as HookRuntime,
             hookSessions: new HookSessions(),
+            toolListing: undefined,
             customizations: empty,
             mcpConfig: [],
             mcpServers: [],

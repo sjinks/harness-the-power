@@ -119,6 +119,19 @@ The Customizations view shows every file that was found, how it applies, and any
 menu makes a file from a template and opens it: an instruction file, `AGENTS.md`, a skill, a personal skill, a custom
 agent, a hooks file, or the MCP and language server configs.
 
+The **Tools** tab of the same view lists the tools the agent can be given, with a filter for the mode or custom agent.
+The list is asked of the agent itself, so it stays right when a tool is added, and it is what a run in that mode is
+offered:
+
+- Agent mode has everything: the tools that read and change the folder, run commands and query language servers; the
+  skill tools; `ask_user`, `submit_plan`, the task tools and `subagent`; the tools of the MCP servers.
+- Ask mode has the reading tools only. Plan mode adds the plan file, `submit_plan` and the task tools.
+- A custom agent has the tools its file names, and none of the others.
+
+Tools a mode leaves out are shown greyed, after the ones it has. Each row says where the tool comes from, how
+permissions treat it (reading, editing, running a command, an MCP tool), and whether the tool has an approval rule of
+its own. Assembling the tools needs a model, so until one is picked the tab says so instead of listing.
+
 Type `/` in the prompt box to invoke a skill or switch to a custom agent.
 
 ## Trusting a folder

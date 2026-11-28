@@ -87,6 +87,9 @@ function toolResultText(prompt: PromptMessage[], toolCallId: string): string {
     return '';
 }
 
+/** The tools of the request being answered, for the `tools` scenario. */
+let offeredTools: string[] = [];
+
 const SCENARIOS: Record<string, Scenario> = {
     files: {
         tool: 'find_files',
@@ -131,6 +134,10 @@ const SCENARIOS: Record<string, Scenario> = {
     },
     prompt: {
         reply: (_output, context, userText) => contextReport(context, userText),
+    },
+    // For checking what a mode is given: names the tools of the request, one per line.
+    tools: {
+        reply: () => offeredTools.join('\n'),
     },
     // A call that fails for the tool: the file lies outside the workspace, which the filesystem refuses.
     crash: {
@@ -253,8 +260,16 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
     readonly #model: GatewayLanguageModel;
 
     constructor() {
-        const stream = async (options: { prompt: PromptMessage[] }): Promise<{ stream: ReadableStream }> => {
+        const stream = async (options: {
+            prompt: PromptMessage[];
+            /** The tools the model may call, as the request names them. */
+            tools?: { name?: string }[];
+        }): Promise<{ stream: ReadableStream }> => {
             const prompt = options.prompt;
+            offeredTools = (options.tools ?? [])
+                .map((tool) => tool.name)
+                .filter((name): name is string => typeof name === 'string')
+                .sort();
             const steps = stepsSoFar(prompt);
             const userText = lastUserText(prompt);
             const scenarioName = DIRECTIVE.exec(userText)?.[1];
@@ -286,7 +301,8 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                 };
             }
             if (process.env.HTP_MOCK_DUMP === '1') {
-                // For debugging: every prompt the scripted model receives, one line per message.
+                // For debugging: every prompt the scripted model receives, one line per message, and its tools.
+                console.error(`[mock] tools: ${(options.tools ?? []).map((tool) => tool.name).join(' ')}`);
                 for (const message of prompt) {
                     console.error(`[mock] ${message.role}: ${promptText([message]).replace(/\n/g, '⏎')}`);
                 }

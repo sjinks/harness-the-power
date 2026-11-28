@@ -7,6 +7,8 @@ import type {
     LspServerInfo,
     McpServerInfo,
     SkillInfo,
+    ToolInfo,
+    ToolModeInfo,
 } from '../../shared/protocol';
 import { homeRelative, truncate } from '../lib/format';
 import { workspaceName } from '../state/app';
@@ -14,7 +16,7 @@ import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
 import { Dropdown, DropdownItem, Icon, IconButton } from './ui';
 
-type Section = 'instructions' | 'skills' | 'agents' | 'mcp' | 'lsp' | 'hooks';
+type Section = 'instructions' | 'skills' | 'agents' | 'mcp' | 'lsp' | 'hooks' | 'tools';
 type Scope = 'user' | 'workspace' | 'builtin';
 
 const SECTIONS: { id: Section; label: string; count: (view: Customizations) => number }[] = [
@@ -28,6 +30,11 @@ const SECTIONS: { id: Section; label: string; count: (view: Customizations) => n
         count: (view) => view.lspServers.filter((server) => server.scope !== 'builtin').length,
     },
     { id: 'hooks', label: 'Hooks', count: (view) => view.hooks.length },
+    {
+        id: 'tools',
+        label: 'Tools',
+        count: (view) => (view.toolListing.ok ? (defaultMode(view.toolListing.modes)?.tools.length ?? 0) : 0),
+    },
 ];
 
 const ACTIVATION_LABELS: Record<InstructionFileInfo['activation'], string> = {
@@ -123,9 +130,18 @@ function FileLink({
     );
 }
 
-function Table({ head, children }: { readonly head: string[]; readonly children: ReactNode }): React.ReactNode {
+function Table({
+    head,
+    children,
+    className,
+}: {
+    readonly head: string[];
+    readonly children: ReactNode;
+    /** For a table whose columns are laid out differently from the usual file, scope, status and path. */
+    readonly className?: string;
+}): React.ReactNode {
     return (
-        <table className="cyber-table cyber-table--compact cyber-table--bordered htp-table">
+        <table className={`cyber-table cyber-table--compact cyber-table--bordered htp-table ${className ?? ''}`}>
             <thead>
                 <tr>
                     {head.map((title) => (
@@ -412,6 +428,110 @@ function HooksTable({ view, home, open }: ViewProps): React.ReactNode {
     );
 }
 
+/** The mode the tab opens on: the one new sessions start in, else the first there is. */
+function defaultMode(modes: ToolModeInfo[]): ToolModeInfo | undefined {
+    return modes.find((mode) => mode.isDefault) ?? modes[0];
+}
+
+const TOOL_SOURCE: Record<ToolInfo['source'], string> = {
+    workspace: 'Workspace',
+    skill: 'Skill',
+    controller: 'Harness',
+    mcp: 'MCP',
+};
+
+const TOOL_CATEGORY: Record<ToolInfo['category'], { label: string; tone: string }> = {
+    read: { label: 'Reads', tone: 'green' },
+    edit: { label: 'Edits', tone: 'cyan' },
+    execute: { label: 'Runs commands', tone: 'yellow' },
+    mcp: { label: 'MCP tool', tone: 'magenta' },
+    other: { label: 'Other', tone: 'chrome' },
+};
+
+/**
+ * The tools of one mode or custom agent, as a run in it is given them. What the mode leaves out is listed greyed
+ * after a divider, which is what makes Ask mode differ from Agent mode.
+ */
+function ToolsTable({ view }: { readonly view: Customizations }): React.ReactNode {
+    const listing = view.toolListing;
+    const [modeId, setModeId] = useState('');
+    if (!listing.ok) {
+        return (
+            <p className="htp-text-muted" role="status">
+                {listing.reason === 'no-model'
+                    ? 'Pick a model to see what each mode is given: assembling the tools needs one.'
+                    : `The tools could not be listed. ${listing.detail ?? ''}`}
+            </p>
+        );
+    }
+    const mode = listing.modes.find((candidate) => candidate.modeId === modeId) ?? defaultMode(listing.modes);
+    if (!mode) {
+        return <p className="htp-text-muted">There is no mode to list tools for.</p>;
+    }
+    return (
+        <>
+            <div className="htp-row htp-tools__filter">
+                <label className="htp-text-muted" htmlFor="htp-tools-mode">
+                    Mode or agent
+                </label>
+                <select
+                    id="htp-tools-mode"
+                    className="cyber-select cyber-select--sm"
+                    value={mode.modeId}
+                    onChange={(event) => setModeId(event.target.value)}
+                >
+                    {listing.modes.map((candidate) => (
+                        <option key={candidate.modeId} value={candidate.modeId}>
+                            {candidate.modeName} ({candidate.tools.length})
+                        </option>
+                    ))}
+                </select>
+                <span className="htp-text-muted">
+                    {mode.tools.length} of {mode.tools.length + mode.excluded.length} tools; the greyed ones are left
+                    out by this mode.
+                </span>
+            </div>
+            <Table head={['Tool', 'What it does', 'Source', 'Permission']} className="htp-table--tools">
+                {mode.tools.map((tool) => (
+                    <ToolRow key={tool.name} tool={tool} />
+                ))}
+                {mode.excluded.length > 0 && (
+                    <tr className="htp-tools__divider">
+                        <td colSpan={4}>
+                            Left out by {mode.modeName}: {mode.excluded.length} tools
+                        </td>
+                    </tr>
+                )}
+                {mode.excluded.map((tool) => (
+                    <ToolRow key={tool.name} tool={tool} leftOut />
+                ))}
+            </Table>
+        </>
+    );
+}
+
+/** One tool of the table. A tool the mode leaves out is greyed, and says so. */
+function ToolRow({ tool, leftOut }: { readonly tool: ToolInfo; readonly leftOut?: boolean }): React.ReactNode {
+    return (
+        <tr className={leftOut ? 'htp-tools__excluded' : undefined}>
+            <td>
+                <NameCell name={tool.name} detail={leftOut ? 'Left out by this mode' : undefined} />
+            </td>
+            <td className="htp-text-muted htp-truncate" title={tool.description}>
+                {truncate(tool.description, 96)}
+            </td>
+            <td>
+                <Badge tone={leftOut ? 'chrome' : 'cyan'}>{TOOL_SOURCE[tool.source]}</Badge>
+            </td>
+            <td>
+                <div className="htp-row htp-row--wrap">
+                    <Badge tone={TOOL_CATEGORY[tool.category].tone}>{TOOL_CATEGORY[tool.category].label}</Badge>
+                    {tool.needsApproval && <Badge tone="yellow">Asks first</Badge>}
+                </div>
+            </td>
+        </tr>
+    );
+}
 interface FileTemplate {
     title: string;
     icon: string;
@@ -669,6 +789,8 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                     <McpTable {...props} />
                 ) : section === 'hooks' ? (
                     <HooksTable {...props} />
+                ) : section === 'tools' ? (
+                    <ToolsTable view={view} />
                 ) : (
                     <LspTable view={view} />
                 )}
@@ -687,5 +809,6 @@ function emptyView(): Customizations {
         lspServers: [],
         hooks: [],
         hookIssues: [],
+        toolListing: { ok: false, reason: 'failed', detail: 'Loading…' },
     };
 }

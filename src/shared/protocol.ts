@@ -187,6 +187,38 @@ export interface Customizations {
     lspServers: LspServerInfo[];
     hooks: HookInfo[];
     hookIssues: HookIssue[];
+    /** What each mode and custom agent is given, as a run of it would be, or why that could not be listed. */
+    toolListing: ToolListing;
+}
+
+/** Where a tool comes from. `workspace` tools read and change the folder and run commands; `skill` tools load skills. */
+export type ToolSource = 'workspace' | 'skill' | 'controller' | 'mcp';
+
+/** One tool as the Customizations view lists it. */
+export interface ToolInfo {
+    name: string;
+    description: string;
+    source: ToolSource;
+    /** How permissions treat it: reading, editing, running a command, an MCP tool, or none of these. */
+    category: 'read' | 'edit' | 'execute' | 'mcp' | 'other';
+    /** True when the tool has an approval rule of its own, beyond what its category decides. */
+    needsApproval: boolean;
+}
+
+/** The tools of the modes, or why they could not be listed. */
+export type ToolListing =
+    { ok: true; modes: ToolModeInfo[] } | { ok: false; reason: 'no-model' | 'failed'; detail?: string };
+
+/** The tools of one mode or custom agent. */
+export interface ToolModeInfo {
+    modeId: string;
+    modeName: string;
+    /** True for the mode new sessions start in. */
+    isDefault: boolean;
+    /** The tools a run in this mode is given. */
+    tools: ToolInfo[];
+    /** Tools other modes have that this one leaves out, with the reason where there is one. */
+    excluded: ToolInfo[];
 }
 
 export interface WorkspaceInfo {

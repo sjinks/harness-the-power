@@ -18,6 +18,7 @@ import type {
     RuntimeInfo,
     ScheduleInfo,
     SessionSummary,
+    ToolListing,
 } from '../shared/protocol.js';
 import { createEntry, deleteEntry, listDirectory, readFileContent, renameEntry, writeFileContent } from './files.js';
 import { gitDiff, gitShow, gitStatus } from './git.js';
@@ -118,7 +119,11 @@ function workspaceFile(workspace: OpenWorkspace, relativePath: string): string {
     return file;
 }
 
-function customizationView(services: RuntimeServices, workspace: OpenWorkspace): Customizations {
+function customizationView(
+    services: RuntimeServices,
+    workspace: OpenWorkspace,
+    toolListing: ToolListing,
+): Customizations {
     return {
         workspacePath: workspace.path ?? '',
         instructions: workspace.customizations.instructions.files.map(({ content: _content, ...info }) => info),
@@ -126,6 +131,7 @@ function customizationView(services: RuntimeServices, workspace: OpenWorkspace):
         agents: workspace.customizations.agents,
         mcpServers: workspace.mcpServers,
         ...WorkspaceManager.hookView(workspace),
+        toolListing,
         lspServers: workspace.lspServers.map((server) => {
             if (server.status === 'error') {
                 return { ...server, status: 'error' as const };
@@ -364,7 +370,10 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             });
         }),
 
-        route('/htp/customizations', 'GET', async (c) => c.json(customizationView(services, workspaceOf(services, c)))),
+        route('/htp/customizations', 'GET', async (c) => {
+            const workspace = workspaceOf(services, c);
+            return c.json(customizationView(services, workspace, await services.workspaces.toolListing(workspace)));
+        }),
 
         route('/htp/sessions', 'GET', async (c) => {
             const workspaces =
