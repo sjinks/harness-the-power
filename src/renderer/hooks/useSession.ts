@@ -8,6 +8,7 @@ import {
 import type { PermissionPolicyView, PermissionRulesView } from '../../shared/protocol';
 import type { Api } from '../api/client';
 import { errorMessage } from '../lib/format';
+import { isUserMessage, userMessageTextParts } from '../lib/messages';
 import { Store } from '../state/store';
 
 type SessionClient = ReturnType<ReturnType<MastraClient['getAgentController']>['session']>;
@@ -70,14 +71,6 @@ export function applyMessageUpdate(message: MastraDBMessage, update: MessageUpda
     return { ...message, content: { ...message.content, parts } };
 }
 
-function isUserMessage(message: MastraDBMessage): boolean {
-    return (
-        message.role === 'user' ||
-        (message.role === 'signal' &&
-            (message.content as { metadata?: { signal?: { type?: string } } }).metadata?.signal?.type === 'user')
-    );
-}
-
 interface Snapshot {
     modeId?: string;
     modelId?: string;
@@ -126,6 +119,7 @@ export class SessionConnection {
     #subscription: { unsubscribe: () => void } | undefined;
     #closed = false;
     #reloading = false;
+    #pendingMessageId = 0;
     /** Ids of the file-changing tool calls that started and have not finished. */
     readonly #fileChangingCalls = new Set<string>();
 
@@ -227,13 +221,21 @@ export class SessionConnection {
             case 'message_start': {
                 const incoming = structuredClone<MastraDBMessage>(event.message);
                 this.view.set((current) => {
-                    // The optimistic bubble added on send stands in for the stored copy of the same user message.
-                    const liveMessages = isUserMessage(incoming)
-                        ? current.liveMessages.filter((message) => !message.id.startsWith('pending-'))
-                        : current.liveMessages;
+                    const liveMessages = current.liveMessages;
+                    const existing = liveMessages.find((message) => message.id === incoming.id);
+                    // Replace the optimistic copy in place when the stream echoes the corresponding question.
+                    const text = isUserMessage(incoming) ? userMessageTextParts(incoming).join('\n') : '';
+                    const pending = text
+                        ? liveMessages.find(
+                              (message) =>
+                                  message.id.startsWith('pending-') &&
+                                  userMessageTextParts(message).join('\n') === text,
+                          )
+                        : undefined;
+                    const replace = existing ?? pending;
                     return {
-                        liveMessages: liveMessages.some((message) => message.id === incoming.id)
-                            ? liveMessages.map((message) => (message.id === incoming.id ? incoming : message))
+                        liveMessages: replace
+                            ? liveMessages.map((message) => (message.id === replace.id ? incoming : message))
                             : [...liveMessages, incoming],
                     };
                 });
@@ -262,10 +264,17 @@ export class SessionConnection {
                 }
                 break;
             case 'thread_title_updated':
-            case 'mode_changed':
             case 'tool_approval_required':
             case 'tool_suspended':
             case 'tool_suspension_cancelled':
+                this.#listener.onChanged();
+                break;
+            case 'mode_changed':
+                this.view.set({ modeId: event.modeId });
+                this.#listener.onChanged();
+                break;
+            case 'model_changed':
+                this.view.set({ modelId: event.modelId });
                 this.#listener.onChanged();
                 break;
             case 'error':
@@ -280,7 +289,7 @@ export class SessionConnection {
     async send(content: string): Promise<void> {
         // Show the message at once; the stored copy replaces it when the stream echoes it.
         const optimistic: MastraDBMessage = {
-            id: `pending-${Date.now()}`,
+            id: `pending-${++this.#pendingMessageId}`,
             role: 'user',
             createdAt: new Date(),
             content: {

@@ -3,6 +3,7 @@ import type { MastraDBMessage, MastraMessagePart } from '@mastra/client-js';
 import type { PermissionPolicyView } from '../../shared/protocol';
 import type { DisplayState, SessionConnection, SessionViewState } from '../hooks/useSession';
 import { truncate } from '../lib/format';
+import { isUserMessage, userMessageTextParts } from '../lib/messages';
 import type { AppController } from '../state/controller';
 import { Markdown } from './Markdown';
 import { Alert, Badge, Icon, Spinner } from './ui';
@@ -40,14 +41,6 @@ const TOOL_ICONS: Record<string, string> = {
 const RESULT_LIMIT = 4000;
 
 type Invocation = Extract<MastraMessagePart, { type: 'tool-invocation' }>['toolInvocation'];
-
-function isUserMessage(message: MastraDBMessage): boolean {
-    return (
-        message.role === 'user' ||
-        (message.role === 'signal' &&
-            (message.content as { metadata?: { signal?: { type?: string } } }).metadata?.signal?.type === 'user')
-    );
-}
 
 function toolIcon(name: string): string {
     return TOOL_ICONS[name] ?? (name.includes('_') ? 'api' : 'code');
@@ -688,9 +681,9 @@ export function Transcript({ app, connection, view, queued }: TranscriptProps): 
                         return (
                             <div key={message.id} className="htp-msg htp-msg--user">
                                 <div className="htp-msg__bubble">
-                                    {message.content.parts.map((part, index) =>
-                                        part.type === 'text' ? <Markdown key={index} text={part.text} /> : null,
-                                    )}
+                                    {userMessageTextParts(message).map((text, index) => (
+                                        <Markdown key={index} text={text} />
+                                    ))}
                                 </div>
                             </div>
                         );
