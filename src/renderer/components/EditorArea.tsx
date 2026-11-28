@@ -71,13 +71,13 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
         return (): void => window.removeEventListener('beforeunload', warn);
     }, [dirty]);
 
-    const save = async (): Promise<void> => {
-        if (!dirty) {
+    const save = async (text = content): Promise<void> => {
+        if (app.state.activeTabId !== tab.id || savedContent === null || text === savedContent) {
             return;
         }
         try {
-            await app.api.writeFile(path, content);
-            setSavedContent(content);
+            await app.api.writeFile(path, text);
+            setSavedContent(text);
             app.filesChanged();
             app.scheduleGitRefresh(tab.workspacePath);
         } catch (cause) {
@@ -89,7 +89,7 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
         (event) => (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's',
         (event) => {
             // Only the visible file tab saves; other tabs keep their buffers.
-            if (app.state.activeTabId === tab.id) {
+            if (!event.defaultPrevented && app.state.activeTabId === tab.id) {
                 event.preventDefault();
                 void save();
             }
@@ -148,6 +148,7 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
                 value={content}
                 path={path}
                 onChange={setContent}
+                onSave={(text) => void save(text)}
                 lsp={lsp}
                 onOpenFile={(target, line) => void app.revealFile(target, line)}
             />

@@ -20,6 +20,7 @@ interface MonacoEditorProps {
     value: string;
     path: string;
     onChange?: (value: string) => void;
+    onSave?: (value: string) => void;
     readOnly?: boolean;
     /** Language-server queries for the workspace the file belongs to. */
     lsp?: LspQueryFn;
@@ -116,6 +117,7 @@ export function MonacoEditor({
     value,
     path,
     onChange,
+    onSave,
     readOnly,
     lsp,
     onOpenFile,
@@ -124,10 +126,10 @@ export function MonacoEditor({
     const editor = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
     const [error, setError] = useState<string>();
     const [editorReady, setEditorReady] = useState(false);
-    const latest = useRef({ value, path, onChange, readOnly, lsp, onOpenFile });
+    const latest = useRef({ value, path, onChange, onSave, readOnly, lsp, onOpenFile });
     // Published after each render instead of during it. Providers and handlers read it in between renders only.
     useEffect(() => {
-        latest.current = { value, path, onChange, readOnly, lsp, onOpenFile };
+        latest.current = { value, path, onChange, onSave, readOnly, lsp, onOpenFile };
         editorsByUri.set(`file://${path}`, latest.current);
     });
     /** The last text this editor reported upwards, so its own echoes are not pushed back in. */
@@ -187,9 +189,11 @@ export function MonacoEditor({
                     emitted.current = created.getValue();
                     latest.current.onChange?.(created.getValue());
                 });
-                created.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () =>
-                    window.dispatchEvent(new CustomEvent('htp:save')),
-                );
+                if (initial.onSave) {
+                    created.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+                        latest.current.onSave?.(created.getValue());
+                    });
+                }
                 registerLanguageFeatures(monaco, language);
             },
             (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
