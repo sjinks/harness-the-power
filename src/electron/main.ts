@@ -11,6 +11,8 @@ const APP_ORIGIN = `${APP_SCHEMA}://${APP_HOST}`;
 const DEV_RENDERER_URL = process.env.HTP_RENDERER_URL;
 const offscreen = process.env.HTP_OFFSCREEN === '1';
 const here = dirname(fileURLToPath(import.meta.url));
+// The cyan circuit mark from the welcome screen, exported as a native icon.
+const APP_ICON_PATH = join(app.getAppPath(), 'assets', 'icon.png');
 
 const MIME_TYPES: Record<string, string> = {
     '.css': 'text/css; charset=utf-8',
@@ -118,6 +120,7 @@ async function startApp(): Promise<void> {
     ]);
     await app.whenReady();
     app.setAppUserModelId('dev.harness-the-power');
+    app.dock?.setIcon(APP_ICON_PATH);
 
     const uiDir = resolve(here, '..', '..', 'ui');
     protocol.handle(APP_SCHEMA, async (request) => {
@@ -186,6 +189,7 @@ function createWindow(rendererUrl: string): BrowserWindow {
         show: false,
         backgroundColor: '#07090d',
         title: 'Harness the Power',
+        icon: APP_ICON_PATH,
         autoHideMenuBar: false,
         webPreferences: {
             preload: resolve(here, 'preload.cjs'),
@@ -284,7 +288,7 @@ function buildMenu(): Menu {
                 { label: 'Open &Logs Folder', click: () => void shell.openPath(join(app.getPath('userData'), 'logs')) },
                 {
                     label: '&Documentation',
-                    click: () => openExternalUrl('https://github.com/volodymyr-lut/harness-the-power'),
+                    click: () => openExternalUrl('https://github.com/sjinks/harness-the-power'),
                 },
             ],
         },
