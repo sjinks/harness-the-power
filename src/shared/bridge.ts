@@ -1,3 +1,5 @@
+import type { ChatGptAction, ChatGptStatus } from './chatgpt.js';
+
 /** Shape of `window.htp`, the only bridge between the sandboxed renderer and the Electron shell. */
 export interface HtpBridge {
     bootstrap(): Promise<{
@@ -17,6 +19,8 @@ export interface HtpBridge {
     windowAction(action: 'close' | 'minimize' | 'maximize'): Promise<void>;
     onMenu(handler: (action: string) => void): () => void;
     onRuntime(handler: (state: unknown) => void): () => void;
+    chatGpt(action: ChatGptAction, accountId?: string): Promise<ChatGptStatus>;
+    onChatGptChanged(handler: () => void): () => void;
     /** A workspace folder passed on the command line, delivered once the window is up. */
     onOpenPath(handler: (path: string) => void): () => void;
 }

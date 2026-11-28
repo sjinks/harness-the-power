@@ -1,10 +1,13 @@
 import { ModelsDevGateway } from '@mastra/core/llm';
 import type { GatewayLanguageModel, MastraModelGatewayInterface, ProviderConfig } from '@mastra/core/llm';
+import { z } from 'zod';
 
 export const OLLAMA_PROVIDER_ID = 'ollama';
 
 const CACHE_TTL_MS = 15_000;
 const PROBE_TIMEOUT_MS = 1_500;
+const runningModels = z.object({ models: z.array(z.unknown()) });
+const runningModel = z.object({ model: z.string(), context_length: z.number().int().positive() });
 
 /**
  * Model gateway for a local Ollama server, exposed through Mastra's OpenAI-compatible model support.
@@ -15,6 +18,7 @@ export class OllamaGateway implements MastraModelGatewayInterface {
     readonly name = 'Ollama';
     readonly baseUrl: string;
     #cache: { at: number; models: string[]; reachable: boolean } | undefined;
+    #runningContexts: { expires: number; values: Promise<Map<string, number>> } | undefined;
 
     constructor(baseUrl = process.env.OLLAMA_HOST ?? 'http://127.0.0.1:11434') {
         // Ollama's own `OLLAMA_HOST` may omit the scheme.
@@ -49,6 +53,39 @@ export class OllamaGateway implements MastraModelGatewayInterface {
 
     invalidate(): void {
         this.#cache = undefined;
+        this.#runningContexts = undefined;
+    }
+
+    /** Ollama can allocate a smaller window than the model advertises. */
+    async contextWindow(modelId: string): Promise<number | undefined> {
+        if (!this.handlesModel(modelId)) {
+            return undefined;
+        }
+        if (!this.#runningContexts || Date.now() >= this.#runningContexts.expires) {
+            this.#runningContexts = { expires: Date.now() + CACHE_TTL_MS, values: this.#probeRunningContexts() };
+        }
+        const contexts = await this.#runningContexts.values;
+        return contexts.get(modelId.slice(this.id.length + 1));
+    }
+
+    async #probeRunningContexts(): Promise<Map<string, number>> {
+        const contexts = new Map<string, number>();
+        try {
+            const response = await fetch(`${this.baseUrl}/api/ps`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+            if (!response.ok) {
+                return contexts;
+            }
+            const body: unknown = await response.json();
+            for (const candidate of runningModels.parse(body).models) {
+                const parsed = runningModel.safeParse(candidate);
+                if (parsed.success) {
+                    contexts.set(parsed.data.model, parsed.data.context_length);
+                }
+            }
+        } catch {
+            // Older servers or unloaded models use the catalog or configured fallback.
+        }
+        return contexts;
     }
 
     handlesModel(modelId: string): boolean {

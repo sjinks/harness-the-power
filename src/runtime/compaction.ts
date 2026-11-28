@@ -1,0 +1,151 @@
+import { type MastraModelGatewayInterface, ModelRouterLanguageModel } from '@mastra/core/llm';
+import type { MastraCompositeStore } from '@mastra/core/storage';
+import { Memory } from '@mastra/memory';
+import { z } from 'zod';
+import type { OllamaGateway } from './models.js';
+import type { SettingsStore } from './settings.js';
+
+const CATALOG_URL = 'https://models.dev/api.json';
+const CATALOG_TTL_MS = 5 * 60_000;
+const CATALOG_RETRY_MS = 30_000;
+const MAX_MEMORY_CONFIGURATIONS = 32;
+
+const tokens = z.number().int().positive();
+const modelLimits = z.object({
+    context: tokens,
+    input: tokens.optional().catch(undefined),
+    output: tokens.optional().catch(undefined),
+});
+type ModelLimits = z.infer<typeof modelLimits>;
+const catalogSchema = z.record(
+    z.string(),
+    z
+        .object({ models: z.record(z.string(), z.unknown()) })
+        .optional()
+        .catch(undefined),
+);
+
+class ModelsDevLimits {
+    #limits: Map<string, ModelLimits> | undefined;
+    #nextRefresh = 0;
+    #refresh: Promise<void> | undefined;
+
+    async get(modelId: string): Promise<ModelLimits | undefined> {
+        if (modelId.startsWith('mock/')) {
+            return undefined;
+        }
+        if (Date.now() >= this.#nextRefresh) {
+            this.#refresh ??= this.#load().finally(() => {
+                this.#refresh = undefined;
+            });
+        }
+        if (!this.#limits) {
+            await this.#refresh;
+        }
+        return this.#limits?.get(modelId);
+    }
+
+    async #load(): Promise<void> {
+        try {
+            const response = await fetch(CATALOG_URL, { signal: AbortSignal.timeout(3_000) });
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+            const body: unknown = await response.json();
+            const catalog = catalogSchema.parse(body);
+            const limits = new Map<string, ModelLimits>();
+            const entry = z.object({ limit: modelLimits });
+            for (const [providerId, provider] of Object.entries(catalog)) {
+                for (const [modelId, model] of Object.entries(provider?.models ?? {})) {
+                    const parsed = entry.safeParse(model);
+                    if (parsed.success) {
+                        limits.set(`${providerId}/${modelId}`, parsed.data.limit);
+                    }
+                }
+            }
+            if (limits.size === 0) {
+                throw new Error('The models.dev catalog did not contain any context limits.');
+            }
+            this.#limits = limits;
+            this.#nextRefresh = Date.now() + CATALOG_TTL_MS;
+        } catch {
+            // A cold cache uses the configured fallback; a warm cache keeps its last successful snapshot.
+            this.#nextRefresh = Date.now() + CATALOG_RETRY_MS;
+        }
+    }
+}
+
+/** Leave room for replies, prompt overhead, and the observations already in context. */
+function conversationBudget(limits: ModelLimits): number {
+    const replyTokens = Math.min(limits.output ?? 8_192, 8_192, Math.ceil(limits.context / 4));
+    const inputTokens = Math.min(limits.input ?? Infinity, limits.context - replyTokens);
+    return Math.max(2, Math.floor(inputTokens * 0.85));
+}
+
+/** Choose a memory configuration on each run while storing all histories and observations together in LibSQL. */
+export class CompactionMemory {
+    readonly #catalog = new ModelsDevLimits();
+    readonly #plain: Memory;
+    readonly #memories = new Map<string, Memory>();
+
+    constructor(
+        private readonly storage: MastraCompositeStore,
+        private readonly settings: SettingsStore,
+        private readonly ollama: OllamaGateway,
+        private readonly gateways: MastraModelGatewayInterface[],
+    ) {
+        this.#plain = new Memory({ storage });
+    }
+
+    async #limits(modelId: string, fallback: number): Promise<ModelLimits> {
+        const [catalog, runningContext] = await Promise.all([
+            this.#catalog.get(modelId),
+            this.ollama.contextWindow(modelId),
+        ]);
+        const context = catalog?.context ?? fallback;
+        return { ...catalog, context: Math.min(context, runningContext ?? Infinity) };
+    }
+
+    async forModel(modelId: string | undefined): Promise<Memory> {
+        if (!modelId) {
+            return this.#plain;
+        }
+        const settings = this.settings.get();
+        const summaryModel = settings.compactionModelId ?? modelId;
+        const fallback = settings.compactionContextTokens;
+        const sessionLimits = this.#limits(modelId, fallback);
+        const [model, summary] = await Promise.all([
+            sessionLimits,
+            summaryModel === modelId ? sessionLimits : this.#limits(summaryModel, fallback),
+        ]);
+        const budget = Math.min(conversationBudget(model), conversationBudget(summary));
+        const observationTokens = Math.max(1, Math.min(16_000, Math.floor(budget / 5)));
+        const messageTokens = Math.max(
+            1,
+            Math.floor(((budget - observationTokens) * settings.compactionThresholdPercent) / 100),
+        );
+        const key = JSON.stringify([summaryModel, messageTokens, observationTokens]);
+        const cached = this.#memories.get(key);
+        if (cached) {
+            return cached;
+        }
+        const memory = new Memory({
+            storage: this.storage,
+            options: {
+                observationalMemory: {
+                    model: () => new ModelRouterLanguageModel(summaryModel, this.gateways),
+                    observation: { messageTokens, bufferTokens: false, failurePolicy: 'continue' },
+                    reflection: { observationTokens, failurePolicy: 'continue' },
+                },
+            },
+        });
+        if (this.#memories.size >= MAX_MEMORY_CONFIGURATIONS) {
+            const oldest = this.#memories.keys().next().value;
+            if (oldest !== undefined) {
+                this.#memories.delete(oldest);
+            }
+        }
+        this.#memories.set(key, memory);
+        return memory;
+    }
+}

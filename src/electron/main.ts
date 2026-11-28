@@ -1,8 +1,9 @@
-import { BrowserWindow, Menu, app, dialog, ipcMain, protocol, session, shell } from 'electron';
+import { BrowserWindow, Menu, app, dialog, ipcMain, protocol, safeStorage, session, shell } from 'electron';
 import { existsSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RuntimeHost, type RuntimeState } from './runtime-process.js';
+import { ChatGptAccounts } from './chatgpt-accounts.js';
 
 const APP_SCHEMA = 'app';
 const APP_HOST = 'harness';
@@ -139,6 +140,32 @@ async function startApp(): Promise<void> {
     });
 
     const rendererUrl = DEV_RENDERER_URL ?? APP_ORIGIN;
+    const chatGpt = new ChatGptAccounts(
+        join(app.getPath('userData'), 'chatgpt-accounts.enc'),
+        {
+            async isAvailable() {
+                return (
+                    (await safeStorage.isAsyncEncryptionAvailable()) &&
+                    (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
+                );
+            },
+            encrypt: (value) => safeStorage.encryptStringAsync(value),
+            decrypt: (value) => safeStorage.decryptStringAsync(value),
+        },
+        async (url) => {
+            try {
+                await shell.openExternal(url);
+            } catch {
+                throw new Error('Could not open the browser for ChatGPT sign-in.');
+            }
+        },
+        (modelsChanged) => {
+            if (modelsChanged) {
+                runtimeHost?.chatGptChanged();
+            }
+            sendToRenderer('htp:chatgpt-changed', undefined);
+        },
+    );
     const runtime = new RuntimeHost({
         entry: resolve(here, '..', 'runtime', 'main.js'),
         // `URL.origin` is "null" for custom schemes, so the app origin is assembled from its parts.
@@ -149,6 +176,7 @@ async function startApp(): Promise<void> {
             HTP_RENDERER_ORIGIN: DEV_RENDERER_URL ? new URL(DEV_RENDERER_URL).origin : APP_ORIGIN,
         },
         logFile: join(app.getPath('userData'), 'logs', 'runtime.log'),
+        chatGptAccess: () => chatGpt.access(),
     });
 
     hardenSession();
@@ -163,7 +191,8 @@ async function startApp(): Promise<void> {
         app.once('before-quit', () => rebuilt.close());
     }
     mainWindow = createWindow(rendererUrl);
-    registerIpc();
+    registerIpc(chatGpt);
+    app.once('before-quit', () => chatGpt.cancel());
     Menu.setApplicationMenu(buildMenu());
     runtime.start();
     app.on('activate', () => {
@@ -319,7 +348,7 @@ function isTrusted(event: Electron.IpcMainInvokeEvent): boolean {
     return frame.processId === main.processId && frame.routingId === main.routingId;
 }
 
-function registerIpc(): void {
+function registerIpc(chatGpt: ChatGptAccounts): void {
     runtimeHost?.onState((state) => {
         runtimeState = state;
         sendToRenderer('htp:runtime', state satisfies RuntimeState);
@@ -355,6 +384,34 @@ function registerIpc(): void {
             shell.showItemInFolder(path);
         }
         return undefined;
+    });
+    ipcMain.handle('htp:chatgpt', async (event, action: unknown, id: unknown) => {
+        if (!isTrusted(event)) {
+            throw new Error('ChatGPT account settings are available only from the main window.');
+        }
+        const accountId = typeof id === 'string' ? id : undefined;
+        switch (action) {
+            case 'sign-in':
+                await chatGpt.signIn(accountId);
+                break;
+            case 'select':
+                if (!accountId) {
+                    throw new Error('Choose a ChatGPT account.');
+                }
+                await chatGpt.select(accountId);
+                break;
+            case 'sign-out':
+                await chatGpt.signOut();
+                break;
+            case 'cancel':
+                chatGpt.cancel();
+                break;
+            case 'status':
+                break;
+            default:
+                throw new Error('Unknown ChatGPT account action.');
+        }
+        return chatGpt.status();
     });
     ipcMain.handle('htp:window-action', (event, action: unknown): unknown => {
         if (!isTrusted(event) || !mainWindow || mainWindow.isDestroyed()) {

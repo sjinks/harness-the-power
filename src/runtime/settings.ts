@@ -1,16 +1,42 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { z } from 'zod';
+import {
+    DEFAULT_COMPACTION_CONTEXT_TOKENS,
+    DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+    MAX_COMPACTION_CONTEXT_TOKENS,
+    MIN_COMPACTION_CONTEXT_TOKENS,
+} from '../shared/compaction.js';
 import type { AppSettings } from '../shared/protocol.js';
+import { RouteError } from './util.js';
+
+const contextTokens = z.number().int().min(MIN_COMPACTION_CONTEXT_TOKENS).max(MAX_COMPACTION_CONTEXT_TOKENS);
+const thresholdPercent = z.number().int().min(1).max(100);
+const modelId = z
+    .string()
+    .trim()
+    .min(1)
+    .regex(/^[^/\s]+\/[^/\s]\S*$/u)
+    .nullable();
+const compactionPatch = z
+    .object({
+        compactionContextTokens: contextTokens,
+        compactionThresholdPercent: thresholdPercent,
+        compactionModelId: modelId,
+    })
+    .partial();
 
 const DEFAULTS: AppSettings = {
     recentWorkspaces: [],
     trustedWorkspaces: [],
     permissionPreset: 'manual',
+    compactionContextTokens: DEFAULT_COMPACTION_CONTEXT_TOKENS,
+    compactionThresholdPercent: DEFAULT_COMPACTION_THRESHOLD_PERCENT,
 };
 
 const MAX_RECENT = 20;
 
-/** Small JSON settings file in the data directory. Only presentation defaults live here; sessions live in Mastra storage. */
+/** Application preferences in the data directory. Sessions live in Mastra storage. */
 export class SettingsStore {
     readonly #file: string;
     #value: AppSettings;
@@ -18,7 +44,18 @@ export class SettingsStore {
 
     constructor(file: string) {
         this.#file = file;
-        this.#value = { ...DEFAULTS, ...this.#read() };
+        const saved = this.#read();
+        this.#value = {
+            ...DEFAULTS,
+            ...saved,
+            compactionContextTokens: contextTokens
+                .catch(DEFAULTS.compactionContextTokens)
+                .parse(saved.compactionContextTokens),
+            compactionThresholdPercent: thresholdPercent
+                .catch(DEFAULTS.compactionThresholdPercent)
+                .parse(saved.compactionThresholdPercent),
+            compactionModelId: modelId.optional().catch(undefined).parse(saved.compactionModelId),
+        };
     }
 
     #read(): Partial<AppSettings> {
@@ -26,7 +63,8 @@ export class SettingsStore {
             return {};
         }
         try {
-            return JSON.parse(readFileSync(this.#file, 'utf8')) as Partial<AppSettings>;
+            const saved: unknown = JSON.parse(readFileSync(this.#file, 'utf8'));
+            return typeof saved === 'object' && saved !== null && !Array.isArray(saved) ? saved : {};
         } catch {
             return {};
         }
@@ -37,11 +75,19 @@ export class SettingsStore {
     }
 
     update(patch: Partial<AppSettings>): AppSettings {
-        this.#value = { ...this.#value, ...patch };
+        const validated = compactionPatch.safeParse(patch);
+        if (!validated.success) {
+            throw new RouteError(
+                'Invalid compaction settings. Enter a valid context window, percentage, and model ID.',
+                400,
+            );
+        }
+        const next = { ...this.#value, ...patch, ...validated.data };
         mkdirSync(dirname(this.#file), { recursive: true });
         const temporary = `${this.#file}.tmp`;
-        writeFileSync(temporary, JSON.stringify(this.#value, null, 4));
+        writeFileSync(temporary, JSON.stringify(next, null, 4));
         renameSync(temporary, this.#file);
+        this.#value = next;
         for (const listener of this.#listeners) {
             listener(this.#value);
         }

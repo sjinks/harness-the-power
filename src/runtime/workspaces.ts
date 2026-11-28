@@ -4,7 +4,6 @@ import { realpath, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { ToolsInput } from '@mastra/core/agent';
 import type { AgentController, AvailableModel, CustomAvailableModel, Session } from '@mastra/core/agent-controller';
-import type { MastraMemory } from '@mastra/core/memory';
 import type { Mastra } from '@mastra/core/mastra';
 import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import type { MastraCompositeStore } from '@mastra/core/storage';
@@ -13,12 +12,14 @@ import type {
     GitFileInfo,
     LspServerInfo,
     McpServerInfo,
+    ModelInfo,
     SessionStatus,
     SessionSummary,
     WorkspaceInfo,
 } from '../shared/protocol.js';
 import { type CustomizationSnapshot, discoverCustomizations } from './customizations/index.js';
 import { type BuiltController, buildController, pickDefaultModel } from './controller.js';
+import type { CompactionMemory } from './compaction.js';
 import { runtimeEvents } from './events.js';
 import { loadEnvFile, unloadEnvFile } from './env.js';
 import { gitBranch, gitIsRepo, gitStatus } from './git.js';
@@ -28,6 +29,7 @@ import type { McpManager } from './mcp.js';
 import { type McpServerConfig, loadMcpServers } from './mcp-config.js';
 import type { ModelUsageStore } from './model-usage.js';
 import type { OllamaGateway } from './models.js';
+import { REASONING_SETTING, reasoningEfforts, reasoningSelection, validateEffort } from './reasoning.js';
 import type { SettingsStore } from './settings.js';
 import { TOOL, permissionRulesFor } from './tools.js';
 import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, loadDotEnv, trimToSnippet } from './util.js';
@@ -42,7 +44,7 @@ const TITLE_SNIPPET_LENGTH = 80;
 
 type Variables = Record<string, string | undefined>;
 
-type CatalogModel = AvailableModel | CustomAvailableModel;
+type CatalogModel = (AvailableModel | CustomAvailableModel) & Pick<ModelInfo, 'displayName' | 'reasoningEfforts'>;
 
 const CATALOG_WAIT_MS = 8_000;
 /** Shape of a model id that names its provider, such as `ollama/qwen3:8b`. */
@@ -87,10 +89,11 @@ export interface OpenWorkspace {
 export interface WorkspaceManagerOptions {
     mastra: Mastra;
     storage: MastraCompositeStore;
-    memory: MastraMemory;
+    memory: CompactionMemory;
     mcp: McpManager;
     ollama: OllamaGateway;
     gateways: MastraModelGatewayInterface[];
+    modelDisplayName?: (id: string) => string | undefined;
     settings: SettingsStore;
     modelUsage: ModelUsageStore;
     appRoot: string;
@@ -149,6 +152,7 @@ export class WorkspaceManager {
     #notifySessions: NodeJS.Timeout | undefined;
     #modelCatalog: CatalogModel[] = [];
     #catalogLoad: Promise<CatalogModel[]> | undefined;
+    #catalogGeneration = 0;
 
     constructor(options: WorkspaceManagerOptions) {
         this.#options = options;
@@ -449,19 +453,29 @@ export class WorkspaceManager {
     }
 
     async #loadCatalog(refresh = false): Promise<CatalogModel[]> {
+        const generation = ++this.#catalogGeneration;
         const source = this.quick() ?? [...this.#open.values()].find((candidate) => candidate.built);
         try {
             if (refresh && source) {
                 source.built.controller.invalidateAvailableModelsCache();
             }
             const models = source ? await source.built.controller.listAvailableModels() : [];
-            this.#modelCatalog = models;
+            if (generation !== this.#catalogGeneration) {
+                return this.#modelCatalog;
+            }
+            this.#modelCatalog = models.map((model) => ({
+                ...model,
+                displayName: this.#options.modelDisplayName?.(model.id),
+                reasoningEfforts: reasoningEfforts(model.id),
+            }));
             this.#applyDefaultModel();
             runtimeEvents.emit({ type: 'models-changed' });
-            return models;
+            return this.#modelCatalog;
         } catch (error) {
             // Leave the load uncached so that a later request tries again.
-            this.#catalogLoad = undefined;
+            if (generation === this.#catalogGeneration) {
+                this.#catalogLoad = undefined;
+            }
             this.#options.log.warn('Could not load the model catalog', { error: String(error) });
             return this.#modelCatalog;
         }
@@ -657,6 +671,7 @@ export class WorkspaceManager {
                 status: live ? sessionStatus(live as Session<HarnessStateLike>) : 'idle',
                 modeId: typeof metadata.currentModeId === 'string' ? metadata.currentModeId : undefined,
                 modelId: typeof metadata.currentModelId === 'string' ? metadata.currentModelId : undefined,
+                reasoning: reasoningSelection.safeParse(metadata[REASONING_SETTING]).data,
                 createdAt: thread.createdAt.toISOString(),
                 updatedAt: thread.updatedAt.toISOString(),
                 done: metadata.htpDone === true,
@@ -694,6 +709,16 @@ export class WorkspaceManager {
         if (models.length === 0 && !request.modelId && this.#catalogLoad) {
             await this.models();
         }
+        // A custom agent runs on the model its file names unless the session is started on one of its own.
+        const mode = workspace.built.modes.find((candidate) => candidate.id === request.modeId);
+        const modelId = (request.modelId ? undefined : mode?.defaultModelId) ?? this.#sessionModel(request.modelId);
+        const selected = request.reasoning;
+        if (selected !== undefined) {
+            if (selected?.modelId !== modelId) {
+                throw new RouteError('The model changed before its reasoning effort was saved', 409);
+            }
+            validateEffort(modelId, selected.effort);
+        }
         const id = randomUUID();
         const session = await workspace.built.controller.createSession({
             id,
@@ -701,14 +726,13 @@ export class WorkspaceManager {
             threadId: id,
             tags: workspace.path ? { projectPath: workspace.path } : undefined,
         });
-        // A custom agent runs on the model its file names unless the session is started on one of its own.
-        const agentModel = request.modelId
-            ? undefined
-            : workspace.built.modes.find((mode) => mode.id === request.modeId)?.defaultModelId;
-        if (request.modeId && workspace.built.modes.some((mode) => mode.id === request.modeId)) {
-            await session.mode.switch({ modeId: request.modeId });
+        if (mode) {
+            await session.mode.switch({ modeId: mode.id });
         }
-        await session.model.switch(agentModel ?? this.#sessionModel(request.modelId));
+        await session.model.switch(modelId);
+        if (selected) {
+            await session.thread.setSetting({ key: REASONING_SETTING, value: selected });
+        }
         if (request.permissions) {
             await applyPermissions(session, request.permissions);
         }
@@ -718,6 +742,31 @@ export class WorkspaceManager {
         }
         runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
         return summary;
+    }
+
+    static async setReasoning(
+        workspace: OpenWorkspace,
+        threadId: string,
+        modelId: string,
+        effort: unknown,
+    ): Promise<void> {
+        const thread = await workspace.built.controller.queryThreadById({ threadId });
+        const session =
+            thread?.resourceId === workspace.resourceId && (await WorkspaceManager.resume(workspace, threadId));
+        if (!session) {
+            throw new RouteError('Session not found', 404);
+        }
+        if (session.model.get() !== modelId) {
+            throw new RouteError('The model changed before its reasoning effort was saved', 409);
+        }
+        if (effort !== null) {
+            validateEffort(modelId, effort);
+        }
+        await session.thread.setSetting({
+            key: REASONING_SETTING,
+            value: effort === null ? null : { modelId, effort },
+        });
+        runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
     }
 
     /** Sends a user message through the in-process session so the workspace is rescanned first. */

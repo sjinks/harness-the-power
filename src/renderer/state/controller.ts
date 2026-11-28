@@ -484,11 +484,13 @@ export class AppController {
     /** Starts a new session with the current draft options, opens it and returns it. */
     async newSession(draftOverride?: Partial<SessionDraft>): Promise<SessionSummary | undefined> {
         const draft = { ...this.state.draft, ...draftOverride };
+        const modelId = draft.modelId ?? this.state.defaultModelId;
         try {
             const session = await this.api.createSession({
                 workspacePath: draft.workspacePath,
                 modeId: draft.modeId,
-                modelId: draft.modelId ?? this.state.defaultModelId,
+                modelId,
+                reasoning: draft.reasoning?.modelId === modelId ? draft.reasoning : undefined,
                 permissions: draft.permissions,
             });
             this.set((state) => ({
@@ -505,6 +507,23 @@ export class AppController {
             this.fail(error, 'Starting the session');
             return undefined;
         }
+    }
+
+    async setReasoning(
+        threadId: string,
+        workspacePath: string | undefined,
+        modelId: string,
+        effort: string | null,
+    ): Promise<void> {
+        await this.api.setReasoning(threadId, workspacePath, modelId, effort);
+        this.#sessionLoad += 1;
+        this.set((state) => ({
+            sessions: state.sessions.map((session) =>
+                session.id === threadId
+                    ? { ...session, reasoning: effort === null ? undefined : { modelId, effort } }
+                    : session,
+            ),
+        }));
     }
 
     async renameSession(id: string, title: string): Promise<void> {

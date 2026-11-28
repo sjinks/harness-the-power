@@ -12,7 +12,6 @@ import type {
 } from '@mastra/core/agent-controller';
 import { AgentController } from '@mastra/core/agent-controller';
 import type { ToolsInput } from '@mastra/core/agent';
-import type { MastraMemory } from '@mastra/core/memory';
 import type { MastraCompositeStore } from '@mastra/core/storage';
 import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import type { RequestContext } from '@mastra/core/request-context';
@@ -27,9 +26,11 @@ import {
 import { z } from 'zod';
 import type { InputProcessor } from '@mastra/core/processors';
 import type { AgentInfo } from '../shared/protocol.js';
+import type { CompactionMemory } from './compaction.js';
 import { readAgentInstructions } from './customizations/agents.js';
 import { PathInstructionsInjector } from './customizations/path-instructions.js';
 import { type CustomizationSnapshot, type InstructionSet, renderInstructionContext } from './customizations/index.js';
+import { REASONING_SETTING, reasoningProviderOptions } from './reasoning.js';
 import { sandboxEnvironment } from './sandbox-env.js';
 import { firstNonEmpty } from './util.js';
 import {
@@ -71,6 +72,7 @@ interface ControllerSession {
 
 interface ControllerLink {
     session?: ControllerSession;
+    getThreadSetting?: (key: string) => Promise<unknown>;
 }
 
 export const NO_MODEL_MESSAGE =
@@ -125,7 +127,7 @@ export interface ControllerInputs {
     /** Where Plan mode keeps its plans: the folder itself, and the folder that paths given to the model are relative to. */
     plans?: { directory: string; base: string };
     storage: MastraCompositeStore;
-    memory: MastraMemory;
+    memory: CompactionMemory;
     appVersion: string;
     defaultPermissions: PermissionRules;
     gateways: MastraModelGatewayInterface[];
@@ -445,11 +447,10 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     // The model follows the session's selection, which the controller exposes on the request context of every run.
     let fallbackModel: string | undefined;
     // `RequestContext.get` types its result as `{}`, which has no properties to read. The controller puts its session there.
-    const sessionOf = (requestContext?: RequestContext): ControllerSession | undefined => {
-        // `RequestContext.get` types its result as `{}`. The controller puts its session there.
-        const link: ControllerLink | undefined = requestContext?.get('controller');
-        return link?.session;
-    };
+    const controllerOf = (requestContext?: RequestContext): ControllerLink | undefined =>
+        requestContext?.get('controller');
+    const sessionOf = (requestContext?: RequestContext): ControllerSession | undefined =>
+        controllerOf(requestContext)?.session;
 
     const agent = createCodingAgent({
         id: `${inputs.controllerId}:agent`,
@@ -461,6 +462,15 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 throw new Error(NO_MODEL_MESSAGE);
             }
             return modelId;
+        },
+        defaultOptions: async ({ requestContext }) => {
+            const controller = controllerOf(requestContext);
+            const selected = await controller?.getThreadSetting?.(REASONING_SETTING);
+            const providerOptions = reasoningProviderOptions(
+                firstNonEmpty(controller?.session?.modelId, fallbackModel),
+                selected,
+            );
+            return providerOptions ? { providerOptions } : {};
         },
         instructions: ({ requestContext }) => {
             const session = sessionOf(requestContext);
@@ -491,7 +501,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         id: inputs.controllerId,
         agent,
         storage: inputs.storage,
-        memory: inputs.memory,
+        memory: ({ requestContext }) =>
+            inputs.memory.forModel(firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel)),
         workspace,
         modes,
         defaultModeId: 'build',

@@ -1,0 +1,161 @@
+import { strict as assert } from 'node:assert';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Agent } from '@mastra/core/agent';
+import { AgentController } from '@mastra/core/agent-controller';
+import { LibSQLStore } from '@mastra/libsql';
+import { CompactionMemory } from '../dist/runtime/compaction.js';
+import { OllamaGateway } from '../dist/runtime/models.js';
+import { SettingsStore } from '../dist/runtime/settings.js';
+
+const { ReadableStream, Response } = globalThis;
+
+async function fixture(context) {
+    const directory = await mkdtemp(join(tmpdir(), 'htp-compaction-'));
+    context.after(() => rm(directory, { recursive: true, force: true }));
+    const settingsFile = join(directory, 'settings.json');
+    const settings = new SettingsStore(settingsFile);
+    const storage = new LibSQLStore({ id: 'compaction-test', url: 'file::memory:' });
+    return { settings, settingsFile, storage };
+}
+
+test('compaction uses provider-specific limits, the configured fallback and Ollama’s allocation', async (context) => {
+    const { settings, storage } = await fixture(context);
+    settings.update({ compactionContextTokens: 8_000, compactionThresholdPercent: 50 });
+    context.mock.method(globalThis, 'fetch', async (url) => {
+        if (url === 'http://ollama.test/api/ps') {
+            return Response.json({ models: [{ model: 'fixture:latest', context_length: 4_096 }] });
+        }
+        assert.equal(url, 'https://models.dev/api.json');
+        return Response.json({
+            first: { models: { fixture: { limit: { context: 16_000, input: 10_000, output: 4_000 } } } },
+            second: { models: { fixture: { limit: { context: 16_000, input: 12_000, output: 4_000 } } } },
+        });
+    });
+    const memory = new CompactionMemory(storage, settings, new OllamaGateway('http://ollama.test'), []);
+    const threshold = async (id) =>
+        (await memory.forModel(id)).getMergedThreadConfig().observationalMemory.observation.messageTokens;
+    assert.equal(await threshold('first/fixture'), 3_400);
+    assert.equal(await threshold('second/fixture'), 4_080);
+    assert.equal(await threshold('private/fixture'), 2_040);
+    assert.equal(await threshold('ollama/fixture:latest'), 1_044);
+    settings.update({ compactionThresholdPercent: 75 });
+    assert.equal(await threshold('first/fixture'), 5_100);
+});
+
+test('compaction settings persist and invalid settings leave the saved values intact', async (context) => {
+    const { settings, settingsFile, storage } = await fixture(context);
+    assert.throws(() => settings.update({ compactionThresholdPercent: 101 }), { status: 400 });
+    assert.equal(settings.get().compactionThresholdPercent, 80);
+    settings.update({ compactionContextTokens: 8_000, compactionModelId: null, compactionThresholdPercent: 25 });
+    const reopened = new SettingsStore(settingsFile);
+    assert.equal(reopened.get().compactionModelId, null);
+    assert.equal(reopened.get().compactionContextTokens, 8_000);
+    assert.equal(reopened.get().compactionThresholdPercent, 25);
+
+    context.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+    const memory = new CompactionMemory(storage, reopened, new OllamaGateway('http://ollama.test'), []);
+    const config = (await memory.forModel('private/fixture')).getMergedThreadConfig().observationalMemory;
+    assert.equal(config.observation.messageTokens, 1_020);
+});
+
+test('an AgentController turn uses the configured summarizer and keeps the original history', async (context) => {
+    const { settings, storage } = await fixture(context);
+    settings.update({
+        compactionContextTokens: 1_024,
+        compactionThresholdPercent: 5,
+        compactionModelId: 'mock/summary',
+    });
+    const sampled = [];
+    const first =
+        'The Orion migration must retain its original deployment window and the team approved moving the final audit to Friday morning.';
+    const next =
+        'Continue the work and explain whether the rollout plan still has all the details and approvals needed to proceed.';
+    const observation = 'The Orion migration audit is on Friday morning.';
+    const gateway = {
+        id: 'mock',
+        name: 'Compaction fixture',
+        handlesModel: (id) => id.startsWith('mock/'),
+        async getApiKey() {
+            return 'fixture';
+        },
+        async fetchProviders() {
+            return {};
+        },
+        buildUrl() {
+            return undefined;
+        },
+        resolveLanguageModel({ modelId }) {
+            return {
+                specificationVersion: 'v2',
+                provider: 'mock',
+                modelId,
+                supportedUrls: {},
+                async doGenerate() {
+                    throw new Error('The fixture uses streaming only');
+                },
+                async doStream({ prompt }) {
+                    sampled.push({ modelId, prompt });
+                    const text =
+                        modelId === 'summary'
+                            ? [
+                                  '<observations>',
+                                  'Date: Nov 27, 2026',
+                                  `* 🔴 (10:00) ${observation}`,
+                                  '</observations>',
+                              ].join('\n')
+                            : 'I have the plan.';
+                    return {
+                        stream: new ReadableStream({
+                            start(stream) {
+                                stream.enqueue({ type: 'stream-start', warnings: [] });
+                                stream.enqueue({ type: 'text-start', id: 'text' });
+                                stream.enqueue({ type: 'text-delta', id: 'text', delta: text });
+                                stream.enqueue({ type: 'text-end', id: 'text' });
+                                stream.enqueue({
+                                    type: 'finish',
+                                    finishReason: 'stop',
+                                    usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
+                                });
+                                stream.close();
+                            },
+                        }),
+                    };
+                },
+            };
+        },
+    };
+    const memory = new CompactionMemory(storage, settings, new OllamaGateway('http://ollama.test'), [gateway]);
+    const controller = new AgentController({
+        id: 'compaction-controller',
+        storage,
+        gateways: [gateway],
+        agent: new Agent({
+            id: 'compaction-agent',
+            name: 'Compaction agent',
+            instructions: 'Help with the rollout.',
+            model: 'mock/main',
+        }),
+        modes: [{ id: 'build', defaultModelId: 'mock/main' }],
+        memory: ({ requestContext }) => memory.forModel(requestContext.get('controller')?.session.modelId),
+    });
+    context.after(() => controller.destroy());
+    const session = await controller.createSession({ id: 'compaction-session' });
+    await session.sendMessage({ content: first, untilIdle: true });
+    await session.sendMessage({ content: next, untilIdle: true });
+
+    assert.ok(sampled.some(({ modelId, prompt }) => modelId === 'summary' && JSON.stringify(prompt).includes(first)));
+    const lastRequest = sampled.findLast(({ modelId }) => modelId === 'main');
+    const input = JSON.stringify(lastRequest?.prompt);
+    assert.ok(input.includes(observation), 'the primary model should receive the committed observation');
+    assert.ok(input.includes(next), 'the current question stays verbatim');
+    assert.equal(input.includes(first), false, 'the summarized text should no longer occupy raw prompt space');
+    const { messages } = await controller.queryThreadMessages({
+        threadId: session.thread.getId(),
+        page: 0,
+        perPage: 20,
+    });
+    assert.ok(JSON.stringify(messages).includes(first), 'the full transcript should remain in storage');
+});

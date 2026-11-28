@@ -150,6 +150,12 @@ export interface WorkspaceInfo {
 
 export type SessionStatus = 'idle' | 'running' | 'needs-input' | 'error';
 
+/** Provider effort values are specific to the selected model. */
+export interface ReasoningSelection {
+    modelId: string;
+    effort: string;
+}
+
 export interface SessionSummary {
     /** Thread id; sessions use one thread each, so it doubles as the session id. */
     id: string;
@@ -158,6 +164,7 @@ export interface SessionSummary {
     status: SessionStatus;
     modeId?: string;
     modelId?: string;
+    reasoning?: ReasoningSelection;
     createdAt: string;
     updatedAt: string;
     done: boolean;
@@ -167,6 +174,7 @@ export interface CreateSessionRequest {
     workspacePath?: string;
     modeId?: string;
     modelId?: string;
+    reasoning?: ReasoningSelection;
     permissions?: PermissionPreset;
 }
 
@@ -260,6 +268,8 @@ export interface ModelInfo {
     id: string;
     provider: string;
     modelName: string;
+    displayName?: string;
+    reasoningEfforts?: string[];
     releaseDate?: string;
     hasApiKey: boolean;
     apiKeyEnvVar?: string;
@@ -326,6 +336,10 @@ export interface AppSettings {
     trustedWorkspaces: string[];
     defaultModelId?: string;
     permissionPreset: PermissionPreset;
+    compactionContextTokens: number;
+    compactionThresholdPercent: number;
+    /** Null or omitted follows the session's model. */
+    compactionModelId?: string | null;
 }
 
 export interface PermissionRulesView {

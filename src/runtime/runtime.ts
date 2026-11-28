@@ -7,8 +7,8 @@ import { type HonoBindings, type HonoVariables, MastraServer } from '@mastra/hon
 import { Mastra } from '@mastra/core/mastra';
 import { SimpleAuth } from '@mastra/core/server';
 import { LibSQLStore } from '@mastra/libsql';
-import { Memory } from '@mastra/memory';
 import { AutomationService } from './automations.js';
+import { CompactionMemory } from './compaction.js';
 import { runtimeEvents } from './events.js';
 import { loadEnvFile } from './env.js';
 import { type LogLevel, type Logger, createLogger, setLogLevel } from './log.js';
@@ -22,6 +22,9 @@ import type { RuntimeServices } from './services.js';
 import { WorkspaceManager } from './workspaces.js';
 import { OllamaGateway } from './models.js';
 import { ScriptedMockGateway } from './mock-model.js';
+import { VireonixGateway } from './gateways/vireonix.js';
+import { ChatGptGateway } from './gateways/chatgpt.js';
+import type { ChatGptAccess } from '../shared/chatgpt.js';
 
 export interface RuntimeOptions {
     /** Shared secret every request must present as a bearer token. */
@@ -31,6 +34,7 @@ export interface RuntimeOptions {
     dataDir?: string;
     appRoot?: string;
     logLevel?: LogLevel;
+    chatGptAccess?: () => Promise<ChatGptAccess | undefined>;
 }
 
 export interface RunningRuntime {
@@ -40,6 +44,7 @@ export interface RunningRuntime {
     log: Logger;
     mastra: Mastra;
     services: RuntimeServices;
+    refreshChatGptModels: () => void;
     shutdown: () => Promise<void>;
 }
 
@@ -64,10 +69,17 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
 
     const settings = new SettingsStore(join(paths.dataDir, 'settings.json'));
     const ollama = new OllamaGateway();
+    const vireonix = new VireonixGateway();
+    const chatGpt = options.chatGptAccess ? new ChatGptGateway(options.chatGptAccess) : undefined;
     const storage = new LibSQLStore({ id: 'htp-storage', url: `file:${join(paths.dataDir, 'htp.db')}` });
     // The scripted model exists for deterministic tests and demos; it is never registered otherwise.
-    const gateways = [ollama, ...(process.env.HTP_MOCK_MODEL === '1' ? [new ScriptedMockGateway()] : [])];
-    const memory = new Memory({ storage });
+    const gateways = [
+        ollama,
+        vireonix,
+        ...(chatGpt ? [chatGpt] : []),
+        ...(process.env.HTP_MOCK_MODEL === '1' ? [new ScriptedMockGateway()] : []),
+    ];
+    const memory = new CompactionMemory(storage, settings, ollama, gateways);
     const appVersion = readAppVersion(paths.appRoot);
     // The routes close over this object before Mastra exists; the manager is attached right after.
     const services = {
@@ -133,6 +145,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         mcp: services.mcp,
         ollama,
         gateways,
+        modelDisplayName: chatGpt && ((modelId) => chatGpt.displayName(modelId)),
         settings,
         modelUsage: new ModelUsageStore(join(paths.dataDir, 'model-usage.json')),
         appRoot: paths.appRoot,
@@ -167,7 +180,11 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         return closing;
     };
     log.info('Runtime listening', { port, dataDir: paths.dataDir });
-    return { url: `http://127.0.0.1:${port}`, port, paths, log, mastra, services, shutdown };
+    const refreshChatGptModels = (): void => {
+        chatGpt?.invalidate();
+        void services.workspaces.models({ refresh: true });
+    };
+    return { url: `http://127.0.0.1:${port}`, port, paths, log, mastra, services, shutdown, refreshChatGptModels };
 }
 
 function readAppVersion(appRoot: string): string {

@@ -1,3 +1,4 @@
+import type { ChatGptAccess } from '../shared/chatgpt.js';
 import { startRuntime } from './runtime.js';
 
 /** Messages exchanged with the Electron shell over the utility-process channel. */
@@ -9,8 +10,9 @@ interface ParentPort {
     once(event: 'disconnect', listener: () => void): unknown;
 }
 
+const parentPort = (process as unknown as { parentPort?: ParentPort }).parentPort;
+
 function report(message: RuntimeMessageToParent): void {
-    const parentPort = (process as unknown as { parentPort?: ParentPort }).parentPort;
     if (parentPort) {
         parentPort.postMessage(message);
         return;
@@ -32,6 +34,37 @@ function installRejectionGuards(): void {
 
 installRejectionGuards();
 
+let accessRequestId = 0;
+const accessRequests = new Map<number, (response: { access?: ChatGptAccess; error?: string }) => void>();
+
+function requestChatGptAccess(): Promise<ChatGptAccess | undefined> {
+    return new Promise((resolve, reject) => {
+        accessRequestId += 1;
+        const id = accessRequestId;
+        const timer = setTimeout(() => {
+            accessRequests.delete(id);
+            reject(new Error('Timed out waiting for the ChatGPT session.'));
+        }, 25_000);
+        accessRequests.set(id, ({ access, error }) => {
+            clearTimeout(timer);
+            accessRequests.delete(id);
+            if (error) {
+                reject(new Error(error));
+            } else {
+                resolve(access);
+            }
+        });
+        parentPort?.postMessage({ type: 'chatgpt-access', id });
+    });
+}
+
+parentPort?.on('message', (event) => {
+    const message = event.data as { type?: string; id?: number; access?: ChatGptAccess; error?: string } | undefined;
+    if (message?.type === 'chatgpt-access-result' && typeof message.id === 'number') {
+        accessRequests.get(message.id)?.(message);
+    }
+});
+
 const runtime = await startRuntime({
     token: process.env.HTP_TOKEN ?? 'dev-token',
     rendererOrigin: process.env.HTP_RENDERER_ORIGIN ?? 'http://localhost:5173',
@@ -39,6 +72,7 @@ const runtime = await startRuntime({
     dataDir: process.env.HTP_DATA_DIR,
     appRoot: process.env.HTP_APP_ROOT,
     logLevel: process.env.HTP_LOG_LEVEL === 'debug' ? 'debug' : process.env.HTP_LOG_LEVEL === 'warn' ? 'warn' : 'info',
+    chatGptAccess: parentPort ? requestChatGptAccess : undefined,
 }).catch((error: unknown) => {
     report({ type: 'error', message: error instanceof Error ? (error.stack ?? error.message) : String(error) });
     process.exit(1);
@@ -46,10 +80,12 @@ const runtime = await startRuntime({
 
 report({ type: 'ready', port: runtime.port, url: runtime.url });
 
-const parentPort = (process as unknown as { parentPort?: ParentPort }).parentPort;
 parentPort?.on('message', (event) => {
-    if ((event.data as { type?: string })?.type === 'shutdown') {
+    const type = (event.data as { type?: string })?.type;
+    if (type === 'shutdown') {
         void runtime.shutdown().then(() => process.exit(0));
+    } else if (type === 'chatgpt-changed') {
+        runtime.refreshChatGptModels();
     }
 });
 parentPort?.once('disconnect', () => {

@@ -90,6 +90,12 @@ button {
     font-size: var(--text-xs);
 }
 
+/* Use the button's cut-corner frame when the trigger also has dropdown styles. */
+.cyber-btn.cyber-dropdown__trigger {
+    border: 0;
+    background: none;
+}
+
 .cyber-btn--ghost {
     --btn-border-color: var(--htp-line);
     --frame-border-color: var(--htp-line);
@@ -308,6 +314,12 @@ button {
     opacity: 1;
     visibility: visible;
     transform: none;
+}
+
+.htp-menu__provider {
+    padding-block: var(--space-2xs);
+    color: var(--dropdown-accent);
+    font-weight: 600;
 }
 
 .htp-menu__item {
@@ -1761,12 +1773,16 @@ button {
 .htp-pill {
     min-height: 22px;
     padding: 0 var(--space-sm);
-    border: 1px solid transparent;
-    border-radius: 999px;
+    border: 0;
     background: transparent;
     color: var(--color-text-muted);
     font-size: var(--text-xs);
     cursor: pointer;
+}
+
+.htp-pill[aria-selected='false'] {
+    --frame-border-color: transparent;
+    --frame-bg: transparent;
 }
 
 .htp-pill:hover {
@@ -1774,9 +1790,7 @@ button {
 }
 
 .htp-pill--active {
-    color: var(--cyber-cyan-300);
-    border-color: var(--cyber-cyan-700);
-    background: var(--htp-active);
+    color: var(--tab-color);
 }
 
 .htp-filerow {
@@ -2070,6 +2084,23 @@ button {
     align-items: center;
     gap: var(--space-xs);
     user-select: text;
+}
+
+.htp-chatgpt-settings {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--space-xs);
+    min-width: 0;
+}
+
+.htp-chatgpt-settings .htp-row {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+}
+
+.htp-settings__number {
+    width: 8rem;
 }
 
 .htp-settings__shortcuts {

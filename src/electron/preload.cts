@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('htp', {
     onMenu: (handler: (action: string) => void): (() => void) =>
         subscribe('htp:menu', (payload) => handler(String(payload))),
     onRuntime: (handler: (state: unknown) => void): (() => void) => subscribe('htp:runtime', handler),
+    chatGpt: (action: string, id?: string): Promise<unknown> => ipcRenderer.invoke('htp:chatgpt', action, id),
+    onChatGptChanged: (handler: () => void): (() => void) => subscribe('htp:chatgpt-changed', handler),
     onOpenPath: (handler: (path: string) => void): (() => void) =>
         subscribe('htp:open-path', (payload) => handler(String(payload))),
 });

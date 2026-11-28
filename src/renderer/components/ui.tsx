@@ -298,8 +298,14 @@ export function Dropdown({
     );
 }
 
-export function DropdownHeader({ children }: { readonly children: ReactNode }): React.ReactNode {
-    return <li className="cyber-dropdown__header">{children}</li>;
+export function DropdownHeader({
+    children,
+    className,
+}: {
+    readonly children: ReactNode;
+    readonly className?: string;
+}): React.ReactNode {
+    return <li className={`cyber-dropdown__header ${className ?? ''}`}>{children}</li>;
 }
 
 export function DropdownDivider(): React.ReactNode {

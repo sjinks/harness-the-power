@@ -135,6 +135,19 @@ export class Api {
         return this.#request('POST', '/htp/sessions', request);
     }
 
+    setReasoning(
+        threadId: string,
+        workspacePath: string | undefined,
+        modelId: string,
+        effort: string | null,
+    ): Promise<void> {
+        return this.#request(
+            'PUT',
+            `/htp/sessions/${encodeURIComponent(threadId)}/reasoning${query({ workspace: workspacePath })}`,
+            { modelId, effort },
+        );
+    }
+
     /** Renames a stored session; the server resumes it first when it is no longer live. */
     async renameSession(controllerId: string, threadId: string, title: string): Promise<void> {
         await this.mastra.getAgentController(controllerId).session(threadId).renameThread(threadId, title);

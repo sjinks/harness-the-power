@@ -39,6 +39,7 @@ const child = spawn(require('electron'), ['.', `--remote-debugging-port=${debugP
         XDG_CONFIG_HOME: configHome,
         COPILOT_HOME: copilotHome,
         HTP_MOCK_MODEL: '1',
+        OPENAI_API_KEY: 'fixture-only-for-model-catalog',
         OLLAMA_HOST: 'http://127.0.0.1:1',
         HTP_OFFSCREEN: '1',
     },
@@ -105,11 +106,23 @@ try {
     await new Promise((resolve, reject) => ((socket.onopen = resolve), (socket.onerror = reject)));
     let nextId = 0;
     const waiting = new Map();
+    const workspaceLoads = [];
     socket.onmessage = (event) => {
         const message = JSON.parse(event.data);
         if (message.id && waiting.has(message.id)) {
             waiting.get(message.id)(message);
             waiting.delete(message.id);
+        }
+        if (message.method === 'Network.responseReceived') {
+            const { status, url } = message.params.response;
+            const request = new URL(url);
+            if (['/htp/models', '/htp/customizations'].includes(request.pathname)) {
+                workspaceLoads.push({
+                    route: request.pathname,
+                    workspace: request.searchParams.get('workspace'),
+                    status,
+                });
+            }
         }
     };
     const command = (method, params = {}) =>
@@ -216,6 +229,12 @@ try {
     }
     console.log(`✓ the data folder is the one named after the product, "${productName}"`);
 
+    const chatGpt = await evaluate("window.htp.chatGpt('status')");
+    if (!Array.isArray(chatGpt?.accounts) || chatGpt.accounts.length !== 0 || chatGpt.signingIn !== false) {
+        throw new Error('A fresh desktop profile should have no ChatGPT account and no active sign-in.');
+    }
+    console.log('✓ the renderer can read signed-out ChatGPT account status');
+
     /**
      * Opens a model picker, which has the keyboard in its search field from the start, narrows it to `needle`, and
      * with `choose` picks the model that is left. The scripted model is picked for the chat and the automation: a
@@ -228,11 +247,23 @@ try {
                 "(() => { const input = document.querySelector('.htp-menu--floating input[type=search]'); return input ? { placeholder: input.placeholder, focused: document.activeElement === input } : null; })()",
             ),
         );
+        await evaluate("document.querySelector('.htp-menu--floating input[type=search]').select()");
         await type(needle);
         await delay(400);
         const rows = await menuRows();
         if (choose) {
-            await click('.htp-menu--floating [role=menuitem]');
+            if (typeof choose === 'string') {
+                await waitFor(`the ${choose} model option`, () =>
+                    evaluate(`(() => {
+                        const row = [...document.querySelectorAll('.htp-menu--floating [role=menuitem]')]
+                            .find((candidate) => candidate.innerText.split('\\n')[0] === ${JSON.stringify(choose)});
+                        row?.click();
+                        return Boolean(row);
+                    })()`),
+                );
+            } else {
+                await click('.htp-menu--floating [role=menuitem]');
+            }
             await waitFor('the model picker to close after a choice', () =>
                 evaluate("!document.querySelector('.htp-menu--floating')"),
             );
@@ -250,6 +281,21 @@ try {
     }
     console.log('✓ without a project the prompt box offers models');
 
+    const reasoningPicker = '.htp-composer [title="Reasoning effort"]';
+    await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    await click(reasoningPicker, 'Default');
+    const efforts = await menuRows();
+    if (efforts.join() !== 'Default,Minimal,Low,Medium,High') {
+        throw new Error(`The reasoning picker should show the levels GPT-5 accepts: ${JSON.stringify(efforts)}`);
+    }
+    await click('.htp-menu--floating [role=menuitem]', 'Minimal');
+    await waitFor('the draft reasoning effort to update', () => centerOf(reasoningPicker, 'Minimal'));
+    await searchModels('.htp-composer', 'scripted', { choose: true });
+    if (await centerOf(reasoningPicker)) {
+        throw new Error('The scripted model should not show a reasoning effort picker.');
+    }
+    console.log('✓ the reasoning picker shows the selected model’s supported levels');
+
     await click('.htp-composer .cyber-dropdown__trigger', 'Agent');
     const modes = await waitFor('the modes of the agent picker', async () => {
         const rows = await menuRows();
@@ -262,12 +308,83 @@ try {
     }
     console.log('✓ without a project the prompt box offers the modes');
 
+    // Closing the last folder should load quick-chat data instead of requesting the closed workspace again.
+    const closeFixture = join(sandbox, 'close-fixture');
+    mkdirSync(closeFixture);
+    await command('Network.enable');
+    const open = await fetch(`${connection.serverUrl}/htp/workspaces/open`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${connection.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: closeFixture }),
+    });
+    if (!open.ok) {
+        throw new Error(`Could not open the workspace fixture (HTTP ${open.status}).`);
+    }
+    await waitFor('the open workspace', () => centerOf('.htp-group [title="Workspace actions"]'));
+    await click('.htp-composer .cyber-dropdown__trigger', 'No workspace');
+    await click('.htp-menu--floating [role=menuitem]', 'close-fixture');
+    const hasLoaded = (workspace) =>
+        ['/htp/models', '/htp/customizations'].every((route) =>
+            workspaceLoads.some((load) => load.route === route && load.workspace === workspace && load.status === 200),
+        );
+    await waitFor('workspace models and customizations', () => hasLoaded(closeFixture));
+    workspaceLoads.length = 0;
+    await click('.htp-group [title="Workspace actions"]');
+    await click('.htp-menu--floating [role=menuitem]', 'Close workspace');
+    await waitFor('the quick-chat workspace selector', () =>
+        centerOf('.htp-composer [title="Quick chat without a workspace"]'),
+    );
+    await waitFor('quick-chat models and customizations after close', () => hasLoaded(null));
+    const rejectedLoads = workspaceLoads.filter((load) => load.workspace === closeFixture && load.status === 404);
+    if (rejectedLoads.length > 0) {
+        throw new Error(`Closing the workspace sent stale requests: ${JSON.stringify(rejectedLoads)}`);
+    }
+    await command('Network.disable');
+    console.log('✓ closing the last workspace reloads quick-chat models and customizations without stale requests');
+
     // A chat without a project runs on the default model.
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('hello without a project');
     await press('Enter', 'Enter', 13);
     await waitFor('the reply', async () => (await text()).includes('you said: hello without a project'));
     console.log('✓ a chat without a project gets a reply');
+
+    const liveQuestion = 'Can you keep my question visible? [mock:slow]';
+    await waitFor('the first reply to finish', () => centerOf('.htp-composer .htp-send', 'Send'));
+    await waitFor('the first question to appear in the transcript', () =>
+        centerOf('.htp-transcript .htp-msg--user .htp-msg__bubble', 'hello without a project'),
+    );
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type(liveQuestion);
+    await press('Enter', 'Enter', 13);
+    await waitFor('the second reply to start streaming', async () =>
+        (await text()).includes('still working, line 01 of 60'),
+    );
+    const questions = await evaluate(
+        "[...document.querySelectorAll('.htp-transcript .htp-msg--user .htp-msg__bubble')].map((bubble) => bubble.innerText.trim())",
+    );
+    if (questions.join('\n') !== `hello without a project\n${liveQuestion}`) {
+        throw new Error(
+            `The user questions should appear once each while the model is streaming: ${JSON.stringify(questions)}`,
+        );
+    }
+    await click('.htp-composer .htp-send', 'Stop');
+    await waitFor('the slow reply to stop', () => centerOf('.htp-composer .htp-send', 'Send'));
+    console.log('✓ both questions stay visible exactly once while the second reply streams');
+
+    await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    await click(reasoningPicker, 'Default');
+    await click('.htp-menu--floating [role=menuitem]', 'Medium');
+    await waitFor('the live reasoning effort to update', () => centerOf(reasoningPicker, 'Medium'));
+    await click(reasoningPicker, 'Medium');
+    await click('.htp-menu--floating [role=menuitem]', 'Default');
+    await waitFor('the live reasoning effort to reset', () => centerOf(reasoningPicker, 'Default'));
+    await searchModels('.htp-composer', 'scripted', { choose: true });
+    await waitFor(
+        'the reasoning picker to hide after switching models',
+        async () => !(await centerOf(reasoningPicker)),
+    );
+    console.log('✓ a live chat can set and reset reasoning effort');
 
     // The form of a new automation offers the same models, and the automation runs without a project.
     await click('.htp-destination', 'Automations');
@@ -299,6 +416,71 @@ try {
         30000,
     );
     console.log('✓ an automation created without a project runs and its reply is shown');
+
+    await click('.htp-destination', 'Customizations');
+    await click('.htp-view .cyber-dropdown__trigger', 'New');
+    await click('.htp-menu--floating [role=menuitem]', 'Custom agent');
+    await waitFor('the new custom agent name field', () => centerOf('.htp-dialog input'));
+    await type('save-shortcut');
+    await press('Enter', 'Enter', 13);
+    const agentFile = join(copilotHome, 'agents', 'save-shortcut.agent.md');
+    await waitFor('the new agent file', () => existsSync(agentFile));
+    await waitFor('the new agent in Monaco', () => centerOf('.htp-file .monaco-editor .view-lines', 'Describe'));
+    const template = readFileSync(agentFile, 'utf8');
+    const edit = 'Keep replies concise.';
+    const saveModifier = process.platform === 'darwin' ? 4 : 2;
+    await click('.htp-file .monaco-editor .view-lines', 'Describe');
+    await press('End', 'End', 35, saveModifier);
+    await type(edit);
+    await waitFor('the edited agent to be marked unsaved', () => centerOf('.htp-file__dirty'));
+    if (readFileSync(agentFile, 'utf8') !== template) {
+        throw new Error('The agent file changed before pressing the save shortcut.');
+    }
+    await press('s', 'KeyS', 83, saveModifier);
+    await waitFor(
+        'the new agent edit to reach disk after the save shortcut',
+        () => readFileSync(agentFile, 'utf8') === template + edit,
+    );
+    console.log('✓ the save shortcut writes edits to a newly created custom agent');
+
+    await click('.htp-destination', 'Settings');
+    const fallbackInput = '[aria-label="Fallback context window"]';
+    const thresholdInput = '[aria-label="Compaction threshold percentage"]';
+    const enterNumber = async (selector, value) => {
+        await evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: 'center' })`);
+        await click(selector);
+        await press('a', 'KeyA', 65, saveModifier);
+        await type(value);
+        await press('Enter', 'Enter', 13);
+    };
+    const persistedSettings = async () =>
+        (
+            await fetch(`${connection.serverUrl}/htp/settings`, {
+                headers: { Authorization: `Bearer ${connection.token}` },
+            })
+        ).json();
+    await enterNumber(fallbackInput, '16000');
+    await waitFor(
+        'the new fallback context to be saved',
+        async () => (await persistedSettings()).compactionContextTokens === 16_000,
+    );
+    await enterNumber(thresholdInput, '65');
+    await waitFor(
+        'the new compaction threshold to be saved',
+        async () => (await persistedSettings()).compactionThresholdPercent === 65,
+    );
+    const compaction = `.htp-settings__section:has(${thresholdInput})`;
+    await searchModels(compaction, 'alternate', { choose: true });
+    await waitFor(
+        'the summarizing model to be saved',
+        async () => (await persistedSettings()).compactionModelId === 'mock/alternate',
+    );
+    await click(`${compaction} button.cyber-btn`, 'Use session model');
+    await waitFor(
+        'the summarizing model to follow the session again',
+        async () => (await persistedSettings()).compactionModelId === null,
+    );
+    console.log('✓ Settings saves all compaction controls and can reset the summarizing model');
 
     socket.close();
     finish();

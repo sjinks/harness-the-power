@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { ModeInfo, ModelInfo, PermissionPreset } from '../../shared/protocol';
 import { formatTokens, nonEmpty, providerOf, shortModelName } from '../lib/format';
-import { Dropdown, DropdownHeader, DropdownItem, Icon } from './ui';
+import { Dropdown, DropdownDivider, DropdownHeader, DropdownItem, Icon } from './ui';
 
 const MODE_ICONS: Record<string, string> = { build: 'zap', ask: 'message', plan: 'file-text' };
 
@@ -79,39 +79,96 @@ export function ModePicker({ modes, value, onSelect, disabled }: ModePickerProps
     );
 }
 
+function effortLabel(effort: string | null): string {
+    if (effort === 'xhigh') {
+        return 'Extra high';
+    }
+    return effort ? effort.charAt(0).toUpperCase() + effort.slice(1) : 'Default';
+}
+
+export function ReasoningPicker({
+    efforts,
+    value,
+    onSelect,
+    disabled,
+}: {
+    readonly efforts: string[];
+    readonly value: string | null;
+    readonly onSelect: (effort: string | null) => void;
+    readonly disabled?: boolean;
+}): React.ReactNode {
+    return (
+        <Dropdown
+            align="end"
+            up
+            triggerClass="htp-chip"
+            triggerTitle="Reasoning effort"
+            label={<>Reasoning · {effortLabel(value)}</>}
+            disabled={disabled}
+        >
+            {(close) => [
+                <DropdownHeader key="heading">Reasoning effort</DropdownHeader>,
+                ...[null, ...efforts].map((effort) => (
+                    <DropdownItem
+                        key={effort ?? 'default'}
+                        active={effort === value}
+                        onSelect={() => {
+                            close();
+                            if (effort !== value) {
+                                onSelect(effort);
+                            }
+                        }}
+                    >
+                        {effortLabel(effort)}
+                    </DropdownItem>
+                )),
+            ]}
+        </Dropdown>
+    );
+}
+
 interface ModelPickerProps {
     readonly models: ModelInfo[];
     readonly value?: string;
     readonly defaultModelId?: string;
     readonly onSelect: (modelId: string) => Promise<void> | void;
     readonly disabled?: boolean;
+    readonly emptyLabel?: string;
 }
 
-const MAX_ROWS = 200;
-
 /** Model picker with search. Only models whose provider has credentials, or that need none, are offered. */
-export function ModelPicker({ models, value, defaultModelId, onSelect, disabled }: ModelPickerProps): React.ReactNode {
+export function ModelPicker({
+    models,
+    value,
+    defaultModelId,
+    onSelect,
+    disabled,
+    emptyLabel = 'Default model',
+}: ModelPickerProps): React.ReactNode {
     const [query, setQuery] = useState('');
     const available = useMemo(() => models.filter((model) => model.hasApiKey), [models]);
     const active = available.find((model) => model.id === value);
     const shown = useMemo(() => {
         const needle = query.trim().toLowerCase();
-        const matching = needle ? available.filter((model) => model.id.toLowerCase().includes(needle)) : available;
-        return [...matching]
-            .sort((a, b) => {
-                if (a.id === defaultModelId) {
-                    return -1;
-                }
-                if (b.id === defaultModelId) {
-                    return 1;
-                }
-                return (
-                    b.useCount - a.useCount ||
-                    providerOf(a.id).localeCompare(providerOf(b.id)) ||
-                    a.modelName.localeCompare(b.modelName)
-                );
-            })
-            .slice(0, MAX_ROWS);
+        const matching = needle
+            ? available.filter(
+                  (model) =>
+                      model.id.toLowerCase().includes(needle) || model.displayName?.toLowerCase().includes(needle),
+              )
+            : available;
+        return [...matching].sort((a, b) => {
+            if (a.id === defaultModelId) {
+                return -1;
+            }
+            if (b.id === defaultModelId) {
+                return 1;
+            }
+            return (
+                b.useCount - a.useCount ||
+                providerOf(a.id).localeCompare(providerOf(b.id)) ||
+                a.modelName.localeCompare(b.modelName)
+            );
+        });
     }, [available, query, defaultModelId]);
 
     return (
@@ -124,7 +181,9 @@ export function ModelPicker({ models, value, defaultModelId, onSelect, disabled 
             label={
                 <>
                     <Icon name="chip" size={15} />
-                    <span className="htp-truncate">{active ? shortModelName(active.id) : 'Default model'}</span>
+                    <span className="htp-truncate">
+                        {active ? (active.displayName ?? shortModelName(active.id)) : emptyLabel}
+                    </span>
                 </>
             }
         >
@@ -154,13 +213,14 @@ export function ModelPicker({ models, value, defaultModelId, onSelect, disabled 
                 ),
                 ...shown.map((model, index) => {
                     const provider = providerOf(model.id);
-                    // A header opens each group of providers, which the picker lists in a row.
-                    const header =
-                        provider !== (index > 0 ? providerOf(shown[index - 1].id) : undefined) ? (
-                            <DropdownHeader key={`h-${model.id}`}>{provider}</DropdownHeader>
-                        ) : null;
+                    const startsProviderGroup = index === 0 || provider !== providerOf(shown[index - 1].id);
                     return [
-                        header,
+                        startsProviderGroup && index > 0 && <DropdownDivider key={`divider-${model.id}`} />,
+                        startsProviderGroup && (
+                            <DropdownHeader key={`h-${model.id}`} className="htp-menu__provider">
+                                {provider}
+                            </DropdownHeader>
+                        ),
                         <DropdownItem
                             key={model.id}
                             active={model.id === active?.id}
@@ -177,7 +237,7 @@ export function ModelPicker({ models, value, defaultModelId, onSelect, disabled 
                                 void onSelect(model.id);
                             }}
                         >
-                            {model.modelName}
+                            {model.displayName ?? model.modelName}
                         </DropdownItem>,
                     ];
                 }),

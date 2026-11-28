@@ -1,8 +1,15 @@
 import { useState } from 'react';
+import {
+    DEFAULT_COMPACTION_CONTEXT_TOKENS,
+    DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+    MAX_COMPACTION_CONTEXT_TOKENS,
+    MIN_COMPACTION_CONTEXT_TOKENS,
+} from '../../shared/compaction';
 import type { AppSettings, PermissionPreset } from '../../shared/protocol';
 import { loadTheme, saveTheme } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
+import { ChatGptSettings } from './ChatGptSettings';
 import { ModelPicker, PermissionPicker } from './pickers';
 import { Alert, Icon } from './ui';
 
@@ -39,6 +46,46 @@ function Row({
             </div>
             <div className="htp-settings__control">{children}</div>
         </div>
+    );
+}
+
+function NumberSetting({
+    label,
+    value,
+    min,
+    max,
+    onSave,
+}: {
+    readonly label: string;
+    readonly value: number;
+    readonly min: number;
+    readonly max: number;
+    readonly onSave: (value: number) => void;
+}): React.ReactNode {
+    return (
+        <input
+            key={value}
+            className="cyber-input cyber-input--sm htp-settings__number"
+            aria-label={label}
+            type="number"
+            min={min}
+            max={max}
+            required
+            defaultValue={value}
+            onBlur={(event) => {
+                const input = event.currentTarget;
+                if (!input.validity.valid) {
+                    input.value = String(value);
+                } else if (input.valueAsNumber !== value) {
+                    onSave(input.valueAsNumber);
+                }
+            }}
+            onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                    event.currentTarget.blur();
+                }
+            }}
+        />
     );
 }
 
@@ -97,6 +144,9 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                     </Row>
                 </Section>
                 <Section title="Models">
+                    <Row label="ChatGPT" hint="Use your ChatGPT plan for eligible AI requests.">
+                        <ChatGptSettings app={app} />
+                    </Row>
                     <Row label="Credentials" hint="Provider keys come from the environment and from .env files.">
                         <div className="htp-settings__providers">
                             {state.runtime?.providers.length ? (
@@ -140,10 +190,57 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                         !state.runtime.ollama.reachable &&
                         state.models.every((model) => !model.hasApiKey) && (
                             <Alert tone="warning" title="No model is available">
-                                Add a provider key to the environment, or install Ollama and pull a model such as{' '}
-                                <code>qwen3</code>.
+                                Connect a ChatGPT account, add a provider key to the environment, or install Ollama and
+                                pull a model such as <code>qwen3</code>.
                             </Alert>
                         )}
+                </Section>
+                <Section title="Context compaction">
+                    <Row
+                        label="Summarizing model"
+                        hint="Summarizes older turns when the conversation fills its context budget."
+                    >
+                        <ModelPicker
+                            models={state.models}
+                            value={settings?.compactionModelId ?? undefined}
+                            emptyLabel={settings?.compactionModelId ?? 'Use session model'}
+                            onSelect={(compactionModelId) => save({ compactionModelId })}
+                        />
+                        {settings?.compactionModelId && (
+                            <button
+                                type="button"
+                                className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                                onClick={() => save({ compactionModelId: null })}
+                            >
+                                Use session model
+                            </button>
+                        )}
+                    </Row>
+                    <Row
+                        label="Fallback context window"
+                        hint="Tokens to assume when models.dev has no limit for the selected model."
+                    >
+                        <NumberSetting
+                            label="Fallback context window"
+                            value={settings?.compactionContextTokens ?? DEFAULT_COMPACTION_CONTEXT_TOKENS}
+                            min={MIN_COMPACTION_CONTEXT_TOKENS}
+                            max={MAX_COMPACTION_CONTEXT_TOKENS}
+                            onSave={(compactionContextTokens) => save({ compactionContextTokens })}
+                        />
+                    </Row>
+                    <Row
+                        label="Compaction threshold"
+                        hint="Percentage of the available conversation budget that triggers summarization."
+                    >
+                        <NumberSetting
+                            label="Compaction threshold percentage"
+                            value={settings?.compactionThresholdPercent ?? DEFAULT_COMPACTION_THRESHOLD_PERCENT}
+                            min={1}
+                            max={100}
+                            onSave={(compactionThresholdPercent) => save({ compactionThresholdPercent })}
+                        />
+                        <span aria-hidden="true">%</span>
+                    </Row>
                 </Section>
                 <Section title="Appearance">
                     <Row label="Theme" hint="Cybercore accent colors.">

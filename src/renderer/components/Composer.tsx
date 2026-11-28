@@ -1,10 +1,11 @@
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { CHATGPT_USAGE_URL } from '../../shared/chatgpt';
 import type { PermissionPreset, SkillInfo } from '../../shared/protocol';
 import type { SessionConnection, SessionViewState } from '../hooks/useSession';
 import { type AppState, workspaceHome, workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
-import { ModePicker, ModelPicker, PermissionPicker, modeIcon } from './pickers';
+import { ModePicker, ModelPicker, PermissionPicker, ReasoningPicker, modeIcon } from './pickers';
 import { Dropdown, DropdownDivider, DropdownHeader, DropdownItem, Icon, Spinner } from './ui';
 
 interface ComposerProps {
@@ -101,6 +102,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const [text, setText] = useState('');
     const [highlight, setHighlight] = useState(0);
     const [dismissed, setDismissed] = useState(false);
+    const [savingReasoning, setSavingReasoning] = useState(false);
     const textarea = useRef<HTMLTextAreaElement>(null);
     const running = Boolean(session?.view.running);
 
@@ -146,7 +148,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
 
     const submit = async (): Promise<void> => {
         const raw = text.trim();
-        if (!raw) {
+        if (!raw || savingReasoning) {
             return;
         }
         const content = expandSlash(raw, skills);
@@ -200,6 +202,31 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const draft = state.draft;
     const modeId = session ? session.view.modeId : draft.modeId;
     const modelId = session ? session.view.modelId : (draft.modelId ?? state.defaultModelId);
+    const efforts = state.models.find((model) => model.id === modelId && model.hasApiKey)?.reasoningEfforts;
+    const reasoning = session
+        ? state.sessions.find((summary) => summary.id === session.connection.threadId)?.reasoning
+        : draft.reasoning;
+    const effort =
+        reasoning && reasoning.modelId === modelId && efforts?.includes(reasoning.effort) ? reasoning.effort : null;
+    const selectReasoning = async (selected: string | null): Promise<void> => {
+        if (!modelId) {
+            return;
+        }
+        if (!session) {
+            app.updateDraft({ reasoning: selected === null ? undefined : { modelId, effort: selected } });
+            return;
+        }
+        setSavingReasoning(true);
+        try {
+            await app.setReasoning(session.connection.threadId, session.connection.workspacePath, modelId, selected);
+        } catch (error) {
+            app.fail(error, 'Changing reasoning effort');
+        } finally {
+            setSavingReasoning(false);
+        }
+    };
+    const usingChatGptPlan =
+        modelId?.startsWith('chatgpt/') && state.models.some((model) => model.id === modelId && model.hasApiKey);
     const permissions = session ? presetOf(session.view) : draft.permissions;
     const workspacePath = session ? session.connection.workspacePath : draft.workspacePath;
     const workspace = state.workspaces.find((candidate) => candidate.path === workspacePath);
@@ -288,7 +315,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         <div className={`htp-composer ${session ? '' : 'htp-composer--welcome'}`}>
             <div className="htp-composer__context">
                 {workspaceMenu}
-                <ModePicker modes={state.modes} value={modeId} onSelect={selectMode} />
+                <ModePicker modes={state.modes} value={modeId} onSelect={selectMode} disabled={savingReasoning} />
                 <PermissionPicker
                     value={permissions}
                     onSelect={(preset) => {
@@ -352,10 +379,22 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                         )}
                     </span>
                     <span className="htp-grow" />
+                    {usingChatGptPlan && (
+                        <a
+                            className="htp-link"
+                            href={CHATGPT_USAGE_URL}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Manage ChatGPT usage"
+                        >
+                            Using ChatGPT plan
+                        </a>
+                    )}
                     <ModelPicker
                         models={state.models}
                         value={modelId}
                         defaultModelId={state.defaultModelId}
+                        disabled={savingReasoning}
                         onSelect={(id) =>
                             session
                                 ? session.connection
@@ -364,6 +403,14 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                 : app.updateDraft({ modelId: id })
                         }
                     />
+                    {efforts && efforts.length > 0 && (
+                        <ReasoningPicker
+                            efforts={efforts}
+                            value={effort}
+                            onSelect={(selected) => void selectReasoning(selected)}
+                            disabled={savingReasoning || session?.view.status === 'connecting'}
+                        />
+                    )}
                     {running && session ? (
                         <button
                             type="button"
@@ -382,7 +429,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                             type="button"
                             className="cyber-btn cyber-btn--sm cyber-btn--filled htp-send"
                             title="Send (Enter)"
-                            disabled={!text.trim() || session?.view.status === 'connecting'}
+                            disabled={!text.trim() || savingReasoning || session?.view.status === 'connecting'}
                             onClick={() => void submit()}
                         >
                             <Icon name="arrow-up" size={14} /> Send

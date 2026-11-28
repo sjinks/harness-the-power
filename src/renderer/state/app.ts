@@ -70,6 +70,7 @@ export interface SessionDraft {
     workspacePath?: string;
     modeId?: string;
     modelId?: string;
+    reasoning?: SessionSummary['reasoning'];
     permissions: PermissionPreset;
 }
 

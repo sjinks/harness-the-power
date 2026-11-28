@@ -2,6 +2,7 @@ import { type UtilityProcess, utilityProcess } from 'electron';
 import { type WriteStream, createWriteStream, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import type { ChatGptAccess } from '../shared/chatgpt.js';
 import { createLogger } from '../runtime/log.js';
 
 export interface RuntimeReady {
@@ -29,6 +30,7 @@ export class RuntimeHost {
     readonly #entry: string;
     readonly #env: NodeJS.ProcessEnv;
     readonly #logFile: string;
+    readonly #chatGptAccess: () => Promise<ChatGptAccess | undefined>;
     #child: UtilityProcess | undefined;
     #log: WriteStream | undefined;
     readonly #logger = createLogger('electron');
@@ -38,10 +40,16 @@ export class RuntimeHost {
     #stoppedByUser = false;
     readonly #listeners = new Set<(state: RuntimeState) => void>();
 
-    constructor(options: { entry: string; env: NodeJS.ProcessEnv; logFile: string }) {
+    constructor(options: {
+        entry: string;
+        env: NodeJS.ProcessEnv;
+        logFile: string;
+        chatGptAccess: () => Promise<ChatGptAccess | undefined>;
+    }) {
         this.#entry = options.entry;
         this.#env = options.env;
         this.#logFile = options.logFile;
+        this.#chatGptAccess = options.chatGptAccess;
     }
 
     get generation(): number {
@@ -66,6 +74,20 @@ export class RuntimeHost {
     start(): void {
         this.#stoppedByUser = false;
         this.#spawn();
+    }
+
+    chatGptChanged(): void {
+        this.#child?.postMessage({ type: 'chatgpt-changed' });
+    }
+
+    async #replyWithChatGptAccess(child: UtilityProcess, id: number): Promise<void> {
+        const result = await this.#chatGptAccess().then(
+            (access) => ({ access }),
+            () => ({ error: 'Could not access the ChatGPT session. Check the account in Settings.' }),
+        );
+        if (child === this.#child) {
+            child.postMessage({ type: 'chatgpt-access-result', id, ...result });
+        }
     }
 
     #spawn(): void {
@@ -93,6 +115,11 @@ export class RuntimeHost {
         child.stdout?.on('data', pipe);
         child.stderr?.on('data', pipe);
         child.on('message', (message: unknown) => {
+            const request = message as { type?: unknown; id?: unknown } | undefined;
+            if (child === this.#child && request?.type === 'chatgpt-access' && typeof request.id === 'number') {
+                void this.#replyWithChatGptAccess(child, request.id);
+                return;
+            }
             if (!isReady(message) || generation !== this.#generation) {
                 return;
             }

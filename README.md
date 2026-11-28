@@ -39,6 +39,10 @@ run `node node_modules/electron/install.js` once in that case.
 
 The model picker lists what the harness can use. It needs one of these:
 
+- **ChatGPT plan usage** in the desktop app. Open **Settings → Models → ChatGPT** and choose **Continue with ChatGPT**.
+  Complete sign-in and grant plan usage in your browser, then select a `chatgpt/` model. Eligible requests use the
+  selected account’s ChatGPT plan. The app encrypts saved credentials with Electron’s `safeStorage` and requires
+  a working system keyring on Linux. This gateway supports streaming Responses API requests.
 - **A provider key** in the environment, or in a `.env` file next to the app or in its data folder. Keys are named as
   the provider expects; the Settings view shows which providers were found and which variable each one wants.
   Models are written as `provider/model`.
@@ -55,6 +59,19 @@ The model picker lists what the harness can use. It needs one of these:
 
 A new session starts on the model you picked last, else the one you used most, else a local Ollama model. A custom
 agent whose file names a model runs on that model.
+
+The **Reasoning** picker next to the model shows supported effort levels for OpenAI, ChatGPT, and Anthropic models
+with published levels. The effort is saved with the conversation for the selected model. Choose **Default** to use
+the provider’s default effort.
+
+### Context compaction
+
+Long conversations are automatically summarized while their original messages remain in the transcript. In
+**Settings → Context compaction**, choose a summarizing model, a fallback context window, and a trigger percentage.
+By default the session’s model summarizes, the fallback is 32,768 tokens, and summarization starts at 80% of the
+conversation budget. The runtime uses provider-specific limits from [models.dev](https://models.dev/) when available
+and accounts for a smaller window allocated by Ollama. The conversation budget leaves room for instructions, tools,
+earlier summaries, and replies.
 
 ## Configuration it reads
 

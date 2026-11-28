@@ -392,6 +392,11 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             await services.workspaces.sendMessage(workspacePath, c.req.param('threadId'), content);
             return c.json({ ok: true });
         }),
+        route('/htp/sessions/:threadId/reasoning', 'PUT', async (c) => {
+            const { modelId, effort } = await body<{ modelId: string; effort: string | null }>(c);
+            await WorkspaceManager.setReasoning(workspaceOf(services, c), c.req.param('threadId'), modelId, effort);
+            return c.json({ ok: true });
+        }),
         route('/htp/sessions/:threadId/done', 'POST', async (c) => {
             const { workspacePath, done } = await body<{ workspacePath?: string; done: boolean }>(c);
             await services.workspaces.markDone(workspacePath, c.req.param('threadId'), done);
