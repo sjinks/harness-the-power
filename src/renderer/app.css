@@ -2121,6 +2121,10 @@ button {
     max-width: 980px;
 }
 
+.htp-settings__tabs {
+    flex-wrap: wrap;
+}
+
 .htp-settings__section {
     margin-block-end: var(--space-xl);
 }

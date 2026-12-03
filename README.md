@@ -85,7 +85,7 @@ Choose **Default** to use the provider’s default behavior.
 
 ### External folders
 
-In **Settings → External folders**, select a workspace and add a folder by absolute path or with `~/`. Choose
+In **Settings → Workspace & data → External folders**, select a workspace and add a folder by absolute path or with `~/`. Choose
 **Read-only** to let agents open, list, and search files there, or **Read/write** to also allow in-place edits.
 Grants apply to that workspace’s file tools, including its Telegram sessions. Remove a grant to revoke access.
 
@@ -99,7 +99,7 @@ those notes. A Telegram conversation continued from the desktop still uses its o
 ### Context compaction
 
 Long conversations are automatically summarized while their original messages remain in the transcript. In
-**Settings → Context compaction**, choose a summarizing model, a fallback context window, and a trigger percentage.
+**Settings → Agent → Context compaction**, choose a summarizing model, a fallback context window, and a trigger percentage.
 By default the session’s model summarizes, the fallback is 32,768 tokens, and summarization starts at 80% of the
 conversation budget. The runtime uses provider-specific limits from [models.dev](https://models.dev/) when available
 and accounts for a smaller window allocated by Ollama. The conversation budget leaves room for instructions, tools,

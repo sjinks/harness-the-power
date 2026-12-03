@@ -813,9 +813,27 @@ try {
     console.log('✓ the Customizations checkbox disables and restores an individual agent');
 
     await click('.htp-destination', 'Settings');
+    const settingsTabs = '.htp-settings__tabs [role="tab"]';
+    await click(settingsTabs, 'Agent');
+    await press('End', 'End', 35);
+    await waitFor('keyboard navigation to the Interface settings', () =>
+        evaluate(`(() => {
+            const tab = document.activeElement;
+            const panel = document.getElementById(tab.getAttribute('aria-controls'));
+            const visible = [...document.querySelectorAll('.htp-settings [role="tabpanel"]')].filter((item) => !item.hidden);
+            return tab.textContent.trim() === 'Interface' && tab.getAttribute('aria-selected') === 'true' &&
+                visible.length === 1 && visible[0] === panel && panel.textContent.includes('Keyboard shortcuts');
+        })()`),
+    );
+    await press('ArrowRight', 'ArrowRight', 39);
+    await waitFor('keyboard navigation to wrap to the Agent tab', () =>
+        evaluate(`document.activeElement.matches('${settingsTabs}[aria-selected="true"]') &&
+            document.activeElement.textContent.trim() === 'Agent'`),
+    );
+    await click(settingsTabs, 'Telegram');
     await waitFor('Telegram settings with polling off', () =>
         evaluate(`(() => {
-        const form = document.querySelector('.htp-telegram-fields');
+        const form = document.querySelector('.htp-settings [role="tabpanel"]:not([hidden]) .htp-telegram-fields');
         return Boolean(form?.querySelector('input[type="password"]') && !form.querySelector('input[type="checkbox"]').checked && form.querySelector('[role="status"]').textContent === 'Off');
     })()`),
     );
@@ -824,6 +842,11 @@ try {
     await evaluate(`document.querySelector('${telegramAllowlist}').scrollIntoView({ block: 'center' })`);
     await click(telegramAllowlist);
     await type('123 ,  456');
+    await click(settingsTabs, 'Models');
+    await click(settingsTabs, 'Telegram');
+    await waitFor('the unsaved Telegram draft after switching Settings tabs', () =>
+        evaluate(`document.querySelector('${telegramAllowlist}').value === '123 ,  456'`),
+    );
     await evaluate(`(() => {
         const workspace = document.querySelector('.htp-telegram-fields select');
         const scratch = [...workspace.options].find((option) => option.textContent === 'Scratch Workspace');
@@ -847,6 +870,7 @@ try {
         ),
     );
     console.log('✓ Telegram settings save the Scratch workspace and a comma-separated allowlist');
+    await click(settingsTabs, 'Agent');
     const fallbackInput = '[aria-label="Fallback context window"]';
     const thresholdInput = '[aria-label="Compaction threshold percentage"]';
     const enterNumber = async (selector, value) => {
@@ -895,6 +919,7 @@ try {
     if (!reopen.ok) {
         throw new Error(`Could not reopen the workspace fixture (HTTP ${reopen.status}).`);
     }
+    await click(settingsTabs, 'Workspace & data');
     const grantInput = 'input[aria-label="External folder path"]';
     const workspaceChoice = await waitFor('Settings to list the reopened workspace', () =>
         evaluate(`[...document.querySelectorAll('.htp-external-folders label select option')]

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import {
     DEFAULT_COMPACTION_CONTEXT_TOKENS,
     DEFAULT_COMPACTION_THRESHOLD_PERCENT,
@@ -20,6 +20,37 @@ const THEMES: { id: string; label: string }[] = [
     { id: 'acid', label: 'Acid' },
     { id: 'amber', label: 'Amber' },
 ];
+
+const SETTINGS_TABS = [
+    { id: 'agent', label: 'Agent' },
+    { id: 'models', label: 'Models' },
+    { id: 'telegram', label: 'Telegram' },
+    { id: 'workspace', label: 'Workspace & data' },
+    { id: 'interface', label: 'Interface' },
+] as const;
+
+function SettingsPanel({
+    id,
+    active,
+    children,
+}: {
+    readonly id: string;
+    readonly active: boolean;
+    readonly children: React.ReactNode;
+}): React.ReactNode {
+    return (
+        <div
+            id={`${id}-panel`}
+            className="htp-view__body"
+            role="tabpanel"
+            aria-labelledby={`${id}-tab`}
+            hidden={!active}
+            tabIndex={0}
+        >
+            {children}
+        </div>
+    );
+}
 
 function Section({ title, children }: { readonly title: string; readonly children: React.ReactNode }): React.ReactNode {
     return (
@@ -239,6 +270,8 @@ function ExternalFolders({ app }: { readonly app: AppController }): React.ReactN
 export function SettingsView({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     const [theme, setTheme] = useState(loadTheme());
+    const [activeTab, setActiveTab] = useState<(typeof SETTINGS_TABS)[number]['id']>('agent');
+    const tabsId = useId();
     const settings = state.settings;
     const save = (patch: Partial<AppSettings>): void => {
         void app.api.updateSettings(patch).then(
@@ -255,7 +288,52 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                 <h2 className="htp-view__title">Settings</h2>
                 <span className="htp-text-muted">Harness the Power {state.runtime?.version}</span>
             </header>
-            <div className="htp-view__body">
+            <div
+                className="cyber-tabs htp-sections htp-settings__tabs"
+                role="tablist"
+                aria-label="Settings sections"
+                onKeyDown={(event) => {
+                    const current = SETTINGS_TABS.findIndex((tab) => tab.id === activeTab);
+                    const last = SETTINGS_TABS.length - 1;
+                    let next: number;
+                    switch (event.key) {
+                        case 'ArrowLeft':
+                            next = current === 0 ? last : current - 1;
+                            break;
+                        case 'ArrowRight':
+                            next = current === last ? 0 : current + 1;
+                            break;
+                        case 'Home':
+                            next = 0;
+                            break;
+                        case 'End':
+                            next = last;
+                            break;
+                        default:
+                            return;
+                    }
+                    event.preventDefault();
+                    setActiveTab(SETTINGS_TABS[next].id);
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+                }}
+            >
+                {SETTINGS_TABS.map(({ id, label }) => (
+                    <button
+                        key={id}
+                        id={`${tabsId}-${id}-tab`}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === id}
+                        aria-controls={`${tabsId}-${id}-panel`}
+                        tabIndex={activeTab === id ? 0 : -1}
+                        className={`cyber-tab htp-section ${activeTab === id ? 'cyber-tab--active' : ''}`}
+                        onClick={() => setActiveTab(id)}
+                    >
+                        {label}
+                    </button>
+                ))}
+            </div>
+            <SettingsPanel id={`${tabsId}-agent`} active={activeTab === 'agent'}>
                 <Section title="New sessions">
                     <Row
                         label="Permissions"
@@ -278,7 +356,7 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                         />
                     </Row>
                 </Section>
-                <Section title="Agent">
+                <Section title="Tools">
                     <Row
                         label="Code mode"
                         hint="The agent answers what needs several reads with one TypeScript program. The program can call the reading tools and nothing else, so it never waits for an approval."
@@ -295,10 +373,56 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                         </label>
                     </Row>
                 </Section>
-                <Section title="External folders">
-                    <ExternalFolders app={app} />
+                <Section title="Context compaction">
+                    <Row
+                        label="Summarizing model"
+                        hint="Summarizes older turns when the conversation fills its context budget."
+                    >
+                        <ModelPicker
+                            models={state.models}
+                            value={settings?.compactionModelId ?? undefined}
+                            emptyLabel={settings?.compactionModelId ?? 'Use session model'}
+                            onSelect={(compactionModelId) => save({ compactionModelId })}
+                        />
+                        {settings?.compactionModelId && (
+                            <button
+                                type="button"
+                                className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                                onClick={() => save({ compactionModelId: null })}
+                            >
+                                Use session model
+                            </button>
+                        )}
+                    </Row>
+                    <Row
+                        label="Fallback context window"
+                        hint="Tokens to assume when models.dev has no limit for the selected model."
+                    >
+                        <NumberSetting
+                            label="Fallback context window"
+                            value={settings?.compactionContextTokens ?? DEFAULT_COMPACTION_CONTEXT_TOKENS}
+                            min={MIN_COMPACTION_CONTEXT_TOKENS}
+                            max={MAX_COMPACTION_CONTEXT_TOKENS}
+                            onSave={(compactionContextTokens) => save({ compactionContextTokens })}
+                        />
+                    </Row>
+                    <Row
+                        label="Compaction threshold"
+                        hint="Percentage of the available conversation budget that triggers summarization."
+                    >
+                        <NumberSetting
+                            label="Compaction threshold percentage"
+                            value={settings?.compactionThresholdPercent ?? DEFAULT_COMPACTION_THRESHOLD_PERCENT}
+                            min={1}
+                            max={100}
+                            onSave={(compactionThresholdPercent) => save({ compactionThresholdPercent })}
+                        />
+                        <span aria-hidden="true">%</span>
+                    </Row>
                 </Section>
-                <Section title="Models">
+            </SettingsPanel>
+            <SettingsPanel id={`${tabsId}-models`} active={activeTab === 'models'}>
+                <Section title="Providers">
                     <Row label="ChatGPT" hint="Use your ChatGPT plan for eligible AI requests.">
                         <ChatGptSettings app={app} />
                     </Row>
@@ -350,58 +474,46 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             </Alert>
                         )}
                 </Section>
-                {state.runtime && (
-                    <Section title="Telegram">
-                        <TelegramSettingsForm app={app} workspaces={state.workspaces} />
-                    </Section>
-                )}
-                <Section title="Context compaction">
-                    <Row
-                        label="Summarizing model"
-                        hint="Summarizes older turns when the conversation fills its context budget."
-                    >
-                        <ModelPicker
-                            models={state.models}
-                            value={settings?.compactionModelId ?? undefined}
-                            emptyLabel={settings?.compactionModelId ?? 'Use session model'}
-                            onSelect={(compactionModelId) => save({ compactionModelId })}
-                        />
-                        {settings?.compactionModelId && (
-                            <button
-                                type="button"
-                                className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                                onClick={() => save({ compactionModelId: null })}
-                            >
-                                Use session model
-                            </button>
-                        )}
+            </SettingsPanel>
+            <SettingsPanel id={`${tabsId}-telegram`} active={activeTab === 'telegram'}>
+                {state.runtime && <TelegramSettingsForm app={app} workspaces={state.workspaces} />}
+            </SettingsPanel>
+            <SettingsPanel id={`${tabsId}-workspace`} active={activeTab === 'workspace'}>
+                <Section title="External folders">
+                    <ExternalFolders app={app} />
+                </Section>
+                <Section title="Data">
+                    <Row label="Runtime data" hint="Conversations, settings and logs live here.">
+                        <button
+                            type="button"
+                            className="htp-link"
+                            title="Open the data folder"
+                            onClick={() =>
+                                void window.htp?.showItemInFolder(`${state.runtime?.dataDir ?? ''}/logs/runtime.log`)
+                            }
+                        >
+                            <Icon name="folder-open" size={14} />
+                            {state.runtime?.dataDir}
+                        </button>
                     </Row>
                     <Row
-                        label="Fallback context window"
-                        hint="Tokens to assume when models.dev has no limit for the selected model."
+                        label="Copilot configuration"
+                        hint="Personal instructions, skills, agents, MCP and language servers are read from here."
                     >
-                        <NumberSetting
-                            label="Fallback context window"
-                            value={settings?.compactionContextTokens ?? DEFAULT_COMPACTION_CONTEXT_TOKENS}
-                            min={MIN_COMPACTION_CONTEXT_TOKENS}
-                            max={MAX_COMPACTION_CONTEXT_TOKENS}
-                            onSave={(compactionContextTokens) => save({ compactionContextTokens })}
-                        />
+                        <span className="htp-font-mono">{state.runtime?.copilotHome}</span>
                     </Row>
-                    <Row
-                        label="Compaction threshold"
-                        hint="Percentage of the available conversation budget that triggers summarization."
-                    >
-                        <NumberSetting
-                            label="Compaction threshold percentage"
-                            value={settings?.compactionThresholdPercent ?? DEFAULT_COMPACTION_THRESHOLD_PERCENT}
-                            min={1}
-                            max={100}
-                            onSave={(compactionThresholdPercent) => save({ compactionThresholdPercent })}
-                        />
-                        <span aria-hidden="true">%</span>
+                    <Row label="Recent workspaces" hint={`${state.runtime?.recentWorkspaces.length ?? 0} folders`}>
+                        <button
+                            type="button"
+                            className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                            onClick={() => save({ recentWorkspaces: [] })}
+                        >
+                            Clear list
+                        </button>
                     </Row>
                 </Section>
+            </SettingsPanel>
+            <SettingsPanel id={`${tabsId}-interface`} active={activeTab === 'interface'}>
                 <Section title="Appearance">
                     <Row label="Theme" hint="Cybercore accent colors.">
                         <div className="cyber-tabs cyber-tabs--pills htp-pills" role="tablist">
@@ -435,37 +547,7 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                         ))}
                     </dl>
                 </Section>
-                <Section title="Data">
-                    <Row label="Runtime data" hint="Conversations, settings and logs live here.">
-                        <button
-                            type="button"
-                            className="htp-link"
-                            title="Open the data folder"
-                            onClick={() =>
-                                void window.htp?.showItemInFolder(`${state.runtime?.dataDir ?? ''}/logs/runtime.log`)
-                            }
-                        >
-                            <Icon name="folder-open" size={14} />
-                            {state.runtime?.dataDir}
-                        </button>
-                    </Row>
-                    <Row
-                        label="Copilot configuration"
-                        hint="Personal instructions, skills, agents, MCP and language servers are read from here."
-                    >
-                        <span className="htp-font-mono">{state.runtime?.copilotHome}</span>
-                    </Row>
-                    <Row label="Recent workspaces" hint={`${state.runtime?.recentWorkspaces.length ?? 0} folders`}>
-                        <button
-                            type="button"
-                            className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                            onClick={() => save({ recentWorkspaces: [] })}
-                        >
-                            Clear list
-                        </button>
-                    </Row>
-                </Section>
-            </div>
+            </SettingsPanel>
         </div>
     );
 }
