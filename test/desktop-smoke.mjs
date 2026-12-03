@@ -789,7 +789,8 @@ try {
     // slow scripted reply keeps the agent busy for all of that.
     const agentWorks = () =>
         evaluate(
-            "(() => { const send = document.querySelector('.htp-send'); return Boolean(send && /stop/i.test(send.innerText)); })()",
+            // While the agent works the composer shows a Steer button first and a Stop button second.
+            "(() => { const send = [...document.querySelectorAll('.htp-send')]; return Boolean(send.some((button) => /stop/i.test(button.innerText))); })()",
         );
     /** Presses Escape for something that is open, and checks that the agent is still working afterwards. */
     const escapeKeepsAgent = async (label, open) => {
