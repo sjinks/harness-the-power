@@ -185,14 +185,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         appVersion,
         log,
     });
-    services.mcp.onToolsChanged((workspacePath) => {
-        // A sign-in can add tools to servers the agent could not use before; rebuild so the agent sees them.
-        const workspace = workspacePath ? services.workspaces.find(workspacePath) : services.workspaces.quick();
-        if (workspace) {
-            void services.workspaces.refresh(workspace, { force: true }).catch(() => undefined);
-        }
-    });
-    await services.workspaces.open();
+    await services.workspaces.open(undefined, { backgroundMcp: true });
     services.telegram = new TelegramService(
         join(paths.dataDir, 'telegram.json'),
         services.workspaces,

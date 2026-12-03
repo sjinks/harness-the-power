@@ -305,7 +305,7 @@ try {
         return message.result?.result?.value;
     };
     /** Page text, lower-cased: cybercore sets headings in uppercase. */
-    const text = async () => ((await evaluate('document.body.innerText')) ?? '').toLowerCase();
+    const text = async () => ((await evaluate('document.body?.innerText')) ?? '').toLowerCase();
     const shot = async (name) => {
         if (!shots) {
             return;

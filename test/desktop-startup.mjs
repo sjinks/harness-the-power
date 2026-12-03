@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { LibSQLStore } from '@mastra/libsql';
+import { MCP_SERVER_SOURCE } from './helpers/fixture.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -46,6 +47,27 @@ const configHome = join(sandbox, 'config');
 const copilotHome = join(sandbox, 'copilot-home');
 mkdirSync(configHome);
 mkdirSync(copilotHome);
+const mcpScript = join(sandbox, 'mcp-startup.cjs');
+const readyMarker = (name) => join(sandbox, `${name}-ready`);
+writeFileSync(
+    mcpScript,
+    `const timer = setInterval(() => {
+    if (!require('node:fs').existsSync(process.argv[2])) return;
+    clearInterval(timer);
+    ${MCP_SERVER_SOURCE}
+}, 20);`,
+);
+writeFileSync(
+    join(copilotHome, 'mcp-config.json'),
+    JSON.stringify({
+        mcpServers: Object.fromEntries(
+            ['first', 'second'].map((name) => [
+                name,
+                { type: 'stdio', command: 'node', args: [mcpScript, readyMarker(name)] },
+            ]),
+        ),
+    }),
+);
 const legacyDataDir = join(configHome, 'Harness the Power');
 const legacyInstructions = '# Keep the existing profile\n';
 if (process.platform === 'linux') {
@@ -252,6 +274,33 @@ try {
 
     const expected = process.platform === 'linux' ? join(configHome, 'harness-the-power') : legacyDataDir;
     const connection = await evaluate('window.htp.bootstrap()');
+    const readCustomizations = async () => {
+        const response = await fetch(`${connection.serverUrl}/htp/customizations`, {
+            headers: { Authorization: `Bearer ${connection.token}` },
+        });
+        return response.json();
+    };
+    const serverStatus = (view, name) => view.mcpServers.find((server) => server.name === name)?.status;
+    const pending = await readCustomizations();
+    if (serverStatus(pending, 'first') !== 'connecting' || serverStatus(pending, 'second') !== 'connecting') {
+        throw new Error('Expected the app to be usable while both MCP servers were still connecting.');
+    }
+    writeFileSync(readyMarker('first'), '');
+    await waitFor('the first MCP tool while the second server is still connecting', async () => {
+        const view = await readCustomizations();
+        return (
+            serverStatus(view, 'second') === 'connecting' &&
+            view.toolListing.ok &&
+            view.toolListing.modes.some((mode) => mode.tools.some((tool) => tool.name === 'first_hello'))
+        );
+    });
+    writeFileSync(readyMarker('second'), '');
+    await waitFor(
+        'the second MCP server to connect',
+        async () => serverStatus(await readCustomizations(), 'second') === 'connected',
+    );
+    console.log('✓ MCP servers connect independently after the app becomes usable');
+
     const runtime = await (
         await fetch(`${connection.serverUrl}/htp/bootstrap`, {
             headers: { Authorization: `Bearer ${connection.token}` },

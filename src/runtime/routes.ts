@@ -344,8 +344,12 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         ),
 
         route('/htp/workspaces/open', 'POST', async (c) => {
-            const { path, trusted } = await body<{ path?: string; trusted?: boolean }>(c);
-            const workspace = await services.workspaces.open(path, trusted === undefined ? {} : { trusted });
+            const { path, trusted, backgroundMcp } = await body<{
+                path?: string;
+                trusted?: boolean;
+                backgroundMcp?: boolean;
+            }>(c);
+            const workspace = await services.workspaces.open(path, { trusted, backgroundMcp });
             return c.json(WorkspaceManager.info(workspace));
         }),
         route('/htp/workspaces/close', 'POST', async (c) => {

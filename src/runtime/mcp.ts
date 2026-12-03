@@ -490,7 +490,12 @@ export class McpManager {
     }
 
     /** Reconciles the configuration while keeping unchanged connections and manual stops. */
-    async connect(workspacePath: string | undefined, configs: McpServerConfig[], log: Logger): Promise<McpConnection> {
+    async connect(
+        workspacePath: string | undefined,
+        configs: McpServerConfig[],
+        log: Logger,
+        options: { background?: boolean } = {},
+    ): Promise<McpConnection> {
         const retiring = [];
         const names = new Set(configs.map((config) => config.name));
         for (const [key, entry] of this.#entries) {
@@ -531,8 +536,12 @@ export class McpManager {
             if (previous) {
                 await McpManager.#stopEntry(previous);
             }
-            if (this.#entries.get(key) === entry) {
-                await this.#connect(entry, log);
+            if (this.#entries.get(key) !== entry) {
+                return;
+            }
+            const connected = await this.#connect(entry, log);
+            if (connected && options.background && Object.keys(entry.tools).length > 0) {
+                this.#notifyToolsChanged(workspacePath);
             }
         });
         this.#notify(workspacePath);

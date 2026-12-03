@@ -168,9 +168,9 @@ export class AppController {
             // The workspace comes first. A runtime that has just started, or restarted, does not have it open yet, and
             // nothing can be loaded for a workspace that is not open.
             if (this.#requestedWorkspace) {
-                await this.openWorkspace(this.#requestedWorkspace);
+                await this.openWorkspace(this.#requestedWorkspace, { backgroundMcp: true });
             } else if (runtime.workspaces.length === 0 && settings.recentWorkspaces[0]) {
-                await this.openWorkspace(settings.recentWorkspaces[0]);
+                await this.openWorkspace(settings.recentWorkspaces[0], { backgroundMcp: true });
             }
             // Models load in the background: a slow model catalog must not hold back the first paint. A chat without a
             // folder needs no workspace, so its models are ready to load; a folder that is not open yet is not.
@@ -449,10 +449,10 @@ export class AppController {
         }
     }
 
-    async openWorkspace(path: string, trusted?: boolean): Promise<void> {
+    async openWorkspace(path: string, options: { trusted?: boolean; backgroundMcp?: boolean } = {}): Promise<void> {
         this.set({ busy: `Opening ${path.slice(path.lastIndexOf('/') + 1)}…` });
         try {
-            const workspace = await this.api.openWorkspace(path, trusted);
+            const workspace = await this.api.openWorkspace(path, options);
             const openPath = workspace.path;
             await this.refreshWorkspaces();
             await this.refreshSessions();

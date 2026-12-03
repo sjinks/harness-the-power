@@ -179,6 +179,7 @@ export class WorkspaceManager {
     #catalogLoad: Promise<CatalogModel[]> | undefined;
     #catalogGeneration = 0;
     readonly #stopMcpConfigWatch: () => void;
+    readonly #stopMcpToolWatch: () => void;
 
     constructor(options: WorkspaceManagerOptions) {
         this.#options = options;
@@ -205,6 +206,12 @@ export class WorkspaceManager {
         };
         watchFile(config, { interval: MCP_CONFIG_WATCH_MS, persistent: false }, changed);
         this.#stopMcpConfigWatch = () => unwatchFile(config, changed);
+        this.#stopMcpToolWatch = options.mcp.onToolsChanged((path) => {
+            const workspace = this.find(path) ?? this.#opening.get(keyFor(path));
+            void Promise.resolve(workspace)
+                .then((ready) => ready && this.refresh(ready, { force: true }))
+                .catch((error: unknown) => options.log.warn('Could not reload MCP tools', { error: String(error) }));
+        });
     }
 
     /** Rebuilds every controller for Code Mode being switched on or off. One with a run going waits for its end. */
@@ -518,6 +525,7 @@ export class WorkspaceManager {
      */
     async shutdown(): Promise<void> {
         this.#stopMcpConfigWatch();
+        this.#stopMcpToolWatch();
         const open = [...this.#open.values()].filter((candidate) => candidate.built);
         const ends = open.flatMap((workspace) =>
             workspace.hookSessions.ids().map((sessionId) => workspace.hooks.sessionEnded(sessionId, 'user_exit')),
@@ -531,6 +539,7 @@ export class WorkspaceManager {
         for (const workspace of open) {
             workspace.hooks.destroy();
         }
+        await Promise.all(open.map((workspace) => this.#options.mcp.disconnect(workspace.path)));
     }
 
     /** After a session's first turn, replaces its placeholder title with one Mastra generates from the conversation. */
@@ -643,21 +652,27 @@ export class WorkspaceManager {
               ];
     }
 
-    async #build(workspace: OpenWorkspace): Promise<void> {
+    async #build(workspace: OpenWorkspace, backgroundMcp = false): Promise<void> {
         const log = this.#options.log.child({ workspace: workspace.name });
         // The listing was made of the controller that is being replaced.
         workspace.toolListing = undefined;
         const mcpChanged = JSON.stringify(workspace.mcpConfig) !== workspace.mcpFingerprint;
         if (mcpChanged) {
-            const connection = await this.#options.mcp.connect(workspace.path, workspace.mcpConfig, log);
-            workspace.mcpTools = connection.tools;
-            workspace.mcpServers = connection.servers;
+            const connection = this.#options.mcp.connect(workspace.path, workspace.mcpConfig, log, {
+                background: backgroundMcp,
+            });
+            if (backgroundMcp) {
+                void connection.catch((error: unknown) =>
+                    log.warn('Could not load MCP servers', { error: String(error) }),
+                );
+            } else {
+                await connection;
+            }
             workspace.mcpFingerprint = JSON.stringify(workspace.mcpConfig);
-        } else {
-            // The configuration did not change, so keep the live connections and just re-read their current tools.
-            workspace.mcpTools = this.#options.mcp.toolsOf(workspace.path);
-            workspace.mcpServers = this.#options.mcp.statuses(workspace.path);
         }
+        // Background discovery publishes status immediately and rebuilds the controller as tools arrive.
+        workspace.mcpTools = this.#options.mcp.toolsOf(workspace.path);
+        workspace.mcpServers = this.#options.mcp.statuses(workspace.path);
         // The hooks are read again with everything else, and they need the tools their matchers are tested against.
         workspace.hooks.destroy();
         workspace.hooks = this.#createHooks(workspace);
@@ -725,7 +740,7 @@ export class WorkspaceManager {
      * a new workspace state, which starts without a listing.
      */
     async toolListing(workspace: OpenWorkspace): Promise<ToolListing> {
-        if (workspace.toolListing?.ok) {
+        if (workspace.toolListing?.ok && !this.#refreshes.has(workspace)) {
             return workspace.toolListing;
         }
         // Assembling the tools asks the agent for a model, and which model that is awaits the model catalog, whose
@@ -741,17 +756,32 @@ export class WorkspaceManager {
                 }),
             ]);
         }
-        const listing: ToolListing = workspace.built
-            ? await listTools(workspace.built.controller, {
-                  modelId: this.defaultModel(),
-                  categoryOf: createToolCategoryResolver(new Set(Object.keys(workspace.mcpTools))),
-              })
-            : { ok: false, reason: 'failed', detail: 'The workspace is not open' };
-        // A failure is not kept: the next request tries again, since its cause may have gone.
-        if (listing.ok) {
-            workspace.toolListing = listing;
+        for (;;) {
+            const refresh = this.#refreshes.get(workspace);
+            if (refresh) {
+                await refresh;
+                continue;
+            }
+            if (workspace.toolListing?.ok) {
+                return workspace.toolListing;
+            }
+            const built = workspace.built;
+            if (!built || this.#open.get(workspace.controllerId) !== workspace) {
+                return { ok: false, reason: 'failed', detail: 'The workspace is not open' };
+            }
+            const listing = await listTools(built.controller, {
+                modelId: this.defaultModel(),
+                categoryOf: createToolCategoryResolver(new Set(Object.keys(workspace.mcpTools))),
+            });
+            // MCP discovery can replace the controller during the listing. Retry with the current controller.
+            if (workspace.built !== built || this.#refreshes.has(workspace)) {
+                continue;
+            }
+            if (listing.ok) {
+                workspace.toolListing = listing;
+            }
+            return listing;
         }
-        return listing;
     }
 
     #all(): OpenWorkspace[] {
@@ -914,7 +944,7 @@ export class WorkspaceManager {
         return true;
     }
 
-    async #create(path: string | undefined, trusted: boolean): Promise<OpenWorkspace> {
+    async #create(path: string | undefined, trusted: boolean, backgroundMcp: boolean): Promise<OpenWorkspace> {
         let name = 'Quick chat';
         let isGitRepo = false;
         let branch: string | undefined;
@@ -959,7 +989,7 @@ export class WorkspaceManager {
         try {
             await WorkspaceManager.#applyDotEnv(workspace);
             this.#rescan(workspace, WorkspaceManager.#variablesFor(workspace));
-            await this.#build(workspace);
+            await this.#build(workspace, backgroundMcp);
         } catch (error) {
             if (workspace.envFile) {
                 unloadEnvFile(workspace.envFile.applied);
@@ -979,7 +1009,10 @@ export class WorkspaceManager {
     }
 
     /** Opens a folder, or makes sure the no-workspace "quick" controller exists when called without a path. */
-    async open(inputPath?: string, options: { trusted?: boolean } = {}): Promise<OpenWorkspace> {
+    async open(
+        inputPath?: string,
+        options: { trusted?: boolean; backgroundMcp?: boolean } = {},
+    ): Promise<OpenWorkspace> {
         const path = inputPath === undefined ? undefined : await realpath(inputPath);
         if (path !== undefined && !(await stat(path)).isDirectory()) {
             throw new Error(`Not a folder: ${inputPath}`);
@@ -992,11 +1025,12 @@ export class WorkspaceManager {
                 ? this.setTrusted(path, options.trusted)
                 : ready;
         }
-        // A second request can arrive while the first is waiting for MCP startup. Share the opening
+        // A second request can arrive while the first is initializing. Share the opening
         // promise and keep the workspace out of the public registry until its controller is ready.
         const opening = this.#create(
             path,
             path === undefined || (options.trusted ?? this.#options.settings.get().trustedWorkspaces.includes(path)),
+            options.backgroundMcp === true,
         );
         this.#opening.set(key, opening);
         try {

@@ -120,8 +120,8 @@ export class Api {
         return this.#request('GET', `/htp/models${query({ workspace: workspacePath })}`);
     }
 
-    openWorkspace(path?: string, trusted?: boolean): Promise<WorkspaceInfo> {
-        return this.#request('POST', '/htp/workspaces/open', { path, trusted });
+    openWorkspace(path: string, options: { trusted?: boolean; backgroundMcp?: boolean } = {}): Promise<WorkspaceInfo> {
+        return this.#request('POST', '/htp/workspaces/open', { path, ...options });
     }
 
     closeWorkspace(path: string): Promise<void> {
