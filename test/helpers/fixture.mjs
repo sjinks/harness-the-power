@@ -83,6 +83,40 @@ export function createWorkspace() {
         '.claude/agents/explorer.md',
         '---\nname: explorer\ndescription: Explore the repository\ntools: Read, Grep\n---\nExplore.\n',
     );
+    // Agents for delegating: one with no tool at all, and one that may start only the reviewer.
+    write(
+        '.github/agents/bare.agent.md',
+        '---\nname: bare\ndescription: Has no tool at all\ntools: []\n---\nAnswer from what you are told.\n',
+    );
+    write(
+        '.github/agents/delegator.agent.md',
+        "---\nname: delegator\ndescription: May start the reviewer, and nothing else\ntools: ['read', 'Agent(reviewer)']\n---\nDelegate the review.\n",
+    );
+    // Two agents that may start each other, for the nesting limit.
+    for (const [from, to] of [
+        ['a', 'b'],
+        ['b', 'a'],
+    ]) {
+        write(
+            `.github/agents/chain-${from}.agent.md`,
+            `---\nname: chain-${from}\ndescription: May start chain-${to}, and nothing else\ntools: ['read', 'Agent(chain-${to})']\n---\nDelegate.\n`,
+        );
+    }
+    // An agent that has every tool except the ones its file takes away.
+    write(
+        '.github/agents/picky.agent.md',
+        "---\nname: picky\ndescription: May read and run commands, but neither edit nor start an agent\ndisallowed-tools: ['edit', 'agent']\n---\nRead and run.\n",
+    );
+    // An agent that may search and use Code Mode, and nothing else: its programs get the search tools only.
+    write(
+        '.github/agents/seeker.agent.md',
+        "---\nname: seeker\ndescription: Searches, in one program where it can\ntools: ['search', 'code']\n---\nSearch.\n",
+    );
+    // An agent whose list of the agents it may start names none there is.
+    write(
+        '.github/agents/ghost.agent.md',
+        "---\nname: ghost\ndescription: May start an agent that does not exist\ntools: ['read', 'Agent(nobody)']\n---\nDelegate.\n",
+    );
     // Both files are JSON with comments and trailing commas, which VS Code accepts in the files users edit by hand.
     write(
         '.mcp.json',

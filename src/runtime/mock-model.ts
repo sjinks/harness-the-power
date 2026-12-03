@@ -35,6 +35,44 @@ function contextReport(context: string, userText: string): string {
     return `The conversation context I received contains:\n\n${lines.join('\n') || '- nothing to look for: quote the phrases to check'}`;
 }
 
+/**
+ * What a Code Mode program returned, on one line: that it ran and what it returned and logged, or with what error
+ * it failed.
+ */
+function codeResult(output: unknown): string {
+    let read: unknown = output;
+    if (typeof read === 'string') {
+        try {
+            read = JSON.parse(read);
+        } catch {
+            // Not JSON: it is shown as it is.
+        }
+    }
+    const run = typeof read === 'object' && read !== null ? (read as { value?: unknown }).value : read;
+    if (typeof run !== 'object' || run === null) {
+        return asText(output).trim();
+    }
+    const { success, result, logs, error } = run as {
+        success?: boolean;
+        result?: unknown;
+        logs?: string[];
+        error?: { name?: string; message?: string };
+    };
+    return success
+        ? `ran, and returned ${JSON.stringify(result)}${logs?.length ? `; it logged: ${logs.join(' | ')}` : ''}`
+        : `failed with ${error?.name}: ${error?.message}`;
+}
+
+function memoryResult(output: unknown): string {
+    const text = asText(output);
+    try {
+        const result = JSON.parse(text) as { type?: string; value?: unknown };
+        return result.type === 'json' ? JSON.stringify(result.value) : text;
+    } catch {
+        return text;
+    }
+}
+
 function promptText(prompt: PromptMessage[]): string {
     return prompt
         .map((message) =>
@@ -90,6 +128,18 @@ function toolResultText(prompt: PromptMessage[], toolCallId: string): string {
 /** The tools of the request being answered, for the `tools` scenario. */
 let offeredTools: string[] = [];
 
+const MOCK_QUESTION: Scenario = {
+    tool: 'ask_user',
+    args: {
+        question: 'Which accent should the mock theme use?',
+        options: [
+            { label: 'Cyan', description: 'The default cybercore accent', recommended: true },
+            { label: 'Magenta', description: 'The danger accent' },
+        ],
+    },
+    reply: (output) => `You chose **${asText(output).trim()}**. Noted.`,
+};
+
 const SCENARIOS: Record<string, Scenario> = {
     files: {
         tool: 'find_files',
@@ -107,16 +157,11 @@ const SCENARIOS: Record<string, Scenario> = {
         args: { command: 'echo "hello from the agent shell"' },
         reply: (output) => `The shell replied:\n\n\`\`\`bash\n${asText(output).trim()}\n\`\`\``,
     },
-    ask: {
-        tool: 'ask_user',
-        args: {
-            question: 'Which accent should the mock theme use?',
-            options: [
-                { label: 'Cyan', description: 'The default cybercore accent', recommended: true },
-                { label: 'Magenta', description: 'The danger accent' },
-            ],
-        },
-        reply: (output) => `You chose **${asText(output).trim()}**. Noted.`,
+    ask: MOCK_QUESTION,
+    'ask-slow': {
+        ...MOCK_QUESTION,
+        chunkDelayInMs: 150,
+        reply: (...args) => `${MOCK_QUESTION.reply(...args)}\n\n${'Checking the selected accent.\n'.repeat(50)}`,
     },
     plan: {
         tool: 'write_plan',
@@ -134,6 +179,27 @@ const SCENARIOS: Record<string, Scenario> = {
     },
     prompt: {
         reply: (_output, context, userText) => contextReport(context, userText),
+    },
+    'memory-save': {
+        tool: 'update_memory',
+        args: { key: 'review-style', value: 'Amber orchard' },
+        reply: memoryResult,
+    },
+    'memory-read': {
+        tool: 'read_memory',
+        reply: memoryResult,
+    },
+    'memory-forget': {
+        tool: 'update_memory',
+        args: { key: 'review-style', value: null },
+        reply: memoryResult,
+    },
+    'markdown-link': {
+        reply: () => '**Added** [README.md:35](README.md:35).\n\n[Jump to line 60](README.md#L60).',
+    },
+    'markdown-review': {
+        reply: () =>
+            '**Approved** [PR #42](https://github.com/example/project/pull/42#pullrequestreview-100) and added `[Status] Has Feedback`.\n\nLeft a [comment](https://github.com/example/project/pull/42#discussion_r200) about `--app=`.',
     },
     // For checking what a mode is given: names the tools of the request, one per line.
     tools: {
@@ -160,6 +226,12 @@ const SCENARIOS: Record<string, Scenario> = {
         args: { path: 'src/feature/feature.ts' },
         reply: (_output, context, userText) => contextReport(context, userText),
     },
+    // An agent with hooks of its own, started as a subagent: they have to run in it all the same.
+    'subagent-hooked': {
+        tool: 'subagent',
+        args: { agentType: 'agent:hooked', task: '[mock:files]' },
+        reply: (output) => `The hooked answered: ${asText(output).trim()}`,
+    },
     // For a subagent: reads a file, then repeats the task it was given, which shows what reached it.
     delegate: {
         tool: 'view',
@@ -170,6 +242,197 @@ const SCENARIOS: Record<string, Scenario> = {
         tool: 'subagent',
         args: { agentType: 'agent:reviewer', task: '[mock:delegate] Review the change.' },
         reply: (output) => `The subagent answered: ${asText(output).trim()}`,
+    },
+    'builtin-explore': {
+        tool: 'subagent',
+        args: { agentType: 'explore', task: '[mock:tools]' },
+        reply: (output) => `Explorer returned:\n${asText(output).trim()}`,
+    },
+    'builtin-explore-fork': {
+        tool: 'subagent',
+        args: { agentType: 'explore', task: '[mock:tools]', forked: true },
+        reply: (output) => `Explorer returned:\n${asText(output).trim()}`,
+    },
+    'generic-tools': {
+        tool: 'subagent',
+        args: { agentType: 'generic', task: '[mock:tools]', forked: true },
+        reply: asText,
+    },
+    'generic-command': {
+        tool: 'subagent',
+        args: { agentType: 'generic', task: '[mock:command]' },
+        reply: asText,
+    },
+    'generic-parallel': {
+        tool: 'subagent',
+        args: { agentType: 'generic', task: '[mock:write]' },
+        reply: asText,
+    },
+    'unsupported-effort': {
+        tool: 'subagent',
+        args: { agentType: 'explore', task: '[mock:tools]', reasoningEffort: 'high' },
+        reply: asText,
+    },
+    // Starts the delegator, which may start the reviewer; the delegator's own model answers with the tools it has.
+    nesting: {
+        tool: 'subagent',
+        args: { agentType: 'agent:delegator', task: '[mock:tools]' },
+        reply: (output) => `The delegator answered:\n${asText(output).trim()}`,
+    },
+    // The same for the reviewer, which does not name the agent tool, and for the agent that has no tool at all.
+    'reviewer-tools': {
+        tool: 'subagent',
+        args: { agentType: 'agent:reviewer', task: '[mock:tools]' },
+        reply: (output) => `The reviewer answered:\n${asText(output).trim()}`,
+    },
+    bare: {
+        tool: 'subagent',
+        args: { agentType: 'agent:bare', task: '[mock:tools]' },
+        reply: (output) => `The bare answered:\n${asText(output).trim()}`,
+    },
+    'picky-tools': {
+        tool: 'subagent',
+        args: { agentType: 'agent:picky', task: '[mock:tools]' },
+        reply: (output) => `The picky answered:\n${asText(output).trim()}`,
+    },
+    // The delegator starts the reviewer, which reads a file and repeats the task it was given.
+    nested: {
+        tool: 'subagent',
+        args: { agentType: 'agent:reviewer', task: '[mock:delegate] Review the change.' },
+        reply: (output) => `The reviewer answered: ${asText(output).trim()}`,
+    },
+    // The delegator starts the explorer, which is not on its list.
+    'nested-explorer': {
+        tool: 'subagent',
+        args: { agentType: 'agent:explorer', task: '[mock:prompt] say hi' },
+        reply: (output) => `The explorer answered: ${asText(output).trim()}`,
+    },
+    'nesting-explorer': {
+        tool: 'subagent',
+        args: { agentType: 'agent:delegator', task: '[mock:nested-explorer]' },
+        reply: (output) => `The delegator answered: ${asText(output).trim()}`,
+    },
+    // A delegation that names the model the agent runs on. The reviewer's file names the alternate model, so naming
+    // another is what has it run on the session's. The second one names a model no gateway serves: the scripted
+    // gateway answers to any id of its own.
+    'model-override': {
+        tool: 'subagent',
+        args: { agentType: 'agent:reviewer', task: '[mock:delegate] Review the change.', modelId: 'mock/scripted' },
+        reply: (output) => `The subagent answered: ${asText(output).trim()}`,
+    },
+    'model-missing': {
+        tool: 'subagent',
+        args: {
+            agentType: 'agent:reviewer',
+            task: '[mock:delegate] Review the change.',
+            modelId: 'nowhere/nothing',
+        },
+        reply: (output) => `The subagent answered: ${asText(output).trim()}`,
+    },
+    // The same override from inside a subagent: the delegator names the model for the reviewer it starts.
+    'nesting-model': {
+        tool: 'subagent',
+        args: { agentType: 'agent:delegator', task: '[mock:nested-model]' },
+        reply: (output) => `The delegator answered: ${asText(output).trim()}`,
+    },
+    'nested-model': {
+        tool: 'subagent',
+        args: { agentType: 'agent:reviewer', task: '[mock:delegate] Review the change.', modelId: 'mock/scripted' },
+        reply: (output) => `The reviewer answered: ${asText(output).trim()}`,
+    },
+    // Starts the delegator, which starts the reviewer in turn: two subagent layers below the main agent.
+    'nesting-run': {
+        tool: 'subagent',
+        args: { agentType: 'agent:delegator', task: '[mock:nested]' },
+        reply: (output) => `The delegator answered: ${asText(output).trim()}`,
+    },
+    'subagent-explorer': {
+        tool: 'subagent',
+        args: { agentType: 'agent:explorer', task: '[mock:prompt] say hi' },
+        reply: (output) => `The explorer answered: ${asText(output).trim()}`,
+    },
+    // Two agents that may start each other. `chain-start` enters the ring; each of the other two scenarios is the
+    // task one of them is started with, and starts the other with the other one. Every answer repeats what it was
+    // answered inside a `layer:` line, so the number of subagent layers that ran can be read off the main answer.
+    'chain-start': {
+        tool: 'subagent',
+        args: { agentType: 'agent:chain-a', task: '[mock:chain-a]' },
+        reply: (output) => `The a answered: ${asText(output).trim()}`,
+    },
+    'chain-a': {
+        tool: 'subagent',
+        args: { agentType: 'agent:chain-b', task: '[mock:chain-b]' },
+        reply: (output) => `layer: ${asText(output).trim()}`,
+    },
+    'chain-b': {
+        tool: 'subagent',
+        args: { agentType: 'agent:chain-a', task: '[mock:chain-a]' },
+        reply: (output) => `layer: ${asText(output).trim()}`,
+    },
+    // Code Mode: one program that calls two reading tools. The others try what a program cannot: reach the host, and
+    // call a tool it was not given.
+    code: {
+        tool: 'execute_typescript',
+        args: {
+            code: "const listing = await external_find_files({ path: 'src' });\nconst first = await external_view({ path: 'src/feature/feature.ts' });\nconsole.log('two calls made');\nreturn { listing, first };",
+        },
+        reply: (output) => `The program answered: ${codeResult(output)}`,
+    },
+    'code-view': {
+        tool: 'execute_typescript',
+        args: {
+            code: "const first = await external_view({ path: 'src/feature/feature.ts' });\nreturn { first };",
+        },
+        reply: (output) => `The program answered: ${codeResult(output)}`,
+    },
+    'code-escape': {
+        tool: 'execute_typescript',
+        args: {
+            code: "const fs = require('fs');\nreturn fs.readdirSync('.');",
+        },
+        reply: (output) => `The program answered: ${codeResult(output)}`,
+    },
+    'code-unknown': {
+        tool: 'execute_typescript',
+        args: {
+            code: "return await external_write_file({ path: 'x.txt', content: 'x' });",
+        },
+        reply: (output) => `The program answered: ${codeResult(output)}`,
+    },
+    // A program that stays within the search tools, for an agent allowed only those and Code Mode.
+    'code-search': {
+        tool: 'execute_typescript',
+        args: {
+            code: "const listing = await external_find_files({ path: 'src' });\nconst hits = await external_search_content({ pattern: 'feature', path: 'src' });\nreturn { listing, hits };",
+        },
+        reply: (output) => `The program answered: ${codeResult(output)}`,
+    },
+    // A program for any workspace, as the desktop test runs in the repository itself: one listing, and a sum.
+    'code-any': {
+        tool: 'execute_typescript',
+        args: {
+            code: "const listing = await external_find_files({ path: '.', depth: 1 });\nreturn { listing, sum: [40, 2].reduce((total, number) => total + number, 0) };",
+        },
+        reply: (output) => `The program answered: ${codeResult(output)}`,
+    },
+    // A call with arguments the tool's schema refuses.
+    'code-invalid': {
+        tool: 'execute_typescript',
+        args: {
+            code: 'return await external_view({ path: 42 });',
+        },
+        reply: (output) => `The program answered: ${codeResult(output)}`,
+    },
+    // The seeker agent as a subagent, given a program within its tools and one outside them.
+    'seeker-code': {
+        tool: 'subagent',
+        args: { agentType: 'agent:seeker', task: '[mock:code-search]' },
+        reply: (output) => `The seeker answered: ${asText(output).trim()}`,
+    },
+    'seeker-code-view': {
+        tool: 'subagent',
+        args: { agentType: 'agent:seeker', task: '[mock:code-view]' },
+        reply: (output) => `The seeker answered: ${asText(output).trim()}`,
     },
     slow: {
         chunkDelayInMs: 150,
@@ -334,7 +597,19 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                         delta: `The user wants the "${scenarioName}" scenario, so I should call ${scenario.tool} first.`,
                     },
                     { type: 'reasoning-end', id: 'reasoning-0' },
+                    ...(scenarioName === 'builtin-explore-fork'
+                        ? [
+                              { type: 'reasoning-start', id: 'reasoning-without-summary' },
+                              { type: 'reasoning-end', id: 'reasoning-without-summary' },
+                          ]
+                        : []),
                     ...toolCallParts(`call-${scenarioName}`, scenario.tool, scenario.args ?? {}),
+                    ...(scenarioName === 'generic-parallel'
+                        ? toolCallParts('call-parallel-second', 'subagent', {
+                              agentType: 'generic',
+                              task: '[mock:files]',
+                          })
+                        : []),
                     {
                         type: 'finish',
                         finishReason: 'tool-calls',
@@ -369,6 +644,9 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                         },
                     },
                 ];
+            } else if (!(options.tools ?? []).some((tool) => tool.name === scenario.tool)) {
+                // Withheld from this request, as the agent tool is at the nesting limit.
+                chunks = answer(`The ${scenario.tool} tool is not offered to me.`);
             } else {
                 chunks = answer(
                     toolResultText(prompt, scenarioName === 'plan' ? 'call-submit' : `call-${scenarioName}`),

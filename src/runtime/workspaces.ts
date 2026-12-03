@@ -175,6 +175,29 @@ export class WorkspaceManager {
 
     constructor(options: WorkspaceManagerOptions) {
         this.#options = options;
+        // A subagent is built with the Code Mode tool or without it, so switching Code Mode rebuilds the controllers.
+        let codeMode = options.settings.get().codeMode === true;
+        options.settings.onChange((settings) => {
+            const next = settings.codeMode === true;
+            if (next !== codeMode) {
+                codeMode = next;
+                void this.#codeModeChanged();
+            }
+        });
+    }
+
+    /** Rebuilds every controller for Code Mode being switched on or off. One with a run going waits for its end. */
+    async #codeModeChanged(): Promise<void> {
+        for (const workspace of this.#all()) {
+            workspace.toolListing = undefined;
+            if (workspace.built.controller.listActiveThreadRuns().length > 0) {
+                workspace.stale = true;
+                continue;
+            }
+            await this.#dispose(workspace);
+            await this.#build(workspace);
+        }
+        runtimeEvents.emit({ type: 'workspaces-changed' });
     }
 
     /** The controller for chats that are not tied to a folder: user instructions and user skills only. */
@@ -567,6 +590,8 @@ export class WorkspaceManager {
 
     async #build(workspace: OpenWorkspace): Promise<void> {
         const log = this.#options.log.child({ workspace: workspace.name });
+        // The listing was made of the controller that is being replaced.
+        workspace.toolListing = undefined;
         const mcpChanged = JSON.stringify(workspace.mcpConfig) !== workspace.mcpFingerprint;
         if (mcpChanged || workspace.path === undefined) {
             const connection = await this.#options.mcp.connect(workspace.path, workspace.mcpConfig, log);
@@ -614,6 +639,7 @@ export class WorkspaceManager {
                 ? { lsp: toMastraLspConfig(workspace.lspConfig, workspace.path) }
                 : {}),
             resolveAgentModel: (reference) => this.resolveModelReference(reference),
+            codeMode: () => this.#options.settings.get().codeMode === true,
             log,
         });
         this.#register(built.controller);
@@ -623,6 +649,8 @@ export class WorkspaceManager {
         workspace.stale = false;
         this.#watchSessions(workspace, built.controller);
         built.setDefaultModel(this.defaultModel());
+        // The Code Mode tools describe themselves from the workspace's tools, which are read here, once.
+        await built.prepareCodeMode();
         // The catalog may need a slow download from models.dev; the rest of the workspace does not wait for it.
         this.#catalogLoad ??= this.#loadCatalog();
     }

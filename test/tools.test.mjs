@@ -70,11 +70,35 @@ describe('the tools of the modes', () => {
             .join('\n');
     }
 
+    it('remembers a note in a new desktop session and leaves Ask mode read-only', async () => {
+        const session = (modeId) =>
+            runtime.call('POST', '/htp/sessions', { workspacePath: workspace.root, modelId: SCRIPTED, modeId });
+        assert.match(await answerOf(await session('build'), '[mock:memory-save]'), /Amber orchard/);
+        assert.deepEqual(JSON.parse(await answerOf(await session('ask'), '[mock:memory-read]')), {
+            notes: { 'review-style': 'Amber orchard' },
+        });
+        const offered = (await answerOf(await session('ask'), '[mock:tools]')).split('\n');
+        assert.ok(offered.includes('read_memory'));
+        assert.ok(!offered.includes('update_memory'));
+    });
+
     it('is what a run in each mode is offered', async () => {
         const result = await listing();
         assert.equal(result.ok, true, JSON.stringify(result));
         const modes = result.modes.map((mode) => mode.modeId);
-        assert.deepEqual(modes, ['build', 'ask', 'plan', 'agent:reviewer', 'agent:explorer']);
+        // The built-in modes come first, in the controller's order; then every custom agent there is a file for.
+        assert.deepEqual(modes.slice(0, 3), ['build', 'ask', 'plan']);
+        assert.deepEqual([...modes.slice(3)].sort(), [
+            'agent:bare',
+            'agent:chain-a',
+            'agent:chain-b',
+            'agent:delegator',
+            'agent:explorer',
+            'agent:ghost',
+            'agent:picky',
+            'agent:reviewer',
+            'agent:seeker',
+        ]);
 
         // The tab opens on the mode new sessions start in, and counts its tools.
         assert.deepEqual(
@@ -95,6 +119,20 @@ describe('the tools of the modes', () => {
                 `the tools listed for ${mode.modeId} are those a run in it is offered`,
             );
         }
+    });
+
+    it('gives an agent with an empty tool list no tool at all', async () => {
+        const { modes } = await listing();
+        const bare = modes.find((mode) => mode.modeId === 'agent:bare');
+        assert.deepEqual(bare.tools, []);
+        // The tools are not gone from the world: the mode just has none of them.
+        assert.ok(bare.excluded.length > 0);
+        const session = await runtime.call('POST', '/htp/sessions', {
+            workspacePath: workspace.root,
+            modelId: SCRIPTED,
+            modeId: 'agent:bare',
+        });
+        assert.deepEqual((await answerOf(session, '[mock:tools]')).split('\n').filter(Boolean), []);
     });
 
     it('says where a tool comes from, how permissions treat it, and whether it has a rule of its own', async () => {
@@ -172,6 +210,43 @@ describe('the tools of the modes', () => {
             names(reviewer.excluded),
             names(mode('build').tools).filter((name) => !names(reviewer.tools).includes(name)),
         );
+        // An agent whose file lists no tools has them all but those it takes away: here the editing ones and the
+        // agent tool, so it keeps the commands and loses the agent tool.
+        const picky = names(mode('agent:picky').tools);
+        assert.ok(picky.includes('view') && picky.includes('execute_command'), picky.join(' '));
+        assert.deepEqual(
+            ['edit_file', 'write_file', 'apply_patch', 'subagent'].filter((name) => picky.includes(name)),
+            [],
+        );
+    });
+
+    it('says on the agent tool which agents a custom agent may start', async () => {
+        const { modes } = await listing();
+        const agentTool = (modeId) =>
+            modes.find((mode) => mode.modeId === modeId).tools.find((tool) => tool.name === 'subagent');
+        const names = (tools) => tools.map((tool) => tool.name).sort();
+
+        // The delegator's file lists the reviewer alone, so its tool says so and offers nothing of Mastra's own,
+        // which starts any agent and may fork the conversation.
+        const delegator = agentTool('agent:delegator');
+        assert.match(delegator.description, /allows it to start Reviewer only\.$/);
+        assert.doesNotMatch(delegator.description, /fork/);
+        assert.deepEqual(names(modes.find((mode) => mode.modeId === 'agent:delegator').tools), [
+            'file_info',
+            'find_files',
+            'lsp_diagnostics',
+            'lsp_inspect',
+            'search_content',
+            'subagent',
+            'view',
+        ]);
+
+        // An agent whose file does not list them may start any, with Mastra's tool.
+        assert.match(agentTool('build').description, /^Delegate a focused task to a specialized subagent\./);
+        // One whose file does not name the agent tool has none. So has one whose list names no agent there is: the
+        // list is what allows the tool, and Mastra's own would start any agent.
+        assert.equal(agentTool('agent:reviewer'), undefined);
+        assert.equal(agentTool('agent:ghost'), undefined);
     });
 
     it('stores nothing, and is asked for again once the configuration changes', async () => {

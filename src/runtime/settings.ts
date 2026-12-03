@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { z } from 'zod';
 import {
     DEFAULT_COMPACTION_CONTEXT_TOKENS,
@@ -7,7 +8,7 @@ import {
     MAX_COMPACTION_CONTEXT_TOKENS,
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../shared/compaction.js';
-import type { AppSettings } from '../shared/protocol.js';
+import type { AppSettings, ExternalFolderGrant } from '../shared/protocol.js';
 import { RouteError } from './util.js';
 
 const contextTokens = z.number().int().min(MIN_COMPACTION_CONTEXT_TOKENS).max(MAX_COMPACTION_CONTEXT_TOKENS);
@@ -32,9 +33,72 @@ const DEFAULTS: AppSettings = {
     permissionPreset: 'manual',
     compactionContextTokens: DEFAULT_COMPACTION_CONTEXT_TOKENS,
     compactionThresholdPercent: DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+    codeMode: false,
 };
 
 const MAX_RECENT = 20;
+const disabledCustomizations = z.array(z.string().min(1));
+const folderPath = z.string().trim().min(1);
+const externalFolderGrants = z.array(
+    z.object({
+        workspacePath: folderPath,
+        path: folderPath,
+        access: z.enum(['read', 'write']),
+    }),
+);
+
+function canonicalFolder(path: string): string {
+    const absolute = path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
+    if (isAbsolute(absolute)) {
+        try {
+            const canonical = realpathSync.native(absolute);
+            if (statSync(canonical).isDirectory()) {
+                return canonical;
+            }
+        } catch {
+            // Report invalid and inaccessible paths together.
+        }
+    }
+    throw new RouteError('Enter the absolute path of an existing folder.', 400);
+}
+
+function containsFolder(root: string, path: string): boolean {
+    const child = relative(root, path);
+    return !isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`);
+}
+
+function normalizeFolderGrants(value: unknown, existing: readonly ExternalFolderGrant[]): ExternalFolderGrant[] {
+    const parsed = externalFolderGrants.safeParse(value);
+    if (!parsed.success) {
+        throw new RouteError('Invalid external folder grants.', 400);
+    }
+    const grants: ExternalFolderGrant[] = [];
+    for (const grant of parsed.data) {
+        const previous = existing.find(
+            (item) =>
+                item.workspacePath === grant.workspacePath && item.path === grant.path && item.access === grant.access,
+        );
+        const normalized = previous ?? {
+            workspacePath: canonicalFolder(grant.workspacePath),
+            path: canonicalFolder(grant.path),
+            access: grant.access,
+        };
+        if (containsFolder(normalized.workspacePath, normalized.path)) {
+            throw new RouteError('The workspace already contains that folder.', 400);
+        }
+        if (
+            grants.some(
+                (item) =>
+                    item.workspacePath === normalized.workspacePath &&
+                    (containsFolder(item.path, normalized.path) || containsFolder(normalized.path, item.path)),
+            )
+        ) {
+            throw new RouteError('External folder grants for a workspace cannot overlap.', 400);
+        }
+        grants.push(normalized);
+    }
+    return grants;
+}
 
 /** Application preferences in the data directory. Sessions live in Mastra storage. */
 export class SettingsStore {
@@ -55,6 +119,12 @@ export class SettingsStore {
                 .catch(DEFAULTS.compactionThresholdPercent)
                 .parse(saved.compactionThresholdPercent),
             compactionModelId: modelId.optional().catch(undefined).parse(saved.compactionModelId),
+            codeMode: z.boolean().catch(false).parse(saved.codeMode),
+            disabledCustomizations: disabledCustomizations.catch([]).parse(saved.disabledCustomizations),
+            externalFolderGrants: externalFolderGrants
+                .catch([])
+                .parse(saved.externalFolderGrants)
+                .filter(({ path, workspacePath }) => isAbsolute(path) && isAbsolute(workspacePath)),
         };
     }
 
@@ -82,7 +152,21 @@ export class SettingsStore {
                 400,
             );
         }
+        const codeMode = z.boolean().optional().safeParse(patch.codeMode);
+        if (!codeMode.success) {
+            throw new RouteError('Code Mode is switched on or off: give true or false.', 400);
+        }
+        const disabled = disabledCustomizations.optional().safeParse(patch.disabledCustomizations);
+        if (!disabled.success) {
+            throw new RouteError('Invalid disabled customizations', 400);
+        }
         const next = { ...this.#value, ...patch, ...validated.data };
+        if (patch.externalFolderGrants !== undefined) {
+            next.externalFolderGrants = normalizeFolderGrants(
+                patch.externalFolderGrants,
+                this.#value.externalFolderGrants ?? [],
+            );
+        }
         mkdirSync(dirname(this.#file), { recursive: true });
         const temporary = `${this.#file}.tmp`;
         writeFileSync(temporary, JSON.stringify(next, null, 4));

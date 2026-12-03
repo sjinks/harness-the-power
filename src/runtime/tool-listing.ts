@@ -25,8 +25,11 @@ const HARNESS_TOOLS: Record<string, ToolSource> = {
     [TOOL.taskUpdate]: 'controller',
     [TOOL.taskComplete]: 'controller',
     [TOOL.taskCheck]: 'controller',
+    [TOOL.readMemory]: 'controller',
+    [TOOL.updateMemory]: 'controller',
     [TOOL.lspDiagnostics]: 'controller',
     [TOOL.writePlan]: 'controller',
+    [TOOL.codeMode]: 'controller',
 };
 
 function sourceOf(name: string, tool: ListedTool): ToolSource {

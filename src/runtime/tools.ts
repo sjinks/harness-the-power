@@ -2,6 +2,9 @@ import type { PermissionRules, ToolCategory } from '@mastra/core/agent-controlle
 import { WORKSPACE_TOOLS, type WorkspaceToolName, type WorkspaceToolsConfig } from '@mastra/core/workspace';
 import type { PermissionPreset } from '../shared/protocol.js';
 
+export const EXPLORER_SUBAGENT_ID = 'explore';
+export const GENERIC_SUBAGENT_ID = 'generic';
+
 /** Short names exposed to the model. Mastra's coding-agent base prompt refers to `view`, `find_files` and `search_content`. */
 export const TOOL = {
     view: 'view',
@@ -30,6 +33,9 @@ export const TOOL = {
     taskUpdate: 'task_update',
     taskComplete: 'task_complete',
     taskCheck: 'task_check',
+    readMemory: 'read_memory',
+    updateMemory: 'update_memory',
+    codeMode: 'execute_typescript',
 } as const;
 
 interface ToolOptions {
@@ -54,13 +60,14 @@ const RENAMES: Partial<Record<WorkspaceToolName, string>> = {
     [WORKSPACE_TOOLS.LSP.LSP_INSPECT]: TOOL.lspInspect,
 };
 
-/** Copilot's built-in tool aliases, mapped onto the tools this harness exposes. */
+/** Copilot's built-in tool aliases, mapped onto the tools this harness exposes. `code` is this harness's own. */
 export const TOOL_SETS: Record<string, readonly string[]> = {
     read: [TOOL.view, TOOL.findFiles, TOOL.searchContent, TOOL.fileInfo, TOOL.lspInspect, TOOL.lspDiagnostics],
     search: [TOOL.searchContent, TOOL.findFiles],
-    edit: [TOOL.writeFile, TOOL.editFile, TOOL.deletePath, TOOL.mkdir, TOOL.applyPatch],
+    edit: [TOOL.writeFile, TOOL.editFile, TOOL.deletePath, TOOL.mkdir, TOOL.applyPatch, TOOL.updateMemory],
     execute: [TOOL.executeCommand, TOOL.getProcessOutput, TOOL.killProcess],
     agent: [TOOL.subagent],
+    code: [TOOL.codeMode],
     todo: [TOOL.taskWrite, TOOL.taskUpdate, TOOL.taskComplete, TOOL.taskCheck],
 };
 
@@ -91,6 +98,9 @@ const CATEGORIES: Record<string, ToolCategory> = {
     [TOOL.taskUpdate]: 'other',
     [TOOL.taskComplete]: 'other',
     [TOOL.taskCheck]: 'other',
+    [TOOL.readMemory]: 'read',
+    [TOOL.updateMemory]: 'edit',
+    [TOOL.codeMode]: 'read',
 };
 
 export function workspaceToolsConfig(): WorkspaceToolsConfig {
@@ -113,6 +123,22 @@ export const READ_ONLY_TOOLS: readonly string[] = [
     TOOL.skillRead,
     TOOL.skillSearch,
     TOOL.askUser,
+    TOOL.readMemory,
+    TOOL.codeMode,
+];
+
+/**
+ * The tools a Code Mode program may call, out of those the workspace provides: the reading tools and no other. The
+ * program is confined to them, so it can do nothing that needs an approval. A mode's or an agent's own tool list may
+ * narrow them further.
+ */
+export const CODE_MODE_TOOLS: readonly string[] = [
+    TOOL.view,
+    TOOL.findFiles,
+    TOOL.searchContent,
+    TOOL.fileInfo,
+    TOOL.lspInspect,
+    TOOL.lspDiagnostics,
 ];
 
 /** Planning tools: read-only access, the one write Plan mode has (the plan file), plan submission and the task list. */
@@ -165,14 +191,15 @@ export function createToolCategoryResolver(
  *
  * A reference is a Copilot built-in alias, a tool name, a whole MCP server (`server` or `server/*`), or one tool of
  * an MCP server (`server/tool`). Unknown references are ignored, as in Copilot. Returns `undefined` when the agent
- * gets every tool, which is also what an empty list means.
+ * gets every tool, which is what an absent list or a star means; an empty list, or one whose names all resolve to
+ * nothing, gives the agent no tool.
  */
 export function resolveToolRefs(
     refs: readonly string[] | undefined,
     available: ReadonlySet<string>,
     mcpToolNames: ReadonlySet<string>,
 ): string[] | undefined {
-    if (!refs || refs.length === 0 || refs.includes('*')) {
+    if (!refs || refs.includes('*')) {
         return undefined;
     }
     const resolved = new Set<string>();

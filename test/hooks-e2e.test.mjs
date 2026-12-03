@@ -565,6 +565,103 @@ describe('hooks in the agent runtime', () => {
             },
         ));
 
+    it('gives a subagent a subagent starts the context of subagentStart, and runs the hooks inside it', () =>
+        withHooks(
+            'nested',
+            (log) => ({
+                subagentStart: [
+                    { command: hookCommand(log, '{"additionalContext":"Project rule: cite \\"PINEAPPLE\\"."}') },
+                ],
+                preToolUse: [{ matcher: 'view', command: hookCommand(log, '{}') }],
+            }),
+            async () => {
+                const session = await newSession();
+                const { text } = await turn(session, '[mock:nesting-run]');
+                // The reviewer, started by the delegator, repeated the task it was given, which carries the context.
+                assert.match(
+                    text,
+                    /The reviewer answered: Task received: Project rule: cite "PINEAPPLE"\.\n\n\[mock:delegate\] Review the change\./,
+                );
+                // The only read is the reviewer's, two layers down, and the hook saw whose it was.
+                const reads = readLog(log).filter((line) => line.toolName === 'view');
+                assert.deepEqual(
+                    reads.map((line) => [line.agentId, line.agentType]),
+                    [['agent:reviewer', 'agent:reviewer']],
+                );
+            },
+        ));
+
+    /** Switches Code Mode on for `run`, and off again afterwards: the controllers are rebuilt either way. */
+    async function withCodeMode(run) {
+        await runtime.call('PUT', '/htp/settings', { codeMode: true });
+        try {
+            await run();
+        } finally {
+            await runtime.call('PUT', '/htp/settings', { codeMode: false });
+            await refresh();
+        }
+    }
+
+    it('runs the hooks of a tool that a Code Mode program calls', () =>
+        withCodeMode(() =>
+            withHooks(
+                'code-mode',
+                (log) => ({
+                    preToolUse: [
+                        { matcher: 'view', command: hookCommand(log, '{}') },
+                        { matcher: 'find_files', command: hookCommand(log, '{}') },
+                    ],
+                }),
+                async () => {
+                    const session = await newSession();
+                    const { text } = await turn(session, '[mock:code-view]');
+                    assert.match(text, /^The program answered: ran, and returned/);
+                    // No step processor sees the call from inside the program; the hook ran around it all the same.
+                    assert.deepEqual(
+                        readLog(log)
+                            .filter((line) => line.toolName === 'view')
+                            .map((line) => line.toolName),
+                        ['view'],
+                    );
+                    // So it is for a program that a subagent runs, and the hook is told whose call it was. The hook
+                    // hears of the call under the name Copilot gives the tool.
+                    await turn(await newSession(), '[mock:seeker-code]');
+                    assert.deepEqual(
+                        readLog(log)
+                            .filter((line) => line.toolName === 'glob')
+                            .map((line) => [line.toolName, line.agentId, line.agentType]),
+                        [['glob', 'agent:seeker', 'agent:seeker']],
+                    );
+                },
+            ),
+        ));
+
+    it('refuses, from inside a Code Mode program too, what a preToolUse hook denies', () =>
+        withCodeMode(() =>
+            withHooks(
+                'code-mode-deny',
+                (log) => ({
+                    preToolUse: [
+                        {
+                            matcher: 'view',
+                            command: hookCommand(
+                                log,
+                                '{"permissionDecision":"deny","permissionDecisionReason":"not from a program"}',
+                            ),
+                        },
+                    ],
+                }),
+                async () => {
+                    const session = await newSession();
+                    const { text } = await turn(session, '[mock:code-view]');
+                    assert.equal(
+                        text.trim(),
+                        'The program answered: failed with Error: Denied by preToolUse hook: not from a program',
+                    );
+                },
+            ),
+        ));
+
     it('lets a subagentStop hook rewrite the answer the agent gets back', () =>
         withHooks(
             'subagent-stop',
@@ -624,6 +721,15 @@ describe('hooks in the agent runtime', () => {
             const other = await newSession();
             await turn(other, 'List the files [mock:files]');
             assert.equal(readLog(log).length, 1);
+
+            // While that agent runs as a subagent they run again, with no hook of a subagent's own to make it known.
+            rmSync(log, { force: true });
+            const { text } = await turn(await newSession(), '[mock:subagent-hooked]');
+            assert.match(text, /The hooked answered:/);
+            assert.deepEqual(
+                readLog(log).map((line) => [line.hook_event_name, line.tool_name]),
+                [['PostToolUse', 'glob']],
+            );
         });
     });
 

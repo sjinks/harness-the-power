@@ -7,6 +7,7 @@ import type {
 import { RequestContext } from '@mastra/core/request-context';
 import type { ToolCategory } from '@mastra/core/agent-controller';
 import type { WorkspaceToolHooks } from '@mastra/core/workspace';
+import type { ToolsInput } from '@mastra/core/agent';
 import type { HookEvent } from '../shared/protocol.js';
 import {
     type HookAgent,
@@ -21,7 +22,7 @@ import {
 import { runtimeEvents } from './events.js';
 import { type HookRun, hookInput, runHook, textOf } from './hooks.js';
 import type { Logger } from './log.js';
-import { TOOL } from './tools.js';
+import { EXPLORER_SUBAGENT_ID, GENERIC_SUBAGENT_ID, TOOL } from './tools.js';
 
 /** A tool as the agent loop hands it to a processor. */
 interface StepTool {
@@ -192,14 +193,18 @@ async function settlesInFavourOfAsking(askDefault: (() => boolean | Promise<bool
     }
 }
 
+/** The request context of a run that belongs to `agent`: the parent's entries, with the agent named for its hooks. */
+export function contextOfSubagent(parent: RequestContext, agent: AgentScope): RequestContext {
+    return new RequestContext([...parent.entries(), [SUBAGENT_KEY, agent]]);
+}
+
 /** The execution context with the subagent named in its request context, which its agent copies for its run. */
 function markedContext(context: Record<string, unknown>, agent: AgentScope): Record<string, unknown> {
     const requestContext = context.requestContext;
     if (!(requestContext instanceof RequestContext)) {
         return context;
     }
-    const marked = new RequestContext([...requestContext.entries(), [SUBAGENT_KEY, agent]]);
-    return { ...context, requestContext: marked };
+    return { ...context, requestContext: contextOfSubagent(requestContext, agent) };
 }
 
 function firstLine(text: string | undefined): string | undefined {
@@ -421,11 +426,6 @@ export class HookRuntime {
             this.#plans.set(key, count > 0 ? plan : undefined);
         }
         return this.#plans.get(key);
-    }
-
-    /** Whether any agent's own hooks end a subagent's turn, which is when they run. */
-    #scopedStops(): boolean {
-        return [...this.#options.agentHooks.values()].some((hooks) => hooks.some((hook) => hook.event === 'agentStop'));
     }
 
     /** The scope of a run: its session, and the agent selected for the session when a subagent is not running. */
@@ -824,30 +824,32 @@ export class HookRuntime {
             return undefined;
         }
         const scope = this.#scope(requestContext);
-        const subagents = this.has('subagentStart') || this.has('subagentStop') || this.#scopedStops();
         const wrapped: Record<string, unknown> = {};
         let changed = false;
         for (const [name, value] of Object.entries(tools)) {
             const tool = value as StepTool;
-            const result = this.#wrapTool(name, tool, scope, subagents);
+            const result = this.#wrapTool(name, tool, scope);
             wrapped[name] = result ?? tool;
             changed ||= result !== undefined;
         }
         return changed ? wrapped : undefined;
     }
 
-    #wrapTool(name: string, tool: StepTool, scope: CallScope, subagents: boolean): StepTool | undefined {
+    #wrapTool(name: string, tool: StepTool, scope: CallScope): StepTool | undefined {
         const { execute } = tool;
         if (typeof execute !== 'function' || this.#wrapped.has(execute)) {
             return undefined;
         }
         const plan = this.plan(name, scope.agent);
-        if (!plan && !(subagents && name === TOOL.subagent)) {
+        // The `subagent` tool is wrapped whatever hooks there are: what its wrapper passes on tells the run of the
+        // subagent which agent it is, and that is what has the hooks apply to the calls made in it.
+        const subagent = name === TOOL.subagent;
+        if (!plan && !subagent) {
             return undefined;
         }
         const result: StepTool = {
             ...tool,
-            execute: (args, context) => this.#execute(name, tool, plan, subagents, args, context),
+            execute: (args, context) => this.#execute(name, tool, plan, subagent, args, context),
         };
         this.#wrapped.add(result.execute!);
         const gated = plan !== undefined && (plan.pre.length > 0 || plan.permission.length > 0);
@@ -917,6 +919,54 @@ export class HookRuntime {
         ]);
     }
 
+    /** The tools a program may call from inside another tool, each a copy with the hooks of such a call attached. */
+    nestedTools(tools: ToolsInput): ToolsInput {
+        if (this.empty) {
+            return tools;
+        }
+        return Object.fromEntries(
+            Object.entries(tools).map(([name, tool]) => [name, this.#nestedTool(name, tool as StepTool)]),
+        ) as ToolsInput;
+    }
+
+    #nestedTool(name: string, tool: StepTool): StepTool {
+        const { execute } = tool;
+        if (typeof execute !== 'function') {
+            return tool;
+        }
+        const wrapped = (args: unknown, context: Record<string, unknown>): Promise<unknown> =>
+            this.nestedToolCall(name, args, context ?? {}, (callArgs, callContext) =>
+                execute.call(tool, callArgs, callContext),
+            );
+        this.#wrapped.add(wrapped);
+        return { ...tool, execute: wrapped };
+    }
+
+    /**
+     * A tool call made from inside another tool, as the calls of a Code Mode program are, which no step processor
+     * sees. The tools it is given carry no hooks of their own, so the hooks of the session run here, those of the
+     * subagent when it runs in one. No one can be asked there, so the call runs on their answer alone.
+     */
+    async nestedToolCall(
+        toolName: string,
+        args: unknown,
+        context: Record<string, unknown>,
+        execute: Execute,
+    ): Promise<unknown> {
+        const scope = this.#scope(context.requestContext);
+        // A forked subagent reuses the main agent, whose hooks do not apply to it.
+        const plan = scope.agent?.forked ? undefined : this.plan(toolName, scope.agent);
+        if (!plan || !scope.sessionId) {
+            return execute(args, context);
+        }
+        const call: ToolCall = { toolName, args, scope, requestContext: context.requestContext };
+        const decision = await this.#decide(call, plan, { canAsk: false });
+        if (decision.kind === 'deny') {
+            this.#refuse(decision, scope);
+        }
+        return this.#executeTool(call, plan, decision.args, context, execute);
+    }
+
     /**
      * Wraps one tool in place, so that it keeps everything Mastra and MCP put on it, among others its own approval
      * rule. The wrapper does nothing outside a subagent: the main agent's calls go through the processor.
@@ -955,7 +1005,7 @@ export class HookRuntime {
             description: info?.description ?? '',
             scope: info?.scope ?? 'user',
             type: agentType,
-            forked: input.forked === true,
+            forked: agentType !== EXPLORER_SUBAGENT_ID && agentType !== GENERIC_SUBAGENT_ID && input.forked === true,
         };
         const names = {
             agentName: agent.name,
