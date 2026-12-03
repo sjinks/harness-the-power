@@ -5,32 +5,137 @@ import { asArgumentHint, asBoolean, asString, asStringList, parseFrontmatter } f
 import { type HookConfig, parseAgentHooks } from './hooks.js';
 import { type CustomizationRoot, displayPath, isDirectory } from './skills.js';
 
-export const WORKSPACE_AGENT_DIRS = ['.github/agents', '.claude/agents'] as const;
+export const WORKSPACE_AGENT_DIRS = ['.htp/agents', '.github/agents', '.claude/agents', '.agents/agents'] as const;
 
-/** Tool names from Claude-format agent files, mapped to Copilot's built-in tool aliases. */
-const CLAUDE_TOOL_ALIASES: Record<string, string> = {
+/**
+ * The names an agent file may use for a built-in tool, by the alias Copilot documents for it. Copilot's aliases are
+ * case insensitive in either format; Claude Code's names for the same tools are among them.
+ */
+const TOOL_ALIASES: Record<string, string> = {
+    // execute
+    execute: 'execute',
+    shell: 'execute',
+    bash: 'execute',
+    bashoutput: 'execute',
+    killshell: 'execute',
+    powershell: 'execute',
+    // read
     read: 'read',
-    grep: 'search',
-    glob: 'search',
+    notebookread: 'read',
+    // edit
     edit: 'edit',
     multiedit: 'edit',
     write: 'edit',
     notebookedit: 'edit',
-    bash: 'execute',
-    bashoutput: 'execute',
-    killshell: 'execute',
-    task: 'agent',
+    // search
+    search: 'search',
+    grep: 'search',
+    glob: 'search',
+    // agent
     agent: 'agent',
+    'custom-agent': 'agent',
+    task: 'agent',
+    // web: Copilot documents the alias; this harness has no web tool, so it names nothing here
+    web: 'web',
+    webfetch: 'web',
+    websearch: 'web',
+    // the task list
+    todo: 'todo',
     todowrite: 'todo',
+    // skills: a Claude name for the tools Copilot reaches through `skill`
     skill: 'skill',
 };
 
-export function agentRoots(workspaceRoot: string | undefined, copilotHome: string, home: string): CustomizationRoot[] {
+/** Every name that stands for the agent tool, which is what lets an agent start another. */
+const AGENT_TOOL_ALIASES: ReadonlySet<string> = new Set(['agent', 'custom-agent', 'task']);
+
+/** A list of names in a front matter. `undefined` when the property is absent; `[]` when it is there but empty. */
+function nameList(value: unknown): string[] | undefined {
+    if (value === undefined || value === null) {
+        return undefined;
+    }
+    const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [];
+    return items.map((item) => (typeof item === 'string' ? item.trim() : '')).filter((item) => item.length > 0);
+}
+
+/**
+ * One tool reference as written. `Agent(reviewer)` and `agent(reviewer, verifier)` are the agent tool with a list of
+ * the agents it may start.
+ */
+interface ToolReference {
+    /** The name the resolver knows, or the name as written when it is no built-in alias. */
+    alias: string;
+    /** Of the agent tool: the agents it names. */
+    subagents?: string[];
+}
+
+function parseToolRef(raw: string): ToolReference {
+    const listed = /^([\w-]+)\s*\((.*)\)$/is.exec(raw.trim());
+    const written = (listed ? listed[1] : raw).trim().toLowerCase();
+    const alias = TOOL_ALIASES[written] ?? written;
+    if (AGENT_TOOL_ALIASES.has(alias) && listed) {
+        const subagents = nameList(listed[2]) ?? [];
+        return subagents.length > 0 ? { alias, subagents } : { alias };
+    }
+    return { alias };
+}
+
+/** What the `tools` and `disallowedTools` of a front matter allow, read apart from where they are used. */
+export interface AgentTools {
+    /**
+     * The tool references allowed, as the resolver knows them. `undefined` when `tools` is absent, which means every
+     * tool; `[]` when it is empty, which means none.
+     */
+    tools?: string[];
+    /** The agents the agent tool may start, when `Agent(type)` names them; else any agent may be started. */
+    allowedSubagents?: string[];
+    /** The tool references taken away from those allowed. */
+    disallowedTools?: string[];
+}
+
+function readAgentTools(data: Record<string, unknown>): AgentTools {
+    const result: AgentTools = {};
+    const written = nameList(data.tools);
+    if (written !== undefined) {
+        const parsed = written.map(parseToolRef);
+        result.tools = parsed.map((ref) => ref.alias);
+        const named = new Set(parsed.flatMap((ref) => ref.subagents ?? []));
+        if (named.size > 0) {
+            result.allowedSubagents = [...named];
+        }
+    }
+    const denied = nameList(data['disallowed-tools'] ?? data.disallowedTools);
+    if (denied !== undefined) {
+        result.disallowedTools = denied.map((ref) => parseToolRef(ref).alias);
+    }
+    return result;
+}
+
+/** True when the agent tool is among the tools a front matter allows and not among those it takes away. */
+function allowsAgentTool(tools: AgentTools): boolean {
+    if (tools.disallowedTools?.some((alias) => AGENT_TOOL_ALIASES.has(alias))) {
+        return false;
+    }
+    if (tools.tools === undefined || tools.tools.includes('*')) {
+        return true;
+    }
+    return tools.tools.some((alias) => AGENT_TOOL_ALIASES.has(alias));
+}
+
+export function agentRoots(
+    workspaceRoot: string | undefined,
+    copilotHome: string,
+    home: string,
+    dataDir?: string,
+): CustomizationRoot[] {
     const roots: CustomizationRoot[] = [];
     for (const dir of WORKSPACE_AGENT_DIRS) {
         roots.push({ scope: 'workspace', dir: join(workspaceRoot ?? '', dir), label: dir });
     }
     const userDirs = [join(copilotHome, 'agents'), join(home, '.claude', 'agents')];
+    if (dataDir) {
+        userDirs.unshift(join(dataDir, 'agents'));
+    }
     for (const dir of userDirs) {
         roots.push({ scope: 'user', dir, label: displayPath(dir, home) });
     }
@@ -61,6 +166,7 @@ function loadAgent(root: CustomizationRoot, file: string): LoadedAgent {
         scope: root.scope,
         userInvocable: true,
         disableModelInvocation: false,
+        canDelegate: false,
     };
     const failed = (error: string): LoadedAgent => ({ info: { ...info, error }, hooks: [], issues: [] });
     let text: string;
@@ -82,7 +188,11 @@ function loadAgent(root: CustomizationRoot, file: string): LoadedAgent {
     info.argumentHint = asArgumentHint(data['argument-hint']);
     info.userInvocable = asBoolean(data['user-invocable']) ?? true;
     info.disableModelInvocation = asBoolean(data['disable-model-invocation']) ?? false;
-    info.tools = normalizeToolRefs(asStringList(data.tools), root.label === '.claude/agents');
+    const tools = readAgentTools(data);
+    info.tools = tools.tools;
+    info.disallowedTools = tools.disallowedTools;
+    info.allowedSubagents = tools.allowedSubagents;
+    info.canDelegate = allowsAgentTool(tools);
     const parsedHooks = parseAgentHooks(data, {
         id: info.id,
         name: info.name,
@@ -98,19 +208,6 @@ function loadAgent(root: CustomizationRoot, file: string): LoadedAgent {
         info.error = 'Agent file has no description';
     }
     return { info, hooks: parsedHooks.hooks, issues: parsedHooks.issues };
-}
-
-function normalizeToolRefs(refs: string[] | undefined, claudeFormat: boolean): string[] | undefined {
-    if (!refs) {
-        return undefined;
-    }
-    return refs.map((ref) => {
-        const lowered = ref.toLowerCase();
-        if (claudeFormat && CLAUDE_TOOL_ALIASES[lowered]) {
-            return CLAUDE_TOOL_ALIASES[lowered];
-        }
-        return ref;
-    });
 }
 
 export interface DiscoveredAgents {

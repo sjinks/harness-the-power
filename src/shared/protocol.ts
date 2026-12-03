@@ -134,8 +134,20 @@ export interface AgentInfo {
     path: string;
     relativePath: string;
     scope: CustomizationScope;
-    /** Tool references exactly as written in the file, e.g. `['read', 'search', 'github/*']`. */
+    /**
+     * Tool references as the resolver names them: Copilot's aliases (`read`, `search`, `edit`, `execute`, `agent`) or
+     * a name as written, e.g. `github/*`.
+     */
     tools?: string[];
+    /** The tools `tools` allows that `disallowed-tools` takes away, named the same way. */
+    disallowedTools?: string[];
+    /**
+     * The other agents this one may start, as `Agent(type)` names them, by name or by id. `undefined` when it may
+     * start any.
+     */
+    allowedSubagents?: string[];
+    /** True when the agent tool is among the tools this one has, so that it can start another agent. */
+    canDelegate: boolean;
     model?: string[];
     reasoningEffort?: string;
     skills?: string[];

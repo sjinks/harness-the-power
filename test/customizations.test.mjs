@@ -314,25 +314,36 @@ describe('skills', () => {
     };
 
     it('looks in the folders of each agent, and only in the user folders when there is no workspace', () => {
-        const roots = skillRoots(workspace, copilotHome, home);
+        const dataDir = join(home, '.config', 'harness-the-power');
+        const roots = skillRoots(workspace, copilotHome, home, dataDir);
         assert.deepEqual(
             roots.map((entry) => entry.label),
             [
+                '.htp/skills',
                 '.github/skills',
                 '.claude/skills',
                 '.agents/skills',
+                '~/.config/harness-the-power/skills',
                 '~/.copilot/skills',
                 '~/.claude/skills',
                 '~/.agents/skills',
             ],
         );
         assert.deepEqual(
-            skillRoots(undefined, copilotHome, home).map((entry) => entry.scope),
-            ['user', 'user', 'user'],
+            skillRoots(undefined, copilotHome, home, dataDir).map((entry) => entry.scope),
+            ['user', 'user', 'user', 'user'],
         );
         assert.deepEqual(
-            agentRoots(workspace, copilotHome, home).map((entry) => entry.label),
-            ['.github/agents', '.claude/agents', '~/.copilot/agents', '~/.claude/agents'],
+            agentRoots(workspace, copilotHome, home, dataDir).map((entry) => entry.label),
+            [
+                '.htp/agents',
+                '.github/agents',
+                '.claude/agents',
+                '.agents/agents',
+                '~/.config/harness-the-power/agents',
+                '~/.copilot/agents',
+                '~/.claude/agents',
+            ],
         );
     });
 
@@ -480,14 +491,113 @@ describe('custom agents', () => {
         );
     });
 
-    it('keeps the tool names of a Copilot agent file as written', () => {
+    it('maps every alias Copilot documents, in either format and whatever the case', () => {
+        write(
+            workspace,
+            '.github/agents/all.agent.md',
+            "---\nname: all\ndescription: Names every alias\ntools: ['Execute', 'shell', 'Read', 'NotebookRead', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'search', 'Grep', 'Glob', 'agent', 'custom-agent', 'Task', 'todo', 'TodoWrite', 'some-mcp-server/some-tool']\n---\nBody\n",
+        );
+        const agent = byName(discoverAgents(agentRoots(workspace, copilotHome, home)), 'all');
+        assert.deepEqual(agent.tools, [
+            'execute',
+            'execute',
+            'read',
+            'read',
+            'edit',
+            'edit',
+            'edit',
+            'edit',
+            'search',
+            'search',
+            'search',
+            'agent',
+            'agent',
+            'agent',
+            'todo',
+            'todo',
+            'some-mcp-server/some-tool',
+        ]);
+        // The same names in a Claude file, where they are the names of Claude's tools.
+        write(
+            workspace,
+            '.claude/agents/same.md',
+            '---\nname: same\ndescription: The same names in a Claude file\ntools: Bash, BashOutput, KillShell\n---\nBody\n',
+        );
+        assert.deepEqual(byName(discoverAgents(agentRoots(workspace, copilotHome, home)), 'same').tools, [
+            'execute',
+            'execute',
+            'execute',
+        ]);
+    });
+
+    it('keeps a tool name that is no alias as written, which the resolver then ignores', () => {
         write(
             workspace,
             '.github/agents/grepper.agent.md',
-            "---\nname: grepper\ndescription: Names its tools exactly\ntools: ['grep']\n---\nBody\n",
+            "---\nname: grepper\ndescription: Names a tool of its own\ntools: ['my-own-tool']\n---\nBody\n",
         );
         const agent = byName(discoverAgents(agentRoots(workspace, copilotHome, home)), 'grepper');
-        assert.deepEqual(agent.tools, ['grep']);
+        assert.deepEqual(agent.tools, ['my-own-tool']);
+    });
+
+    it("reads which agents `Agent(type)` may start, and takes the list off the tool's name", () => {
+        const file = (tools) =>
+            `---\nname: nested\ndescription: Delegates to some agents only\ntools: [${tools}]\n---\nBody\n`;
+        write(workspace, '.github/agents/nested.agent.md', file("'read', 'Agent(reviewer, verifier)'"));
+        const agent = byName(discoverAgents(agentRoots(workspace, copilotHome, home)), 'nested');
+        assert.deepEqual(agent.tools, ['read', 'agent']);
+        assert.deepEqual(agent.allowedSubagents, ['reviewer', 'verifier']);
+        assert.equal(agent.canDelegate, true);
+
+        // The agent tool without a list allows any agent; one that is not allowed at all allows none.
+        write(workspace, '.github/agents/nested.agent.md', file("'read', 'agent'"));
+        const any = byName(discoverAgents(agentRoots(workspace, copilotHome, home)), 'nested');
+        assert.equal(any.allowedSubagents, undefined, 'no list: any agent may be started');
+        write(workspace, '.github/agents/nested.agent.md', file("'read', 'Agent()'"));
+        assert.equal(
+            byName(discoverAgents(agentRoots(workspace, copilotHome, home)), 'nested').allowedSubagents,
+            undefined,
+            'an empty list allows any agent',
+        );
+    });
+
+    it('gives an agent every tool when `tools` is absent or a star, and none when it is empty', () => {
+        const file = (tools) =>
+            `---\nname: scoped\ndescription: Has a scope of tools\n${tools === undefined ? '' : `tools: ${tools}\n`}---\nBody\n`;
+        const read = (tools) => {
+            write(workspace, '.github/agents/scoped.agent.md', file(tools));
+            return byName(discoverAgents(agentRoots(workspace, copilotHome, home)), 'scoped');
+        };
+        assert.equal(read(undefined).tools, undefined, 'absent: every tool');
+        assert.deepEqual(read("['*']").tools, ['*']);
+        // An empty list is not the absence of a list: Copilot disables every tool for it.
+        const none = read('[]');
+        assert.deepEqual(none.tools, []);
+        assert.equal(none.canDelegate, false, 'so the agent cannot start another either');
+        assert.equal(read(undefined).canDelegate, true);
+        assert.equal(read("['read']").canDelegate, false);
+        assert.equal(read("['read', 'agent']").canDelegate, true);
+    });
+
+    it('reads the tools a front matter takes away', () => {
+        write(
+            workspace,
+            '.claude/agents/restricted.md',
+            '---\nname: restricted\ndescription: Reads, and may not delegate\ndisallowedTools: Agent, Bash\n---\nBody\n',
+        );
+        const agent = byName(discoverAgents(agentRoots(workspace, copilotHome, home)), 'restricted');
+        assert.equal(agent.tools, undefined, 'nothing allowed in particular: every tool');
+        assert.deepEqual(agent.disallowedTools, ['agent', 'execute']);
+        assert.equal(agent.canDelegate, false, 'the agent tool is taken away');
+        // The same in the kebab-case spelling.
+        write(
+            workspace,
+            '.claude/agents/kebab.md',
+            '---\nname: kebab\ndescription: The other spelling\ndisallowed-tools: Write\n---\nBody\n',
+        );
+        assert.deepEqual(byName(discoverAgents(agentRoots(workspace, copilotHome, home)), 'kebab').disallowedTools, [
+            'edit',
+        ]);
     });
 
     it('explains an agent file it cannot use', () => {
@@ -537,7 +647,13 @@ describe('tool references and permissions', () => {
 
     it('gives an agent every tool when it names none or a star', () => {
         assert.equal(resolveToolRefs(undefined, available, mcpTools), undefined);
-        assert.equal(resolveToolRefs([], available, mcpTools), undefined, 'an empty list names nothing to leave out');
+        // An empty list is a decision too: Copilot disables every tool for it.
+        assert.deepEqual(resolveToolRefs([], available, mcpTools), []);
+        assert.deepEqual(
+            resolveToolRefs(['no-such-tool'], available, mcpTools),
+            [],
+            'so does a list whose names are all unknown',
+        );
         assert.equal(resolveToolRefs(['*'], available, mcpTools), undefined);
     });
 
