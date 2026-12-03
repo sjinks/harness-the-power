@@ -14,14 +14,21 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     let runtime;
     let closeSession;
     const env = { ...process.env };
-    process.env.COPILOT_HOME = dataDir;
-    process.env.OPENAI_API_KEY = 'fixture-openai';
-    process.env.ANTHROPIC_API_KEY = 'fixture-anthropic';
+    const fixtureEnv = {
+        COPILOT_HOME: dataDir,
+        OPENAI_API_KEY: 'fixture-openai',
+        ANTHROPIC_API_KEY: 'fixture-anthropic',
+        ZHIPU_API_KEY: 'fixture-zhipu',
+        GOOGLE_API_KEY: 'fixture-google',
+        DEEPSEEK_API_KEY: 'fixture-deepseek',
+        OPENROUTER_API_KEY: 'fixture-openrouter',
+    };
+    Object.assign(process.env, fixtureEnv);
     context.after(async () => {
         await closeSession?.();
         await runtime?.shutdown();
         await rm(dataDir, { recursive: true, force: true });
-        for (const key of ['COPILOT_HOME', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY']) {
+        for (const key of Object.keys(fixtureEnv)) {
             if (env[key] === undefined) {
                 delete process.env[key];
             } else {
@@ -124,6 +131,31 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 { type: 'message_stop' },
             ]);
         }
+        if (
+            ['api.z.ai', 'open.bigmodel.cn', 'api.deepseek.com', 'openrouter.ai'].includes(target.hostname) &&
+            target.pathname.endsWith('/chat/completions')
+        ) {
+            const request = JSON.parse(init.body);
+            requests.push(request);
+            const chunk = { id: 'fixture-chat', created: 1, model: request.model, object: 'chat.completion.chunk' };
+            return streamed([
+                { ...chunk, choices: [{ index: 0, delta: { role: 'assistant', content: 'Hello.' } }] },
+                { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+            ]);
+        }
+        if (
+            target.hostname === 'generativelanguage.googleapis.com' &&
+            target.pathname.endsWith(':streamGenerateContent')
+        ) {
+            const model = target.pathname.split('/').at(-1).split(':')[0];
+            requests.push({ ...JSON.parse(init.body), model });
+            return streamed([
+                {
+                    candidates: [{ content: { role: 'model', parts: [{ text: 'Hello.' }] }, finishReason: 'STOP' }],
+                    usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 },
+                },
+            ]);
+        }
         if (target.href === 'https://models.dev/api.json') {
             return Response.json({
                 openai: {
@@ -137,6 +169,31 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                     npm: '@ai-sdk/anthropic',
                     api: 'https://api.anthropic.com/v1',
                     models: { 'claude-sonnet-4-6': {} },
+                },
+                zai: {
+                    env: ['ZHIPU_API_KEY'],
+                    api: 'https://api.z.ai/api/paas/v4',
+                    models: { 'glm-4-32b-0414-128k': {}, 'glm-4.7': {}, 'glm-5.2': {}, 'glm-5.3': {} },
+                },
+                'zai-coding-plan': {
+                    env: ['ZHIPU_API_KEY'],
+                    api: 'https://api.z.ai/api/coding/paas/v4',
+                    models: { 'glm-5.2': {} },
+                },
+                google: {
+                    env: ['GOOGLE_API_KEY'],
+                    npm: '@ai-sdk/google',
+                    models: { 'gemini-2.5-pro': {}, 'gemini-3.1-pro-preview': {} },
+                },
+                deepseek: {
+                    env: ['DEEPSEEK_API_KEY'],
+                    api: 'https://api.deepseek.com',
+                    models: { 'deepseek-v4-pro': {} },
+                },
+                openrouter: {
+                    env: ['OPENROUTER_API_KEY'],
+                    api: 'https://openrouter.ai/api/v1',
+                    models: { 'z-ai/glm-5.3': {}, 'z-ai/glm-5': {} },
                 },
             });
         }
@@ -189,13 +246,17 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         .session(created.id);
     closeSession = () => controller.deleteSession({ sessionId: created.id });
     let session = await WorkspaceManager.resume(workspace, created.id);
-    async function send(content, expectedModel, expectedEffort) {
+    async function requestFor(content, expectedModel) {
         const count = requests.length;
         await session.sendMessage({ content, untilIdle: true });
         const request = requests
             .slice(count)
-            .find(({ input, messages }) => JSON.stringify(input ?? messages).includes(content));
+            .find(({ input, messages, contents }) => JSON.stringify(input ?? messages ?? contents).includes(content));
         assert.equal(request?.model, expectedModel);
+        return request;
+    }
+    async function send(content, expectedModel, expectedEffort) {
+        const request = await requestFor(content, expectedModel);
         assert.equal(request.reasoning?.effort ?? request.output_config?.effort, expectedEffort);
     }
 
@@ -263,4 +324,50 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             await send(`Fixture prompt for ${modelId}`, modelId.split('/')[1], 'medium');
         });
     }
+
+    const effortsFor = (id) => models.find((model) => model.id === id)?.reasoningEfforts;
+    assert.deepEqual(effortsFor('zai/glm-4.7'), ['enabled', 'disabled']);
+    assert.deepEqual(effortsFor('zai/glm-5.2'), ['high', 'max', 'enabled', 'disabled']);
+    assert.deepEqual(effortsFor('zai/glm-5.3'), ['low', 'high', 'max']);
+    for (const id of ['zai/glm-4-32b-0414-128k', 'google/gemini-2.5-pro']) {
+        assert.ok(models.some((model) => model.id === id));
+        assert.equal(effortsFor(id), undefined);
+    }
+
+    for (const [modelId, effort, expected] of [
+        ['zai/glm-4.7', 'disabled', { thinking: { type: 'disabled' } }],
+        ['zai/glm-5.3', 'max', { reasoning_effort: 'max' }],
+        ['zai-coding-plan/glm-5.2', 'disabled', { thinking: { type: 'disabled' } }],
+        ['deepseek/deepseek-v4-pro', 'low', { reasoning_effort: 'low' }],
+        ['deepseek/deepseek-v4-pro', 'disabled', { thinking: { type: 'disabled' } }],
+        ['openrouter/z-ai/glm-5.3', 'high', { reasoning: { effort: 'high' } }],
+        ['openrouter/z-ai/glm-5', 'disabled', { reasoning: { enabled: false } }],
+    ]) {
+        await context.test(`${modelId} sends the native request for ${effort}`, async () => {
+            await session.model.switch(modelId);
+            assert.ok(effortsFor(modelId)?.includes(effort));
+            assert.equal((await change(modelId, effort)).status, 200);
+            const request = await requestFor(
+                `Fixture prompt for ${modelId} with ${effort}`,
+                modelId.split('/').slice(1).join('/'),
+            );
+            for (const [key, value] of Object.entries(expected)) {
+                assert.deepEqual(request[key], value);
+            }
+        });
+    }
+    await context.test('Gemini sends the published thinking level', async () => {
+        const modelId = 'google/gemini-3.1-pro-preview';
+        await session.model.switch(modelId);
+        assert.deepEqual(effortsFor(modelId), ['low', 'medium', 'high']);
+        assert.equal((await change(modelId, 'medium')).status, 200);
+        const request = await requestFor('Fixture prompt for Gemini', 'gemini-3.1-pro-preview');
+        assert.equal(request.generationConfig?.thinkingConfig?.thinkingLevel, 'medium');
+    });
+    await session.model.switch('zai/glm-5.3');
+    assert.equal((await change('zai/glm-5.3', 'disabled')).status, 400);
+    assert.equal((await change('zai/glm-5.3', null)).status, 200);
+    const defaultGlm = await requestFor('Default GLM fixture prompt', 'glm-5.3');
+    assert.equal(defaultGlm.reasoning_effort, undefined);
+    assert.equal(defaultGlm.thinking, undefined);
 });

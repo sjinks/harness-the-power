@@ -80,6 +80,9 @@ export function ModePicker({ modes, value, onSelect, disabled }: ModePickerProps
 }
 
 function effortLabel(effort: string | null): string {
+    if (effort === 'enabled' || effort === 'disabled') {
+        return effort === 'enabled' ? 'On' : 'Off';
+    }
     if (effort === 'xhigh') {
         return 'Extra high';
     }
@@ -107,7 +110,7 @@ export function ReasoningPicker({
             disabled={disabled}
         >
             {(close) => [
-                <DropdownHeader key="heading">Reasoning effort</DropdownHeader>,
+                <DropdownHeader key="heading">Reasoning</DropdownHeader>,
                 ...[null, ...efforts].map((effort) => (
                     <DropdownItem
                         key={effort ?? 'default'}

@@ -1,4 +1,5 @@
 import { getModelReasoningOptions } from '@mastra/core/llm';
+import type { JSONValue } from '@mastra/core/stream';
 import { z } from 'zod';
 import { RouteError } from './util.js';
 
@@ -10,22 +11,49 @@ export const subagentReasoningEffort = z
     .trim()
     .min(1)
     .optional()
-    .describe('Reasoning effort supported by the selected model, such as low, medium or high.');
+    .describe('Reasoning setting supported by the selected model, such as low, high, enabled or disabled.');
 
-function reasoningProvider(modelId: string): 'openai' | 'anthropic' | undefined {
+// These SDKs validate the value locally before sending it to the provider.
+const googleThinkingLevels = new Set(['minimal', 'low', 'medium', 'high']);
+const deepseekReasoningLevels = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+
+function reasoningProvider(modelId: string) {
     const provider = modelId.split('/', 1)[0];
-    if (provider === 'chatgpt' || provider === 'openai') {
-        return 'openai';
+    switch (provider) {
+        case 'chatgpt':
+            return 'openai';
+        case 'openai':
+        case 'anthropic':
+        case 'google':
+        case 'openrouter':
+        case 'deepseek':
+        case 'zai':
+        case 'zai-coding-plan':
+        case 'zhipuai':
+        case 'zhipuai-coding-plan':
+            return provider;
+        default:
+            return undefined;
     }
-    return provider === 'anthropic' ? provider : undefined;
 }
 
 export function reasoningEfforts(modelId: string): string[] | undefined {
-    if (!reasoningProvider(modelId)) {
+    const provider = reasoningProvider(modelId);
+    if (!provider) {
         return undefined;
     }
     const catalogId = modelId.replace(/^chatgpt\//, 'openai/');
-    return getModelReasoningOptions(catalogId)?.find((option) => option.type === 'effort')?.values;
+    const options = getModelReasoningOptions(catalogId);
+    const levels = options?.find((option) => option.type === 'effort')?.values;
+    if (provider === 'google') {
+        return levels?.filter((level) => googleThinkingLevels.has(level));
+    }
+    const supportedLevels =
+        provider === 'deepseek' ? levels?.filter((level) => deepseekReasoningLevels.has(level)) : levels;
+    if (provider !== 'openai' && provider !== 'anthropic' && options?.some((option) => option.type === 'toggle')) {
+        return [...(supportedLevels ?? []), 'enabled', 'disabled'];
+    }
+    return supportedLevels;
 }
 
 export function validateEffort(modelId: string, effort: unknown): asserts effort is string {
@@ -37,12 +65,30 @@ export function validateEffort(modelId: string, effort: unknown): asserts effort
 export function reasoningProviderOptions(
     modelId: string | undefined,
     value: unknown,
-): Record<string, Record<string, string>> | undefined {
+): Record<string, Record<string, JSONValue>> | undefined {
     const { data: selected } = reasoningSelection.safeParse(value);
     if (!selected || modelId !== selected.modelId || !reasoningEfforts(modelId)?.includes(selected.effort)) {
         return undefined;
     }
-    return reasoningProvider(modelId) === 'openai'
-        ? { openai: { reasoningEffort: selected.effort } }
-        : { anthropic: { effort: selected.effort } };
+    const provider = reasoningProvider(modelId);
+    const { effort } = selected;
+    const toggle = effort === 'enabled' || effort === 'disabled';
+    switch (provider) {
+        case 'openai':
+            return { openai: { reasoningEffort: effort } };
+        case 'anthropic':
+            return { anthropic: { effort } };
+        case 'google':
+            return { google: { thinkingConfig: { thinkingLevel: effort } } };
+        case 'openrouter':
+            return { openrouter: { reasoning: toggle ? { enabled: effort === 'enabled' } : { effort } } };
+        case 'deepseek':
+        case 'zai':
+        case 'zai-coding-plan':
+        case 'zhipuai':
+        case 'zhipuai-coding-plan':
+            return { [provider]: toggle ? { thinking: { type: effort } } : { reasoningEffort: effort } };
+        default:
+            return undefined;
+    }
 }

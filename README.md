@@ -78,9 +78,10 @@ The model picker lists what the harness can use. It needs one of these:
 A new session starts on the model you picked last, else the one you used most, else a local Ollama model. A custom
 agent whose file names a model runs on that model.
 
-The **Reasoning** picker next to the model shows supported effort levels for OpenAI, ChatGPT, and Anthropic models
-with published levels. The effort is saved with the conversation for the selected model. Choose **Default** to use
-the provider’s default effort.
+The **Reasoning** picker next to the model shows published effort levels for supported OpenAI, ChatGPT, Anthropic,
+Gemini, GLM, DeepSeek, and OpenRouter models. For GLM, DeepSeek, and OpenRouter models with a published toggle,
+the picker also offers **On** and **Off**. The setting is saved with the conversation for the selected model.
+Choose **Default** to use the provider’s default behavior.
 
 ### External folders
 
