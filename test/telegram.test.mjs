@@ -1,0 +1,523 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { MastraClient } from '@mastra/client-js';
+import { startRuntime } from '../dist/runtime/runtime.js';
+
+const fixtureToken = '12345:fixture-token';
+const owner = 123;
+const secondUser = 125;
+
+async function botApi(t, { rejectReaction = false } = {}) {
+    const updates = [];
+    const sent = [];
+    const reactions = [];
+    const resumptions = [];
+    const polls = [];
+    let webhook = '';
+    let nextId = 100;
+    let webhookDeletes = 0;
+    let commands = [{ command: 'help', description: 'Show help' }];
+    const bot = { id: 12345, is_bot: true, first_name: 'Fixture', username: 'fixture_bot' };
+    const server = createServer((request, response) => {
+        void handle(request, response).catch(() => response.writeHead(500).end());
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => {
+        server.closeAllConnections();
+        return new Promise((resolve) => server.close(resolve));
+    });
+
+    async function handle(request, response) {
+        const method = request.url.split('/').at(-1);
+        const reply = (result) =>
+            response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, result }));
+        if (!request.url.startsWith(`/bot${fixtureToken}/`)) {
+            return response.writeHead(401).end('{"ok":false}');
+        }
+        if (method === 'getMe') return reply(bot);
+        if (method === 'getWebhookInfo') return reply({ url: webhook });
+        if (method === 'deleteWebhook') {
+            webhookDeletes += 1;
+            return reply(true);
+        }
+        let body = '';
+        for await (const chunk of request) body += chunk;
+        const input = JSON.parse(body || '{}');
+        if (method === 'getMyCommands') return reply(commands);
+        if (method === 'setMyCommands') {
+            commands = input.commands;
+            return reply(true);
+        }
+        if (method === 'setMessageReaction') {
+            reactions.push(input);
+            if (rejectReaction) {
+                return response
+                    .writeHead(400, { 'Content-Type': 'application/json' })
+                    .end(JSON.stringify({ ok: false, error_code: 400, description: 'Reaction unavailable' }));
+            }
+            return reply(true);
+        }
+        if (method === 'getUpdates') {
+            polls.push(input.offset ?? 0);
+            while (updates[0]?.update_id < (input.offset ?? 0)) updates.shift();
+            const available = updates.filter((update) => update.update_id >= (input.offset ?? 0));
+            if (!available.length) await delay(25);
+            return reply(available);
+        }
+        if (method === 'sendMessage') {
+            const messageId = nextId++;
+            const message = { ...input, message_id: messageId };
+            if (input.text === 'Work resumed.') {
+                resumptions.push(message);
+            } else {
+                sent.push(message);
+            }
+            return reply({
+                message_id: messageId,
+                date: Math.floor(Date.now() / 1000),
+                from: bot,
+                chat: { id: input.chat_id, type: 'private' },
+                text: input.text,
+            });
+        }
+        if (method === 'answerCallbackQuery' || method === 'sendChatAction') return reply(true);
+        return response
+            .writeHead(404, { 'Content-Type': 'application/json' })
+            .end(JSON.stringify({ ok: false, error_code: 404, description: 'Not Found' }));
+    }
+
+    return {
+        url: `http://127.0.0.1:${server.address().port}`,
+        updates,
+        sent,
+        reactions,
+        commands: () => commands,
+        resumptions,
+        polls,
+        setWebhook(url) {
+            webhook = url;
+        },
+        webhookDeletes: () => webhookDeletes,
+    };
+}
+
+function push(bot, id, text, { sender = owner, privateChat = true, date = Math.floor(Date.now() / 1000) } = {}) {
+    bot.updates.push({
+        update_id: id,
+        message: {
+            message_id: id,
+            text,
+            ...(text === '/new' ? { entities: [{ type: 'bot_command', offset: 0, length: 4 }] } : {}),
+            date,
+            from: { id: sender, is_bot: false, first_name: 'Tester' },
+            chat: { id: privateChat ? sender : -123, type: privateChat ? 'private' : 'group' },
+        },
+    });
+}
+
+function tap(bot, updateId, card, button, sender = owner) {
+    bot.updates.push({
+        update_id: updateId,
+        callback_query: {
+            id: String(updateId),
+            from: { id: sender, is_bot: false, first_name: 'Tester' },
+            data: card.reply_markup.inline_keyboard.flat()[button].callback_data,
+            message: {
+                message_id: card.message_id,
+                date: Math.floor(Date.now() / 1000),
+                chat: { id: Number(card.chat_id), type: 'private' },
+            },
+        },
+    });
+}
+
+async function waitFor(predicate, label) {
+    for (const start = performance.now(); performance.now() - start < 10_000; await delay(25)) {
+        if (predicate()) return;
+    }
+    assert.fail(`Timed out waiting for ${label}`);
+}
+
+async function harness(t, bot) {
+    const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'htp-telegram-')));
+    const environment = process.env;
+    process.env = {
+        ...environment,
+        HTP_MOCK_MODEL: '1',
+        COPILOT_HOME: join(dataDir, 'copilot'),
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+    };
+    t.after(() => {
+        process.env = environment;
+    });
+    const options = {
+        token: 'local-fixture',
+        rendererOrigin: 'http://localhost:5173',
+        dataDir,
+        telegramApiUrl: bot.url,
+    };
+    let runtime = await startRuntime(options);
+    t.after(async () => {
+        await runtime.shutdown();
+        rmSync(dataDir, { recursive: true, force: true });
+    });
+    const api = async (path, body, method = body ? 'PUT' : 'GET') => {
+        const response = await fetch(`${runtime.url}${path}`, {
+            method,
+            headers: { Authorization: 'Bearer local-fixture', 'Content-Type': 'application/json' },
+            body: body ? JSON.stringify(body) : undefined,
+        });
+        return { status: response.status, body: await response.json() };
+    };
+    const restart = async () => {
+        await runtime.shutdown();
+        runtime = await startRuntime(options);
+    };
+    return { dataDir, api, runtime, restart };
+}
+
+const settings = {
+    enabled: true,
+    senderIds: [String(owner)],
+    workspacePath: '',
+    modeId: 'ask',
+    botToken: fixtureToken,
+};
+
+test(
+    'Telegram memory survives restart and /new, with isolation by user and workspace',
+    { timeout: 30_000 },
+    async (t) => {
+        const bot = await botApi(t);
+        const { api, dataDir, restart } = await harness(t, bot);
+        const endpoint = '/htp/settings/telegram';
+        const config = {
+            ...settings,
+            senderIds: [String(owner), String(secondUser)],
+            workspacePath: join(dataDir, 'telegram-scratch'),
+            modeId: 'build',
+        };
+        assert.equal((await api(endpoint, config)).body.status, 'polling');
+        const send = async (id, text, sender = owner) => {
+            const before = bot.sent.length;
+            push(bot, id, text, { sender });
+            const response = () =>
+                bot.sent
+                    .slice(before)
+                    .find(
+                        (message) =>
+                            String(message.chat_id) === String(sender) &&
+                            (text === '/new' || message.reply_parameters?.message_id === id),
+                    );
+            await waitFor(() => response() && bot.polls.some((offset) => offset > id), `reply to ${id}`);
+            // The fixture uses Telegram's MarkdownV2 fallback, which escapes punctuation in the model's JSON reply.
+            return response().text.replaceAll(/\\([{}])/g, '$1');
+        };
+
+        assert.match(await send(1, 'Remember my review preference. [mock:memory-save]'), /Amber orchard/);
+        assert.match(await send(2, '[mock:memory-read]', secondUser), /"notes":\s*\{\s*\}/);
+        await restart();
+        assert.match(await send(3, '/new'), /New conversation started/);
+        assert.match(await send(4, '[mock:memory-read]'), /Amber orchard/);
+
+        assert.equal((await api(endpoint, { ...config, workspacePath: '', modeId: 'ask' })).body.status, 'polling');
+        assert.match(await send(5, '[mock:memory-read]'), /"notes":\s*\{\s*\}/);
+        assert.equal((await api(endpoint, config)).body.status, 'polling');
+        assert.match(await send(6, 'Forget my review preference. [mock:memory-forget]'), /"value":\s*null/);
+        assert.match(await send(7, '/new'), /New conversation started/);
+        assert.match(await send(8, '[mock:memory-read]'), /"notes":\s*\{\s*\}/);
+    },
+);
+
+test(
+    'Telegram opens Scratch on demand and keeps cross-project context after restart',
+    { timeout: 30_000 },
+    async (t) => {
+        const bot = await botApi(t);
+        const { api, dataDir, restart } = await harness(t, bot);
+        const endpoint = '/htp/settings/telegram';
+        const scratchPath = join(dataDir, 'telegram-scratch');
+        assert.equal((await api(endpoint)).body.scratchWorkspacePath, scratchPath);
+        assert.equal((await api(endpoint, { ...settings, workspacePath: scratchPath, modeId: 'build' })).status, 200);
+
+        push(bot, 1, 'First project marker: blue orchard. Start with https://github.com/example/first/pull/1');
+        await waitFor(() => bot.sent.length === 1, 'initial scratch reply');
+        push(bot, 2, 'Use the shell for this PR [mock:command]');
+        await waitFor(() => bot.sent.length === 2, 'scratch shell approval');
+        assert.match(bot.sent[1].text, /requires approval/);
+        assert.equal(bot.sent[1].reply_markup.inline_keyboard.flat()[0].text, 'Approve once');
+        tap(bot, 3, bot.sent[1], 0);
+        await waitFor(() => bot.sent.length === 3, 'scratch shell result');
+        assert.match(bot.sent[2].text, /The shell replied[\s\S]*hello from the agent shell/);
+        assert.ok(statSync(scratchPath).isDirectory());
+        const sessionsUrl = `/htp/sessions?workspace=${encodeURIComponent(scratchPath)}`;
+        const initialSessions = (await api(sessionsUrl)).body;
+        assert.equal(initialSessions.length, 1);
+
+        await restart();
+        push(bot, 4, 'Now check https://github.com/example/second/pull/2. [mock:prompt] "blue orchard"');
+        await waitFor(() => bot.sent.length === 4, 'scratch follow-up after restart');
+        assert.deepEqual(
+            (await api(sessionsUrl)).body.map(({ id }) => id),
+            [initialSessions[0].id],
+        );
+        assert.match(bot.sent[3].text, /"blue orchard": present/);
+        assert.equal((await api('/htp/sessions')).body.length, 0);
+    },
+);
+
+test('Scratch workspace setup reports a blocked directory and can be retried', { timeout: 20_000 }, async (t) => {
+    const bot = await botApi(t);
+    const { api, dataDir } = await harness(t, bot);
+    const endpoint = '/htp/settings/telegram/scratch-workspace';
+    const scratchPath = join(dataDir, 'telegram-scratch');
+    writeFileSync(scratchPath, 'existing file');
+    const blocked = await api(endpoint, undefined, 'POST');
+    assert.equal(blocked.status, 503);
+    assert.match(blocked.body.error, /Could not open the Telegram scratch workspace/);
+    rmSync(scratchPath);
+
+    const opened = await api(endpoint, undefined, 'POST');
+    assert.equal(opened.status, 200);
+    assert.ok(statSync(scratchPath).isDirectory());
+    assert.ok(opened.body.some((mode) => mode.id === 'build'));
+});
+
+test(
+    'allowed users keep separate conversations across restart and /new resets only the sender',
+    { timeout: 35_000 },
+    async (t) => {
+        const bot = await botApi(t);
+        const { api, restart } = await harness(t, bot);
+        const enabled = await api('/htp/settings/telegram', {
+            ...settings,
+            senderIds: [String(owner), String(secondUser), String(owner)],
+        });
+        assert.deepEqual(enabled.body.senderIds, [String(owner), String(secondUser)]);
+        const send = async (id, text, sender = owner) => {
+            const count = bot.sent.length;
+            push(bot, id, text, { sender });
+            await waitFor(() => bot.sent.length > count && bot.polls.some((offset) => offset > id), `reply to ${id}`);
+            return bot.sent.at(-1).text;
+        };
+        await send(1, 'Private fixture phrase: blue orchard.');
+        assert.match(await send(2, '[mock:prompt] "blue orchard"', secondUser), /"blue orchard": absent/);
+        await send(3, 'Private fixture phrase: green valley.', secondUser);
+        await restart();
+        const previousPolls = bot.polls.length;
+        await waitFor(() => bot.polls.length > previousPolls, 'polling after runtime restart');
+        assert.match(await send(4, '[mock:prompt] "blue orchard"'), /"blue orchard": present/);
+        assert.match(await send(5, '/new'), /New conversation started/);
+        assert.match(await send(6, '[mock:prompt] "blue orchard"'), /"blue orchard": absent/);
+        assert.match(await send(7, '[mock:prompt] "green valley"', secondUser), /"green valley": present/);
+        assert.equal((await api('/htp/sessions')).body.length, 3);
+    },
+);
+
+test(
+    'only the originating user can approve or deny a particular tool call in Telegram',
+    { timeout: 30_000 },
+    async (t) => {
+        const bot = await botApi(t);
+        const { dataDir, api, runtime } = await harness(t, bot);
+        const project = join(dataDir, 'project');
+        mkdirSync(project);
+        const workspace = await runtime.services.workspaces.open(project);
+        const enabled = await api('/htp/settings/telegram', {
+            ...settings,
+            senderIds: [String(owner), String(secondUser)],
+            workspacePath: project,
+            modeId: 'build',
+        });
+        assert.equal(enabled.body.status, 'polling');
+        push(bot, 1, 'Run the scripted command [mock:command]');
+        await waitFor(() => bot.sent.length === 1, 'approval buttons');
+        const firstCard = bot.sent[0];
+        assert.match(firstCard.text, /hello from the agent shell/);
+        assert.deepEqual(
+            firstCard.reply_markup.inline_keyboard.flat().map((button) => button.text),
+            ['Approve once', 'Deny'],
+        );
+        const sessions = (await api(`/htp/sessions?workspace=${encodeURIComponent(project)}`)).body;
+        const live = await workspace.built.controller.getSession(sessions[0].id);
+        tap(bot, 2, firstCard, 0, secondUser);
+        await waitFor(() => bot.polls.some((offset) => offset > 2), 'foreign tap acknowledgement');
+        assert.equal(live.displayState.get().pendingApprovals.size, 1);
+        assert.equal(bot.sent.length, 1);
+        assert.equal(bot.resumptions.length, 0);
+
+        tap(bot, 3, firstCard, 0);
+        await waitFor(() => bot.sent.length === 2, 'reply after Telegram approval');
+        assert.match(bot.sent[1].text, /The shell replied[\s\S]*hello from the agent shell/);
+        assert.equal(bot.resumptions.length, 1);
+        assert.equal(bot.resumptions[0].reply_parameters.message_id, 1);
+        assert.ok(firstCard.message_id < bot.resumptions[0].message_id);
+        assert.ok(bot.resumptions[0].message_id < bot.sent[1].message_id);
+        const denied = [];
+        t.after(
+            live.subscribe((event) => {
+                if (event.type === 'tool_end' && event.denied) denied.push(event.toolCallId);
+            }),
+        );
+        push(bot, 4, 'Run the scripted command again [mock:command]');
+        await waitFor(() => bot.sent.length === 3, 'next approval card');
+        tap(bot, 5, firstCard, 0);
+        await waitFor(() => bot.polls.some((offset) => offset > 5), 'stale tap acknowledgement');
+        assert.equal(live.displayState.get().pendingApprovals.size, 1);
+        const [secondCallId] = live.displayState.get().pendingApprovals.keys();
+        tap(bot, 6, bot.sent[2], 1);
+        await waitFor(() => denied.includes(secondCallId) && bot.sent.length === 4, 'denied tool call and reply');
+        assert.equal(live.displayState.get().pendingApprovals.size, 0);
+    },
+);
+
+test(
+    'enabled Telegram settings restore polling and the selected mode after restart',
+    { timeout: 25_000 },
+    async (t) => {
+        const bot = await botApi(t);
+        const { api, restart, dataDir } = await harness(t, bot);
+        const endpoint = '/htp/settings/telegram';
+        writeFileSync(
+            join(dataDir, 'telegram.json'),
+            JSON.stringify({ ...settings, senderIds: undefined, senderId: String(owner) }),
+            { mode: 0o600 },
+        );
+        await restart();
+        const restored = (await api(endpoint)).body;
+        assert.equal(restored.enabled, true);
+        assert.deepEqual(restored.senderIds, [String(owner)]);
+        assert.equal(restored.tokenConfigured, true);
+        const previousPolls = bot.polls.length;
+        await waitFor(() => bot.polls.length > previousPolls, 'polling after runtime restart');
+        push(bot, 1, 'Message after restart.');
+        await waitFor(() => bot.sent.length > 0, 'reply after runtime restart');
+        assert.match(bot.sent[0].text, /Message after restart/);
+        assert.equal((await api('/htp/sessions')).body[0].modeId, 'ask');
+    },
+);
+
+test(
+    'a Telegram task waits for desktop approval even when new desktop sessions allow all tools',
+    { timeout: 25_000 },
+    async (t) => {
+        const bot = await botApi(t);
+        const { dataDir, api, runtime } = await harness(t, bot);
+        const project = join(dataDir, 'project');
+        mkdirSync(project);
+        await api('/htp/settings', { permissionPreset: 'allow-all' });
+        const workspace = await runtime.services.workspaces.open(project);
+        const enabled = await api('/htp/settings/telegram', { ...settings, workspacePath: project, modeId: 'build' });
+        assert.equal(enabled.body.status, 'polling');
+        push(bot, 1, 'Run the scripted command [mock:command]');
+        await waitFor(() => bot.sent.length > 0, 'Telegram approval notice');
+        assert.match(bot.sent[0].text, /requires approval/i);
+
+        const sessions = (await api(`/htp/sessions?workspace=${encodeURIComponent(project)}`)).body;
+        assert.equal(sessions.length, 1);
+        const live = await workspace.built.controller.getSession(sessions[0].id);
+        const [approval] = live.displayState.get().pendingApprovals.values();
+        assert.equal(approval.toolName, 'execute_command');
+        const client = new MastraClient({ baseUrl: runtime.url, headers: { Authorization: 'Bearer local-fixture' } });
+        const sessionClient = client.getAgentController(workspace.controllerId).session(sessions[0].id);
+        assert.equal((await sessionClient.approveTool(approval.toolCallId, true)).ok, true);
+        await waitFor(() => bot.sent.length > 1, 'reply after approval');
+        assert.match(bot.sent.at(-1).text, /hello from the agent shell/);
+        assert.equal(bot.sent.at(-1).reply_parameters.message_id, 1);
+    },
+);
+
+test(
+    'Telegram accepts only fresh owner DMs and returns the normal session reply to the originating message',
+    { timeout: 25_000 },
+    async (t) => {
+        const bot = await botApi(t);
+        const { dataDir, api } = await harness(t, bot);
+        const endpoint = '/htp/settings/telegram';
+        assert.equal((await api(endpoint)).body.status, 'off');
+
+        push(bot, 1, 'Old message', { date: 1 });
+        const enabled = await api(endpoint, settings);
+        assert.equal(enabled.body.status, 'polling', JSON.stringify(enabled.body));
+        assert.deepEqual(bot.commands(), [
+            { command: 'help', description: 'Show help' },
+            { command: 'new', description: 'Start a fresh agent conversation' },
+        ]);
+        assert.equal(enabled.body.tokenConfigured, true);
+        assert.equal('botToken' in enabled.body, false);
+        if (process.platform !== 'win32') assert.equal(statSync(join(dataDir, 'telegram.json')).mode & 0o777, 0o600);
+
+        push(bot, 2, 'Wrong sender', { sender: 124 });
+        push(bot, 3, 'Group message', { privateChat: false });
+        push(bot, 4, 'Hello from Telegram.');
+        await waitFor(
+            () => bot.sent.length > 0 && bot.polls.some((offset) => offset >= 5),
+            'reply and update acknowledgement',
+        );
+        assert.equal(bot.sent.length, 1);
+        assert.deepEqual(bot.reactions, [
+            { chat_id: String(owner), message_id: 4, reaction: [{ type: 'emoji', emoji: '👀' }] },
+        ]);
+        assert.match(bot.sent[0].text, /Hello from Telegram/i);
+        assert.equal(bot.sent[0].reply_parameters.message_id, 4);
+        assert.equal(String(bot.sent[0].chat_id), String(owner));
+        const sessions = (await api('/htp/sessions')).body;
+        assert.equal(sessions.length, 1);
+        assert.equal(sessions[0].modeId, 'ask');
+
+        const disabled = await api(endpoint, { ...settings, enabled: false, botToken: undefined });
+        assert.equal(disabled.body.status, 'off');
+        assert.equal(disabled.body.tokenConfigured, true);
+        const cleared = await api(endpoint, { ...settings, enabled: false, botToken: '' });
+        assert.equal(cleared.body.tokenConfigured, false);
+    },
+);
+
+test(
+    'Telegram sends a formatted final reply even when the acknowledgement reaction fails',
+    { timeout: 20_000 },
+    async (t) => {
+        const bot = await botApi(t, { rejectReaction: true });
+        const { api } = await harness(t, bot);
+        const result = await api('/htp/settings/telegram', settings);
+        assert.equal(result.body.status, 'polling');
+
+        push(bot, 1, 'Show the scripted review [mock:markdown-review]');
+        await waitFor(() => bot.sent.length === 1, 'formatted review reply');
+        assert.equal(bot.reactions[0].message_id, 1);
+        const reply = bot.sent[0];
+        assert.equal(reply.parse_mode, 'MarkdownV2');
+        assert.equal(
+            reply.text,
+            '*Approved* [PR \\#42](https://github.com/example/project/pull/42#pullrequestreview-100) and added `[Status] Has Feedback`\\.\n\n' +
+                'Left a [comment](https://github.com/example/project/pull/42#discussion_r200) about `--app=`\\.',
+        );
+        assert.equal(reply.reply_parameters.message_id, 1);
+    },
+);
+
+test(
+    'Telegram rejects an empty allowlist and leaves an existing bot webhook in place',
+    { timeout: 20_000 },
+    async (t) => {
+        const bot = await botApi(t);
+        bot.setWebhook('https://example.invalid/existing-webhook');
+        const { api } = await harness(t, bot);
+        const endpoint = '/htp/settings/telegram';
+        assert.equal((await api(endpoint, { ...settings, senderIds: [] })).status, 400);
+        assert.equal((await api(endpoint)).body.enabled, false);
+
+        const result = await api(endpoint, settings);
+        assert.equal(result.body.status, 'error');
+        assert.match(result.body.error, /webhook/);
+        assert.equal(bot.webhookDeletes(), 0);
+        assert.deepEqual(bot.polls, []);
+    },
+);

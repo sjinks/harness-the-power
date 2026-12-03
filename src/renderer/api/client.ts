@@ -1,4 +1,5 @@
 import { MastraClient } from '@mastra/client-js';
+import type { TelegramSettingsUpdate, TelegramSettingsView } from '../../shared/telegram';
 import type {
     AppSettings,
     CreateScheduleRequest,
@@ -103,6 +104,18 @@ export class Api {
         return this.#request('PUT', '/htp/settings', patch);
     }
 
+    telegramSettings(): Promise<TelegramSettingsView> {
+        return this.#request('GET', '/htp/settings/telegram');
+    }
+
+    updateTelegramSettings(settings: TelegramSettingsUpdate): Promise<TelegramSettingsView> {
+        return this.#request('PUT', '/htp/settings/telegram', settings);
+    }
+
+    telegramScratchModes(): Promise<ModeInfo[]> {
+        return this.#request('POST', '/htp/settings/telegram/scratch-workspace');
+    }
+
     models(workspacePath?: string): Promise<ModelsResponse> {
         return this.#request('GET', `/htp/models${query({ workspace: workspacePath })}`);
     }
@@ -119,12 +132,19 @@ export class Api {
         return this.#request('POST', '/htp/workspaces/trust', { path, trusted });
     }
 
-    refreshWorkspace(path?: string): Promise<{ rebuilt: boolean }> {
-        return this.#request('POST', '/htp/workspaces/refresh', { path });
+    refreshWorkspace(path?: string, options: { force?: boolean } = {}): Promise<{ rebuilt: boolean }> {
+        return this.#request('POST', '/htp/workspaces/refresh', { path, force: options.force });
     }
 
     customizations(workspacePath?: string): Promise<Customizations> {
         return this.#request('GET', `/htp/customizations${query({ workspace: workspacePath })}`);
+    }
+
+    setCustomizationEnabled(workspacePath: string, id: string, enabled: boolean): Promise<void> {
+        return this.#request('PUT', `/htp/customizations/enabled${query({ workspace: workspacePath })}`, {
+            id,
+            enabled,
+        });
     }
 
     sessions(): Promise<SessionSummary[]> {
@@ -153,10 +173,11 @@ export class Api {
         await this.mastra.getAgentController(controllerId).session(threadId).renameThread(threadId, title);
     }
 
-    sendMessage(threadId: string, workspacePath: string | undefined, content: string): Promise<void> {
+    sendMessage(threadId: string, workspacePath: string | undefined, content: string, steer?: boolean): Promise<void> {
         return this.#request('POST', `/htp/sessions/${encodeURIComponent(threadId)}/messages`, {
             workspacePath,
             content,
+            steer,
         });
     }
 
@@ -205,6 +226,10 @@ export class Api {
         return this.#request('POST', '/htp/mcp/authenticate', { workspacePath, name });
     }
 
+    mcpAction(name: string, action: 'start' | 'stop', workspacePath?: string): Promise<void> {
+        return this.#request('POST', '/htp/mcp/lifecycle', { workspacePath, name, action });
+    }
+
     listDirectory(path: string): Promise<FileEntryInfo[]> {
         return this.#request('GET', `/htp/fs/tree${query({ path })}`);
     }
@@ -222,8 +247,8 @@ export class Api {
         return this.#request('PUT', '/htp/fs/write', { path, content });
     }
 
-    createEntry(path: string, type: 'file' | 'directory'): Promise<void> {
-        return this.#request('POST', '/htp/fs/create', { path, type });
+    createEntry(path: string, type: 'file' | 'directory', content?: string): Promise<void> {
+        return this.#request('POST', '/htp/fs/create', { path, type, content });
     }
 
     deleteEntry(path: string): Promise<void> {

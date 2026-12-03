@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from 'react';
 import type {
     AgentInfo,
+    CustomizationToggle,
     Customizations,
     HookInfo,
     InstructionFileInfo,
@@ -49,6 +50,7 @@ const MCP_STATUS: Record<McpServerInfo['status'], { label: string; tone: string 
     connecting: { label: 'Connecting', tone: 'yellow' },
     connected: { label: 'Connected', tone: 'green' },
     'needs-auth': { label: 'Sign-in required', tone: 'yellow' },
+    authenticating: { label: 'Signing in', tone: 'yellow' },
     error: { label: 'Error', tone: 'magenta' },
 };
 
@@ -161,11 +163,56 @@ interface ViewProps {
     readonly open: (path: string) => void;
 }
 
-function InstructionsTable({ view, home, open }: ViewProps): React.ReactNode {
+function EnabledCell({
+    app,
+    workspacePath,
+    item,
+    name,
+    locked = false,
+}: {
+    readonly app: AppController;
+    readonly workspacePath: string;
+    readonly item: CustomizationToggle;
+    readonly name: string;
+    readonly locked?: boolean;
+}): React.ReactNode {
+    const [pending, setPending] = useState<boolean>();
+    const setEnabled = async (enabled: boolean): Promise<void> => {
+        if (!item.toggleId) {
+            return;
+        }
+        setPending(enabled);
+        try {
+            await app.api.setCustomizationEnabled(workspacePath, item.toggleId, enabled);
+            await app.loadCustomizations();
+        } catch (error) {
+            app.fail(error, 'Saving customization');
+        } finally {
+            setPending(undefined);
+        }
+    };
     return (
-        <Table head={['File', 'Scope', 'Activation', 'Path']}>
+        <td className="htp-customization-enabled">
+            <label className="cyber-checkbox">
+                <input
+                    type="checkbox"
+                    aria-label={`Enable ${name}`}
+                    checked={pending ?? (!item.disabledByUser && !locked)}
+                    disabled={pending !== undefined || locked || !item.toggleId}
+                    onChange={(event) => void setEnabled(event.currentTarget.checked)}
+                />
+                <span className="cyber-checkbox__box" aria-hidden="true" />
+            </label>
+        </td>
+    );
+}
+
+function InstructionsTable({ app, view, home, open }: ViewProps): React.ReactNode {
+    return (
+        <Table head={['Enabled', 'File', 'Scope', 'Activation', 'Path']}>
             {view.instructions.map((file) => (
                 <tr key={file.path}>
+                    <EnabledCell app={app} workspacePath={view.workspacePath} item={file} name={file.relativePath} />
                     <td>
                         <NameCell name={file.name} detail={file.description ?? file.applyTo?.join(', ')} />
                     </td>
@@ -173,7 +220,9 @@ function InstructionsTable({ view, home, open }: ViewProps): React.ReactNode {
                         <ScopeBadge scope={file.scope} />
                     </td>
                     <td>
-                        {file.error ? (
+                        {file.disabledByUser ? (
+                            <Badge tone="chrome">Disabled</Badge>
+                        ) : file.error ? (
                             <Badge tone="magenta" title={file.error}>
                                 Invalid
                             </Badge>
@@ -190,11 +239,12 @@ function InstructionsTable({ view, home, open }: ViewProps): React.ReactNode {
     );
 }
 
-function SkillsTable({ view, home, open }: ViewProps): React.ReactNode {
+function SkillsTable({ app, view, home, open }: ViewProps): React.ReactNode {
     return (
-        <Table head={['Skill', 'Scope', 'Status', 'Path']}>
+        <Table head={['Enabled', 'Skill', 'Scope', 'Status', 'Path']}>
             {view.skills.map((skill: SkillInfo) => (
                 <tr key={skill.path}>
+                    <EnabledCell app={app} workspacePath={view.workspacePath} item={skill} name={skill.name} />
                     <td>
                         <NameCell name={skill.name} detail={skill.description} />
                     </td>
@@ -202,7 +252,9 @@ function SkillsTable({ view, home, open }: ViewProps): React.ReactNode {
                         <ScopeBadge scope={skill.scope} />
                     </td>
                     <td>
-                        {skill.error ? (
+                        {skill.disabledByUser ? (
+                            <Badge tone="chrome">Disabled</Badge>
+                        ) : skill.error ? (
                             <Badge tone="magenta" title={skill.error}>
                                 Invalid
                             </Badge>
@@ -229,17 +281,19 @@ function SkillsTable({ view, home, open }: ViewProps): React.ReactNode {
     );
 }
 
-function AgentsTable({ view, home, open }: ViewProps): React.ReactNode {
+function AgentsTable({ app, view, home, open }: ViewProps): React.ReactNode {
     return (
-        <Table head={['Agent', 'Scope', 'Available as', 'Path']}>
+        <Table head={['Enabled', 'Agent', 'Scope', 'Available as', 'Path']}>
             {view.agents.map((agent: AgentInfo) => (
                 <tr key={agent.path}>
+                    <EnabledCell app={app} workspacePath={view.workspacePath} item={agent} name={agent.name} />
                     <td>
                         <NameCell
                             name={agent.name}
                             detail={[
                                 agent.description,
                                 agent.tools ? `tools: ${agent.tools.join(', ')}` : undefined,
+                                agent.disallowedTools ? `without: ${agent.disallowedTools.join(', ')}` : undefined,
                                 agent.model ? `model: ${agent.model.join(', ')}` : undefined,
                                 agent.hooks ? `hooks: ${agent.hooks.join(', ')}` : undefined,
                             ]
@@ -251,7 +305,9 @@ function AgentsTable({ view, home, open }: ViewProps): React.ReactNode {
                         <ScopeBadge scope={agent.scope} />
                     </td>
                     <td>
-                        {agent.error ? (
+                        {agent.disabledByUser ? (
+                            <Badge tone="chrome">Disabled</Badge>
+                        ) : agent.error ? (
                             <Badge tone="magenta" title={agent.error}>
                                 Invalid
                             </Badge>
@@ -274,11 +330,57 @@ function AgentsTable({ view, home, open }: ViewProps): React.ReactNode {
     );
 }
 
+function McpActions({
+    app,
+    workspacePath,
+    server,
+}: Readonly<{ app: ViewProps['app']; workspacePath?: string; server: McpServerInfo }>): React.ReactNode {
+    if (!server.enabled) {
+        return null;
+    }
+    const action = server.status === 'stopped' || server.status === 'error' ? 'start' : 'stop';
+    return (
+        <>
+            {server.status === 'needs-auth' && (
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--ghost cyber-btn--sm"
+                    onClick={() =>
+                        void app.api
+                            .authenticateMcp(server.name, workspacePath)
+                            .catch((error: unknown) => app.fail(error, 'Signing in to MCP'))
+                    }
+                >
+                    Sign in
+                </button>
+            )}
+            <button
+                type="button"
+                className="cyber-btn cyber-btn--ghost cyber-btn--sm"
+                onClick={() =>
+                    void app.api
+                        .mcpAction(server.name, action, workspacePath)
+                        .catch((error: unknown) => app.fail(error, 'Changing MCP server status'))
+                }
+            >
+                {action === 'start' ? 'Start' : 'Stop'}
+            </button>
+        </>
+    );
+}
+
 function McpTable({ app, view, home, open }: ViewProps): React.ReactNode {
     return (
-        <Table head={['Server', 'Scope', 'Status', 'Transport', 'Config']}>
+        <Table head={['Enabled', 'Server', 'Scope', 'Status', 'Transport', 'Config']}>
             {view.mcpServers.map((server) => (
                 <tr key={`${server.scope}:${server.name}`}>
+                    <EnabledCell
+                        app={app}
+                        workspacePath={view.workspacePath}
+                        item={server}
+                        name={server.name}
+                        locked={!server.enabled && !server.disabledByUser && !waitsForTrust(server)}
+                    />
                     <td>
                         <NameCell
                             name={server.name}
@@ -291,22 +393,22 @@ function McpTable({ app, view, home, open }: ViewProps): React.ReactNode {
                     <td>
                         <div className="htp-row htp-row--wrap">
                             <Badge
-                                tone={waitsForTrust(server) ? 'yellow' : MCP_STATUS[server.status].tone}
+                                tone={
+                                    server.disabledByUser
+                                        ? 'chrome'
+                                        : waitsForTrust(server)
+                                          ? 'yellow'
+                                          : MCP_STATUS[server.status].tone
+                                }
                                 title={server.error}
                             >
-                                {waitsForTrust(server) ? 'Waiting for trust' : MCP_STATUS[server.status].label}
+                                {server.disabledByUser
+                                    ? 'Disabled'
+                                    : waitsForTrust(server)
+                                      ? 'Waiting for trust'
+                                      : MCP_STATUS[server.status].label}
                             </Badge>
-                            {server.status === 'needs-auth' && (
-                                <button
-                                    type="button"
-                                    className="cyber-btn cyber-btn--ghost cyber-btn--sm"
-                                    onClick={() =>
-                                        void app.api.authenticateMcp(server.name, view.workspacePath || undefined)
-                                    }
-                                >
-                                    Sign in
-                                </button>
-                            )}
+                            <McpActions app={app} workspacePath={view.workspacePath || undefined} server={server} />
                         </div>
                         {server.error && (
                             <div className="htp-text-muted htp-cell__detail" title={server.error}>
@@ -327,11 +429,18 @@ function McpTable({ app, view, home, open }: ViewProps): React.ReactNode {
     );
 }
 
-function LspTable({ view }: { readonly view: Customizations }): React.ReactNode {
+function LspTable({ app, view, home, open }: ViewProps): React.ReactNode {
     return (
-        <Table head={['Server', 'Scope', 'Status', 'Command', 'Extensions']}>
+        <Table head={['Enabled', 'Server', 'Scope', 'Status', 'Command', 'Extensions', 'Config']}>
             {view.lspServers.map((server) => (
                 <tr key={server.name}>
+                    <EnabledCell
+                        app={app}
+                        workspacePath={view.workspacePath}
+                        item={server}
+                        name={server.name}
+                        locked={!server.enabled && !server.disabledByUser && !waitsForTrust(server)}
+                    />
                     <td>
                         <NameCell name={server.name} />
                     </td>
@@ -341,7 +450,7 @@ function LspTable({ view }: { readonly view: Customizations }): React.ReactNode 
                     <td>
                         <Badge
                             tone={
-                                waitsForTrust(server)
+                                !server.disabledByUser && waitsForTrust(server)
                                     ? 'yellow'
                                     : server.enabled
                                       ? LSP_STATUS[server.status].tone
@@ -349,7 +458,7 @@ function LspTable({ view }: { readonly view: Customizations }): React.ReactNode 
                             }
                             title={server.error}
                         >
-                            {waitsForTrust(server)
+                            {!server.disabledByUser && waitsForTrust(server)
                                 ? 'Waiting for trust'
                                 : server.enabled
                                   ? LSP_STATUS[server.status].label
@@ -363,6 +472,7 @@ function LspTable({ view }: { readonly view: Customizations }): React.ReactNode 
                         {Object.keys(server.fileExtensions).join(' ') ||
                             (server.scope === 'builtin' ? 'Built-in file types' : '')}
                     </td>
+                    <td>{server.sourceFile && <FileLink path={server.sourceFile} home={home} onOpen={open} />}</td>
                 </tr>
             ))}
         </Table>
@@ -379,12 +489,19 @@ function HookScope({ hook }: { readonly hook: HookInfo }): React.ReactNode {
     );
 }
 
-function HooksTable({ view, home, open }: ViewProps): React.ReactNode {
+function HooksTable({ app, view, home, open }: ViewProps): React.ReactNode {
     return (
         <>
-            <Table head={['Event', 'Scope', 'What runs', 'Matcher', 'Status', 'Source']}>
+            <Table head={['Enabled', 'Event', 'Scope', 'What runs', 'Matcher', 'Status', 'Source']}>
                 {view.hooks.map((hook) => (
-                    <tr key={`${hook.source}:${hook.sourceFile}:${hook.event}:${hook.summary}`}>
+                    <tr key={hook.toggleId ?? `${hook.source}:${hook.sourceFile}:${hook.event}:${hook.summary}`}>
+                        <EnabledCell
+                            app={app}
+                            workspacePath={view.workspacePath}
+                            item={hook}
+                            name={`${hook.event} hook ${hook.summary}`}
+                            locked={!hook.enabled && !hook.disabledByUser && !waitsForTrust(hook)}
+                        />
                         <td className="htp-text-muted">{hook.event}</td>
                         <td>
                             <HookScope hook={hook} />
@@ -469,7 +586,7 @@ function ToolsTable({ view }: { readonly view: Customizations }): React.ReactNod
         return <p className="htp-text-muted">There is no mode to list tools for.</p>;
     }
     return (
-        <>
+        <div className="htp-tools">
             <div className="htp-row htp-tools__filter">
                 <label className="htp-text-muted" htmlFor="htp-tools-mode">
                     Mode or agent
@@ -506,7 +623,7 @@ function ToolsTable({ view }: { readonly view: Customizations }): React.ReactNod
                     <ToolRow key={tool.name} tool={tool} leftOut />
                 ))}
             </Table>
-        </>
+        </div>
     );
 }
 
@@ -517,9 +634,7 @@ function ToolRow({ tool, leftOut }: { readonly tool: ToolInfo; readonly leftOut?
             <td>
                 <NameCell name={tool.name} detail={leftOut ? 'Left out by this mode' : undefined} />
             </td>
-            <td className="htp-text-muted htp-truncate" title={tool.description}>
-                {truncate(tool.description, 96)}
-            </td>
+            <td className="htp-text-muted">{tool.description}</td>
             <td>
                 <Badge tone={leftOut ? 'chrome' : 'cyan'}>{TOOL_SOURCE[tool.source]}</Badge>
             </td>
@@ -532,12 +647,14 @@ function ToolRow({ tool, leftOut }: { readonly tool: ToolInfo; readonly leftOut?
         </tr>
     );
 }
+type CreationScope = 'global' | 'workspace';
+
 interface FileTemplate {
     title: string;
     icon: string;
-    /** Absolute paths to try, in order of preference; `NAME` is replaced by the chosen name. */
-    targets: (context: { workspacePath?: string; copilotHome: string }) => string[];
-    content: (name: string, target: string) => string;
+    /** Paths relative to each scope's root; `NAME` is replaced by the chosen name. */
+    paths: Record<CreationScope, string>;
+    content: (name: string, scope: CreationScope) => string;
     /** Asks for the name; templates without it have a fixed file name. */
     name?: { label: string; title: string; placeholder: string };
 }
@@ -551,17 +668,18 @@ const TEMPLATES: FileTemplate[] = [
             title: 'New instruction file',
             placeholder: 'coding-style',
         },
-        targets: ({ workspacePath }) =>
-            workspacePath ? [`${workspacePath}/.github/instructions/NAME.instructions.md`] : [],
+        paths: { global: 'instructions/NAME.instructions.md', workspace: '.htp/instructions/NAME.instructions.md' },
         content: () =>
             "---\napplyTo: '**'\n---\n\nDescribe what the agent should keep in mind for files that match the pattern.\n",
     },
     {
-        title: 'AGENTS.md for this workspace',
+        title: 'AGENTS.md',
         icon: 'file-text',
-        targets: ({ workspacePath }) => (workspacePath ? [`${workspacePath}/AGENTS.md`] : []),
-        content: () =>
-            '# Project instructions\n\nDescribe the project, its conventions and the commands the agent should use.\n',
+        paths: { global: 'AGENTS.md', workspace: 'AGENTS.md' },
+        content: (_name, scope) =>
+            scope === 'workspace'
+                ? '# Project instructions\n\nDescribe the project, its conventions and the commands the agent should use.\n'
+                : '# Global instructions\n\nDescribe the conventions the agent should follow in your chats and workspaces.\n',
     },
     {
         title: 'Skill',
@@ -571,20 +689,7 @@ const TEMPLATES: FileTemplate[] = [
             title: 'New skill',
             placeholder: 'lowercase-letters-digits-and-hyphens',
         },
-        targets: ({ workspacePath, copilotHome }) =>
-            workspacePath ? [`${workspacePath}/.github/skills/NAME/SKILL.md`] : [`${copilotHome}/skills/NAME/SKILL.md`],
-        content: (name) =>
-            `---\nname: ${name}\ndescription: Describe what the skill does and when to use it.\n---\n\n# ${name}\n\n1. Describe the steps the agent should follow.\n`,
-    },
-    {
-        title: 'Personal skill',
-        icon: 'zap',
-        name: {
-            label: 'Skill name',
-            title: 'New personal skill',
-            placeholder: 'lowercase-letters-digits-and-hyphens',
-        },
-        targets: ({ copilotHome }) => [`${copilotHome}/skills/NAME/SKILL.md`],
+        paths: { global: 'skills/NAME/SKILL.md', workspace: '.htp/skills/NAME/SKILL.md' },
         content: (name) =>
             `---\nname: ${name}\ndescription: Describe what the skill does and when to use it.\n---\n\n# ${name}\n\n1. Describe the steps the agent should follow.\n`,
     },
@@ -596,8 +701,7 @@ const TEMPLATES: FileTemplate[] = [
             title: 'New custom agent',
             placeholder: 'reviewer',
         },
-        targets: ({ workspacePath, copilotHome }) =>
-            workspacePath ? [`${workspacePath}/.github/agents/NAME.agent.md`] : [`${copilotHome}/agents/NAME.agent.md`],
+        paths: { global: 'agents/NAME.agent.md', workspace: '.htp/agents/NAME.agent.md' },
         content: (name) =>
             `---\nname: ${name}\ndescription: Describe what this agent does and when to use it.\ntools: ['read', 'search']\n---\n\nDescribe the agent's role and the instructions it must follow.\n`,
     },
@@ -605,8 +709,7 @@ const TEMPLATES: FileTemplate[] = [
         title: 'Hooks config',
         icon: 'signal',
         name: { label: 'File name', title: 'New hooks file', placeholder: 'my-hooks' },
-        targets: ({ workspacePath, copilotHome }) =>
-            workspacePath ? [`${workspacePath}/.github/hooks/NAME.json`] : [`${copilotHome}/hooks/NAME.json`],
+        paths: { global: 'hooks/NAME.json', workspace: '.htp/hooks/NAME.json' },
         content: () =>
             `${JSON.stringify(
                 {
@@ -628,28 +731,22 @@ const TEMPLATES: FileTemplate[] = [
     {
         title: 'MCP servers config',
         icon: 'api',
-        targets: ({ workspacePath, copilotHome }) => [
-            `${workspacePath ?? ''}/.mcp.json`,
-            `${copilotHome}/mcp-config.json`,
-        ],
+        paths: { global: 'mcp-config.json', workspace: '.mcp.json' },
         content: () =>
             `${JSON.stringify({ mcpServers: { docs: { type: 'http', url: 'https://example.com/mcp', tools: ['*'] } } }, null, 4)}\n`,
     },
     {
         title: 'Language servers config',
         icon: 'bug',
-        targets: ({ workspacePath, copilotHome }) => [
-            `${workspacePath ?? ''}/.github/lsp.json`,
-            `${copilotHome}/lsp-config.json`,
-        ],
+        paths: { global: 'lsp-config.json', workspace: '.htp/lsp.json' },
         // Written out by hand where the formatter of a project would not keep `JSON.stringify`: it puts an array
         // with one short entry over three lines.
         // A config of the workspace names the server where the project installed it, so it starts however the app
         // is launched; `workspaceFolder` means nothing in a personal config, which applies to every folder, so
         // that one names the command and relies on it being on the PATH.
-        content: (_name, target) =>
+        content: (_name, scope) =>
             `{\n    "lspServers": {\n        "typescript": {\n            "command": ${JSON.stringify(
-                /[/\\]\.github[/\\]lsp\.json$/.test(target)
+                scope === 'workspace'
                     ? '${workspaceFolder}/node_modules/.bin/typescript-language-server'
                     : 'typescript-language-server',
             )},\n            "args": ["--stdio"],\n            "fileExtensions": { ".ts": "typescript", ".tsx": "typescriptreact", ".js": "javascript" }\n        }\n    }\n}\n`,
@@ -657,13 +754,13 @@ const TEMPLATES: FileTemplate[] = [
 ];
 
 /**
- * Creates a customization file from a template in the first location that does not have it yet, then opens it.
+ * Creates a customization file from a template in the selected scope, then opens it.
  * Templates with a name to choose ask for it first, and give up when the user does.
  */
 async function createFromTemplate(
     app: AppController,
     template: FileTemplate,
-    context: { workspacePath?: string; copilotHome: string },
+    context: { root: string; scope: CreationScope; workspacePath?: string },
 ): Promise<void> {
     let answer: string | undefined;
     if (template.name) {
@@ -684,34 +781,32 @@ async function createFromTemplate(
     }
     const slug = (answer ?? 'item').toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
     const name = trimDashes(slug) || 'item';
-    for (const candidate of template.targets(context)) {
-        const path = candidate.replace('NAME', name);
+    const path = `${context.root}/${template.paths[context.scope].replace('NAME', name)}`;
+    try {
         if (await app.api.pathExists(path)) {
-            continue;
+            app.toast('warning', 'Customization already exists', path);
+            return;
         }
-        try {
-            await app.api.createEntry(path, 'file');
-            await app.api.writeFile(path, template.content(name, path));
-            app.filesChanged();
-            await app.api.refreshWorkspace(context.workspacePath).catch(() => undefined);
-            await app.loadCustomizations(context.workspacePath);
-            await app.revealFile(path, 1);
-        } catch (error) {
-            app.fail(error, 'Creating the file');
-        }
-        return;
+        await app.api.createEntry(path, 'file', template.content(name, context.scope));
+        app.filesChanged();
+        await app.api.refreshWorkspace(context.workspacePath);
+        await app.loadCustomizations();
+        await app.revealFile(path, 1);
+    } catch (error) {
+        app.fail(error, 'Creating the customization');
     }
-    app.toast('warning', `"${name}" already exists`, 'Choose another name.');
 }
 
 /** Everything the harness picked up for a workspace, and where it came from, one click away from editing. */
 export function CustomizationsView({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     const [section, setSection] = useState<Section>('instructions');
+    const [preferredScope, setPreferredScope] = useState<CreationScope>('workspace');
     const view = state.customizations;
     const workspacePath = state.customizationsWorkspacePath;
     const home = state.runtime?.homeDir;
-    const copilotHome = state.runtime?.copilotHome ?? '';
+    const scope = workspacePath ? preferredScope : 'global';
+    const creationRoot = scope === 'workspace' ? workspacePath : state.runtime?.dataDir;
     const open = (path: string): void => void app.revealFile(path, 1);
     const reload = (): void => {
         void app.api
@@ -730,6 +825,15 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                 </span>
                 <span className="htp-grow" />
                 <IconButton icon="refresh" label="Rescan customizations" onClick={reload} />
+                <select
+                    aria-label="New customization scope"
+                    className="cyber-select cyber-select--sm"
+                    value={scope}
+                    onChange={(event) => setPreferredScope(event.target.value === 'global' ? 'global' : 'workspace')}
+                >
+                    {workspacePath && <option value="workspace">Workspace</option>}
+                    <option value="global">Global</option>
+                </select>
                 <Dropdown
                     align="end"
                     triggerClass="cyber-btn cyber-btn--sm"
@@ -740,26 +844,29 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                     }
                 >
                     {(close) =>
-                        TEMPLATES.filter((template) => template.targets({ workspacePath, copilotHome }).length > 0).map(
-                            (template) => (
-                                <DropdownItem
-                                    key={template.title}
-                                    icon={template.icon}
-                                    onSelect={() => {
-                                        close();
-                                        void createFromTemplate(app, template, { workspacePath, copilotHome });
-                                    }}
-                                >
-                                    {template.title}
-                                </DropdownItem>
-                            ),
-                        )
+                        creationRoot &&
+                        TEMPLATES.map((template) => (
+                            <DropdownItem
+                                key={template.title}
+                                icon={template.icon}
+                                onSelect={() => {
+                                    close();
+                                    void createFromTemplate(app, template, {
+                                        root: creationRoot,
+                                        scope,
+                                        workspacePath,
+                                    });
+                                }}
+                            >
+                                {template.title}
+                            </DropdownItem>
+                        ))
                     }
                 </Dropdown>
             </header>
             <p className="htp-view__intro">
-                Read from the Copilot, Claude and Codex locations in this workspace and in your home folder. Edit a file
-                and the agent picks the change up on its next turn.
+                Edit Harness the Power, Copilot, Claude and Codex customizations here. Changes apply on the agent's next
+                turn.
             </p>
             <div className="cyber-tabs htp-sections" role="tablist" aria-label="Customization types">
                 {SECTIONS.map((entry) => (
@@ -792,7 +899,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                 ) : section === 'tools' ? (
                     <ToolsTable view={view} />
                 ) : (
-                    <LspTable view={view} />
+                    <LspTable {...props} />
                 )}
             </div>
         </div>

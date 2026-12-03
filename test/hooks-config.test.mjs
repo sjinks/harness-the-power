@@ -299,32 +299,47 @@ describe('where hooks come from', () => {
     const hook = (commandText) => ({ version: 1, hooks: { preToolUse: [{ command: commandText }] } });
 
     it('finds user and workspace hooks in that order, in files and in settings', () => {
+        const dataDir = tempDir('htp-test-profile-');
         write(copilotHome, 'hooks/b.json', hook('echo user-b'));
         write(copilotHome, 'hooks/a.json', hook('echo user-a'));
+        write(dataDir, 'hooks/native.json', hook('echo global-native'));
         write(copilotHome, 'settings.json', { hooks: { postToolUse: [{ command: 'echo user-inline' }] } });
         write(root, '.github/hooks/format.json', hook('echo workspace-file'));
         write(root, '.github/hooks/zz.json', hook('echo workspace-file-2'));
+        write(root, '.htp/hooks/native.json', hook('echo workspace-native'));
         write(root, '.github/copilot/settings.json', { hooks: { sessionEnd: [{ command: 'echo ws-settings' }] } });
         write(root, '.claude/settings.local.json', { hooks: { sessionStart: [{ command: 'echo ws-claude' }] } });
 
-        const quick = discoverHooks({ copilotHome });
+        const quick = discoverHooks({ copilotHome, dataDir });
         assert.deepEqual(
             quick.always.map((own) => own.program),
-            ['echo user-a', 'echo user-b', 'echo user-inline'],
+            ['echo user-a', 'echo user-b', 'echo global-native', 'echo user-inline'],
         );
         assert.equal(quick.workspace.length, 0);
 
-        const set = discoverHooks({ workspaceRoot: root, copilotHome });
+        const set = discoverHooks({ workspaceRoot: root, copilotHome, dataDir });
         assert.deepEqual(
             set.always.map((own) => own.program),
-            ['echo user-a', 'echo user-b', 'echo user-inline'],
+            ['echo user-a', 'echo user-b', 'echo global-native', 'echo user-inline'],
         );
         assert.deepEqual(
             set.workspace.map((own) => own.program),
-            ['echo ws-settings', 'echo ws-claude', 'echo workspace-file', 'echo workspace-file-2'],
+            [
+                'echo ws-settings',
+                'echo ws-claude',
+                'echo workspace-file',
+                'echo workspace-file-2',
+                'echo workspace-native',
+            ],
         );
-        assert.equal(set.files.length, 7);
-        assert.deepEqual(set.dirs, [policyHookDir(), join(copilotHome, 'hooks'), join(root, '.github', 'hooks')]);
+        assert.equal(set.files.length, 9);
+        assert.deepEqual(set.dirs, [
+            policyHookDir(),
+            join(copilotHome, 'hooks'),
+            join(dataDir, 'hooks'),
+            join(root, '.github', 'hooks'),
+            join(root, '.htp', 'hooks'),
+        ]);
         assert.deepEqual([set.allDisabled, set.errors, set.dropped], [false, [], []]);
     });
 

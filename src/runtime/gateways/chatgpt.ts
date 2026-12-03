@@ -3,6 +3,7 @@ import type { MastraModelGatewayInterface, ProviderConfig } from '@mastra/core/l
 import { z } from 'zod';
 import type { ChatGptAccess } from '../../shared/chatgpt.js';
 import { createLogger } from '../log.js';
+import { reasoningEfforts } from '../reasoning.js';
 
 const API = 'https://api.openai.com/v1';
 const PROVIDER = 'chatgpt';
@@ -133,6 +134,10 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
                 throw new Error('ChatGPT plan usage supports streaming requests only.');
             },
             doStream(options: Parameters<typeof model.doStream>[0]) {
+                const openai = options.providerOptions?.openai;
+                // The SDK requests a summary automatically only when an effort is supplied.
+                const requestSummary =
+                    openai?.reasoningEffort === undefined && reasoningEfforts(`${PROVIDER}/${modelId}`);
                 const {
                     maxOutputTokens: _maxOutputTokens,
                     temperature: _temperature,
@@ -160,7 +165,8 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
                     providerOptions: {
                         ...options.providerOptions,
                         openai: {
-                            ...options.providerOptions?.openai,
+                            ...(requestSummary ? { reasoningSummary: 'auto' } : {}),
+                            ...openai,
                             store: false,
                             systemMessageMode: 'developer',
                             previousResponseId: null,

@@ -27,7 +27,7 @@ export function useDebouncedEffect(effect: EffectCallback, delay: number, depend
     }, dependencies);
 }
 
-/** `Ctrl`/`Cmd` shortcuts on a window-level listener. */
+/** App shortcuts run during capture, before focused controls such as Monaco handle the key. */
 export function useShortcut(matches: (event: KeyboardEvent) => boolean, handler: (event: KeyboardEvent) => void): void {
     const handlerRef = useLatest(handler);
     const matchesRef = useLatest(matches);
@@ -37,8 +37,8 @@ export function useShortcut(matches: (event: KeyboardEvent) => boolean, handler:
                 handlerRef.current(event);
             }
         };
-        window.addEventListener('keydown', listener);
-        return (): void => window.removeEventListener('keydown', listener);
+        window.addEventListener('keydown', listener, true);
+        return (): void => window.removeEventListener('keydown', listener, true);
         // The two refs are the same objects for the life of the component, so the listener is set up once.
     }, [handlerRef, matchesRef]);
 }

@@ -7,6 +7,7 @@ import { type HonoBindings, type HonoVariables, MastraServer } from '@mastra/hon
 import { Mastra } from '@mastra/core/mastra';
 import { SimpleAuth } from '@mastra/core/server';
 import { LibSQLStore } from '@mastra/libsql';
+import { AgentMemory } from './agent-memory.js';
 import { AutomationService } from './automations.js';
 import { CompactionMemory } from './compaction.js';
 import { runtimeEvents } from './events.js';
@@ -14,6 +15,7 @@ import { loadEnvFile } from './env.js';
 import { type LogLevel, type Logger, createLogger, setLogLevel } from './log.js';
 import { createMastraLogger } from './logger-adapter.js';
 import { McpManager, openInBrowser } from './mcp.js';
+import { loadMcpServers } from './mcp-config.js';
 import { ModelUsageStore } from './model-usage.js';
 import { type RuntimePaths, resolvePaths } from './paths.js';
 import { createRoutes } from './routes.js';
@@ -25,6 +27,7 @@ import { ScriptedMockGateway } from './mock-model.js';
 import { VireonixGateway } from './gateways/vireonix.js';
 import { ChatGptGateway } from './gateways/chatgpt.js';
 import type { ChatGptAccess } from '../shared/chatgpt.js';
+import { TelegramService } from './telegram.js';
 
 export interface RuntimeOptions {
     /** Shared secret every request must present as a bearer token. */
@@ -35,6 +38,7 @@ export interface RuntimeOptions {
     appRoot?: string;
     logLevel?: LogLevel;
     chatGptAccess?: () => Promise<ChatGptAccess | undefined>;
+    telegramApiUrl?: string;
 }
 
 export interface RunningRuntime {
@@ -128,6 +132,31 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
     services.mcp = new McpManager({
         oauthRedirectUrl: `http://127.0.0.1:${port}/oauth/callback`,
         tokenDir: join(paths.dataDir, 'mcp-oauth'),
+        legacyWorkspacePaths: (config) => {
+            const { recentWorkspaces, trustedWorkspaces } = settings.get();
+            return [...new Set([...recentWorkspaces, ...trustedWorkspaces])].filter((workspaceRoot) => {
+                try {
+                    const { servers, errors } = loadMcpServers({
+                        workspaceRoot,
+                        dataDir: paths.dataDir,
+                        copilotHome: paths.copilotHome,
+                        variables: process.env,
+                        trusted: false,
+                    });
+                    return (
+                        errors.length === 0 &&
+                        servers.some(
+                            (server) =>
+                                server.name === config.name &&
+                                server.scope === 'user' &&
+                                server.sourceFile === config.sourceFile,
+                        )
+                    );
+                } catch {
+                    return false;
+                }
+            });
+        },
         appVersion,
         onAuthUrl: (url) => {
             openInBrowser(url);
@@ -142,6 +171,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         mastra,
         storage,
         memory,
+        agentMemory: new AgentMemory(storage),
         mcp: services.mcp,
         ollama,
         gateways,
@@ -163,6 +193,13 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         }
     });
     await services.workspaces.open();
+    services.telegram = new TelegramService(
+        join(paths.dataDir, 'telegram.json'),
+        services.workspaces,
+        log.child({ source: 'telegram' }),
+        options.telegramApiUrl,
+    );
+    void services.telegram.start();
     services.automations = new AutomationService(mastra, services.workspaces, log.child({ source: 'automations' }));
     services.automations.register();
     // Schedules only fire in a process whose background workers run.
@@ -171,6 +208,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
     let closing: Promise<void> | undefined;
     const shutdown = (): Promise<void> => {
         closing ??= (async () => {
+            await services.telegram.shutdown();
             await services.workspaces.shutdown().catch(() => undefined);
             await mastra.shutdown().catch(() => undefined);
             await new Promise<void>((resolve) => {

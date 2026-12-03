@@ -1,11 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { CustomLSPServer } from '@mastra/core/workspace';
-import type { LspServerInfo } from '../shared/protocol.js';
+import type { CustomizationToggle, LspServerInfo } from '../shared/protocol.js';
 import { type ConfigVariables, expandVariables } from './mcp-config.js';
 import { WAITING_FOR_TRUST, parseJsonc } from './util.js';
 
-export interface LspServerConfig {
+export interface LspServerConfig extends CustomizationToggle {
     name: string;
     scope: LspServerInfo['scope'];
     sourceFile: string;
@@ -34,6 +34,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 /** Reads the Copilot CLI `lspServers` format from `$COPILOT_HOME/lsp-config.json` and the workspace `.github/lsp.json`. */
 export function loadLspServers(options: {
     workspaceRoot?: string;
+    dataDir?: string;
     copilotHome: string;
     /** Variables for servers the user configured. */
     variables: ConfigVariables;
@@ -42,22 +43,27 @@ export function loadLspServers(options: {
     /** Whether servers the workspace defines may start. */
     trusted?: boolean;
 }): { servers: LspServerConfig[]; errors: string[] } {
-    const { workspaceRoot, copilotHome, variables, workspaceVariables = {}, trusted = true } = options;
+    const { workspaceRoot, copilotHome, dataDir, variables, workspaceVariables = {}, trusted = true } = options;
     const errors: string[] = [];
     const byName = new Map<string, LspServerConfig>();
-    const files = [join(copilotHome, 'lsp-config.json')];
-    if (workspaceRoot) {
-        files.push(join(workspaceRoot, '.github', 'lsp.json'));
+    const files: { file: string; scope: 'user' | 'workspace' }[] = [
+        { file: join(copilotHome, 'lsp-config.json'), scope: 'user' },
+    ];
+    if (dataDir && dataDir !== copilotHome) {
+        files.push({ file: join(dataDir, 'lsp-config.json'), scope: 'user' });
     }
-    files.forEach((file, index) => {
+    if (workspaceRoot) {
+        files.push({ file: join(workspaceRoot, '.github', 'lsp.json'), scope: 'workspace' });
+        files.push({ file: join(workspaceRoot, '.htp', 'lsp.json'), scope: 'workspace' });
+    }
+    for (const { file, scope } of files) {
         if (!existsSync(file)) {
-            return;
+            continue;
         }
-        const scope = index === 0 ? 'user' : 'workspace';
         const parsed = parseJsonc(readFileSync(file, 'utf8'));
         if (parsed === undefined) {
             errors.push(`${file}: not valid JSON (comments and trailing commas are allowed)`);
-            return;
+            continue;
         }
         for (const [name, value] of Object.entries(asRecord(asRecord(parsed).lspServers))) {
             byName.set(
@@ -72,7 +78,7 @@ export function loadLspServers(options: {
                 ),
             );
         }
-    });
+    }
     for (const name of BUILTIN_LSP_SERVERS) {
         if (!byName.has(name)) {
             byName.set(name, {

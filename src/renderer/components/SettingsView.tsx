@@ -5,11 +5,12 @@ import {
     MAX_COMPACTION_CONTEXT_TOKENS,
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../../shared/compaction';
-import type { AppSettings, PermissionPreset } from '../../shared/protocol';
+import type { AppSettings, ExternalFolderGrant, PermissionPreset } from '../../shared/protocol';
 import { loadTheme, saveTheme } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
 import { ChatGptSettings } from './ChatGptSettings';
+import { TelegramSettingsForm } from './TelegramSettings';
 import { ModelPicker, PermissionPicker } from './pickers';
 import { Alert, Icon } from './ui';
 
@@ -95,10 +96,144 @@ const SHORTCUTS: [string, string][] = [
     ['Ctrl+,', 'Settings'],
     ['Ctrl+B / Ctrl+Alt+B', 'Toggle the primary / secondary sidebar'],
     ['Ctrl+S', 'Save the open file'],
+    ['Alt+Z', 'Toggle editor word wrap'],
     ['Enter / Shift+Enter', 'Send / insert a new line'],
+    ['Ctrl/⌘+Enter', 'Steer the running agent'],
     ['Esc', 'Stop the running agent'],
     ['/', 'Skills and agent commands in the prompt box'],
 ];
+
+function ExternalFolders({ app }: { readonly app: AppController }): React.ReactNode {
+    const state = useStore(app.store);
+    const [selected, setSelected] = useState<string>();
+    const [path, setPath] = useState('');
+    const [access, setAccess] = useState<ExternalFolderGrant['access']>('read');
+    const [saving, setSaving] = useState(false);
+    const workspace =
+        state.workspaces.find(({ path }) => path === (selected ?? state.draft.workspacePath)) ?? state.workspaces[0];
+    const grants = state.settings?.externalFolderGrants ?? [];
+    const save = async (next: ExternalFolderGrant[]): Promise<boolean> => {
+        setSaving(true);
+        try {
+            app.set({ settings: await app.api.updateSettings({ externalFolderGrants: next }) });
+            return true;
+        } catch (error) {
+            app.fail(error, 'Saving external folders');
+            return false;
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    if (!workspace) {
+        return <div className="htp-text-muted">Open a workspace to grant access to additional folders.</div>;
+    }
+
+    return (
+        <div className="htp-external-folders">
+            <p className="htp-text-muted">
+                Grants apply to file tools in the selected workspace, including its Telegram sessions.
+            </p>
+            <label className="htp-row">
+                Workspace
+                <select
+                    className="cyber-input cyber-input--sm"
+                    value={workspace.path}
+                    disabled={saving}
+                    onChange={(event) => setSelected(event.currentTarget.value)}
+                >
+                    {state.workspaces.map((item) => (
+                        <option key={item.path} value={item.path}>
+                            {item.name}
+                        </option>
+                    ))}
+                </select>
+            </label>
+            <form
+                className="htp-row htp-row--wrap"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    if (path.trim() && !saving) {
+                        void save([...grants, { workspacePath: workspace.path, path, access }]).then((saved) => {
+                            if (saved) {
+                                setPath('');
+                                setAccess('read');
+                            }
+                        });
+                    }
+                }}
+            >
+                <input
+                    className="cyber-input cyber-input--sm"
+                    aria-label="External folder path"
+                    placeholder="Absolute path or ~/folder"
+                    value={path}
+                    disabled={saving}
+                    onChange={(event) => setPath(event.currentTarget.value)}
+                />
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                    disabled={saving || !window.htp}
+                    onClick={() =>
+                        void window.htp
+                            ?.pickFolder('Choose an external folder')
+                            .then((picked) => {
+                                if (picked) {
+                                    setPath(picked);
+                                }
+                            })
+                            .catch((error: unknown) => app.fail(error, 'Choosing an external folder'))
+                    }
+                >
+                    Browse
+                </button>
+                <select
+                    className="cyber-input cyber-input--sm"
+                    aria-label="Folder access"
+                    value={access}
+                    disabled={saving}
+                    onChange={(event) => setAccess(event.currentTarget.value === 'write' ? 'write' : 'read')}
+                >
+                    <option value="read">Read-only</option>
+                    <option value="write">Read/write</option>
+                </select>
+                <button type="submit" className="cyber-btn cyber-btn--sm" disabled={!path.trim() || saving}>
+                    Add folder
+                </button>
+            </form>
+            {grants
+                .filter(({ workspacePath }) => workspacePath === workspace.path)
+                .map((grant) => (
+                    <div className="htp-row htp-row--wrap" key={grant.path}>
+                        <code>{grant.path}</code>
+                        <select
+                            className="cyber-input cyber-input--sm"
+                            aria-label={`Access to ${grant.path}`}
+                            value={grant.access}
+                            disabled={saving}
+                            onChange={(event) => {
+                                const access = event.currentTarget.value === 'write' ? 'write' : 'read';
+                                void save(grants.map((item) => (item === grant ? { ...item, access } : item)));
+                            }}
+                        >
+                            <option value="read">Read-only</option>
+                            <option value="write">Read/write</option>
+                        </select>
+                        <button
+                            type="button"
+                            className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                            disabled={saving}
+                            aria-label={`Remove access to ${grant.path}`}
+                            onClick={() => void save(grants.filter((item) => item !== grant))}
+                        >
+                            Remove
+                        </button>
+                    </div>
+                ))}
+        </div>
+    );
+}
 
 /** Application settings: defaults for new sessions, appearance and where the runtime keeps its data. */
 export function SettingsView({ app }: { readonly app: AppController }): React.ReactNode {
@@ -142,6 +277,26 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             onSelect={(modelId: string) => save({ defaultModelId: modelId })}
                         />
                     </Row>
+                </Section>
+                <Section title="Agent">
+                    <Row
+                        label="Code mode"
+                        hint="The agent answers what needs several reads with one TypeScript program. The program can call the reading tools and nothing else, so it never waits for an approval."
+                    >
+                        <label className="cyber-switch">
+                            <input
+                                type="checkbox"
+                                role="switch"
+                                checked={settings?.codeMode === true}
+                                onChange={(event) => save({ codeMode: event.currentTarget.checked })}
+                            />
+                            <span className="cyber-switch__track" />
+                            <span className="cyber-switch__label">{settings?.codeMode ? 'On' : 'Off'}</span>
+                        </label>
+                    </Row>
+                </Section>
+                <Section title="External folders">
+                    <ExternalFolders app={app} />
                 </Section>
                 <Section title="Models">
                     <Row label="ChatGPT" hint="Use your ChatGPT plan for eligible AI requests.">
@@ -195,6 +350,11 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             </Alert>
                         )}
                 </Section>
+                {state.runtime && (
+                    <Section title="Telegram">
+                        <TelegramSettingsForm app={app} workspaces={state.workspaces} />
+                    </Section>
+                )}
                 <Section title="Context compaction">
                     <Row
                         label="Summarizing model"

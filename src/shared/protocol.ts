@@ -66,7 +66,12 @@ export type HookSource = 'policy' | 'user' | 'workspace' | 'agent';
 export type HookKind = 'command' | 'http' | 'prompt';
 
 /** One hook as the Customizations view lists it. */
-export interface HookInfo {
+export interface CustomizationToggle {
+    toggleId?: string;
+    disabledByUser?: boolean;
+}
+
+export interface HookInfo extends CustomizationToggle {
     event: HookEvent;
     kind: HookKind;
     source: HookSource;
@@ -93,7 +98,7 @@ export interface HookIssue {
 
 export type InstructionKind = 'agents-md' | 'copilot-instructions' | 'instructions' | 'claude-md' | 'claude-rule';
 
-export interface InstructionFileInfo {
+export interface InstructionFileInfo extends CustomizationToggle {
     /** Absolute path of the file. */
     path: string;
     /** Path relative to the scope root, for display. */
@@ -111,7 +116,7 @@ export interface InstructionFileInfo {
     error?: string;
 }
 
-export interface SkillInfo {
+export interface SkillInfo extends CustomizationToggle {
     name: string;
     description: string;
     path: string;
@@ -126,7 +131,7 @@ export interface SkillInfo {
     error?: string;
 }
 
-export interface AgentInfo {
+export interface AgentInfo extends CustomizationToggle {
     /** Stable id used for the controller mode and subagent type. */
     id: string;
     name: string;
@@ -161,9 +166,9 @@ export interface AgentInfo {
 
 export type McpTransport = 'stdio' | 'http' | 'sse';
 
-export type McpServerStatus = 'stopped' | 'connecting' | 'connected' | 'needs-auth' | 'error';
+export type McpServerStatus = 'stopped' | 'connecting' | 'connected' | 'needs-auth' | 'authenticating' | 'error';
 
-export interface McpServerInfo {
+export interface McpServerInfo extends CustomizationToggle {
     name: string;
     scope: CustomizationScope;
     /** Absolute path of the configuration file that defines the server. */
@@ -178,9 +183,10 @@ export interface McpServerInfo {
     tools: string[];
 }
 
-export interface LspServerInfo {
+export interface LspServerInfo extends CustomizationToggle {
     name: string;
     scope: CustomizationScope | 'builtin';
+    sourceFile?: string;
     command?: string;
     args?: string[];
     /** Extension → language id, as declared in the configuration. */
@@ -429,16 +435,29 @@ export interface CreateScheduleRequest {
     permissions?: PermissionPreset;
 }
 
+export interface ExternalFolderGrant {
+    workspacePath: string;
+    path: string;
+    access: 'read' | 'write';
+}
+
 export interface AppSettings {
     recentWorkspaces: string[];
     /** Workspaces whose own `.mcp.json` / `.vscode/mcp.json` servers may start without asking again. */
     trustedWorkspaces: string[];
+    disabledCustomizations?: string[];
+    externalFolderGrants?: ExternalFolderGrant[];
     defaultModelId?: string;
     permissionPreset: PermissionPreset;
     compactionContextTokens: number;
     compactionThresholdPercent: number;
     /** Null or omitted follows the session's model. */
     compactionModelId?: string | null;
+    /**
+     * Whether the agent has Code Mode: one tool through which it writes a TypeScript program that combines the
+     * reading tools. Off when omitted.
+     */
+    codeMode?: boolean;
 }
 
 export interface PermissionRulesView {

@@ -3,6 +3,7 @@ import hljs from 'highlight.js/lib/core';
 import bash from 'highlight.js/lib/languages/bash';
 import css from 'highlight.js/lib/languages/css';
 import diff from 'highlight.js/lib/languages/diff';
+import dockerfile from 'highlight.js/lib/languages/dockerfile';
 import ini from 'highlight.js/lib/languages/ini';
 import java from 'highlight.js/lib/languages/java';
 import javascript from 'highlight.js/lib/languages/javascript';
@@ -17,6 +18,7 @@ import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import { marked } from 'marked';
+import { fileLinkHref, parseFileLink } from '../../shared/file-links';
 
 for (const language of [
     bash,
@@ -38,6 +40,7 @@ for (const language of [
 ]) {
     hljs.registerLanguage(language.name, language);
 }
+hljs.registerLanguage('dockerfile', dockerfile);
 
 const ALIASES: Record<string, string> = {
     'c++': 'cpp',
@@ -59,6 +62,13 @@ marked.use({
     gfm: true,
     breaks: false,
     renderer: {
+        link({ href, tokens, title }) {
+            if (!parseFileLink(href)) {
+                return false;
+            }
+            const tooltip = title ? ` title="${escapeHtml(title)}"` : '';
+            return `<a href="${fileLinkHref(href)}"${tooltip}>${this.parser.parseInline(tokens)}</a>`;
+        },
         code({ text, lang }) {
             const requested = lang?.split(/\s+/)[0]?.toLowerCase();
             const known =
@@ -73,7 +83,7 @@ marked.use({
 });
 
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
-    if (node.tagName === 'A' && node.hasAttribute('href')) {
+    if (node.tagName === 'A' && /^https?:\/\//i.test(node.getAttribute('href') ?? '')) {
         node.setAttribute('target', '_blank');
         node.setAttribute('rel', 'noopener noreferrer');
     }

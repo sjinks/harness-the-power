@@ -8,7 +8,7 @@ import {
 import type { PermissionPolicyView, PermissionRulesView } from '../../shared/protocol';
 import type { Api } from '../api/client';
 import { errorMessage } from '../lib/format';
-import { isUserMessage, userMessageTextParts } from '../lib/messages';
+import { isUserMessage, pendingUserMessage, userMessageTextParts } from '../lib/messages';
 import { Store } from '../state/store';
 
 type SessionClient = ReturnType<ReturnType<MastraClient['getAgentController']>['session']>;
@@ -89,7 +89,6 @@ const IDLE_VIEW: SessionViewState = {
     display: null,
     permissions: {},
 };
-const MESSAGES_PER_PAGE = 100;
 
 function describeError(event: Extract<KnownAgentControllerEvent, { type: 'error' }>): string {
     const error = event.error as { message?: string; responseBody?: string } | undefined;
@@ -117,8 +116,9 @@ export class SessionConnection {
     readonly api: Api;
     readonly #session: SessionClient;
     #subscription: { unsubscribe: () => void } | undefined;
-    #closed = false;
+    #openId: symbol | undefined;
     #reloading = false;
+    #reloadAgain = false;
     #pendingMessageId = 0;
     /** Ids of the file-changing tool calls that started and have not finished. */
     readonly #fileChangingCalls = new Set<string>();
@@ -150,32 +150,63 @@ export class SessionConnection {
     };
 
     async open(): Promise<void> {
-        // Get-or-create on the server: after a runtime restart this recovers the session from its stored thread.
-        await this.#session.create();
-        this.view.set(await this.#snapshot());
-        this.#subscription = await this.#session.subscribe({
-            onEvent: (event) => this.#handleEvent(event),
-            onError: (error) => this.view.set({ status: 'error', error: errorMessage(error) }),
-            onReconnect: () => void this.#reload(),
-            reconnect: true,
-            idleTimeoutMs: 90_000,
-        });
-        if (!this.#closed) {
+        const id = Symbol();
+        this.#openId = id;
+        const isOpen = (): boolean => this.#openId === id;
+        try {
+            // Get-or-create on the server: after a runtime restart this recovers the session from its stored thread.
+            await this.#session.create();
+            if (!isOpen()) {
+                return;
+            }
+            const snapshot = await this.#snapshot();
+            if (!isOpen()) {
+                return;
+            }
+            this.view.set(snapshot);
+            const subscription = await this.#session.subscribe({
+                onEvent: (event) => {
+                    if (isOpen()) {
+                        this.#handleEvent(event);
+                    }
+                },
+                onError: (error) => {
+                    if (isOpen()) {
+                        this.view.set({ status: 'error', error: errorMessage(error) });
+                    }
+                },
+                onReconnect: () => {
+                    if (isOpen()) {
+                        void this.#reload();
+                    }
+                },
+                reconnect: true,
+                idleTimeoutMs: 90_000,
+            });
+            if (!isOpen()) {
+                subscription.unsubscribe();
+                return;
+            }
+            this.#subscription = subscription;
             this.view.set({ status: 'live' });
+        } catch (error) {
+            if (isOpen()) {
+                this.view.set({ status: 'error', error: errorMessage(error) });
+            }
         }
     }
 
     close(): void {
-        this.#closed = true;
+        this.#openId = undefined;
         this.#subscription?.unsubscribe();
+        this.#subscription = undefined;
     }
 
     async #snapshot(): Promise<Snapshot> {
-        const [state, page, permissions] = await Promise.all([
+        const [state, history, permissions] = await Promise.all([
             this.#session.state(),
             this.#session.listMessages(this.threadId, {
-                page: 0,
-                perPage: MESSAGES_PER_PAGE,
+                perPage: false,
                 orderBy: { field: 'createdAt', direction: 'ASC' },
             }),
             this.#session.getPermissions(),
@@ -183,27 +214,49 @@ export class SessionConnection {
         return {
             modeId: state.modeId,
             modelId: state.modelId,
-            messages: page.messages,
+            messages: history.messages,
             permissions: permissions ?? {},
         };
     }
 
     async #reload(): Promise<void> {
-        if (this.#reloading || this.#closed) {
+        const id = this.#openId;
+        if (id === undefined) {
+            return;
+        }
+        if (this.#reloading) {
+            this.#reloadAgain = true;
             return;
         }
         this.#reloading = true;
+        const finished = new Set(
+            this.view.state.running
+                ? []
+                : this.view.state.liveMessages
+                      .filter((message) => !message.id.startsWith('pending-'))
+                      .map(({ id }) => id),
+        );
         try {
             const snapshot = await this.#snapshot();
-            if (!this.#closed) {
-                this.view.set({ ...snapshot, liveMessages: [], status: 'live', error: undefined });
+            if (this.#openId === id) {
+                // A steer or queued follow-up may already be streaming while history catches up.
+                this.view.set((current) => ({
+                    ...snapshot,
+                    liveMessages: current.liveMessages.filter((message) => !finished.has(message.id)),
+                    status: 'live',
+                    error: undefined,
+                }));
             }
         } catch (error) {
-            if (!this.#closed) {
+            if (this.#openId === id) {
                 this.view.set({ status: 'error', error: errorMessage(error) });
             }
         } finally {
             this.#reloading = false;
+            if (this.#reloadAgain) {
+                this.#reloadAgain = false;
+                void this.#reload();
+            }
         }
     }
 
@@ -213,7 +266,8 @@ export class SessionConnection {
         }
         switch (event.type) {
             case 'display_state_changed':
-                this.view.set({ display: event.displayState });
+                // Opening or reconnecting mid-run can miss agent_start, but the snapshot includes its state.
+                this.view.set({ display: event.displayState, running: event.displayState.isRunning });
                 break;
             case 'agent_start':
                 this.view.set({ running: true, runError: undefined });
@@ -286,20 +340,15 @@ export class SessionConnection {
         }
     }
 
-    async send(content: string): Promise<void> {
+    async send(
+        content: string,
+        optimistic = pendingUserMessage(`pending-${++this.#pendingMessageId}`, content),
+        steer?: boolean,
+    ): Promise<void> {
         // Show the message at once; the stored copy replaces it when the stream echoes it.
-        const optimistic: MastraDBMessage = {
-            id: `pending-${++this.#pendingMessageId}`,
-            role: 'user',
-            createdAt: new Date(),
-            content: {
-                format: 2,
-                parts: [{ type: 'text', text: content }],
-            },
-        };
         this.view.set((current) => ({ liveMessages: [...current.liveMessages, optimistic] }));
         try {
-            await this.api.sendMessage(this.threadId, this.workspacePath, content);
+            await this.api.sendMessage(this.threadId, this.workspacePath, content, steer);
         } catch (error) {
             this.view.set((current) => ({
                 liveMessages: current.liveMessages.filter((message) => message.id !== optimistic.id),
@@ -316,7 +365,7 @@ export class SessionConnection {
 
     /** Aborts the running turn and sends `content` as the next one. */
     steer(content: string): Promise<void> {
-        return this.#session.steer(content);
+        return this.send(content, undefined, true);
     }
 
     abort(): Promise<void> {

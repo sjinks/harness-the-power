@@ -6,6 +6,7 @@ import type { Logger } from './log.js';
 import type { RuntimePaths } from './paths.js';
 import type { AutomationService } from './automations.js';
 import type { WorkspaceManager } from './workspaces.js';
+import type { TelegramService } from './telegram.js';
 
 /** Everything the HTTP routes need. Created once per runtime process and handed to the routes before Mastra exists. */
 export interface RuntimeServices {
@@ -18,6 +19,7 @@ export interface RuntimeServices {
     /** Set once the Mastra instance exists; the controller registry lives on it. */
     workspaces: WorkspaceManager;
     automations: AutomationService;
+    telegram: TelegramService;
 }
 
 /** Roots the renderer may read and write: open workspaces and the user's agent configuration folders. */

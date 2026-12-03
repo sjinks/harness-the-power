@@ -12,8 +12,9 @@ import type {
     WorkspaceInfo,
 } from '../../shared/protocol';
 import { CONTROLLER_KEY_QUICK } from '../../shared/constants';
+import type { FilePosition } from '../../shared/file-links';
 
-export type TabKind = 'file' | 'diff' | 'customizations' | 'automations' | 'settings' | 'plan';
+export type TabKind = 'file' | 'diff' | 'customizations' | 'automations' | 'settings' | 'plan' | 'terminal';
 
 export interface EditorTab {
     id: string;
@@ -24,6 +25,7 @@ export interface EditorTab {
     workspacePath?: string;
     /** Repository-relative path shown in the tab, when the file belongs to an open workspace. */
     relativePath?: string;
+    position?: FilePosition;
     diff?: { original: string; modified: string; originalTitle: string; modifiedTitle: string };
     threadId?: string;
 }

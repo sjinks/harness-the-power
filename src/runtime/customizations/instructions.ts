@@ -23,6 +23,7 @@ export interface InstructionSet {
 
 export interface InstructionSources {
     workspaceRoot?: string;
+    dataDir?: string;
     copilotHome: string;
     home: string;
 }
@@ -253,7 +254,7 @@ function loadLegacyCopilotInstructions(
 /** Discovers every instruction file that applies to a workspace, with enough detail to show where each one came from. */
 export function discoverInstructions(sources: InstructionSources): InstructionSet {
     const files: LoadedInstruction[] = [];
-    const { copilotHome, home, workspaceRoot } = sources;
+    const { copilotHome, home, workspaceRoot, dataDir } = sources;
     const userFiles: [string, InstructionKind][] = [
         [join(copilotHome, 'copilot-instructions.md'), 'copilot-instructions'],
         [join(copilotHome, 'AGENTS.md'), 'agents-md'],
@@ -280,6 +281,20 @@ export function discoverInstructions(sources: InstructionSources): InstructionSe
         const loaded = loadInstructionFile(path, 'user', 'claude-rule', sources);
         if (loaded) {
             files.push(loaded);
+        }
+    }
+    if (dataDir && dataDir !== copilotHome) {
+        const rootInstructions = loadInstructionFile(join(dataDir, 'AGENTS.md'), 'user', 'agents-md', sources);
+        if (rootInstructions) {
+            files.push(rootInstructions);
+        }
+        for (const path of collectMarkdownFiles(join(dataDir, 'instructions'), (name) =>
+            name.endsWith('.instructions.md'),
+        )) {
+            const loaded = loadInstructionFile(path, 'user', 'instructions', sources);
+            if (loaded) {
+                files.push(loaded);
+            }
         }
     }
 
@@ -323,6 +338,14 @@ export function discoverInstructions(sources: InstructionSources): InstructionSe
             name.endsWith('.md'),
         )) {
             const loaded = loadInstructionFile(path, 'workspace', 'claude-rule', sources);
+            if (loaded) {
+                files.push(loaded);
+            }
+        }
+        for (const path of collectMarkdownFiles(join(workspaceRoot, '.htp', 'instructions'), (name) =>
+            name.endsWith('.instructions.md'),
+        )) {
+            const loaded = loadInstructionFile(path, 'workspace', 'instructions', sources);
             if (loaded) {
                 files.push(loaded);
             }

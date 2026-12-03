@@ -180,8 +180,16 @@ test('ChatGPT inference sends a stateless streaming Responses request with names
         assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fresh-access');
         request = JSON.parse(init.body);
         const events = [
-            { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg_test' } },
-            { type: 'response.output_text.delta', item_id: 'msg_test', output_index: 0, delta: 'Hello.' },
+            { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'rs_test' } },
+            {
+                type: 'response.reasoning_summary_text.delta',
+                item_id: 'rs_test',
+                output_index: 0,
+                summary_index: 0,
+                delta: 'A brief greeting fits.',
+            },
+            { type: 'response.output_item.added', output_index: 1, item: { type: 'message', id: 'msg_test' } },
+            { type: 'response.output_text.delta', item_id: 'msg_test', output_index: 1, delta: 'Hello.' },
             { type: 'response.completed', response: {} },
         ];
         return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
@@ -189,7 +197,7 @@ test('ChatGPT inference sends a stateless streaming Responses request with names
         });
     });
     const gateway = new ChatGptGateway(async () => ({ accountId: ACCOUNT_ID, accessToken: 'fresh-access' }));
-    const model = new ModelRouterLanguageModel('chatgpt/gpt-6.1-sol', [gateway]);
+    const model = new ModelRouterLanguageModel('chatgpt/gpt-6.2-sol', [gateway]);
     const { stream } = await model.doStream({
         prompt: [
             { role: 'system', content: 'Be helpful.' },
@@ -203,9 +211,11 @@ test('ChatGPT inference sends a stateless streaming Responses request with names
         tools: [{ type: 'function', name: 'read_file', inputSchema: { type: 'object', properties: {} } }],
     });
     const parts = await Array.fromAsync(stream);
+    assert.equal(parts.find((part) => part.type === 'reasoning-delta')?.delta, 'A brief greeting fits.');
     assert.equal(parts.find((part) => part.type === 'text-delta')?.delta, 'Hello.');
     assert.equal(parts.at(-1)?.type, 'finish');
-    assert.equal(request.model, 'gpt-6.1-sol');
+    assert.equal(request.model, 'gpt-6.2-sol');
+    assert.deepEqual(request.reasoning, { summary: 'auto' });
     assert.equal(request.stream, true);
     assert.equal(request.store, false);
     assert.deepEqual(

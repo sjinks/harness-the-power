@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { FileContent } from '../../shared/protocol';
 import { errorMessage } from '../lib/format';
 import { useLatest, useShortcut } from '../lib/hooks';
@@ -12,7 +12,9 @@ import { ChatView } from './ChatView';
 import { CustomizationsView } from './CustomizationsView';
 import { Markdown } from './Markdown';
 import { SettingsView } from './SettingsView';
-import { Icon } from './ui';
+import { Icon, IconButton } from './ui';
+
+const TerminalView = lazy(() => import('./TerminalView'));
 
 const TAB_ICONS: Record<EditorTab['kind'], string> = {
     file: 'file-code',
@@ -21,6 +23,7 @@ const TAB_ICONS: Record<EditorTab['kind'], string> = {
     customizations: 'sliders',
     automations: 'calendar',
     settings: 'settings',
+    terminal: 'terminal',
 };
 
 /** Edits one file: loads it from disk, tracks unsaved changes and saves with Ctrl+S. */
@@ -71,7 +74,8 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
         return (): void => window.removeEventListener('beforeunload', warn);
     }, [dirty]);
 
-    const save = async (text = content): Promise<void> => {
+    const save = async (): Promise<void> => {
+        const text = editor.current?.getValue() ?? content;
         if (app.state.activeTabId !== tab.id || savedContent === null || text === savedContent) {
             return;
         }
@@ -86,27 +90,19 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
     };
 
     useShortcut(
-        (event) => (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's',
+        (event) =>
+            (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's',
         (event) => {
             // Only the visible file tab saves; other tabs keep their buffers.
-            if (!event.defaultPrevented && app.state.activeTabId === tab.id) {
+            if (!event.defaultPrevented && !app.state.dialogs.length && app.state.activeTabId === tab.id) {
                 event.preventDefault();
-                void save();
+                event.stopPropagation();
+                if (!event.repeat) {
+                    void save();
+                }
             }
         },
     );
-
-    useEffect(() => {
-        const reveal = (event: Event): void => {
-            const detail = (event as CustomEvent<{ id: string; line: number }>).detail;
-            if (detail.id === tab.id) {
-                editor.current?.revealLine(detail.line);
-                editor.current?.focus();
-            }
-        };
-        window.addEventListener('htp:reveal', reveal);
-        return (): void => window.removeEventListener('htp:reveal', reveal);
-    }, [tab.id]);
 
     const lsp: LspQueryFn | undefined = tab.workspacePath
         ? (query) => app.api.lsp({ ...query, workspacePath: tab.workspacePath, path: tab.relativePath ?? query.path })
@@ -147,8 +143,8 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
                 ref={editor}
                 value={content}
                 path={path}
+                position={tab.position}
                 onChange={setContent}
-                onSave={(text) => void save(text)}
                 lsp={lsp}
                 onOpenFile={(target, line) => void app.revealFile(target, line)}
             />
@@ -156,7 +152,22 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
     );
 }
 
-function TabContent({ app, tab }: { readonly app: AppController; readonly tab: EditorTab }): React.ReactNode {
+function TabContent({
+    app,
+    tab,
+    active,
+}: {
+    readonly app: AppController;
+    readonly tab: EditorTab;
+    readonly active: boolean;
+}): React.ReactNode {
+    if (tab.kind === 'terminal') {
+        return (
+            <Suspense fallback={<div className="htp-empty htp-text-muted">Opening terminal…</div>}>
+                <TerminalView cwd={tab.workspacePath} active={active} />
+            </Suspense>
+        );
+    }
     if (tab.kind === 'file') {
         return tab.path ? <FileEditor app={app} tab={tab} /> : null;
     }
@@ -249,6 +260,14 @@ function TabBar({ app }: { readonly app: AppController }): React.ReactNode {
                 </div>
             ))}
             <span className="htp-grow" />
+            {window.htp && (
+                <IconButton
+                    icon="terminal"
+                    label="New terminal"
+                    className="htp-tabs__action"
+                    onClick={() => app.openTerminal()}
+                />
+            )}
             {state.workspaces[0] && (
                 <button
                     type="button"
@@ -271,6 +290,45 @@ function TabBar({ app }: { readonly app: AppController }): React.ReactNode {
  */
 export function EditorArea({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
+    useShortcut(
+        (event) =>
+            event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !event.shiftKey &&
+            (event.key === '`' || event.code === 'Backquote'),
+        (event) => {
+            if (event.defaultPrevented || !window.htp || app.state.dialogs.length > 0) {
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) {
+                app.toggleTerminal();
+            }
+        },
+    );
+    useShortcut(
+        (event) =>
+            event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !event.shiftKey &&
+            (event.key === 'PageUp' || event.key === 'PageDown'),
+        (event) => {
+            const { tabs, activeTabId, dialogs } = app.state;
+            if (event.defaultPrevented || dialogs.length || tabs.length === 0) {
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            const tabIds = [undefined, ...tabs.map((tab) => tab.id)];
+            const current = tabIds.indexOf(activeTabId);
+            const direction = event.key === 'PageUp' ? -1 : 1;
+            const next = (current + direction + tabIds.length) % tabIds.length;
+            app.activateTab(tabIds[next]);
+        },
+    );
     return (
         <main className="htp-main">
             <TabBar app={app} />
@@ -280,7 +338,7 @@ export function EditorArea({ app }: { readonly app: AppController }): React.Reac
                 </div>
                 {state.tabs.map((tab) => (
                     <div key={tab.id} className="htp-main__pane" hidden={tab.id !== state.activeTabId}>
-                        <TabContent app={app} tab={tab} />
+                        <TabContent app={app} tab={tab} active={tab.id === state.activeTabId} />
                     </div>
                 ))}
             </div>

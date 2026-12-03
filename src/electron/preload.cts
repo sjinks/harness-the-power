@@ -1,4 +1,5 @@
 import type { IpcRendererEvent } from 'electron';
+import type { TerminalEvent, TerminalRequest } from '../shared/bridge.js';
 
 const { contextBridge, ipcRenderer } = require('electron') as typeof import('electron');
 
@@ -15,6 +16,7 @@ contextBridge.exposeInMainWorld('htp', {
     bootstrap: (): Promise<unknown> => ipcRenderer.invoke('htp:bootstrap'),
     pickFolder: (title: string): Promise<unknown> => ipcRenderer.invoke('htp:pick-folder', title),
     openExternal: (url: string): Promise<unknown> => ipcRenderer.invoke('htp:open-external', url),
+    copyText: (text: string): Promise<void> => ipcRenderer.invoke('htp:copy-text', text),
     showItemInFolder: (path: string): Promise<unknown> => ipcRenderer.invoke('htp:show-item', path),
     windowAction: (action: string): Promise<unknown> => ipcRenderer.invoke('htp:window-action', action),
     onMenu: (handler: (action: string) => void): (() => void) =>
@@ -22,6 +24,9 @@ contextBridge.exposeInMainWorld('htp', {
     onRuntime: (handler: (state: unknown) => void): (() => void) => subscribe('htp:runtime', handler),
     chatGpt: (action: string, id?: string): Promise<unknown> => ipcRenderer.invoke('htp:chatgpt', action, id),
     onChatGptChanged: (handler: () => void): (() => void) => subscribe('htp:chatgpt-changed', handler),
+    terminal: (request: TerminalRequest): Promise<void> => ipcRenderer.invoke('htp:terminal', request),
+    onTerminal: (handler: (event: TerminalEvent) => void): (() => void) =>
+        subscribe('htp:terminal-event', (payload) => handler(payload as TerminalEvent)),
     onOpenPath: (handler: (path: string) => void): (() => void) =>
         subscribe('htp:open-path', (payload) => handler(String(payload))),
 });

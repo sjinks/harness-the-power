@@ -1,12 +1,14 @@
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MastraDBMessage, MastraMessagePart } from '@mastra/client-js';
 import type { PermissionPolicyView } from '../../shared/protocol';
+import { fileLinkLocation, parseFileLink, resolveFileLinkPath } from '../../shared/file-links';
+import type { SubagentUsage, TokenBreakdown } from '../../shared/token-usage';
 import type { DisplayState, SessionConnection, SessionViewState } from '../hooks/useSession';
 import { truncate } from '../lib/format';
 import { isUserMessage, userMessageTextParts } from '../lib/messages';
 import type { AppController } from '../state/controller';
 import { Markdown } from './Markdown';
-import { Alert, Badge, Icon, Spinner } from './ui';
+import { Alert, Badge, Icon, IconButton, Spinner } from './ui';
 
 const TOOL_ICONS: Record<string, string> = {
     view: 'file-text',
@@ -36,11 +38,36 @@ const TOOL_ICONS: Record<string, string> = {
     task_complete: 'check',
     task_check: 'check',
     apply_patch: 'edit',
+    execute_typescript: 'code',
 };
 
 const RESULT_LIMIT = 4000;
+const MESSAGE_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
+const MESSAGE_TIME_DETAIL = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' });
 
 type Invocation = Extract<MastraMessagePart, { type: 'tool-invocation' }>['toolInvocation'];
+type ActiveSubagents = DisplayState['activeSubagents'];
+
+function delegationArgs(invocation: Invocation): { agentType: string; task: string } | undefined {
+    const args = invocation.args as { agentType?: unknown; task?: unknown } | undefined;
+    if (invocation.toolName === 'subagent' && typeof args?.agentType === 'string') {
+        return { agentType: args.agentType, task: typeof args.task === 'string' ? args.task : '' };
+    }
+    return undefined;
+}
+
+function tokenSummary(usage?: TokenBreakdown): string {
+    const counts: [number | undefined, string][] = [
+        [usage?.promptTokens, 'input'],
+        [usage?.completionTokens, 'output'],
+        [usage?.cachedInputTokens, 'cached input'],
+        [usage?.totalTokens, 'total'],
+    ];
+    return counts
+        .filter(([count]) => typeof count === 'number')
+        .map(([count, label]) => `${count?.toLocaleString()} ${label}`)
+        .join(' · ');
+}
 
 function toolIcon(name: string): string {
     return TOOL_ICONS[name] ?? (name.includes('_') ? 'api' : 'code');
@@ -238,15 +265,50 @@ function ToolCard({
     );
 }
 
+function MessageTimestamp({ createdAt }: { readonly createdAt: Date }): React.ReactNode {
+    if (!Number.isFinite(createdAt.getTime())) {
+        return null;
+    }
+    return (
+        <time
+            className="htp-msg__time"
+            dateTime={createdAt.toISOString()}
+            title={MESSAGE_TIME_DETAIL.format(createdAt)}
+        >
+            {MESSAGE_TIME.format(createdAt)}
+        </time>
+    );
+}
+
 function AssistantMessage({
     app,
     message,
     suspended,
+    subagents,
+    streaming,
 }: {
     readonly app: AppController;
     readonly message: MastraDBMessage;
     readonly suspended: Set<string>;
+    readonly subagents?: ActiveSubagents;
+    readonly streaming: boolean;
 }): React.ReactNode {
+    const canCopy = !streaming && message.content.parts.some((part) => part.type === 'text' && part.text.trim());
+    async function copyResponse(): Promise<void> {
+        const markdown = message.content.parts
+            .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+            .join('\n\n');
+        try {
+            if (window.htp) {
+                await window.htp.copyText(markdown);
+            } else {
+                await navigator.clipboard.writeText(markdown);
+            }
+            app.toast('success', 'Response copied as Markdown');
+        } catch (error) {
+            app.fail(error, 'Copying the response');
+        }
+    }
     return (
         <div className="htp-msg htp-msg--assistant">
             <div className="htp-msg__avatar" aria-hidden="true">
@@ -258,6 +320,12 @@ function AssistantMessage({
                         return part.text.trim() ? <Markdown key={index} text={part.text} /> : null;
                     }
                     if (part.type === 'reasoning') {
+                        const reasoning =
+                            (part.reasoning?.trim() && part.reasoning) ||
+                            part.details?.flatMap((detail) => (detail.type === 'text' ? [detail.text] : [])).join('');
+                        if (!reasoning?.trim()) {
+                            return null;
+                        }
                         return (
                             <Collapsible
                                 key={index}
@@ -265,15 +333,37 @@ function AssistantMessage({
                                 summary={
                                     <>
                                         <Icon name="circuit" size={13} /> Thinking
-                                        <span className="htp-text-muted">{truncate(part.reasoning, 90)}</span>
+                                        <span className="htp-text-muted">{truncate(reasoning, 90)}</span>
                                     </>
                                 }
                             >
-                                <Markdown text={part.reasoning} />
+                                <Markdown text={reasoning} />
                             </Collapsible>
                         );
                     }
                     if (part.type === 'tool-invocation') {
+                        const invocation = part.toolInvocation;
+                        const args = delegationArgs(invocation);
+                        if (args && !suspended.has(invocation.toolCallId ?? '')) {
+                            const active = subagents?.[invocation.toolCallId ?? ''];
+                            const status = statusLabel(invocation.state, invocation.isError);
+                            const stats = (invocation.result as { subagentUsage?: SubagentUsage } | undefined)
+                                ?.subagentUsage;
+                            return (
+                                <SubagentCard
+                                    key={invocation.toolCallId || index}
+                                    state={
+                                        active ?? {
+                                            ...args,
+                                            status: status.running ? 'running' : status.failed ? 'error' : 'completed',
+                                            result: textOf(invocation.result),
+                                        }
+                                    }
+                                    label={active ? undefined : status.label}
+                                    stats={stats}
+                                />
+                            );
+                        }
                         return (
                             <ToolCard
                                 key={part.toolInvocation.toolCallId || index}
@@ -285,6 +375,16 @@ function AssistantMessage({
                     }
                     return null;
                 })}
+                <div className="htp-msg__actions">
+                    {canCopy && (
+                        <IconButton
+                            icon="clipboard"
+                            label="Copy response as Markdown"
+                            onClick={() => void copyResponse()}
+                        />
+                    )}
+                    <MessageTimestamp createdAt={message.createdAt} />
+                </div>
             </div>
             {typeof message.content.metadata?.modelId === 'string' && (
                 <div className="htp-msg__meta" title={message.content.metadata.modelId}>
@@ -526,11 +626,7 @@ function PlanCard({
     );
 }
 
-function TaskList({
-    tasks,
-}: {
-    readonly tasks: { id?: string; subject?: string; description?: string; status?: string }[];
-}): React.ReactNode {
+function TaskList({ tasks }: { readonly tasks: DisplayState['tasks'] }): React.ReactNode {
     if (tasks.length === 0) {
         return null;
     }
@@ -548,13 +644,10 @@ function TaskList({
             }
         >
             <ul className="htp-tasks__list">
-                {tasks.map((task, index) => (
-                    <li
-                        key={task.id ?? index}
-                        className={task.status === 'completed' ? 'htp-text-muted htp-strike' : undefined}
-                    >
+                {tasks.map((task) => (
+                    <li key={task.id} className={task.status === 'completed' ? 'htp-text-muted htp-strike' : undefined}>
                         <Icon name={task.status === 'completed' ? 'check' : 'clock'} size={13} />
-                        {task.description ?? task.subject}
+                        {task.content}
                     </li>
                 ))}
             </ul>
@@ -564,6 +657,8 @@ function TaskList({
 
 function SubagentCard({
     state,
+    label,
+    stats,
 }: {
     readonly state: {
         agentType?: string;
@@ -572,8 +667,14 @@ function SubagentCard({
         status: string;
         toolCalls?: { name: string; isError?: boolean }[];
         textDelta?: string;
+        result?: string;
     };
+    readonly label?: string;
+    readonly stats?: SubagentUsage;
 }): React.ReactNode {
+    const name = state.displayName ?? (state.agentType === 'explore' ? 'Explorer' : state.agentType);
+    const result = state.result ?? state.textDelta;
+    const tokens = tokenSummary(stats?.usage);
     return (
         <Collapsible
             className="htp-subagent"
@@ -585,14 +686,21 @@ function SubagentCard({
                         <Icon name={state.status === 'error' ? 'error' : 'check'} size={14} />
                     )}
                     <Icon name="users" size={14} />
-                    <span className="htp-tool__name">{state.displayName ?? state.agentType}</span>
+                    <span className="htp-tool__name">{name}</span>
                     <span className="htp-tool__summary">{truncate(state.task, 120)}</span>
                     {state.toolCalls && state.toolCalls.length > 0 && (
                         <span className="htp-text-muted">{state.toolCalls.length} tool calls</span>
                     )}
+                    {label && <span className="htp-tool__status htp-text-muted">{label}</span>}
                 </>
             }
         >
+            {state.task && (
+                <div className="htp-tool__block">
+                    <div className="htp-tool__label">Task</div>
+                    <pre className="htp-pre">{state.task}</pre>
+                </div>
+            )}
             {state.toolCalls && state.toolCalls.length > 0 && (
                 <ul className="htp-pre htp-pre--scroll">
                     {state.toolCalls.map((call, index) => (
@@ -602,8 +710,28 @@ function SubagentCard({
                     ))}
                 </ul>
             )}
-            {state.textDelta && <Markdown text={state.textDelta} />}
+            {tokens || stats?.children.length ? (
+                <div className="htp-tool__block">
+                    <div className="htp-tool__label">Tokens</div>
+                    {tokens && <div>{tokens}</div>}
+                    {!!stats?.children.length && <SubagentUsageList agents={stats.children} />}
+                </div>
+            ) : null}
+            {result && <Markdown text={result} />}
         </Collapsible>
+    );
+}
+
+function SubagentUsageList({ agents }: { readonly agents: SubagentUsage[] }): React.ReactNode {
+    return (
+        <ul>
+            {agents.map((agent, index) => (
+                <li key={index}>
+                    {agent.name} · {tokenSummary(agent.usage) || 'Usage unavailable'}
+                    {agent.children.length > 0 && <SubagentUsageList agents={agent.children} />}
+                </li>
+            ))}
+        </ul>
     );
 }
 
@@ -633,33 +761,92 @@ interface TranscriptProps {
 
 /** The conversation: stored messages, the run in flight, and the cards that need the user's decision. */
 export function Transcript({ app, connection, view, queued }: TranscriptProps): React.ReactNode {
+    const transcript = useRef<HTMLDivElement>(null);
+    const content = useRef<HTMLDivElement>(null);
+    const followsLatest = useRef(true);
+    const lastFollowedTop = useRef(0);
     const display: DisplayState | null = view.display;
+    const liveIds = useMemo(() => new Set(view.liveMessages.map((message) => message.id)), [view.liveMessages]);
     const messages = useMemo(() => {
         // A message being streamed is not stored yet; once the run ends the reloaded history replaces it.
-        const liveIds = new Set(view.liveMessages.map((message) => message.id));
         return [...view.messages.filter((message) => !liveIds.has(message.id)), ...view.liveMessages];
-    }, [view.messages, view.liveMessages]);
+    }, [view.messages, view.liveMessages, liveIds]);
     const approvals = Object.values(display?.pendingApprovals ?? {}) as Approval[];
     const suspensions = Object.values(display?.pendingSuspensions ?? {}) as Suspension[];
     const suspendedIds = new Set(suspensions.map((suspension) => suspension.toolCallId));
-    const subagents = Object.values(display?.activeSubagents ?? {});
+    const liveDelegations = new Set(
+        view.liveMessages.flatMap((message) =>
+            message.content.parts.flatMap((part) => {
+                if (part.type === 'tool-invocation' && delegationArgs(part.toolInvocation)) {
+                    return [part.toolInvocation.toolCallId];
+                }
+                return [];
+            }),
+        ),
+    );
+    const subagents = Object.entries(display?.activeSubagents ?? {}).filter(([id]) => !liveDelegations.has(id));
     const toolsRunning = Object.values(display?.activeTools ?? {}).some((tool) => tool.status === 'running');
-    const totalTokens = display?.tokenUsage?.totalTokens;
+    const usage = display?.tokenUsage;
+    const tokens = usage?.totalTokens ? tokenSummary(usage) : '';
     const workspaceName = connection.workspacePath?.slice(connection.workspacePath.lastIndexOf('/') + 1) ?? 'this chat';
 
-    useEffect(() => {
-        // Keep the newest turn in view while the agent works, without yanking the view back when the user scrolls up.
-        if (view.running || view.liveMessages.length > 0) {
-            const element = document.querySelector('.htp-transcript');
-            if (element) {
-                element.scrollTop = element.scrollHeight;
-            }
+    const follow = useCallback((): void => {
+        const viewport = transcript.current;
+        if (viewport && followsLatest.current) {
+            viewport.scrollTop = viewport.scrollHeight;
+            lastFollowedTop.current = viewport.scrollTop;
         }
-    }, [messages, view.running, view.liveMessages.length, approvals, suspensions, subagents, queued]);
+    }, []);
+
+    // Apply after React commits, including when the opening indicator gives way to loaded history.
+    useLayoutEffect(follow, [follow, messages, view.status]);
+
+    useLayoutEffect(() => {
+        const viewport = transcript.current;
+        const inner = content.current;
+        if (!viewport || !inner) {
+            return undefined;
+        }
+        // Catch layout changes that occur without a transcript update, such as font loading or resizing the pane.
+        const observer = new ResizeObserver(follow);
+        observer.observe(viewport);
+        observer.observe(inner);
+        return () => observer.disconnect();
+    }, [follow]);
 
     return (
-        <div className="htp-transcript" role="log" aria-live="polite">
-            <div className="htp-transcript__inner">
+        <div
+            ref={transcript}
+            className="htp-transcript"
+            data-following-latest="true"
+            role="log"
+            aria-live="polite"
+            onScroll={({ currentTarget }) => {
+                const { scrollHeight, scrollTop, clientHeight } = currentTarget;
+                // A scroll event from our last update can arrive after the content has grown again.
+                if (followsLatest.current && scrollTop === lastFollowedTop.current) {
+                    return;
+                }
+                followsLatest.current = scrollHeight - scrollTop - clientHeight <= 2;
+                currentTarget.dataset.followingLatest = String(followsLatest.current);
+            }}
+            onClick={(event) => {
+                const anchor = event.target instanceof Element ? event.target.closest('.htp-md a[href]') : null;
+                const location = fileLinkLocation(anchor?.getAttribute('href') ?? '');
+                if (location === undefined) {
+                    return;
+                }
+                event.preventDefault();
+                const file = parseFileLink(location);
+                const path = file && resolveFileLinkPath(file.path, connection.workspacePath);
+                if (path) {
+                    void app.revealFile(path, file?.position?.line, file?.position?.column);
+                } else {
+                    app.toast('warning', 'Could not open the file link', location);
+                }
+            }}
+        >
+            <div ref={content} className="htp-transcript__inner">
                 {view.status === 'connecting' && (
                     <div className="htp-transcript__state">
                         <Spinner /> Opening the session…
@@ -685,25 +872,34 @@ export function Transcript({ app, connection, view, queued }: TranscriptProps): 
                                         <Markdown key={index} text={text} />
                                     ))}
                                 </div>
+                                <MessageTimestamp createdAt={message.createdAt} />
                             </div>
                         );
                     }
                     if (message.role === 'assistant') {
                         return (
-                            <AssistantMessage key={message.id} app={app} message={message} suspended={suspendedIds} />
+                            <AssistantMessage
+                                key={message.id}
+                                app={app}
+                                message={message}
+                                suspended={suspendedIds}
+                                subagents={liveIds.has(message.id) ? display?.activeSubagents : undefined}
+                                streaming={view.running && liveIds.has(message.id)}
+                            />
                         );
                     }
                     if (message.role === 'signal') {
                         return (
                             <div key={message.id} className="htp-msg htp-msg--signal">
                                 <Icon name="pin" size={12} /> Additional context was added to this turn
+                                <MessageTimestamp createdAt={message.createdAt} />
                             </div>
                         );
                     }
                     return null;
                 })}
-                {subagents.map((state, index) => (
-                    <SubagentCard key={index} state={state} />
+                {subagents.map(([id, state]) => (
+                    <SubagentCard key={id} state={state} />
                 ))}
                 {view.runError && (
                     <Alert tone="error" title="The run stopped">
@@ -773,12 +969,21 @@ export function Transcript({ app, connection, view, queued }: TranscriptProps): 
                 })}
                 <TaskList tasks={display?.tasks ?? []} />
                 <FollowUps items={queued} />
-                {view.running && (
+                {(view.running || tokens) && (
                     <div className="htp-working">
-                        <Spinner />
-                        {toolsRunning ? 'Running tools…' : 'Thinking…'}
-                        {typeof totalTokens === 'number' && (
-                            <span className="htp-text-muted">{totalTokens.toLocaleString()} tokens</span>
+                        {view.running && (
+                            <>
+                                <Spinner />
+                                {toolsRunning ? 'Running tools…' : 'Thinking…'}
+                            </>
+                        )}
+                        {tokens && (
+                            <span
+                                className="htp-text-muted"
+                                title="Cumulative usage for the main agent in this session. Input includes cached input."
+                            >
+                                Main agent tokens · {tokens}
+                            </span>
                         )}
                     </div>
                 )}

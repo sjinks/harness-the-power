@@ -1,9 +1,11 @@
-import { BrowserWindow, Menu, app, dialog, ipcMain, protocol, safeStorage, session, shell } from 'electron';
-import { existsSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
+import { BrowserWindow, Menu, app, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell } from 'electron';
+import { existsSync, readFileSync, renameSync, statSync, watch, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RuntimeHost, type RuntimeState } from './runtime-process.js';
 import { ChatGptAccounts } from './chatgpt-accounts.js';
+import { TerminalSessions } from './terminal.js';
+import { contextMenuItems } from './context-menu.js';
 
 const APP_SCHEMA = 'app';
 const APP_HOST = 'harness';
@@ -92,24 +94,42 @@ function saveWindowState(window: BrowserWindow): void {
 
 let runtimeHost: RuntimeHost | undefined;
 let mainWindow: BrowserWindow | undefined;
+const terminals = new TerminalSessions();
 
-// The data folder is the one Electron names after the product, under the config folder. Nothing may rename the app
-// before that folder is first used: `app.setName` would give the folder the new name, and with it every setting and
-// conversation a new place, as if they were gone.
-// Lets tests and `npm run dev` run with an isolated profile.
-if (process.env.HTP_USER_DATA_DIR) {
-    app.setPath('userData', process.env.HTP_USER_DATA_DIR);
+function lockUserData(): boolean {
+    const override = process.env.HTP_USER_DATA_DIR;
+    if (override) {
+        app.setPath('userData', override);
+    } else if (process.platform === 'linux') {
+        const legacy = app.getPath('userData');
+        const dataDir = join(app.getPath('appData'), 'harness-the-power');
+        if (!existsSync(dataDir) && existsSync(legacy)) {
+            // A previous version may still be using the SQLite database in the old profile.
+            if (!app.requestSingleInstanceLock()) {
+                return false;
+            }
+            app.releaseSingleInstanceLock();
+            if (!existsSync(dataDir)) {
+                renameSync(legacy, dataDir);
+            }
+        }
+        app.setPath('userData', dataDir);
+    }
+    return app.requestSingleInstanceLock();
 }
-// The lock belongs to the data folder, so it is taken after the folder is set: an isolated profile runs next to
-// the app proper instead of making it quit, or quitting itself and pulling the app's window to the front.
-if (!app.requestSingleInstanceLock()) {
-    app.quit();
-} else {
-    startApp().catch((error: unknown) => {
-        console.error('[htp] Failed to start the shell:', error);
-        app.exit(1);
-    });
+
+async function launch(): Promise<void> {
+    if (lockUserData()) {
+        await startApp();
+    } else {
+        app.quit();
+    }
 }
+
+void launch().catch((error: unknown) => {
+    console.error('[htp] Failed to start the shell:', error);
+    app.exit(1);
+});
 
 async function startApp(): Promise<void> {
     app.enableSandbox();
@@ -191,7 +211,7 @@ async function startApp(): Promise<void> {
         app.once('before-quit', () => rebuilt.close());
     }
     mainWindow = createWindow(rendererUrl);
-    registerIpc(chatGpt);
+    registerIpc(chatGpt, rendererUrl);
     app.once('before-quit', () => chatGpt.cancel());
     Menu.setApplicationMenu(buildMenu());
     runtime.start();
@@ -241,9 +261,26 @@ function createWindow(rendererUrl: string): BrowserWindow {
         window.once('ready-to-show', () => window.show());
     }
     window.on('close', () => saveWindowState(window));
+    const owner = window.webContents.id;
+    window.webContents.once('destroyed', () => terminals.closeFor(owner));
+    window.webContents.on('did-start-navigation', (event) => {
+        if (event.isMainFrame && !event.isSameDocument) {
+            terminals.closeFor(owner);
+        }
+    });
     window.webContents.setWindowOpenHandler(({ url }) => {
         openExternalUrl(url);
         return { action: 'deny' };
+    });
+    window.webContents.on('context-menu', (_event, params) => {
+        const items = contextMenuItems(params, rendererUrl, (text) => {
+            void clipboard
+                .writeText(text)
+                .catch((error: unknown) => console.error('[htp] Could not copy the link:', error));
+        });
+        if (items.length > 0) {
+            Menu.buildFromTemplate(items).popup({ window, x: params.x, y: params.y });
+        }
     });
     window.webContents.on('will-navigate', (event, url) => {
         if (new URL(url).host !== new URL(rendererUrl).host) {
@@ -252,6 +289,7 @@ function createWindow(rendererUrl: string): BrowserWindow {
         }
     });
     window.webContents.on('render-process-gone', (_event, details) => {
+        terminals.closeFor(owner);
         console.error(`[htp] Renderer gone: ${details.reason} (${details.exitCode})`);
     });
     void window.loadURL(rendererUrl);
@@ -312,6 +350,13 @@ function buildMenu(): Menu {
             ],
         },
         {
+            label: '&Terminal',
+            submenu: [
+                { label: '&Toggle Terminal', click: () => send('toggle-terminal') },
+                { label: '&New Terminal', click: () => send('new-terminal') },
+            ],
+        },
+        {
             label: '&Help',
             submenu: [
                 { label: 'Open &Logs Folder', click: () => void shell.openPath(join(app.getPath('userData'), 'logs')) },
@@ -348,7 +393,7 @@ function isTrusted(event: Electron.IpcMainInvokeEvent): boolean {
     return frame.processId === main.processId && frame.routingId === main.routingId;
 }
 
-function registerIpc(chatGpt: ChatGptAccounts): void {
+function registerIpc(chatGpt: ChatGptAccounts, rendererUrl: string): void {
     runtimeHost?.onState((state) => {
         runtimeState = state;
         sendToRenderer('htp:runtime', state satisfies RuntimeState);
@@ -363,6 +408,24 @@ function registerIpc(chatGpt: ChatGptAccounts): void {
         rendererUrl: DEV_RENDERER_URL ?? APP_ORIGIN,
         devMode: DEV_RENDERER_URL !== undefined,
     }));
+    const renderer = new URL(rendererUrl);
+    ipcMain.handle('htp:copy-text', async (event, text: unknown): Promise<void> => {
+        const source = URL.parse(event.senderFrame?.url ?? '');
+        if (!isTrusted(event) || source?.protocol !== renderer.protocol || source.host !== renderer.host) {
+            throw new Error('The clipboard is available only from the app window.');
+        }
+        if (typeof text !== 'string') {
+            throw new TypeError('Expected text to copy.');
+        }
+        await clipboard.writeText(text);
+    });
+    ipcMain.handle('htp:terminal', (event, payload: unknown): void => {
+        const source = URL.parse(event.senderFrame?.url ?? '');
+        if (!isTrusted(event) || source?.protocol !== renderer.protocol || source.host !== renderer.host) {
+            throw new Error('The terminal is available only from the app window.');
+        }
+        terminals.handle(event.sender, payload);
+    });
     ipcMain.handle('htp:pick-folder', async (event, title: unknown): Promise<unknown> => {
         if (!isTrusted(event) || !mainWindow) {
             return undefined;

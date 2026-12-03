@@ -48,6 +48,9 @@ export class AppController {
     #modelLoad = 0;
     #sessionLoad = 0;
     #customizationLoad = 0;
+    readonly #openingPrompts = new Map<string, string>();
+    #lastTerminalTabId: string | undefined;
+    #terminalReturnTabId: string | undefined;
 
     get state() {
         return this.store.state;
@@ -195,6 +198,12 @@ export class AppController {
             case 'open-settings':
                 this.openTab({ kind: 'settings', title: 'Settings' });
                 break;
+            case 'new-terminal':
+                this.openTerminal();
+                break;
+            case 'toggle-terminal':
+                this.toggleTerminal();
+                break;
             case 'toggle-sidebar':
                 this.set((state) => {
                     persistLayout({ ...state, sidebarOpen: !state.sidebarOpen });
@@ -232,7 +241,7 @@ export class AppController {
                 break;
             case 'mcp-status':
                 this.set((state) =>
-                    state.customizations
+                    state.customizations?.workspacePath === event.workspacePath
                         ? { customizations: { ...state.customizations, mcpServers: event.servers } }
                         : {},
                 );
@@ -482,7 +491,10 @@ export class AppController {
     }
 
     /** Starts a new session with the current draft options, opens it and returns it. */
-    async newSession(draftOverride?: Partial<SessionDraft>): Promise<SessionSummary | undefined> {
+    async newSession(
+        draftOverride?: Partial<SessionDraft>,
+        openingPrompt?: string,
+    ): Promise<SessionSummary | undefined> {
         const draft = { ...this.state.draft, ...draftOverride };
         const modelId = draft.modelId ?? this.state.defaultModelId;
         try {
@@ -493,6 +505,9 @@ export class AppController {
                 reasoning: draft.reasoning?.modelId === modelId ? draft.reasoning : undefined,
                 permissions: draft.permissions,
             });
+            if (openingPrompt) {
+                this.#openingPrompts.set(session.id, openingPrompt);
+            }
             this.set((state) => ({
                 sessions: [session, ...state.sessions.filter((other) => other.id !== session.id)],
                 activeSessionId: session.id,
@@ -507,6 +522,16 @@ export class AppController {
             this.fail(error, 'Starting the session');
             return undefined;
         }
+    }
+
+    openingPrompt(id: string): string | undefined {
+        return this.#openingPrompts.get(id);
+    }
+
+    takeOpeningPrompt(id: string): string | undefined {
+        const content = this.#openingPrompts.get(id);
+        this.#openingPrompts.delete(id);
+        return content;
     }
 
     async setReasoning(
@@ -551,6 +576,7 @@ export class AppController {
         const session = this.state.sessions.find((candidate) => candidate.id === id);
         try {
             await this.api.deleteSession(id, session?.workspacePath);
+            this.#openingPrompts.delete(id);
             await this.refreshSessions();
             if (this.state.activeSessionId === id) {
                 this.selectSession();
@@ -600,16 +626,72 @@ export class AppController {
     }
 
     activateTab(id?: string): void {
+        const { activeTabId, tabs } = this.state;
+        if (tabs.some((tab) => tab.id === id && tab.kind === 'terminal')) {
+            if (!tabs.some((tab) => tab.id === activeTabId && tab.kind === 'terminal')) {
+                this.#terminalReturnTabId = activeTabId;
+            }
+            this.#lastTerminalTabId = id;
+        }
         this.set({ activeTabId: id });
+        if (id === 'customizations' && activeTabId !== id) {
+            void this.#scanCustomizations();
+        }
+    }
+
+    toggleTerminal(): void {
+        const { activeTabId, dialogs, tabs } = this.state;
+        if (!window.htp || dialogs.length > 0) {
+            return;
+        }
+        if (tabs.some((tab) => tab.id === activeTabId && tab.kind === 'terminal')) {
+            this.#lastTerminalTabId = activeTabId;
+            this.activateTab(tabs.find((tab) => tab.id === this.#terminalReturnTabId)?.id);
+            return;
+        }
+
+        const terminal =
+            tabs.find((tab) => tab.id === this.#lastTerminalTabId) ?? tabs.findLast((tab) => tab.kind === 'terminal');
+        if (terminal) {
+            this.activateTab(terminal.id);
+        } else {
+            this.openTerminal();
+        }
+    }
+
+    openTerminal(): void {
+        if (!window.htp || this.state.phase !== 'ready') {
+            return;
+        }
+        const { activeTabId, activeSessionId, tabs, sessions, draft, workspaces } = this.state;
+        const workspacePath = tabs.find((tab) => tab.id === activeTabId)?.workspacePath;
+        const session = sessions.find((candidate) => candidate.id === activeSessionId);
+        const currentPath = workspacePath ?? (session ? session.workspacePath : draft.workspacePath);
+        const cwd = workspaces.find((workspace) => workspace.path === currentPath)?.path;
+        const id = this.openTab(
+            { kind: 'terminal', title: 'Terminal', workspacePath: cwd },
+            { id: crypto.randomUUID(), activate: false },
+        );
+        this.activateTab(id);
     }
 
     async openTabKind(kind: TabKind, title: string): Promise<void> {
         this.openTab({ kind, title }, { id: kind });
         if (kind === 'customizations') {
-            await this.loadCustomizations();
+            await this.#scanCustomizations();
         } else if (kind === 'automations') {
             await this.loadAutomations();
         }
+    }
+
+    async #scanCustomizations(): Promise<void> {
+        const workspace = this.state.customizationsWorkspacePath ?? this.state.draft.workspacePath;
+        try {
+            await this.api.refreshWorkspace(workspace, { force: false });
+        } catch (error) {
+            this.fail(error, 'Rescanning customizations');
+        }
+        await this.loadCustomizations();
     }
 
     async openFile(path: string, workspacePath?: string, relativePath?: string): Promise<void> {
@@ -617,21 +699,24 @@ export class AppController {
     }
 
     /** Opens a file at a 1-based line, e.g. from a tool call or a go-to-definition result. */
-    async revealFile(path: string, line?: number): Promise<void> {
-        const workspace = this.state.workspaces.find((candidate) => path.startsWith(`${candidate.path}/`));
-        const id = this.openTab(
+    async revealFile(path: string, line?: number, column?: number): Promise<void> {
+        const file = path.startsWith('/') ? path : path.replaceAll('\\', '/');
+        const workspace = this.state.workspaces.find((candidate) =>
+            file.startsWith(
+                `${candidate.path.startsWith('/') ? candidate.path : candidate.path.replaceAll('\\', '/')}/`,
+            ),
+        );
+        this.openTab(
             {
                 kind: 'file',
-                title: path.slice(path.lastIndexOf('/') + 1),
-                path,
+                title: file.slice(file.lastIndexOf('/') + 1),
+                path: file,
                 workspacePath: workspace?.path,
-                relativePath: workspace ? path.slice(workspace.path.length + 1) : path,
+                relativePath: workspace ? file.slice(workspace.path.length + 1) : file,
+                position: line === undefined ? undefined : { line, column },
             },
-            { id: `file:${path}` },
+            { id: `file:${file}` },
         );
-        if (line !== undefined) {
-            window.dispatchEvent(new CustomEvent('htp:reveal', { detail: { id, line } }));
-        }
     }
 
     async openDiff(workspacePath: string, path: string, previousPath?: string): Promise<void> {

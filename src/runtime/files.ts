@@ -61,13 +61,13 @@ export function writeFileContent(file: string, content: string, encoding: 'utf8'
     renameSync(temporary, file);
 }
 
-export function createEntry(file: string, type: 'file' | 'directory'): void {
+export function createEntry(file: string, type: 'file' | 'directory', content = ''): void {
     if (type === 'directory') {
         mkdirSync(file, { recursive: true });
         return;
     }
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, '', { flag: 'wx' });
+    writeFileSync(file, content, { flag: 'wx' });
 }
 
 export function deleteEntry(file: string): void {

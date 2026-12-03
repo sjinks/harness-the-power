@@ -1,11 +1,11 @@
 import { type ForwardedRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type * as Monaco from 'monaco-editor';
+import type { FilePosition } from '../../shared/file-links';
 import type { LspQueryKind, LspQueryResult } from '../../shared/protocol';
 import { languageForPath, loadMonaco } from './loader';
 
 export interface EditorHandle {
-    revealLine(line: number): void;
-    focus(): void;
+    getValue(): string | undefined;
 }
 
 export type LspQueryFn = (query: {
@@ -19,8 +19,8 @@ export type LspQueryFn = (query: {
 interface MonacoEditorProps {
     value: string;
     path: string;
+    position?: FilePosition;
     onChange?: (value: string) => void;
-    onSave?: (value: string) => void;
     readOnly?: boolean;
     /** Language-server queries for the workspace the file belongs to. */
     lsp?: LspQueryFn;
@@ -30,6 +30,20 @@ interface MonacoEditorProps {
 
 const DIAGNOSTICS_OWNER = 'htp-lsp';
 const DIAGNOSTICS_DELAY_MS = 600;
+
+function addWordWrapShortcut(
+    monaco: typeof Monaco,
+    editor: Monaco.editor.IStandaloneCodeEditor,
+    toggle: () => void,
+): void {
+    editor.addAction({
+        id: 'htp.toggleWordWrap',
+        label: 'Toggle Word Wrap',
+        keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.KeyZ],
+        precondition: 'editorTextFocus',
+        run: toggle,
+    });
+}
 /** Monaco languages whose hover and definition providers are already wired to the language servers. */
 const registered = new Set<string>();
 /** Props of every mounted editor by model URI. Providers are registered once per language, so they look the editor up here. */
@@ -116,8 +130,8 @@ export function MonacoEditor({
     ref,
     value,
     path,
+    position,
     onChange,
-    onSave,
     readOnly,
     lsp,
     onOpenFile,
@@ -126,10 +140,10 @@ export function MonacoEditor({
     const editor = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
     const [error, setError] = useState<string>();
     const [editorReady, setEditorReady] = useState(false);
-    const latest = useRef({ value, path, onChange, onSave, readOnly, lsp, onOpenFile });
+    const latest = useRef({ value, path, onChange, readOnly, lsp, onOpenFile });
     // Published after each render instead of during it. Providers and handlers read it in between renders only.
     useEffect(() => {
-        latest.current = { value, path, onChange, onSave, readOnly, lsp, onOpenFile };
+        latest.current = { value, path, onChange, readOnly, lsp, onOpenFile };
         editorsByUri.set(`file://${path}`, latest.current);
     });
     /** The last text this editor reported upwards, so its own echoes are not pushed back in. */
@@ -138,8 +152,7 @@ export function MonacoEditor({
     useImperativeHandle(
         ref,
         () => ({
-            revealLine: (line: number) => editor.current?.revealLineInCenter(line),
-            focus: () => editor.current?.focus(),
+            getValue: () => editor.current?.getValue(),
         }),
         [],
     );
@@ -182,6 +195,10 @@ export function MonacoEditor({
                     tabSize: 4,
                     fixedOverflowWidgets: true,
                 });
+                addWordWrapShortcut(monaco, created, () => {
+                    const wrap = created.getOption(monaco.editor.EditorOption.wordWrap);
+                    created.updateOptions({ wordWrap: wrap === 'off' ? 'on' : 'off' });
+                });
                 editor.current = created;
                 instance = created;
                 setEditorReady(true);
@@ -189,11 +206,6 @@ export function MonacoEditor({
                     emitted.current = created.getValue();
                     latest.current.onChange?.(created.getValue());
                 });
-                if (initial.onSave) {
-                    created.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-                        latest.current.onSave?.(created.getValue());
-                    });
-                }
                 registerLanguageFeatures(monaco, language);
             },
             (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
@@ -221,6 +233,17 @@ export function MonacoEditor({
             instance.setPosition(position);
         }
     }, [value]);
+
+    useEffect(() => {
+        const instance = editor.current;
+        const model = instance?.getModel();
+        if (editorReady && position && instance && model) {
+            const target = model.validatePosition({ lineNumber: position.line, column: position.column ?? 1 });
+            instance.setPosition(target);
+            instance.revealPositionInCenter(target);
+            instance.focus();
+        }
+    }, [editorReady, position]);
 
     // `editorReady` matters: Monaco can take longer to load than the delay below, and the first check would find no model.
     useEffect(() => {
@@ -310,6 +333,13 @@ export function DiffEditor({ original, modified, language }: DiffEditorProps): R
                     original: monaco.editor.createModel(original, language),
                     modified: monaco.editor.createModel(modified, language),
                 });
+                let wrapped = false;
+                const toggle = (): void => {
+                    wrapped = !wrapped;
+                    editor.updateOptions({ diffWordWrap: wrapped ? 'on' : 'off' });
+                };
+                addWordWrapShortcut(monaco, editor.getOriginalEditor(), toggle);
+                addWordWrapShortcut(monaco, editor.getModifiedEditor(), toggle);
                 instance.current = editor;
             },
             (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),

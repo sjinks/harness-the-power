@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { CustomizationScope, McpTransport } from '../shared/protocol.js';
+import type { CustomizationScope, CustomizationToggle, McpTransport } from '../shared/protocol.js';
 import { WAITING_FOR_TRUST, parseJsonc } from './util.js';
 
-export interface McpServerConfig {
+export interface McpServerConfig extends CustomizationToggle {
     name: string;
     scope: CustomizationScope;
     /** Configuration file the server was read from. */
@@ -146,6 +146,7 @@ function toServer(
  */
 export function loadMcpServers(options: {
     workspaceRoot?: string;
+    dataDir?: string;
     copilotHome: string;
     /** Variables for servers the user configured. */
     variables: ConfigVariables;
@@ -154,12 +155,15 @@ export function loadMcpServers(options: {
     /** Whether workspace-defined stdio servers may start. */
     trusted: boolean;
 }): McpConfigResult {
-    const { workspaceRoot, copilotHome, variables, workspaceVariables = {}, trusted } = options;
+    const { workspaceRoot, copilotHome, dataDir, variables, workspaceVariables = {}, trusted } = options;
     const errors: string[] = [];
     const byName = new Map<string, McpServerConfig>();
     const files: { file: string; scope: CustomizationScope; key: string }[] = [
         { file: join(copilotHome, 'mcp-config.json'), scope: 'user', key: 'mcpServers' },
     ];
+    if (dataDir && dataDir !== copilotHome) {
+        files.push({ file: join(dataDir, 'mcp-config.json'), scope: 'user', key: 'mcpServers' });
+    }
     if (workspaceRoot) {
         files.push({ file: join(workspaceRoot, '.mcp.json'), scope: 'workspace', key: 'mcpServers' });
         files.push({ file: join(workspaceRoot, '.vscode', 'mcp.json'), scope: 'workspace', key: 'servers' });

@@ -1,15 +1,25 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { ToolsInput } from '@mastra/core/agent';
-import { MCPClient, MCPOAuthClientProvider, type MastraMCPServerDefinition, type OAuthStorage } from '@mastra/mcp';
+import { MCPClient, type MastraMCPServerDefinition, type OAuthStorage } from '@mastra/mcp';
+import { extractWWWAuthenticateParams } from '@modelcontextprotocol/client';
 import type { Readable } from 'node:stream';
+import { isDeepStrictEqual } from 'node:util';
 import type { McpServerConfig } from './mcp-config.js';
+import {
+    type McpOAuthChallenge,
+    authorizeMcp,
+    createOAuthProvider,
+    isOAuthUrl,
+    readOAuthRegistration,
+} from './mcp-oauth.js';
 import type { McpServerInfo } from '../shared/protocol.js';
 import type { Logger } from './log.js';
+import { RouteError } from './util.js';
 
 const CONNECT_TIMEOUT_MS = 30_000;
-const AUTH_TIMEOUT_MS = 5 * 60_000;
 const MAX_ERROR_LENGTH = 600;
 
 interface ServerEntry {
@@ -18,6 +28,9 @@ interface ServerEntry {
     config: McpServerConfig;
     info: McpServerInfo;
     client?: MCPClient;
+    closing?: Promise<void>;
+    operation?: AbortController;
+    challenge?: McpOAuthChallenge;
     tools: ToolsInput;
 }
 
@@ -29,42 +42,59 @@ export interface McpConnection {
 /** Keeps OAuth tokens for one MCP server in a JSON file under the data directory. */
 class FileOAuthStorage implements OAuthStorage {
     readonly #file: string;
-    #cache: Record<string, string> | undefined;
 
     constructor(file: string) {
         this.#file = file;
     }
 
-    #load(): Record<string, string> {
-        this.#cache ??= (() => {
-            try {
-                return JSON.parse(readFileSync(this.#file, 'utf8')) as Record<string, string>;
-            } catch {
-                return {};
-            }
-        })();
-        return this.#cache;
+    static #load(file: string): Record<string, string> {
+        try {
+            const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                ? (parsed as Record<string, string>)
+                : {};
+        } catch {
+            return {};
+        }
     }
 
-    #save(): void {
+    #save(values: Record<string, string>): void {
         mkdirSync(dirname(this.#file), { recursive: true });
         const temporary = `${this.#file}.tmp`;
-        writeFileSync(temporary, JSON.stringify(this.#cache), { mode: 0o600 });
+        writeFileSync(temporary, JSON.stringify(values), { mode: 0o600 });
         renameSync(temporary, this.#file);
     }
 
+    /** Promote a prior workspace's global-server credentials once, without changing older files. */
+    migrateFrom(files: () => readonly string[]): void {
+        if (existsSync(this.#file)) {
+            return;
+        }
+        const candidates = files()
+            .map((file) => ({ file, modified: statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? -1 }))
+            .filter(({ modified }) => modified >= 0)
+            .sort((left, right) => right.modified - left.modified);
+        for (const { file } of candidates) {
+            const stored = FileOAuthStorage.#load(file);
+            if (typeof stored?.tokens === 'string') {
+                this.#save(stored);
+                return;
+            }
+        }
+    }
+
     get(key: string): string | undefined {
-        return this.#load()[key];
+        return FileOAuthStorage.#load(this.#file)[key];
     }
 
     set(key: string, value: string): void {
-        this.#load()[key] = value;
-        this.#save();
+        this.#save({ ...FileOAuthStorage.#load(this.#file), [key]: value });
     }
 
     delete(key: string): void {
-        Reflect.deleteProperty(this.#load(), key);
-        this.#save();
+        const values = FileOAuthStorage.#load(this.#file);
+        Reflect.deleteProperty(values, key);
+        this.#save(values);
     }
 }
 
@@ -108,8 +138,15 @@ function readStderr(stream: Readable | null | undefined): string {
     return text.length > MAX_ERROR_LENGTH ? `…${text.slice(-MAX_ERROR_LENGTH)}` : text;
 }
 
-function fileKey(workspacePath: string | undefined, name: string): string {
-    return `${workspacePath ?? 'user'}::${name}`.replace(/[^a-zA-Z0-9_.-]+/g, '_');
+function entryKey(workspacePath: string | undefined, name: string): string {
+    return JSON.stringify([workspacePath, name]);
+}
+
+function allowsOAuth(config: McpServerConfig): boolean {
+    return (
+        config.transport !== 'stdio' &&
+        !Object.keys(config.headers ?? {}).some((header) => header.toLowerCase() === 'authorization')
+    );
 }
 
 /**
@@ -118,23 +155,29 @@ function fileKey(workspacePath: string | undefined, name: string): string {
  */
 export class McpManager {
     readonly #entries = new Map<string, ServerEntry>();
+    readonly #stopped = new Set<string>();
+    readonly #oauthConnections = new Map<string, Promise<void>>();
+    readonly #oauthSignIns = new Map<string, Promise<void>>();
     readonly #listeners = new Set<(workspacePath: string | undefined, servers: McpServerInfo[]) => void>();
     readonly #toolListeners = new Set<(workspacePath: string | undefined) => void>();
     readonly #oauthRedirectUrl: string;
     readonly #tokenDir: string;
     readonly #onAuthUrl: (url: string) => void;
     readonly #appVersion: string;
+    readonly #legacyWorkspacePaths: (config: McpServerConfig) => readonly string[];
 
     constructor(options: {
         oauthRedirectUrl: string;
         tokenDir: string;
         onAuthUrl: (url: string) => void;
         appVersion: string;
+        legacyWorkspacePaths?: (config: McpServerConfig) => readonly string[];
     }) {
         this.#oauthRedirectUrl = options.oauthRedirectUrl;
         this.#tokenDir = options.tokenDir;
         this.#onAuthUrl = options.onAuthUrl;
         this.#appVersion = options.appVersion;
+        this.#legacyWorkspacePaths = options.legacyWorkspacePaths ?? (() => []);
     }
 
     onStatus(listener: (workspacePath: string | undefined, servers: McpServerInfo[]) => void): () => void {
@@ -195,19 +238,83 @@ export class McpManager {
     }
 
     async disconnect(workspacePath: string | undefined): Promise<void> {
+        const closing = [];
         for (const [key, entry] of this.#entries) {
             if (entry.workspacePath !== workspacePath) {
                 continue;
             }
             this.#entries.delete(key);
-            if (entry.client) {
-                entry.info.status = 'stopped';
-                await entry.client.disconnect().catch(() => undefined);
-            }
+            closing.push(McpManager.#stopEntry(entry));
+        }
+        await Promise.all(closing);
+    }
+
+    static async #stopEntry(entry: ServerEntry): Promise<void> {
+        entry.operation?.abort();
+        entry.operation = undefined;
+        const { client } = entry;
+        entry.client = undefined;
+        entry.tools = {};
+        entry.info.tools = [];
+        entry.info.status = 'stopped';
+        entry.info.error = entry.config.error;
+        if (client) {
+            entry.closing = client.disconnect().catch(() => undefined);
+        }
+        const closing = entry.closing;
+        await closing;
+        if (entry.closing === closing) {
+            entry.closing = undefined;
         }
     }
 
-    #definition(entry: ServerEntry): MastraMCPServerDefinition {
+    #entry(workspacePath: string | undefined, name: string): ServerEntry {
+        const entry = this.#entries.get(entryKey(workspacePath, name));
+        if (!entry) {
+            throw new RouteError(`MCP server "${name}" is not configured`, 404);
+        }
+        return entry;
+    }
+
+    #oauthIdentity(config: McpServerConfig) {
+        return {
+            redirectUrl: this.#oauthRedirectUrl,
+            clientInformation: config.oauthClientId ? { client_id: config.oauthClientId } : undefined,
+            clientMetadataUrl: config.oauthClientId ? undefined : config.clientMetadataUrl,
+        };
+    }
+
+    #oauthFile(config: McpServerConfig, workspacePath?: string): string {
+        const key = createHash('sha256')
+            .update(
+                JSON.stringify([
+                    workspacePath,
+                    config.name,
+                    config.url,
+                    config.oauthClientId,
+                    config.clientMetadataUrl,
+                ]),
+            )
+            .digest('hex');
+        return join(this.#tokenDir, `${key}.json`);
+    }
+
+    #oauthKey(entry: ServerEntry): string {
+        return this.#oauthFile(entry.config, entry.config.scope === 'workspace' ? entry.workspacePath : undefined);
+    }
+
+    #oauthStorage(entry: ServerEntry): FileOAuthStorage {
+        const storage = new FileOAuthStorage(this.#oauthKey(entry));
+        if (entry.config.scope === 'user') {
+            storage.migrateFrom(() => {
+                const paths = new Set([entry.workspacePath, ...this.#legacyWorkspacePaths(entry.config)]);
+                return [...paths].flatMap((path) => (path ? [this.#oauthFile(entry.config, path)] : []));
+            });
+        }
+        return storage;
+    }
+
+    async #definition(entry: ServerEntry, signal: AbortSignal): Promise<MastraMCPServerDefinition> {
         const { config } = entry;
         if (config.transport === 'stdio') {
             // As in VS Code, a server defined in a workspace starts in the workspace folder, so the scripts its
@@ -227,67 +334,137 @@ export class McpManager {
         if (config.transport === 'sse') {
             definition.protocolVersion = 'legacy';
         }
-        if (config.oauthClientId || config.clientMetadataUrl) {
-            definition.authProvider = new MCPOAuthClientProvider({
-                redirectUrl: this.#oauthRedirectUrl,
-                clientMetadata: {
-                    redirect_uris: [this.#oauthRedirectUrl],
-                    client_name: 'Harness the Power',
-                    grant_types: ['authorization_code', 'refresh_token'],
-                    response_types: ['code'],
-                },
-                clientInformation: config.oauthClientId ? { client_id: config.oauthClientId } : undefined,
-                clientMetadataUrl: config.clientMetadataUrl,
-                storage: new FileOAuthStorage(
-                    join(this.#tokenDir, `${fileKey(entry.workspacePath, config.name)}.json`),
-                ),
-                onRedirectToAuthorization: (url) => this.#onAuthUrl(url.toString()),
-            });
+        if (allowsOAuth(config) && isOAuthUrl(definition.url)) {
+            definition.fetch = async (url, init) => {
+                const response = await fetch(url, {
+                    ...init,
+                    signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
+                });
+                if (
+                    !signal.aborted &&
+                    response.status === 401 &&
+                    new URL(response.url).origin === definition.url.origin
+                ) {
+                    const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response);
+                    entry.challenge = {
+                        resourceMetadataUrl: resourceMetadataUrl ?? entry.challenge?.resourceMetadataUrl,
+                        scope: scope ?? entry.challenge?.scope,
+                    };
+                }
+                return response;
+            };
+            const storage = this.#oauthStorage(entry);
+            const identity = this.#oauthIdentity(config);
+            const registration =
+                identity.clientInformation || identity.clientMetadataUrl
+                    ? identity
+                    : await readOAuthRegistration(storage);
+            if (registration) {
+                definition.authProvider = createOAuthProvider(registration, storage);
+            }
         }
         return definition;
     }
 
-    async #connect(entry: ServerEntry, log: Logger): Promise<void> {
-        const { config, info } = entry;
-        if (!config.enabled) {
-            return;
+    #connect(entry: ServerEntry, log: Logger): Promise<boolean> {
+        if (!allowsOAuth(entry.config)) {
+            return this.#connectEntry(entry, log);
         }
+        // Queue negotiations for one identity so startup cannot rotate a shared refresh token twice.
+        const key = this.#oauthKey(entry);
+        const previous = this.#oauthConnections.get(key) ?? Promise.resolve();
+        const connecting = previous.then(() => this.#connectEntry(entry, log));
+        const settled = connecting.then(
+            () => undefined,
+            () => undefined,
+        );
+        this.#oauthConnections.set(key, settled);
+        return connecting.finally(() => {
+            if (this.#oauthConnections.get(key) === settled) {
+                this.#oauthConnections.delete(key);
+            }
+        });
+    }
+
+    async #connectEntry(entry: ServerEntry, log: Logger): Promise<boolean> {
+        const { config, info } = entry;
+        if (
+            !config.enabled ||
+            entry.operation ||
+            entry.client ||
+            this.#stopped.has(entry.key) ||
+            this.#entries.get(entry.key) !== entry
+        ) {
+            return false;
+        }
+        const operation = new AbortController();
+        entry.operation = operation;
+        entry.challenge = undefined;
         info.status = 'connecting';
         delete info.error;
-        const client = new MCPClient({
-            id: entry.key,
-            servers: { [config.name]: this.#definition(entry) },
-            timeout: CONNECT_TIMEOUT_MS,
-            registerProcessHooks: false,
-            clientInfo: { name: 'harness-the-power', version: this.#appVersion },
-        });
-        entry.client = client;
+        this.#notify(entry.workspacePath);
+        let client: MCPClient | undefined;
         try {
-            await McpManager.#refreshTools(entry);
+            await entry.closing;
+            operation.signal.throwIfAborted();
+            const definition = await this.#definition(entry, operation.signal);
+            operation.signal.throwIfAborted();
+            client = new MCPClient({
+                id: randomUUID(),
+                servers: { [config.name]: definition },
+                timeout: CONNECT_TIMEOUT_MS,
+                registerProcessHooks: false,
+                clientInfo: { name: 'harness-the-power', version: this.#appVersion },
+            });
+            entry.client = client;
+            // An empty tool list is valid. Check discovery errors before publishing the result.
+            const { tools, errors, errorDetails } = await client.listToolsWithErrors();
+            operation.signal.throwIfAborted();
+            if (errors[config.name]) {
+                if (
+                    definition.url &&
+                    isOAuthUrl(definition.url) &&
+                    allowsOAuth(config) &&
+                    (errorDetails[config.name]?.httpStatus === 401 ||
+                        client.getServerAuthState(config.name) === 'needs-auth')
+                ) {
+                    info.status = 'needs-auth';
+                    return false;
+                }
+                throw new Error(errors[config.name]);
+            }
+            McpManager.#setTools(entry, client, tools);
             info.status = 'connected';
+            return true;
         } catch (error) {
-            if (config.transport !== 'stdio' && client.getServerAuthState(config.name) === 'needs-auth') {
-                info.status = 'needs-auth';
-                info.error = 'This server requires you to sign in';
-                return;
+            if (operation.signal.aborted) {
+                return false;
             }
             info.status = 'error';
-            info.error = [describeError(error), readStderr(client.getServerStderr(config.name) as Readable | null)]
+            info.error = [describeError(error), readStderr(client?.getServerStderr(config.name) as Readable | null)]
                 .filter(Boolean)
                 .join('\n');
             log.warn('MCP server failed to connect', { server: config.name, error: info.error });
-            entry.client = undefined;
-            entry.tools = {};
-            await client.disconnect().catch(() => undefined);
+            return false;
+        } finally {
+            if (entry.operation === operation) {
+                entry.operation = undefined;
+                if (info.status !== 'connected') {
+                    entry.client = undefined;
+                }
+                this.#notify(entry.workspacePath);
+            }
+            if (client && entry.client !== client) {
+                await client.disconnect().catch(() => undefined);
+            }
         }
     }
 
-    static async #refreshTools(entry: ServerEntry): Promise<void> {
-        // `listTools` alone answers with an empty list for a server it could not reach, which would pass for a server without tools.
-        const { tools: all, errors } = await entry.client!.listToolsWithErrors();
-        if (errors[entry.config.name]) {
-            throw new Error(errors[entry.config.name]);
-        }
+    static #setTools(
+        entry: ServerEntry,
+        client: MCPClient,
+        all: Awaited<ReturnType<MCPClient['listToolsWithErrors']>>['tools'],
+    ): void {
         const allowed =
             entry.config.tools === '*'
                 ? undefined
@@ -295,6 +472,16 @@ export class McpManager {
         const tools: ToolsInput = {};
         for (const [key, tool] of Object.entries(all)) {
             if (!allowed || allowed.has(key)) {
+                const execute = tool.execute?.bind(tool);
+                if (execute) {
+                    // A turn may still hold a tool from an older connection. It must not reconnect a stopped server.
+                    tool.execute = async (input, context): Promise<unknown> => {
+                        if (entry.client !== client) {
+                            throw new Error(`MCP server "${entry.config.name}" is disconnected`);
+                        }
+                        return execute(input, context);
+                    };
+                }
                 tools[key] = tool;
             }
         }
@@ -302,12 +489,25 @@ export class McpManager {
         entry.info.tools = Object.keys(tools).map((key) => key.slice(entry.config.name.length + 1));
     }
 
-    /** Connects every configured server of a workspace, replacing any previous connections. */
+    /** Reconciles the configuration while keeping unchanged connections and manual stops. */
     async connect(workspacePath: string | undefined, configs: McpServerConfig[], log: Logger): Promise<McpConnection> {
-        await this.disconnect(workspacePath);
-        const entries = configs.map((config) => {
+        const retiring = [];
+        const names = new Set(configs.map((config) => config.name));
+        for (const [key, entry] of this.#entries) {
+            if (entry.workspacePath === workspacePath && !names.has(entry.config.name)) {
+                this.#entries.delete(key);
+                this.#stopped.delete(key);
+                retiring.push(McpManager.#stopEntry(entry));
+            }
+        }
+        const connecting = configs.map(async (config) => {
+            const key = entryKey(workspacePath, config.name);
+            const previous = this.#entries.get(key);
+            if (previous && isDeepStrictEqual(previous.config, config)) {
+                return;
+            }
             const entry: ServerEntry = {
-                key: fileKey(workspacePath, config.name),
+                key,
                 workspacePath,
                 config,
                 tools: {},
@@ -317,6 +517,8 @@ export class McpManager {
                     sourceFile: config.sourceFile,
                     transport: config.transport,
                     enabled: config.enabled,
+                    toggleId: config.toggleId,
+                    disabledByUser: config.disabledByUser,
                     command: config.command,
                     args: config.args,
                     url: config.url,
@@ -325,55 +527,115 @@ export class McpManager {
                     error: config.error,
                 },
             };
-            this.#entries.set(entry.key, entry);
-            return entry;
+            this.#entries.set(key, entry);
+            if (previous) {
+                await McpManager.#stopEntry(previous);
+            }
+            if (this.#entries.get(key) === entry) {
+                await this.#connect(entry, log);
+            }
         });
         this.#notify(workspacePath);
-        await Promise.all(entries.map((entry) => this.#connect(entry, log)));
+        await Promise.all([...retiring, ...connecting]);
         this.#notify(workspacePath);
         return {
-            tools: Object.assign({}, ...entries.map((entry) => entry.tools)) as ToolsInput,
+            tools: this.toolsOf(workspacePath),
             servers: this.statuses(workspacePath),
         };
     }
 
-    /** Runs the browser-based OAuth flow for a server. Resolves once the browser returned; the route calling it must not block on that. */
-    async authenticate(workspacePath: string | undefined, name: string, log: Logger): Promise<McpServerInfo> {
-        const entry = [...this.#entries.values()].find(
-            (candidate) => candidate.workspacePath === workspacePath && candidate.config.name === name,
-        );
-        if (!entry) {
-            throw new Error(`MCP server "${name}" is not configured`);
+    async start(workspacePath: string | undefined, name: string, log: Logger): Promise<void> {
+        const entry = this.#entry(workspacePath, name);
+        if (!entry.config.enabled) {
+            throw new RouteError(entry.config.error ?? 'This MCP server is disabled', 409);
         }
-        if (!entry.client) {
-            await this.#connect(entry, log);
+        this.#stopped.delete(entry.key);
+        if (await this.#connect(entry, log)) {
+            this.#notifyToolsChanged(workspacePath);
         }
-        if (!entry.client) {
-            return structuredClone(entry.info);
+    }
+
+    async stop(workspacePath: string | undefined, name: string): Promise<void> {
+        const entry = this.#entry(workspacePath, name);
+        this.#stopped.add(entry.key);
+        const hadTools = Object.keys(entry.tools).length > 0;
+        const closing = McpManager.#stopEntry(entry);
+        this.#notify(workspacePath);
+        if (hadTools) {
+            this.#notifyToolsChanged(workspacePath);
         }
+        await closing;
+    }
+
+    authenticate(workspacePath: string | undefined, name: string, log: Logger): Promise<void> {
+        const entry = this.#entry(workspacePath, name);
+        if (entry.info.status === 'authenticating') {
+            return Promise.resolve();
+        }
+        if (entry.info.status !== 'needs-auth') {
+            throw new RouteError('This MCP server is not waiting for sign-in', 409);
+        }
+        const key = this.#oauthKey(entry);
+        const pending = this.#oauthSignIns.get(key);
+        if (pending) {
+            return pending;
+        }
+        const signIn = this.#authenticate(entry, log).finally(() => this.#oauthSignIns.delete(key));
+        this.#oauthSignIns.set(key, signIn);
+        return signIn;
+    }
+
+    async #authenticate(entry: ServerEntry, log: Logger): Promise<void> {
+        const { config, info, workspacePath } = entry;
+        const operation = new AbortController();
+        entry.operation = operation;
+        info.status = 'authenticating';
+        delete info.error;
+        this.#notify(workspacePath);
         try {
-            const before = Object.keys(entry.tools).join('\n');
-            await entry.client.authenticate(name, { timeoutMs: AUTH_TIMEOUT_MS });
-            await McpManager.#refreshTools(entry);
-            entry.info.status = 'connected';
-            delete entry.info.error;
-            if (Object.keys(entry.tools).join('\n') !== before) {
+            await authorizeMcp({
+                serverUrl: new URL(config.url!),
+                identity: this.#oauthIdentity(config),
+                storage: this.#oauthStorage(entry),
+                challenge: entry.challenge,
+                signal: operation.signal,
+                onAuthUrl: this.#onAuthUrl,
+            });
+            operation.signal.throwIfAborted();
+            entry.operation = undefined;
+            if (await this.#connect(entry, log)) {
                 this.#notifyToolsChanged(workspacePath);
+                const key = this.#oauthKey(entry);
+                const related = [...this.#entries.values()].filter(
+                    (other) => other.info.status === 'needs-auth' && this.#oauthKey(other) === key,
+                );
+                await Promise.all(
+                    related.map(async (other) => {
+                        if (await this.#connect(other, log)) {
+                            this.#notifyToolsChanged(other.workspacePath);
+                        }
+                    }),
+                );
             }
         } catch (error) {
-            entry.info.status = 'error';
-            entry.info.error = describeError(error);
-            log.warn('MCP authorization failed', { server: name, error: entry.info.error });
+            if (!operation.signal.aborted) {
+                info.status = 'needs-auth';
+                info.error = describeError(error);
+                log.warn('MCP authorization failed', { server: config.name, error: info.error });
+            }
+        } finally {
+            if (entry.operation === operation) {
+                entry.operation = undefined;
+                this.#notify(workspacePath);
+            }
         }
-        this.#notify(workspacePath);
-        return structuredClone(entry.info);
     }
 }
 
 /** Opens a URL in the user's default browser without waiting for it. */
 export function openInBrowser(url: string): void {
-    const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
-    const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
+    const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'rundll32.exe' : 'xdg-open';
+    const args = process.platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
     try {
         const child = spawn(command, args, { stdio: 'ignore', detached: true });
         child.on('error', () => undefined);

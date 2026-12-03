@@ -3,7 +3,14 @@ import { z } from 'zod';
 import { RouteError } from './util.js';
 
 export const REASONING_SETTING = 'htpReasoning';
+export const SUBAGENT_REASONING_EFFORT = 'htpSubagentReasoningEffort';
 export const reasoningSelection = z.object({ modelId: z.string(), effort: z.string() });
+export const subagentReasoningEffort = z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe('Reasoning effort supported by the selected model, such as low, medium or high.');
 
 function reasoningProvider(modelId: string): 'openai' | 'anthropic' | undefined {
     const provider = modelId.split('/', 1)[0];

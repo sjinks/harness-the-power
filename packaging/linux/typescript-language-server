@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+
+# Use the AppImage's Electron runtime as Node for both the language server and tsserver.
+bin_dir=$(dirname -- "$0")
+export ELECTRON_RUN_AS_NODE=1
+exec "$bin_dir/../../../../harness-the-power" "$bin_dir/../typescript-language-server/lib/cli.mjs" "$@"

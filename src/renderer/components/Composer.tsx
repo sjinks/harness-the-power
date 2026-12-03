@@ -118,7 +118,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const skills = useMemo(
         () =>
             (state.customizations?.skills ?? []).filter(
-                (skill) => skill.userInvocable && !skill.error && !skill.shadowed,
+                (skill) => skill.userInvocable && !skill.error && !skill.shadowed && !skill.disabledByUser,
             ),
         [state.customizations],
     );
@@ -146,9 +146,14 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     );
     const matches = slash ? commands.filter((command) => command.id.toLowerCase().includes(query)) : [];
 
-    const submit = async (): Promise<void> => {
+    const submit = async (steer = false): Promise<void> => {
         const raw = text.trim();
-        if (!raw || savingReasoning) {
+        if (
+            !raw ||
+            savingReasoning ||
+            session?.view.status === 'connecting' ||
+            (steer && session?.view.status !== 'live')
+        ) {
             return;
         }
         const content = expandSlash(raw, skills);
@@ -156,23 +161,38 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         setDismissed(false);
         try {
             if (session) {
-                if (session.view.running) {
+                if (steer) {
+                    await session.connection.steer(content);
+                } else if (session.view.running) {
                     await session.connection.followUp(content);
                 } else {
                     await session.connection.send(content);
                 }
             } else {
-                const created = await app.newSession();
-                if (created) {
-                    await app.api.sendMessage(created.id, created.workspacePath, content);
+                if (!(await app.newSession(undefined, content))) {
+                    setText((current) => current || raw);
                 }
             }
         } catch (error) {
-            app.fail(error, 'Sending the message');
+            setText((current) => current || raw);
+            app.fail(error, steer ? 'Steering the agent' : 'Sending the message');
         }
     };
 
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+        if (
+            event.key === 'Enter' &&
+            (event.ctrlKey || event.metaKey) &&
+            !event.shiftKey &&
+            !event.nativeEvent.isComposing &&
+            running
+        ) {
+            event.preventDefault();
+            if (!event.repeat) {
+                void submit(true);
+            }
+            return;
+        }
         if (slash && matches.length > 0) {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                 event.preventDefault();
@@ -356,7 +376,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     ref={textarea}
                     className="htp-composer__input"
                     value={text}
-                    placeholder={running ? 'Queue a follow-up for after this turn…' : placeholder}
+                    placeholder={running ? 'Steer the agent or queue a follow-up…' : placeholder}
                     autoFocus={autoFocus}
                     disabled={session?.view.status === 'connecting'}
                     onChange={(event) => {
@@ -372,7 +392,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                             'Reconnecting…'
                         ) : running ? (
                             <>
-                                <Spinner /> Agent is working · Enter queues a message
+                                <Spinner /> Enter queues · Ctrl/⌘+Enter steers
                             </>
                         ) : (
                             'Enter to send · Shift+Enter for a new line · / for skills'
@@ -412,18 +432,29 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                         />
                     )}
                     {running && session ? (
-                        <button
-                            type="button"
-                            className="cyber-btn cyber-btn--sm cyber-btn--magenta htp-send"
-                            title="Stop the agent (Esc)"
-                            onClick={() =>
-                                void session.connection
-                                    .abort()
-                                    .catch((error: unknown) => app.fail(error, 'Stopping the agent'))
-                            }
-                        >
-                            <Icon name="stop" size={14} /> Stop
-                        </button>
+                        <>
+                            <button
+                                type="button"
+                                className="cyber-btn cyber-btn--sm cyber-btn--filled htp-send"
+                                title="Interrupt the current turn and send this direction (Ctrl/⌘+Enter)"
+                                disabled={!text.trim() || savingReasoning || session.view.status !== 'live'}
+                                onClick={() => void submit(true)}
+                            >
+                                <Icon name="arrow-up" size={14} /> Steer
+                            </button>
+                            <button
+                                type="button"
+                                className="cyber-btn cyber-btn--sm cyber-btn--magenta htp-send"
+                                title="Stop the agent (Esc)"
+                                onClick={() =>
+                                    void session.connection
+                                        .abort()
+                                        .catch((error: unknown) => app.fail(error, 'Stopping the agent'))
+                                }
+                            >
+                                <Icon name="stop" size={14} /> Stop
+                            </button>
+                        </>
                     ) : (
                         <button
                             type="button"

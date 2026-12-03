@@ -124,13 +124,27 @@ const removeMockNote = () => {
     }
 };
 removeMockNote();
+// Two agents for the nesting check, written into the project for the duration of that step and removed again: one
+// that may start the other.
+const smokeAgents = join(projectRoot, '.github', 'agents');
+const smokeAgentFiles = [
+    join(smokeAgents, 'htp-smoke-reviewer.agent.md'),
+    join(smokeAgents, 'htp-smoke-delegator.agent.md'),
+];
+const removeSmokeAgents = () => {
+    for (const file of smokeAgentFiles) {
+        rmSync(file, { force: true });
+    }
+};
+removeSmokeAgents();
 // The files the `New` menu of Customizations makes, with a name of the test's own; removed again afterwards.
 const createdName = 'smoke-made';
+const globalSkill = join(profile, 'skills', createdName, 'SKILL.md');
 const createdCustomizations = [
-    join(projectRoot, '.github', 'instructions', `${createdName}.instructions.md`),
-    join(projectRoot, '.github', 'skills', createdName, 'SKILL.md'),
-    join(projectRoot, '.github', 'agents', `${createdName}.agent.md`),
-    join(projectRoot, '.github', 'hooks', `${createdName}.json`),
+    join(projectRoot, '.htp', 'instructions', `${createdName}.instructions.md`),
+    join(projectRoot, '.htp', 'skills', createdName, 'SKILL.md'),
+    join(projectRoot, '.htp', 'agents', `${createdName}.agent.md`),
+    join(projectRoot, '.htp', 'hooks', `${createdName}.json`),
 ];
 const removeCreatedCustomizations = () => {
     for (const file of createdCustomizations) {
@@ -138,11 +152,12 @@ const removeCreatedCustomizations = () => {
     }
     // The folders of the project are left as they were; only empty ones of the test's go.
     for (const folder of [
-        join(projectRoot, '.github', 'skills', createdName),
-        join(projectRoot, '.github', 'skills'),
-        join(projectRoot, '.github', 'instructions'),
-        join(projectRoot, '.github', 'agents'),
-        join(projectRoot, '.github', 'hooks'),
+        join(projectRoot, '.htp', 'skills', createdName),
+        join(projectRoot, '.htp', 'skills'),
+        join(projectRoot, '.htp', 'instructions'),
+        join(projectRoot, '.htp', 'agents'),
+        join(projectRoot, '.htp', 'hooks'),
+        join(projectRoot, '.htp'),
     ]) {
         try {
             rmdirSync(folder);
@@ -156,7 +171,7 @@ removeCreatedCustomizations();
 const fixedCustomizations = [
     join(projectRoot, 'AGENTS.md'),
     join(projectRoot, '.mcp.json'),
-    join(projectRoot, '.github', 'lsp.json'),
+    join(projectRoot, '.htp', 'lsp.json'),
 ];
 const madeFixedCustomizations = new Set();
 /** Removes what the step made of those, and nothing the project had. Safe to call more than once. */
@@ -165,7 +180,7 @@ const removeFixedCustomizations = () => {
         rmSync(file, { force: true });
     }
     try {
-        rmdirSync(join(projectRoot, '.github'));
+        rmdirSync(join(projectRoot, '.htp'));
     } catch {
         // It is not empty, so it holds something else and stays.
     }
@@ -178,6 +193,7 @@ const cleanupProject = () => {
     removeSmokeMcp();
     removeMockNote();
     removeSmokePlan();
+    removeSmokeAgents();
     removeSmokeHooks();
     removeCreatedCustomizations();
 };
@@ -190,6 +206,7 @@ const child = spawn(require('electron'), ['.', `--remote-debugging-port=${debugP
         OLLAMA_HOST: 'http://127.0.0.1:1',
         HTP_OFFSCREEN: '1',
         COPILOT_HOME: copilotHome,
+        ...(process.platform === 'win32' ? {} : { SHELL: '/bin/sh', ENV: '' }),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
@@ -478,10 +495,9 @@ try {
         throw new Error(`The trust prompt does not name the hooks of the folder: ${reasons}`);
     }
     await click('.htp-destination', 'Customizations');
-    await waitFor('the customizations view', async () => {
-        const body = await text();
-        return body.includes('read from the copilot') && body.includes('skills') ? body : false;
-    });
+    const customizationTabs = () =>
+        evaluate('Boolean(document.querySelector(\'[aria-label="Customization types"] [role="tab"]\'))');
+    await waitFor('the customizations view', customizationTabs);
     const rowText = (name) =>
         evaluate(
             `[...document.querySelectorAll('table tr')].map((e) => e.textContent).find((value) => value.includes(${JSON.stringify(name)})) ?? ''`,
@@ -845,13 +861,167 @@ try {
     await click('.htp-new-session');
     await waitFor('the welcome screen again', async () => (await text()).includes("what's the move"));
     await evaluate("document.querySelector('.htp-composer__input').focus()");
-    await type('[mock:ask]');
+    await type('[mock:ask-slow]');
     await press('Enter', 'Enter', 13);
     await waitFor('the question card', () => evaluate("!!document.querySelector('.htp-interaction')"));
+    const needsInput = () =>
+        evaluate('Boolean(document.querySelector(\'.htp-sidebar [title="Sessions waiting for your input"]\'))');
+    await waitFor('the sidebar badge to show an unanswered question', needsInput);
     await shot('04-question');
     await click('.htp-option', 'Magenta');
     await waitFor('the answer acknowledged', async () => (await text()).includes('you chose'));
-    console.log('✓ ask_user card answered and the run continued');
+    await waitFor(
+        'the sidebar badge to clear while the answer is still streaming',
+        async () => !(await needsInput()) && (await agentWorks()),
+        5000,
+    );
+    await click('.htp-composer .htp-send', 'Stop');
+    await waitFor('the resumed question turn to stop', async () => !(await agentWorks()));
+    console.log('✓ answering a question clears the sidebar badge while the run continues');
+
+    await click('.htp-new-session');
+    await waitFor('a new chat for Explorer', async () => (await text()).includes("what's the move"));
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type('[mock:builtin-explore-fork]');
+    await press('Enter', 'Enter', 13);
+    await waitFor(
+        'Explorer to finish',
+        async () => (await text()).includes('explorer returned:') && !(await agentWorks()),
+    );
+    const explorerCard = '.htp-subagent';
+    const checkExplorerHistory = async () => {
+        await waitFor('one completed Explorer card', () =>
+            evaluate(`(() => {
+                const cards = [...document.querySelectorAll('${explorerCard}')];
+                return cards.length === 1 && cards[0].innerText.includes('Explorer') && /done/i.test(cards[0].innerText);
+            })()`),
+        );
+        await click(`${explorerCard} .htp-collapsible__summary`);
+        await waitFor('the saved Explorer task and result', () =>
+            evaluate(`(() => {
+                const content = document.querySelector('${explorerCard} .htp-collapsible__content')?.textContent;
+                return content?.includes('[mock:tools]') && content.includes('search_content');
+            })()`),
+        );
+    };
+    await checkExplorerHistory();
+    await waitFor('the readable Thinking block without an empty block', () =>
+        evaluate(`(() => {
+            const blocks = [...document.querySelectorAll('.htp-reasoning')];
+            return blocks.length === 1 && blocks[0].innerText.includes('builtin-explore-fork');
+        })()`),
+    );
+    await click('.htp-reasoning .htp-collapsible__summary');
+    await waitFor('the expanded Thinking summary', () =>
+        evaluate(
+            "document.querySelector('.htp-reasoning .htp-collapsible__content')?.textContent.includes('call subagent first')",
+        ),
+    );
+    const explorerSessionTitle = await evaluate(
+        "document.querySelector('.htp-session--active .htp-session__title')?.textContent.trim()",
+    );
+    await click('.htp-new-session');
+    await waitFor('the Explorer chat to close', async () => (await text()).includes("what's the move"));
+    await click('.htp-session__title', explorerSessionTitle);
+    await checkExplorerHistory();
+    console.log('✓ Explorer remains in history and Thinking shows the available summary');
+
+    // A subagent that starts a subagent in turn: both are shown in the conversation, and the answer of the second
+    // reaches the main agent through the first.
+    const ownNestingAgents = existsSync(smokeAgents)
+        ? readdirSync(smokeAgents).filter((file) => /^(reviewer|delegator)\.agent\.md$/.test(file))
+        : [];
+    const madeAgentsFolder = !existsSync(smokeAgents);
+    if (ownNestingAgents.length > 0) {
+        console.warn('The project has an agent named reviewer or delegator: the nesting check is skipped.');
+    } else {
+        mkdirSync(smokeAgents, { recursive: true });
+        writeFileSync(
+            smokeAgentFiles[0],
+            "---\nname: reviewer\ndescription: Reviews a change without editing it\ntools: ['read']\n---\nReport actionable findings.\n",
+        );
+        writeFileSync(
+            smokeAgentFiles[1],
+            "---\nname: delegator\ndescription: May start the reviewer, and nothing else\ntools: ['read', 'Agent(reviewer)']\n---\nDelegate the review.\n",
+        );
+        try {
+            // A controller is not replaced while a run is going, and these agents need a new one.
+            await waitFor('the run before the nesting to end', async () => !(await agentWorks()), 30000);
+            await click('.htp-new-session');
+            await waitFor('the welcome screen before nesting', async () => (await text()).includes("what's the move"));
+            await evaluate("document.querySelector('.htp-composer__input').focus()");
+            await type('[mock:nesting-run]');
+            await press('Enter', 'Enter', 13);
+            // A subagent's card is shown from its start until the run ends, so the cards are looked for while the
+            // answer is still on its way.
+            const subagentNames = async () =>
+                evaluate(
+                    "[...document.querySelectorAll('.htp-subagent .htp-tool__name')].map((e) => e.textContent.trim()).join(',')",
+                );
+            const shown = await waitFor(
+                'both subagents in the conversation',
+                async () => {
+                    const names = await subagentNames();
+                    return /delegator/.test(names) && /reviewer/i.test(names) ? names : false;
+                },
+                10000,
+            );
+            await shot('04b-nested-subagents');
+            await waitFor('the answer of the subagent the subagent started', async () =>
+                (await text()).includes('the reviewer answered: task received'),
+            );
+            await waitFor('the run of the nesting to end', async () => !(await agentWorks()), 30000);
+            console.log(`✓ a subagent started by a subagent is shown in the conversation (${shown})`);
+        } finally {
+            removeSmokeAgents();
+            if (madeAgentsFolder) {
+                rmdirSync(smokeAgents, { recursive: true });
+            }
+        }
+    }
+
+    // Code mode is switched on in Settings. The Tools tab then lists its tool, and a session runs a program that
+    // combines two reading tools. It is switched off again afterwards.
+    const codeModeRow = `[...document.querySelectorAll('.htp-settings__row')].find((row) => /code mode/i.test(row.textContent))`;
+    const codeModeSwitch = `${codeModeRow}?.querySelector('input[role=switch]')`;
+    const codeModeOn = () => evaluate(`${codeModeSwitch}?.checked === true`);
+    const switchCodeMode = () => evaluate(`${codeModeSwitch}.click()`);
+    const openSettings = async () => {
+        await click('.htp-destination', 'Settings');
+        await waitFor('the Code mode switch', () => evaluate(`!!${codeModeSwitch}`), 10000);
+    };
+    // Switching it rebuilds the controllers, which waits for a run to end.
+    await waitFor('the run before code mode to end', async () => !(await agentWorks()), 30000);
+    await openSettings();
+    await switchCodeMode();
+    await waitFor('Code mode to be on', codeModeOn, 10000);
+    await shot('04c-code-mode-setting');
+    await click('.htp-destination', 'Customizations');
+    await click('[role=tab]', 'Tools');
+    await waitFor(
+        'the Code mode tool in the table',
+        async () => {
+            const row = await toolRow('execute_typescript');
+            return row && !row.excluded ? row : false;
+        },
+        30000,
+    );
+    await shot('04d-code-mode-tool');
+    await click('.htp-new-session');
+    await waitFor('the welcome screen before code mode', async () => (await text()).includes("what's the move"));
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type('[mock:code-any]');
+    await press('Enter', 'Enter', 13);
+    await waitFor('the answer of the program', async () =>
+        (await text()).includes('the program answered: ran, and returned'),
+    );
+    await waitFor('the run of the program to end', async () => !(await agentWorks()), 30000);
+    await openSettings();
+    await switchCodeMode();
+    await waitFor('Code mode to be off', async () => !(await codeModeOn()), 10000);
+    console.log(
+        '✓ code mode: switched on in Settings, listed in the Tools tab, and a session runs a program that combines the reading tools',
+    );
 
     // Plan mode: the plan is written to a file, reviewed in the conversation, and approval carries it out in Agent mode.
     await click('.htp-new-session');
@@ -962,11 +1132,96 @@ try {
     );
     console.log('✓ a new file from the Files panel asks for its name in the dialog, and the tree shows it');
 
+    await click('.htp-filerow--entry', basename(panelFile));
+    const editorInput = '.htp-main__pane:not([hidden]) .monaco-editor :is(.native-edit-context, textarea.inputarea)';
+    await waitFor('the file editor to take focus', () =>
+        evaluate(`(() => {
+            const input = document.querySelector('${editorInput}');
+            input?.focus();
+            return Boolean(input && document.activeElement === input);
+        })()`),
+    );
+    const unsavedMarker = () =>
+        evaluate("Boolean(document.querySelector('.htp-main__pane:not([hidden]) .htp-file__dirty'))");
+    const savedText = 'Saved with the keyboard shortcut';
+    await type(savedText);
+    await waitFor('the file to have unsaved changes', unsavedMarker);
+    await press('s', 'KeyS', 83, 2);
+    await waitFor('Ctrl+S to write the edited file to disk', () => readFileSync(panelFile, 'utf8') === savedText);
+    await waitFor('the unsaved marker to clear', async () => !(await unsavedMarker()));
+    console.log('✓ Ctrl+S saved a file from the focused editor');
+
+    const selectedTab = () =>
+        evaluate("document.querySelector('.htp-tabs [role=tab][aria-selected=true] .htp-truncate')?.textContent");
+    const conversationTab = await evaluate("document.querySelector('.htp-tabs [role=tab] .htp-truncate')?.textContent");
+    await press('PageUp', 'PageUp', 33, 2);
+    await waitFor('Ctrl+PageUp to select the previous tab', async () => (await selectedTab()) === 'package.json');
+    await press('PageDown', 'PageDown', 34, 2);
+    await waitFor('Ctrl+PageDown to select the next tab', async () => (await selectedTab()) === basename(panelFile));
+    await press('PageDown', 'PageDown', 34, 2);
+    await waitFor('Ctrl+PageDown to wrap to the conversation', async () => (await selectedTab()) === conversationTab);
+    await press('PageUp', 'PageUp', 33, 2);
+    await waitFor('Ctrl+PageUp to wrap to the last tab', async () => (await selectedTab()) === basename(panelFile));
+    await click(`.htp-tab__close[aria-label="Close ${basename(panelFile)}"]`);
+    console.log('✓ Ctrl+PageUp and Ctrl+PageDown cycle through open tabs');
+
+    if (process.platform !== 'win32') {
+        const terminalText = () => evaluate("document.querySelector('.htp-terminal .xterm-rows')?.innerText ?? ''");
+        const terminalInput = async (input) => {
+            await type(input);
+            await press('Enter', 'Enter', 13);
+        };
+        const toggleTerminal = () => press('`', 'Backquote', 192, 2);
+        const previousTab = await selectedTab();
+        await toggleTerminal();
+        await waitFor('the workspace shell prompt and keyboard focus', async () => {
+            const focused = await evaluate("Boolean(document.activeElement?.closest('.htp-terminal'))");
+            return focused && Boolean((await terminalText()).trim());
+        });
+        await terminalInput('test -t 0 && printf "HTP_TTY:%s:%s\\n" "$PWD" "$$"; HTP_TERMINAL_STATE=retained');
+        const shellPid = await waitFor('the interactive shell PID and workspace path', async () => {
+            const line = (await terminalText())
+                .split('\n')
+                .find((value) => value.startsWith(`HTP_TTY:${projectRoot}:`));
+            const pid = Number(line?.split(':').at(-1));
+            return Number.isSafeInteger(pid) && pid > 0 ? pid : false;
+        });
+
+        await toggleTerminal();
+        await waitFor(
+            'Ctrl+backtick to restore the previously selected tab',
+            async () => (await selectedTab()) === previousTab,
+        );
+        await toggleTerminal();
+        await waitFor('Ctrl+backtick to focus the existing terminal', async () =>
+            evaluate("Boolean(document.activeElement?.closest('.htp-terminal'))"),
+        );
+        await terminalInput('printf "HTP_RUNNING\\n"; sleep 30');
+        await waitFor('a running terminal command', async () =>
+            (await terminalText()).split('\n').includes('HTP_RUNNING'),
+        );
+        await press('c', 'KeyC', 67, 2);
+        await terminalInput('printf "HTP_STATE:%s\\n" "$HTP_TERMINAL_STATE"');
+        await waitFor(
+            'the same shell keeps its state and accepts input after Ctrl+C',
+            async () => (await terminalText()).split('\n').includes('HTP_STATE:retained'),
+            5000,
+        );
+
+        await click('[aria-label="Close Terminal"]');
+        await waitFor('the shell process to stop when its tab closes', () => {
+            try {
+                process.kill(shellPid, 0);
+                return false;
+            } catch (error) {
+                return error.code === 'ESRCH';
+            }
+        });
+        console.log('✓ Ctrl+backtick toggles the workspace terminal and preserves its shell');
+    }
+
     await click('.htp-destination', 'Customizations');
-    await waitFor('the customizations view', async () => {
-        const body = await text();
-        return body.includes('read from the copilot') && body.includes('skills') ? body : false;
-    });
+    await waitFor('the customizations view', customizationTabs);
     await shot('06-customizations');
     console.log('✓ customizations view lists discovered configuration');
 
@@ -1031,7 +1286,7 @@ try {
     await press('Escape', 'Escape', 27);
     await waitFor('the dialog to close on Escape', dialogIsClosed, 5000);
     await delay(600);
-    if (existsSync(join(projectRoot, '.github', 'agents', 'not-made.agent.md'))) {
+    if (existsSync(join(projectRoot, '.htp', 'agents', 'not-made.agent.md'))) {
         throw new Error('Escape in the dialog still made the file');
     }
     for (const [entry, file, onScreen] of [
@@ -1052,6 +1307,24 @@ try {
     console.log(
         '✓ the New menu asks for a name in a dialog of the window, makes the file and opens it; Escape makes nothing',
     );
+
+    const setCreationScope = (scope) =>
+        evaluate(`(() => {
+        const select = document.querySelector('[aria-label="New customization scope"]');
+        select.value = ${JSON.stringify(scope)};
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await setCreationScope('global');
+    await create('Skill', globalSkill);
+    await click('.htp-tabs > .htp-tab', 'Customizations');
+    await click('.htp-sections [role=tab]', 'Skills');
+    await waitFor('the global skill to be listed as shadowed by the workspace skill', () =>
+        evaluate(`(() => [...document.querySelectorAll('.htp-view__body tr')].some(row =>
+            row.querySelector('button')?.title === ${JSON.stringify(`Open ${globalSkill}`)} &&
+            row.textContent.includes('Shadowed')))()`),
+    );
+    await setCreationScope('workspace');
+    console.log('✓ the New menu can create and list a global skill while a workspace is open');
 
     // The entries with a fixed name make their file without asking. They go where a project may have its own file,
     // so each is made only where the project has none, and only what was made is removed afterwards.
@@ -1269,6 +1542,36 @@ try {
     await click('.htp-automations__item .cyber-btn', 'Delete it');
     await waitFor('the automation deleted', async () => (await text()).includes('no automations yet'));
     console.log('✓ automation deleted');
+
+    await click('.htp-new-session');
+    await waitFor('a new chat for file links', async () => (await text()).includes("what's the move"));
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type('[mock:markdown-link]');
+    await press('Enter', 'Enter', 13);
+    await waitFor('the assistant reply with both file links and a Markdown copy button', () =>
+        evaluate(`(() => {
+            const reply = [...document.querySelectorAll('.htp-msg--assistant')].find((message) => message.textContent.includes('README.md:35'));
+            return reply?.querySelectorAll('.htp-md a[href]').length === 2 &&
+                !!reply.querySelector('[aria-label="Copy response as Markdown"]');
+        })()`),
+    );
+    const editorLine = () =>
+        evaluate(`new Promise((resolve) => {
+            if (!window.require || !document.querySelector('.htp-file .monaco-editor')) return resolve(0);
+            window.require(['vs/editor/editor.main'], (monaco) => {
+                const editor = monaco.editor.getEditors().find((item) => item.getModel()?.uri.path === ${JSON.stringify(join(projectRoot, 'README.md'))});
+                resolve(editor?.getPosition()?.lineNumber ?? 0);
+            });
+        })`);
+    await click('.htp-msg--assistant .htp-md a', 'README.md:35');
+    await waitFor('the Markdown file link to open README.md at line 35', async () => (await editorLine()) === 35);
+    await click('.htp-tabs > button.htp-tab', '[mock:markdown-link]');
+    await click('.htp-msg--assistant .htp-md a', 'Jump to line 60');
+    await waitFor(
+        'the second link to navigate the already open file to line 60',
+        async () => (await editorLine()) === 60,
+    );
+    console.log('✓ Markdown file links open the editor at the requested line');
 
     // A menu taller than the room around its trigger takes the room there is and scrolls. The menu of the workspace
     // chip lists every recent workspace, so the runtime is given many of them, and the page is shown in a viewport

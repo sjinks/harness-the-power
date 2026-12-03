@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, unwatchFile, watchFile } from 'node:fs';
 import { mkdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { ToolsInput } from '@mastra/core/agent';
@@ -22,8 +22,10 @@ import type {
 } from '../shared/protocol.js';
 import { type CustomizationSnapshot, discoverCustomizations } from './customizations/index.js';
 import { type HookConfig, emptyHookSet, hookInfos } from './customizations/hooks.js';
+import { customizationToggle } from './customizations/preferences.js';
 import { type BuiltController, buildController, pickDefaultModel } from './controller.js';
 import type { CompactionMemory } from './compaction.js';
+import type { AgentMemory } from './agent-memory.js';
 import { HookRuntime, HookSessions } from './hook-events.js';
 import { type TranscriptMessage, transcriptLines } from './hook-transcript.js';
 import { runtimeEvents } from './events.js';
@@ -48,6 +50,7 @@ const EDIT_TOOLS = new Set<string>([TOOL.writeFile, TOOL.editFile, TOOL.deletePa
 
 /** How long the app waits at shutdown for the `sessionEnd` hooks of its sessions. */
 const SHUTDOWN_HOOK_GRACE_MS = 1500;
+const MCP_CONFIG_WATCH_MS = 750;
 
 /** Length of the title derived from a session's first message. */
 const TITLE_SNIPPET_LENGTH = 80;
@@ -109,6 +112,7 @@ export interface WorkspaceManagerOptions {
     mastra: Mastra;
     storage: MastraCompositeStore;
     memory: CompactionMemory;
+    agentMemory: AgentMemory;
     mcp: McpManager;
     ollama: OllamaGateway;
     gateways: MastraModelGatewayInterface[];
@@ -168,10 +172,13 @@ export function pathsOfEdit(toolName: string, args: unknown): string[] {
 export class WorkspaceManager {
     readonly #options: WorkspaceManagerOptions;
     readonly #open = new Map<string, OpenWorkspace>();
+    readonly #opening = new Map<string, Promise<OpenWorkspace>>();
+    readonly #refreshes = new WeakMap<OpenWorkspace, Promise<boolean>>();
     #notifySessions: NodeJS.Timeout | undefined;
     #modelCatalog: CatalogModel[] = [];
     #catalogLoad: Promise<CatalogModel[]> | undefined;
     #catalogGeneration = 0;
+    readonly #stopMcpConfigWatch: () => void;
 
     constructor(options: WorkspaceManagerOptions) {
         this.#options = options;
@@ -184,18 +191,26 @@ export class WorkspaceManager {
                 void this.#codeModeChanged();
             }
         });
+        const config = join(options.dataDir, 'mcp-config.json');
+        // Watch the file path so first-time creation and editors that save by renaming are both picked up.
+        const changed = (): void => {
+            const workspaces = [...this.#all(), ...this.#opening.values()];
+            for (const workspace of workspaces) {
+                void Promise.resolve(workspace)
+                    .then((ready) => this.refresh(ready))
+                    .catch((error: unknown) =>
+                        options.log.warn('Could not reload MCP configuration', { error: String(error) }),
+                    );
+            }
+        };
+        watchFile(config, { interval: MCP_CONFIG_WATCH_MS, persistent: false }, changed);
+        this.#stopMcpConfigWatch = () => unwatchFile(config, changed);
     }
 
     /** Rebuilds every controller for Code Mode being switched on or off. One with a run going waits for its end. */
     async #codeModeChanged(): Promise<void> {
         for (const workspace of this.#all()) {
-            workspace.toolListing = undefined;
-            if (workspace.built.controller.listActiveThreadRuns().length > 0) {
-                workspace.stale = true;
-                continue;
-            }
-            await this.#dispose(workspace);
-            await this.#build(workspace);
+            await this.refresh(workspace, { force: true });
         }
         runtimeEvents.emit({ type: 'workspaces-changed' });
     }
@@ -222,8 +237,9 @@ export class WorkspaceManager {
 
     /** The hooks of a workspace as the Customizations view lists them, and what was wrong with their files. */
     static hookView(workspace: OpenWorkspace): { hooks: HookInfo[]; hookIssues: HookIssue[] } {
-        const { hooks, agentHooks } = workspace.customizations;
+        const { hooks, agentHooks, agents } = workspace.customizations;
         const disabledBy = new Map(hooks.disabled.map((entry) => [entry.hook, entry.by]));
+        const disabledAgents = new Set(agents.filter((agent) => agent.disabledByUser).map((agent) => agent.id));
         return {
             hooks: hookInfos(
                 [
@@ -232,7 +248,7 @@ export class WorkspaceManager {
                     ...[...agentHooks.values()].flat(),
                     ...hooks.disabled.map(({ hook }) => hook),
                 ],
-                { trusted: workspace.trusted, disabledBy },
+                { trusted: workspace.trusted, disabledBy, disabledAgents },
             ),
             hookIssues: [...hooks.errors, ...hooks.dropped],
         };
@@ -314,20 +330,23 @@ export class WorkspaceManager {
         controller.__registerMastra(this.#options.mastra);
     }
 
-    async #dispose(workspace: OpenWorkspace): Promise<void> {
-        const registry = this.#options.mastra.listAgentControllers();
-        if (registry[workspace.controllerId] === workspace.built.controller) {
-            Reflect.deleteProperty(registry, workspace.controllerId);
-        }
+    async #dispose(workspace: OpenWorkspace, built: BuiltController | undefined = workspace.built): Promise<void> {
         for (const unsubscribe of workspace.unsubscribers.splice(0)) {
             unsubscribe();
         }
         workspace.hooks.destroy();
-        await workspace.built.controller.destroy().catch(() => undefined);
-        await workspace.built.workspace?.destroy().catch(() => undefined);
+        if (!built) {
+            return;
+        }
+        const registry = this.#options.mastra.listAgentControllers();
+        if (registry[workspace.controllerId] === built.controller) {
+            Reflect.deleteProperty(registry, workspace.controllerId);
+        }
+        await built.controller.destroy().catch(() => undefined);
+        await built.workspace?.destroy().catch(() => undefined);
         // Destroying the controller leaves its agent registered under its id, and Mastra then skips the agent of the
         // rebuilt controller, which shares that id. An agent Mastra does not know cannot use custom model gateways.
-        this.#options.mastra.removeAgent(workspace.built.agent.id);
+        this.#options.mastra.removeAgent(built.agent.id);
     }
 
     #watchSessions(workspace: OpenWorkspace, controller: AgentController): void {
@@ -344,6 +363,7 @@ export class WorkspaceManager {
                     !event.isError;
                 if (
                     edited ||
+                    event.type === 'agent_start' ||
                     event.type === 'agent_end' ||
                     event.type === 'mode_changed' ||
                     event.type === 'model_changed' ||
@@ -396,7 +416,7 @@ export class WorkspaceManager {
     #createHooks(workspace: OpenWorkspace): HookRuntime {
         const agents = new Map(
             workspace.customizations.agents
-                .filter((agent) => !agent.error)
+                .filter((agent) => !agent.error && !agent.disabledByUser)
                 .map((agent) => [
                     agent.id,
                     {
@@ -408,9 +428,18 @@ export class WorkspaceManager {
                     },
                 ]),
         );
+        const agentHooks = new Map<string, HookConfig[]>();
+        for (const [id, hooks] of workspace.customizations.agentHooks) {
+            const active = hooks.filter(
+                (hook) => !hook.disabledByUser && (workspace.trusted || hook.agent?.scope !== 'workspace'),
+            );
+            if (!workspace.customizations.hooks.allDisabled && agents.has(id) && active.length > 0) {
+                agentHooks.set(id, active);
+            }
+        }
         return new HookRuntime({
             set: workspace.customizations.hooks,
-            agentHooks: workspace.customizations.agentHooks,
+            agentHooks,
             agents,
             root: workspace.path ?? this.#options.home,
             trusted: workspace.trusted,
@@ -488,6 +517,7 @@ export class WorkspaceManager {
      * get a moment to finish, as they would be cut off with the process.
      */
     async shutdown(): Promise<void> {
+        this.#stopMcpConfigWatch();
         const open = [...this.#open.values()].filter((candidate) => candidate.built);
         const ends = open.flatMap((workspace) =>
             workspace.hookSessions.ids().map((sessionId) => workspace.hooks.sessionEnded(sessionId, 'user_exit')),
@@ -530,50 +560,75 @@ export class WorkspaceManager {
     }
 
     #rescan(workspace: OpenWorkspace, variables: Variables): void {
-        const { copilotHome, home } = this.#options;
+        const { copilotHome, dataDir, home } = this.#options;
+        const disabled = new Set(this.#options.settings.get().disabledCustomizations);
         // What a folder's `.env` holds is the folder's business: its servers may use it once it is trusted, and the
         // servers the user configured never do.
         const workspaceVariables = workspace.path && workspace.trusted ? loadDotEnv(join(workspace.path, '.env')) : {};
-        workspace.customizations = discoverCustomizations({ workspaceRoot: workspace.path, copilotHome, home });
+        workspace.customizations = discoverCustomizations({
+            workspaceRoot: workspace.path,
+            copilotHome,
+            dataDir,
+            home,
+            disabled,
+        });
         workspace.mcpConfig = loadMcpServers({
             workspaceRoot: workspace.path,
             copilotHome,
+            dataDir,
             variables,
             workspaceVariables,
             trusted: workspace.trusted,
-        }).servers;
-        workspace.lspConfig = workspace.path
-            ? loadLspServers({
-                  workspaceRoot: workspace.path,
-                  copilotHome,
-                  variables,
-                  workspaceVariables,
-                  trusted: workspace.trusted,
-              }).servers
-            : [];
+        }).servers.map((server) => {
+            const toggle = customizationToggle(disabled, 'mcp', server.sourceFile, server.name);
+            return { ...server, ...toggle, enabled: server.enabled && !toggle.disabledByUser };
+        });
+        workspace.lspConfig = loadLspServers({
+            workspaceRoot: workspace.path,
+            copilotHome,
+            dataDir,
+            variables,
+            workspaceVariables,
+            trusted: workspace.trusted,
+        })
+            .servers.filter((server) => workspace.path !== undefined || server.scope !== 'builtin')
+            .map((server) => {
+                const toggle = customizationToggle(disabled, 'lsp', server.sourceFile, server.name);
+                return { ...server, ...toggle, disabled: server.disabled || toggle.disabledByUser };
+            });
         workspace.lspServers = workspace.lspConfig.map((server) => ({
             name: server.name,
             scope: server.scope,
+            sourceFile: server.scope === 'builtin' ? undefined : server.sourceFile,
             command: server.command,
             args: server.args,
             fileExtensions: server.fileExtensions,
             enabled: !server.disabled,
             status: server.disabled ? 'unavailable' : server.error ? 'error' : 'idle',
             error: server.error,
+            toggleId: server.toggleId,
+            disabledByUser: server.disabledByUser,
         }));
         workspace.fingerprint = JSON.stringify([
             workspace.customizations.fingerprint,
             workspace.mcpConfig,
             workspace.lspConfig,
         ]);
-        const waiting = (servers: { error?: string }[]) =>
-            servers.filter((server) => server.error === WAITING_FOR_TRUST).length;
+        const waiting = (servers: { error?: string; disabledByUser?: boolean }[]) =>
+            servers.filter((server) => server.error === WAITING_FOR_TRUST && !server.disabledByUser).length;
         const servers = waiting(workspace.mcpConfig);
         const languageServers = waiting(workspace.lspConfig);
+        const activeAgents = new Set(
+            workspace.customizations.agents.filter((agent) => !agent.disabledByUser).map((agent) => agent.id),
+        );
         const hooks =
-            workspace.customizations.hooks.workspace.length +
-            [...workspace.customizations.agentHooks.values()].flat().filter((hook) => hook.agent?.scope === 'workspace')
-                .length;
+            workspace.customizations.hooks.workspace.filter((hook) => !hook.disabledByUser).length +
+            [...workspace.customizations.agentHooks.values()]
+                .flat()
+                .filter(
+                    (hook) =>
+                        !hook.disabledByUser && hook.agent?.scope === 'workspace' && activeAgents.has(hook.agent.id),
+                ).length;
         const count = (amount: number, noun: string) =>
             `${amount} ${noun}${amount === 1 ? '' : 's'} defined in this folder`;
         workspace.trustReasons = workspace.trusted
@@ -593,7 +648,7 @@ export class WorkspaceManager {
         // The listing was made of the controller that is being replaced.
         workspace.toolListing = undefined;
         const mcpChanged = JSON.stringify(workspace.mcpConfig) !== workspace.mcpFingerprint;
-        if (mcpChanged || workspace.path === undefined) {
+        if (mcpChanged) {
             const connection = await this.#options.mcp.connect(workspace.path, workspace.mcpConfig, log);
             workspace.mcpTools = connection.tools;
             workspace.mcpServers = connection.servers;
@@ -618,12 +673,17 @@ export class WorkspaceManager {
             controllerId: workspace.controllerId,
             workspacePath: workspace.path,
             workspaceName: workspace.name,
+            externalFolders: () =>
+                (this.#options.settings.get().externalFolderGrants ?? []).filter(
+                    ({ workspacePath }) => workspacePath === workspace.path,
+                ),
             gitBranch: workspace.branch,
             customizations: workspace.customizations,
             mcpTools: workspace.mcpTools,
             hooks: workspace.hooks,
             storage: this.#options.storage,
             memory: this.#options.memory,
+            agentMemory: this.#options.agentMemory,
             appVersion: this.#options.appVersion,
             defaultPermissions: permissionRulesFor(this.#options.settings.get().permissionPreset),
             gateways: this.#options.gateways,
@@ -643,7 +703,12 @@ export class WorkspaceManager {
             log,
         });
         this.#register(built.controller);
-        await built.controller.init();
+        try {
+            await built.controller.init();
+        } catch (error) {
+            await this.#dispose(workspace, built);
+            throw error;
+        }
         workspace.built = built;
         workspace.generation += 1;
         workspace.stale = false;
@@ -651,8 +716,6 @@ export class WorkspaceManager {
         built.setDefaultModel(this.defaultModel());
         // The Code Mode tools describe themselves from the workspace's tools, which are read here, once.
         await built.prepareCodeMode();
-        // The catalog may need a slow download from models.dev; the rest of the workspace does not wait for it.
-        this.#catalogLoad ??= this.#loadCatalog();
     }
 
     /**
@@ -790,9 +853,40 @@ export class WorkspaceManager {
         throw new RouteError(`Model "${requested}" is not available. Pick one from the model list.`, 400);
     }
 
+    async setCustomizationEnabled(id: string, enabled: boolean): Promise<void> {
+        const disabled = new Set(this.#options.settings.get().disabledCustomizations);
+        if (enabled === !disabled.has(id)) {
+            return;
+        }
+        if (enabled) {
+            disabled.delete(id);
+        } else {
+            disabled.add(id);
+        }
+        this.#options.settings.update({ disabledCustomizations: [...disabled] });
+        for (const workspace of this.#all()) {
+            await this.refresh(workspace);
+        }
+    }
+
     /** Rescans a workspace and rebuilds its controller when something changed. Returns whether it was rebuilt. */
     async refresh(workspace: OpenWorkspace, options: { force?: boolean } = {}): Promise<boolean> {
-        if (!workspace.path || !workspace.built) {
+        const previous = this.#refreshes.get(workspace);
+        const pending = Promise.resolve(previous)
+            .catch(() => false)
+            .then(() => this.#refresh(workspace, options));
+        this.#refreshes.set(workspace, pending);
+        try {
+            return await pending;
+        } finally {
+            if (this.#refreshes.get(workspace) === pending) {
+                this.#refreshes.delete(workspace);
+            }
+        }
+    }
+
+    async #refresh(workspace: OpenWorkspace, options: { force?: boolean }): Promise<boolean> {
+        if (!workspace.built || this.#open.get(workspace.controllerId) !== workspace) {
             return false;
         }
         // The folder's `.env` goes first: it can change which models have credentials, and what its servers expand to.
@@ -801,10 +895,10 @@ export class WorkspaceManager {
             void this.models({ refresh: true });
         }
         const variables = WorkspaceManager.#variablesFor(workspace);
+        workspace.branch = workspace.path && workspace.isGitRepo ? await gitBranch(workspace.path) : undefined;
         const before = workspace.fingerprint;
-        workspace.branch = workspace.isGitRepo ? await gitBranch(workspace.path) : undefined;
         this.#rescan(workspace, variables);
-        if (!options.force && before === workspace.fingerprint) {
+        if (!options.force && !workspace.stale && before === workspace.fingerprint) {
             return false;
         }
         if (workspace.built.controller.listActiveThreadRuns().length > 0) {
@@ -812,9 +906,10 @@ export class WorkspaceManager {
             workspace.stale = true;
             return false;
         }
+        workspace.stale = true;
         await this.#dispose(workspace);
         await this.#build(workspace);
-        runtimeEvents.emit({ type: 'customizations-changed', workspacePath: workspace.path });
+        runtimeEvents.emit({ type: 'customizations-changed', workspacePath: workspace.path ?? '' });
         runtimeEvents.emit({ type: 'workspaces-changed' });
         return true;
     }
@@ -861,10 +956,21 @@ export class WorkspaceManager {
             unsubscribers: [],
         };
         workspace.hooks = this.#createHooks(workspace);
+        try {
+            await WorkspaceManager.#applyDotEnv(workspace);
+            this.#rescan(workspace, WorkspaceManager.#variablesFor(workspace));
+            await this.#build(workspace);
+        } catch (error) {
+            if (workspace.envFile) {
+                unloadEnvFile(workspace.envFile.applied);
+            }
+            await this.#dispose(workspace);
+            await this.#options.mcp.disconnect(workspace.path);
+            throw error;
+        }
         this.#open.set(workspace.controllerId, workspace);
-        await WorkspaceManager.#applyDotEnv(workspace);
-        this.#rescan(workspace, WorkspaceManager.#variablesFor(workspace));
-        await this.#build(workspace);
+        // Catalog discovery needs an initialized controller, but opening a folder doesn't wait for it.
+        this.#catalogLoad ??= this.#loadCatalog();
         if (path) {
             this.#options.settings.rememberWorkspace(path);
         }
@@ -874,29 +980,40 @@ export class WorkspaceManager {
 
     /** Opens a folder, or makes sure the no-workspace "quick" controller exists when called without a path. */
     async open(inputPath?: string, options: { trusted?: boolean } = {}): Promise<OpenWorkspace> {
-        if (inputPath === undefined) {
-            return this.quick() ?? this.#create(undefined, true);
-        }
-        const path = await realpath(inputPath);
-        if (!(await stat(path)).isDirectory()) {
+        const path = inputPath === undefined ? undefined : await realpath(inputPath);
+        if (path !== undefined && !(await stat(path)).isDirectory()) {
             throw new Error(`Not a folder: ${inputPath}`);
         }
-        const existing = this.find(path);
+        const key = keyFor(path);
+        const existing = this.#open.get(key) ?? this.#opening.get(key);
         if (existing) {
-            if (options.trusted !== undefined && options.trusted !== existing.trusted) {
-                return this.setTrusted(path, options.trusted);
-            }
-            return existing;
+            const ready = await existing;
+            return path !== undefined && options.trusted !== undefined && options.trusted !== ready.trusted
+                ? this.setTrusted(path, options.trusted)
+                : ready;
         }
-        return this.#create(path, options.trusted ?? this.#options.settings.get().trustedWorkspaces.includes(path));
+        // A second request can arrive while the first is waiting for MCP startup. Share the opening
+        // promise and keep the workspace out of the public registry until its controller is ready.
+        const opening = this.#create(
+            path,
+            path === undefined || (options.trusted ?? this.#options.settings.get().trustedWorkspaces.includes(path)),
+        );
+        this.#opening.set(key, opening);
+        try {
+            return await opening;
+        } finally {
+            this.#opening.delete(key);
+        }
     }
 
     async close(path: string): Promise<void> {
+        await this.#opening.get(keyFor(path))?.catch(() => undefined);
         const workspace = this.find(path);
         if (!workspace?.path) {
             return;
         }
         this.#open.delete(workspace.controllerId);
+        await this.#refreshes.get(workspace)?.catch(() => undefined);
         if (workspace.envFile) {
             unloadEnvFile(workspace.envFile.applied);
             workspace.envFile = undefined;
@@ -943,23 +1060,34 @@ export class WorkspaceManager {
 
     /** Live session for a stored thread, recreated from storage when the runtime restarted in between. */
     static async resume(workspace: OpenWorkspace, threadId: string): Promise<Session | undefined> {
-        const live = await workspace.built.controller.getSession(threadId);
-        if (live) {
-            return live;
-        }
         try {
-            return await workspace.built.controller.createSession({
-                id: threadId,
-                resourceId: workspace.resourceId,
-                threadId,
-                resumeOnly: true,
-            });
+            const session =
+                (await workspace.built.controller.getSession(threadId)) ??
+                (await workspace.built.controller.createSession({
+                    id: threadId,
+                    resourceId: workspace.resourceId,
+                    threadId,
+                    resumeOnly: true,
+                }));
+            const disabledAgents = workspace.customizations.agents.filter((agent) => agent.disabledByUser);
+            if (disabledAgents.length > 0) {
+                // Mastra initializes a session with the default mode when the stored mode is unavailable.
+                // Use the saved selection to keep such a chat in read-only Ask after its agent is disabled.
+                const savedMode = await session.thread.getSetting({ key: 'currentModeId' });
+                if (
+                    disabledAgents.some((agent) => agent.id === savedMode) &&
+                    !workspace.built.modes.some((mode) => mode.id === savedMode)
+                ) {
+                    await session.mode.switch({ modeId: 'ask' });
+                }
+            }
+            return session;
         } catch {
             return undefined;
         }
     }
 
-    async createSession(request: CreateSessionRequest): Promise<SessionSummary> {
+    async createSession(request: CreateSessionRequest, tags?: Record<string, string>): Promise<SessionSummary> {
         const workspace = request.workspacePath ? this.find(request.workspacePath) : this.quick();
         if (!workspace) {
             throw new Error('Open the workspace before starting a session in it');
@@ -971,7 +1099,12 @@ export class WorkspaceManager {
             await this.models();
         }
         // A custom agent runs on the model its file names unless the session is started on one of its own.
-        const mode = workspace.built.modes.find((candidate) => candidate.id === request.modeId);
+        const disabledAgent = workspace.customizations.agents.some(
+            (agent) => agent.id === request.modeId && agent.disabledByUser,
+        );
+        const mode = workspace.built.modes.find(
+            (candidate) => candidate.id === (disabledAgent ? 'ask' : request.modeId),
+        );
         const modelId = (request.modelId ? undefined : mode?.defaultModelId) ?? this.#sessionModel(request.modelId);
         const selected = request.reasoning;
         if (selected !== undefined) {
@@ -985,7 +1118,7 @@ export class WorkspaceManager {
             id,
             resourceId: workspace.resourceId,
             threadId: id,
-            tags: workspace.path ? { projectPath: workspace.path } : undefined,
+            tags: workspace.path ? { ...tags, projectPath: workspace.path } : tags,
         });
         if (mode) {
             await session.mode.switch({ modeId: mode.id });
@@ -1033,13 +1166,23 @@ export class WorkspaceManager {
     }
 
     /** Sends a user message through the in-process session so the workspace is rescanned first. */
-    async sendMessage(workspacePath: string | undefined, threadId: string, content: string): Promise<void> {
+    async sendMessage(
+        workspacePath: string | undefined,
+        threadId: string,
+        content: string,
+        beforeSend?: (session: Session) => void,
+        steer = false,
+    ): Promise<void> {
         const workspace = workspacePath ? this.find(workspacePath) : this.quick();
-        if (!workspace || !(await workspace.built.controller.queryThreadById({ threadId }))) {
-            throw new Error(`Session "${threadId}" does not exist`);
+        const thread = await workspace?.built.controller.queryThreadById({ threadId });
+        if (!workspace || thread?.resourceId !== workspace.resourceId) {
+            throw new RouteError('Session not found', 404);
         }
         await this.refresh(workspace);
-        const session = (await WorkspaceManager.resume(workspace, threadId))!;
+        const session = await WorkspaceManager.resume(workspace, threadId);
+        if (!session) {
+            throw new RouteError('Session not found', 404);
+        }
         // Name the session after its first message right away; Mastra refines the title once the first turn completes.
         if ((await session.thread.getSetting({ key: 'htpSnippet' })) !== true) {
             await session.thread.rename({ title: trimToSnippet(content, TITLE_SNIPPET_LENGTH) || 'New session' });
@@ -1047,8 +1190,10 @@ export class WorkspaceManager {
         }
         // The turn runs on the session's event stream, so hand the message over instead of awaiting the whole run.
         // A failure before the stream starts would otherwise be an unhandled rejection.
+        beforeSend?.(session);
         await announcePrompt(workspace, session, content);
-        session.sendMessage({ content }).catch((error: unknown) => {
+        const turn = steer ? session.steer({ content }) : session.sendMessage({ content });
+        turn.catch((error: unknown) => {
             session.emit({ type: 'error', error: error instanceof Error ? error : new Error(String(error)) });
         });
     }

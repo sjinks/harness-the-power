@@ -5,7 +5,7 @@ import type { CustomizationScope, SkillInfo } from '../../shared/protocol.js';
 import { asArgumentHint, asBoolean, asString, parseFrontmatter } from './frontmatter.js';
 
 /** Skill folders each harness reads. Copilot: `.github/skills` + `~/.copilot/skills`; Claude: `.claude/skills` + `~/.claude/skills`; Codex: `.agents/skills` + `~/.agents/skills`. */
-export const WORKSPACE_SKILL_DIRS = ['.github/skills', '.claude/skills', '.agents/skills'] as const;
+export const WORKSPACE_SKILL_DIRS = ['.htp/skills', '.github/skills', '.claude/skills', '.agents/skills'] as const;
 
 export interface CustomizationRoot {
     scope: CustomizationScope;
@@ -27,12 +27,20 @@ export function displayPath(path: string, home: string): string {
     return path === home ? '~' : path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path;
 }
 
-export function skillRoots(workspaceRoot: string | undefined, copilotHome: string, home: string): CustomizationRoot[] {
+export function skillRoots(
+    workspaceRoot: string | undefined,
+    copilotHome: string,
+    home: string,
+    dataDir?: string,
+): CustomizationRoot[] {
     const roots: CustomizationRoot[] = [];
     for (const dir of WORKSPACE_SKILL_DIRS) {
         roots.push({ scope: 'workspace', dir: join(workspaceRoot ?? '', dir), label: dir });
     }
     const userDirs = [join(copilotHome, 'skills'), join(home, '.claude', 'skills'), join(home, '.agents', 'skills')];
+    if (dataDir) {
+        userDirs.unshift(join(dataDir, 'skills'));
+    }
     for (const dir of userDirs) {
         roots.push({ scope: 'user', dir, label: displayPath(dir, home) });
     }

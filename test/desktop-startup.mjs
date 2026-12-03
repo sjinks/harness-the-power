@@ -1,26 +1,57 @@
 // Starts the app the way a user starts it who has no project: no folder on the command line, and the data folder in
-// its default place. Checks that the data folder keeps its name, that models and modes are offered without a project,
+// its default place. Checks that the legacy profile migrates on Linux, that models and modes are offered without a project,
 // and that a chat and an automation work without one.
 //
 //   node test/desktop-startup.mjs     from the project folder, after `npm run build`
 //   HTP_SMOKE_SHOTS=<folder>          also saves a screenshot of each picker
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    readdirSync,
+    realpathSync,
+    rmSync,
+    writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
+import { LibSQLStore } from '@mastra/libsql';
 
 const require = createRequire(import.meta.url);
 
+function contrastRatio(background, foreground) {
+    const luminance = (color) => {
+        const [r, g, b] = color
+            .match(/[\d.]+/g)
+            .slice(0, 3)
+            .map((channel) => {
+                const value = Number(channel) / 255;
+                return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+            });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const levels = [luminance(background), luminance(foreground)];
+    return (Math.max(...levels) + 0.05) / (Math.min(...levels) + 0.05);
+}
+
 const projectRoot = process.cwd();
 const sandbox = mkdtempSync(join(tmpdir(), 'htp-startup-'));
-// Electron keeps the data of an app in a folder named after it, under the config folder. Both are redirected here, so
-// that the test neither reads nor writes what belongs to the user's own installation.
+// Isolate the application profile and Copilot configuration from the user's installation.
 const configHome = join(sandbox, 'config');
 const copilotHome = join(sandbox, 'copilot-home');
 mkdirSync(configHome);
 mkdirSync(copilotHome);
+const legacyDataDir = join(configHome, 'Harness the Power');
+const legacyInstructions = '# Keep the existing profile\n';
+if (process.platform === 'linux') {
+    mkdirSync(legacyDataDir);
+    writeFileSync(join(legacyDataDir, 'AGENTS.md'), legacyInstructions);
+}
 const shots = process.env.HTP_SMOKE_SHOTS
     ? (mkdirSync(process.env.HTP_SMOKE_SHOTS, { recursive: true }), process.env.HTP_SMOKE_SHOTS)
     : undefined;
@@ -107,6 +138,8 @@ try {
     let nextId = 0;
     const waiting = new Map();
     const workspaceLoads = [];
+    let openingStream;
+    const messagePosts = [];
     socket.onmessage = (event) => {
         const message = JSON.parse(event.data);
         if (message.id && waiting.has(message.id)) {
@@ -122,6 +155,15 @@ try {
                     workspace: request.searchParams.get('workspace'),
                     status,
                 });
+            }
+        }
+        if (message.method === 'Fetch.requestPaused') {
+            openingStream = message.params.requestId;
+        }
+        if (message.method === 'Network.requestWillBeSent') {
+            const { url, method } = message.params.request;
+            if (method === 'POST' && /^\/htp\/sessions\/[^/]+\/messages$/.test(new URL(url).pathname)) {
+                messagePosts.push(url);
             }
         }
     };
@@ -208,9 +250,7 @@ try {
     await delay(800);
     console.log('✓ the app starts with no folder and shows the welcome screen');
 
-    // The data folder is the one Electron names after the product, under the config folder.
-    const { productName } = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8'));
-    const expected = join(configHome, productName);
+    const expected = process.platform === 'linux' ? join(configHome, 'harness-the-power') : legacyDataDir;
     const connection = await evaluate('window.htp.bootstrap()');
     const runtime = await (
         await fetch(`${connection.serverUrl}/htp/bootstrap`, {
@@ -222,12 +262,14 @@ try {
         throw new Error(`The app was asked to open a folder: ${connection.requestedPath}`);
     }
     if (runtime.dataDir !== expected || !existsSync(expected)) {
-        throw new Error(`The data folder is not the one named after the product: ${JSON.stringify(facts)}`);
+        throw new Error(`The app used the wrong data folder: ${JSON.stringify(facts)}`);
     }
-    if (readdirSync(configHome).some((name) => name !== productName)) {
-        throw new Error(`The app made a data folder of another name: ${JSON.stringify(facts.folders)}`);
+    if (process.platform === 'linux') {
+        if (existsSync(legacyDataDir) || readFileSync(join(expected, 'AGENTS.md'), 'utf8') !== legacyInstructions) {
+            throw new Error(`The old profile was not moved intact: ${JSON.stringify(facts)}`);
+        }
+        console.log('✓ the Linux profile migrates to harness-the-power and preserves its contents');
     }
-    console.log(`✓ the data folder is the one named after the product, "${productName}"`);
 
     const chatGpt = await evaluate("window.htp.chatGpt('status')");
     if (!Array.isArray(chatGpt?.accounts) || chatGpt.accounts.length !== 0 || chatGpt.signingIn !== false) {
@@ -342,15 +384,36 @@ try {
     await command('Network.disable');
     console.log('✓ closing the last workspace reloads quick-chat models and customizations without stale requests');
 
-    // A chat without a project runs on the default model.
+    // Hold the stream at the network boundary to exercise a slow connection to a new chat.
+    await command('Network.enable');
+    await command('Fetch.enable', { patterns: [{ urlPattern: '*/agent-controller/*/sessions/*/stream*' }] });
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('hello without a project');
     await press('Enter', 'Enter', 13);
+    const streamRequestId = await waitFor('the new chat to request its event stream', () => openingStream);
+    if (messagePosts.length !== 0) {
+        throw new Error('The opening prompt was sent before the chat stream connected');
+    }
+    await waitFor('the first prompt to appear while the event stream is still connecting', () =>
+        centerOf('.htp-transcript .htp-msg--user .htp-msg__bubble', 'hello without a project'),
+    );
+    await command('Fetch.continueRequest', { requestId: streamRequestId });
+    await command('Fetch.disable');
     await waitFor('the reply', async () => (await text()).includes('you said: hello without a project'));
-    console.log('✓ a chat without a project gets a reply');
+    if (messagePosts.length !== 1) {
+        throw new Error(`Expected exactly one send for the opening prompt, got ${messagePosts.length}`);
+    }
+    await command('Network.disable');
+    console.log('✓ the first prompt appears while connecting, sends once, and gets a reply');
 
     const liveQuestion = 'Can you keep my question visible? [mock:slow]';
     await waitFor('the first reply to finish', () => centerOf('.htp-composer .htp-send', 'Send'));
+    await waitFor('the main agent token breakdown to remain visible after completion', () =>
+        centerOf(
+            '.htp-working .htp-text-muted',
+            'Main agent tokens · 12 input · 20 output · 0 cached input · 32 total',
+        ),
+    );
     await waitFor('the first question to appear in the transcript', () =>
         centerOf('.htp-transcript .htp-msg--user .htp-msg__bubble', 'hello without a project'),
     );
@@ -368,9 +431,44 @@ try {
             `The user questions should appear once each while the model is streaming: ${JSON.stringify(questions)}`,
         );
     }
-    await click('.htp-composer .htp-send', 'Stop');
-    await waitFor('the slow reply to stop', () => centerOf('.htp-composer .htp-send', 'Send'));
+    const liveTimesVisible = await evaluate(`(() => {
+        const transcript = document.querySelector('.htp-transcript');
+        const question = [...transcript.querySelectorAll('.htp-msg--user')].at(-1);
+        const reply = [...transcript.querySelectorAll('.htp-msg--assistant')].find((row) =>
+            row.textContent.toLowerCase().includes('still working, line 01 of 60'));
+        return [question, reply].every((row) => {
+            const time = row?.querySelector('time');
+            return time?.checkVisibility() && time.textContent.trim() && Number.isFinite(Date.parse(time.dateTime));
+        });
+    })()`);
+    if (!liveTimesVisible) {
+        throw new Error('Expected visible timestamps on the latest question and streaming reply');
+    }
     console.log('✓ both questions stay visible exactly once while the second reply streams');
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type('Desktop queued follow-up');
+    await press('Enter', 'Enter', 13);
+    await waitFor('Enter to show a queued follow-up', () => centerOf('.htp-queued__item', 'Desktop queued follow-up'));
+    await type('Desktop steering direction');
+    await waitFor('the Steer button while a turn is active', () => centerOf('.htp-composer .htp-send', 'Steer'));
+    await press('Enter', 'Enter', 13, process.platform === 'darwin' ? 4 : 2);
+    await waitFor('the steering reply to replace the slow run', async () =>
+        (await text()).includes('you said: desktop steering direction'),
+    );
+    await waitFor('the queued follow-up to run after steering', async () =>
+        (await text()).includes('you said: desktop queued follow-up'),
+    );
+    if ((await text()).includes('done working slowly')) {
+        throw new Error('The original turn ran to completion after steering.');
+    }
+    await waitFor('the steered turn to finish', () => centerOf('.htp-composer .htp-send', 'Send'));
+    const delivered = await evaluate(
+        "[...document.querySelectorAll('.htp-transcript .htp-msg--user .htp-msg__bubble')].map((bubble) => bubble.innerText.trim()).filter((message) => message.startsWith('Desktop '))",
+    );
+    if (delivered.join('\n') !== 'Desktop steering direction\nDesktop queued follow-up') {
+        throw new Error(`Expected each message once in delivery order: ${JSON.stringify(delivered)}`);
+    }
+    console.log('✓ steering interrupts the active turn and preserves the queued follow-up');
 
     await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
     await click(reasoningPicker, 'Default');
@@ -385,6 +483,116 @@ try {
         async () => !(await centerOf(reasoningPicker)),
     );
     console.log('✓ a live chat can set and reset reasoning effort');
+
+    const chatTitle = await evaluate("document.querySelector('.htp-session--active .htp-session__title').textContent");
+    const sessionList = await fetch(`${connection.serverUrl}/htp/sessions`, {
+        headers: { Authorization: `Bearer ${connection.token}` },
+    });
+    const { id: longThreadId } = (await sessionList.json()).find((session) => session.title === chatTitle);
+    // Seed the isolated desktop profile so the next turn falls outside the renderer's former 100-message window.
+    const store = new LibSQLStore({ id: 'long-history-fixture', url: `file:${join(runtime.dataDir, 'htp.db')}` });
+    try {
+        const memory = await store.getStore('memory');
+        const thread = await memory.getThreadById({ threadId: longThreadId });
+        await memory.saveMessages({
+            messages: Array.from({ length: 100 }, (_, i) => {
+                const role = i % 2 === 0 ? 'user' : 'assistant';
+                return {
+                    id: `long-history-${i}`,
+                    threadId: longThreadId,
+                    resourceId: thread.resourceId,
+                    role,
+                    createdAt: new Date(Date.UTC(2025, 0, 1, 0, 0, i)),
+                    content: { format: 2, parts: [{ type: 'text', text: `Earlier ${role} message ${i + 1}` }] },
+                };
+            }),
+        });
+    } finally {
+        await store.close();
+    }
+
+    const followUp = 'follow-up after a hundred messages';
+    const historyIncludesTurn = () =>
+        evaluate(`(() => {
+            const transcript = document.querySelector('.htp-transcript');
+            if (!transcript) return false;
+            const questions = [...transcript.querySelectorAll('.htp-msg--user .htp-msg__bubble')].map((message) => message.textContent.trim());
+            const replies = [...transcript.querySelectorAll('.htp-msg--assistant')].map((message) => message.textContent.toLowerCase());
+            return questions[0] === 'Earlier user message 1'
+                && questions.filter((question) => question === ${JSON.stringify(followUp)}).length === 1
+                && replies.filter((reply) => reply.includes(${JSON.stringify(`you said: ${followUp}`)})).length === 1;
+        })()`);
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type(followUp);
+    await press('Enter', 'Enter', 13);
+    await waitFor('the full history plus the completed follow-up turn', historyIncludesTurn);
+    const scrollTo = (end) =>
+        evaluate(`(() => {
+            const transcript = document.querySelector('.htp-transcript');
+            transcript.scrollTop = ${end ? 'transcript.scrollHeight' : '0'};
+        })()`);
+    const atTranscriptEnd = async () => {
+        const scroll = await evaluate(`(() => {
+            const transcript = document.querySelector('.htp-transcript');
+            return {
+                top: transcript.scrollTop,
+                height: transcript.clientHeight,
+                content: transcript.scrollHeight,
+                following: transcript.dataset.followingLatest,
+            };
+        })()`);
+        facts.transcriptScroll = scroll;
+        return scroll.content > scroll.height && Math.abs(scroll.top + scroll.height - scroll.content) <= 1;
+    };
+    const transcriptTop = () => evaluate("document.querySelector('.htp-transcript').scrollTop");
+    await scrollTo(false);
+    await click('.htp-new-session', 'New session');
+    await click('.htp-session', chatTitle);
+    await waitFor('the full history plus the saved follow-up turn after reopening', historyIncludesTurn);
+    await waitFor('the reopened transcript to show its end', atTranscriptEnd);
+    console.log('✓ a chat with over 100 messages keeps its old history and its new turn after reopening');
+    const savedTimes = await evaluate(`['.htp-msg--user', '.htp-msg--assistant'].map((role) =>
+        document.querySelector('.htp-transcript ' + role + ' time')?.dateTime
+    )`);
+    if (savedTimes.join() !== '2025-01-01T00:00:00.000Z,2025-01-01T00:00:01.000Z') {
+        throw new Error(`Expected the original timestamps on stored messages: ${JSON.stringify(savedTimes)}`);
+    }
+    console.log('✓ live and stored messages show their creation timestamps');
+
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type('Check the scroll position [mock:slow]');
+    await press('Enter', 'Enter', 13);
+    const waitForSlowLine = (line) =>
+        waitFor(`streamed line ${line}`, () =>
+            evaluate(`Array.from(document.querySelectorAll('.htp-transcript .htp-msg--assistant')).at(-1)
+                ?.textContent.toLowerCase().includes('still working, line ${line} of 60')`),
+        );
+    await waitForSlowLine('01');
+    await scrollTo(false);
+    await waitForSlowLine('12');
+    if ((await transcriptTop()) > 1) {
+        throw new Error('Streaming moved the transcript while the reader was at the top.');
+    }
+    await scrollTo(true);
+    await waitForSlowLine('30');
+    await waitFor('the transcript to follow the stream after scrolling back down', atTranscriptEnd);
+    await click('.htp-composer .htp-send', 'Stop');
+    await waitFor('the scroll test turn to stop', () => centerOf('.htp-composer .htp-send', 'Send'));
+    console.log('✓ reopening scrolls to the end and live output follows only when the reader is at the end');
+
+    const stopChatTitle = 'Stop control on the opening turn';
+    await click('.htp-new-session', 'New session');
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type(`${stopChatTitle} [mock:slow]`);
+    await press('Enter', 'Enter', 13);
+    await waitFor('Stop on the first turn of a new chat', () => centerOf('.htp-composer .htp-send', 'Stop'));
+    await click('.htp-session', chatTitle);
+    await waitFor('the other chat to be visible', historyIncludesTurn);
+    await click('.htp-session', stopChatTitle);
+    await waitFor('Stop when reopening the active first turn', () => centerOf('.htp-composer .htp-send', 'Stop'), 5000);
+    await click('.htp-composer .htp-send', 'Stop');
+    await waitFor('Send to return after stopping the first turn', () => centerOf('.htp-composer .htp-send', 'Send'));
+    console.log('✓ the first turn shows Stop even after switching away and back');
 
     // The form of a new automation offers the same models, and the automation runs without a project.
     await click('.htp-destination', 'Automations');
@@ -417,17 +625,95 @@ try {
     );
     console.log('✓ an automation created without a project runs and its reply is shown');
 
-    await click('.htp-destination', 'Customizations');
+    const unauthorized = createServer((_request, response) => {
+        response.writeHead(401, { 'Content-Type': 'text/plain' });
+        response.end('Unauthorized');
+    });
+    await new Promise((resolve) => unauthorized.listen(0, '127.0.0.1', resolve));
+    unauthorized.unref();
+    try {
+        await click('.htp-destination', 'Customizations');
+        await click('.htp-sections [role=tab]', 'MCP servers');
+        writeFileSync(
+            join(runtime.dataDir, 'mcp-config.json'),
+            JSON.stringify({
+                mcpServers: {
+                    privateFixture: { type: 'http', url: `http://127.0.0.1:${unauthorized.address().port}/mcp` },
+                },
+            }),
+        );
+        await waitFor('the externally saved MCP server and its authentication status', () =>
+            centerOf('.htp-view__body tr', 'Sign-in required'),
+        );
+        await waitFor('the browser sign-in action', () => centerOf('.htp-view__body tr button', 'Sign in'));
+        const signInPoint = await centerOf('.htp-view__body tr button', 'Sign in');
+        await command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...signInPoint });
+        const styling = await waitFor('the hovered MCP sign-in button', () =>
+            evaluate(`(async () => {
+                const button = [...document.querySelectorAll('.htp-table button:hover')].find((item) => item.textContent.includes('Sign in'));
+                if (!button) return null;
+                const swatch = document.createElement('span');
+                swatch.style.color = 'var(--btn-color)';
+                button.append(swatch);
+                const fill = getComputedStyle(swatch).color;
+                swatch.remove();
+                const transitions = button.getAnimations({ subtree: true }).filter((animation) => animation instanceof CSSTransition);
+                await Promise.allSettled(transitions.map((transition) => transition.finished));
+                return {
+                    fill,
+                    text: getComputedStyle(button).color,
+                    centered: [...button.closest('table').querySelectorAll('th, td')]
+                        .every((cell) => getComputedStyle(cell).verticalAlign === 'middle'),
+                };
+            })()`),
+        );
+        const hoverContrast = contrastRatio(styling.fill, styling.text);
+        if (!styling.centered || !Number.isFinite(hoverContrast) || hoverContrast < 4.5) {
+            throw new Error(`Unexpected MCP table styling: ${JSON.stringify(styling)}`);
+        }
+        console.log('✓ MCP table cells are centered and the hovered sign-in label has readable contrast');
+        await click('.htp-view__body tr button', 'Stop');
+        await waitFor('the stopped MCP server', () => centerOf('.htp-view__body tr', 'Stopped'));
+        await click('.htp-view__body tr button', 'Start');
+        await waitFor('MCP sign-in is available again', () => centerOf('.htp-view__body tr button', 'Sign in'));
+        console.log('✓ The open MCP tab reloads saved config and offers sign-in, Stop, and Start');
+    } finally {
+        unauthorized.close();
+    }
     await click('.htp-view .cyber-dropdown__trigger', 'New');
     await click('.htp-menu--floating [role=menuitem]', 'Custom agent');
     await waitFor('the new custom agent name field', () => centerOf('.htp-dialog input'));
     await type('save-shortcut');
     await press('Enter', 'Enter', 13);
-    const agentFile = join(copilotHome, 'agents', 'save-shortcut.agent.md');
+    const agentFile = join(runtime.dataDir, 'agents', 'save-shortcut.agent.md');
     await waitFor('the new agent file', () => existsSync(agentFile));
     await waitFor('the new agent in Monaco', () => centerOf('.htp-file .monaco-editor .view-lines', 'Describe'));
+    const menuPoint = await waitFor('the agent description in the editor', () =>
+        centerOf('.htp-file .monaco-editor .view-line span span', 'Describe'),
+    );
+    for (const type of ['mousePressed', 'mouseReleased']) {
+        await command('Input.dispatchMouseEvent', { ...menuPoint, type, button: 'right', clickCount: 1 });
+    }
+    const menuColors = await waitFor('the Monaco context menu', () =>
+        evaluate(`(() => {
+            const roots = [document, ...[...document.querySelectorAll('.shadow-root-host')].map((host) => host.shadowRoot)];
+            const row = roots.flatMap((root) => [...(root?.querySelectorAll('.monaco-menu-container [role=menuitem]') ?? [])])
+                .find((item) => item.textContent.includes('Command Palette') && item.getBoundingClientRect().width > 0);
+            const surface = row?.closest('.monaco-scrollable-element');
+            if (!surface) return null;
+            return { background: getComputedStyle(surface).backgroundColor, text: getComputedStyle(row).color };
+        })()`),
+    );
+    const alpha = Number(menuColors.background.match(/[\d.]+/g)[3] ?? 1);
+    const contrast = contrastRatio(menuColors.background, menuColors.text);
+    if (alpha !== 1 || !Number.isFinite(contrast) || contrast < 4.5) {
+        throw new Error(`Unexpected Monaco context menu colors: ${JSON.stringify(menuColors)}`);
+    }
+    await shot('editor-context-menu');
+    await press('Escape', 'Escape', 27);
+    console.log('✓ Monaco context menu has an opaque background and light text');
     const template = readFileSync(agentFile, 'utf8');
-    const edit = 'Keep replies concise.';
+    const edit = `Keep replies concise. ${'long editor line '.repeat(100).trim()}`;
     const saveModifier = process.platform === 'darwin' ? 4 : 2;
     await click('.htp-file .monaco-editor .view-lines', 'Describe');
     await press('End', 'End', 35, saveModifier);
@@ -441,9 +727,77 @@ try {
         'the new agent edit to reach disk after the save shortcut',
         () => readFileSync(agentFile, 'utf8') === template + edit,
     );
-    console.log('✓ the save shortcut writes edits to a newly created custom agent');
+    const visibleLines = () =>
+        evaluate("document.querySelectorAll('.htp-file .monaco-editor .view-lines .view-line').length");
+    const unwrapped = await visibleLines();
+    await press('z', 'KeyZ', 90, 1);
+    await waitFor('Alt+Z to wrap the long editor line', async () => (await visibleLines()) > unwrapped);
+    await press('z', 'KeyZ', 90, 1);
+    await waitFor('Alt+Z to unwrap the long editor line', async () => (await visibleLines()) === unwrapped);
+    if (
+        readFileSync(agentFile, 'utf8') !== template + edit ||
+        (await evaluate("!!document.querySelector('.htp-file__dirty')"))
+    ) {
+        throw new Error('Toggling word wrap changed the file on disk.');
+    }
+    console.log('✓ Alt+Z toggles editor word wrap without editing the file');
+    await click('.htp-tabs > .htp-tab', 'Customizations');
+    await click('.htp-sections [role=tab]', 'Agents');
+    await waitFor('the new global agent to be discovered in quick chat', () =>
+        centerOf('.htp-view__body tr', 'save-shortcut'),
+    );
+    console.log('✓ the global agent is created, discovered, and editable without a workspace');
+
+    const enabledAgent = 'input[aria-label="Enable save-shortcut"]';
+    const agentCheckbox = `label:has(${enabledAgent}) .cyber-checkbox__box`;
+    await evaluate(
+        `document.querySelector('${agentCheckbox}').scrollIntoView({ block: 'nearest', inline: 'nearest' })`,
+    );
+    await click(agentCheckbox);
+    await waitFor('the disabled agent to remain visible and unchecked', () =>
+        evaluate(`Boolean(document.querySelector('${enabledAgent}:not(:checked):enabled'))`),
+    );
+    await click(agentCheckbox);
+    await waitFor('the agent to be enabled again', () =>
+        evaluate(`Boolean(document.querySelector('${enabledAgent}:checked:enabled'))`),
+    );
+    console.log('✓ the Customizations checkbox disables and restores an individual agent');
 
     await click('.htp-destination', 'Settings');
+    await waitFor('Telegram settings with polling off', () =>
+        evaluate(`(() => {
+        const form = document.querySelector('.htp-telegram-fields');
+        return Boolean(form?.querySelector('input[type="password"]') && !form.querySelector('input[type="checkbox"]').checked && form.querySelector('[role="status"]').textContent === 'Off');
+    })()`),
+    );
+    console.log('✓ Telegram settings are available and disabled by default');
+    const telegramAllowlist = '.htp-telegram-fields input[placeholder="Comma-separated IDs"]';
+    await evaluate(`document.querySelector('${telegramAllowlist}').scrollIntoView({ block: 'center' })`);
+    await click(telegramAllowlist);
+    await type('123 ,  456');
+    await evaluate(`(() => {
+        const workspace = document.querySelector('.htp-telegram-fields select');
+        const scratch = [...workspace.options].find((option) => option.textContent === 'Scratch Workspace');
+        workspace.value = scratch.value;
+        workspace.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await waitFor('the Scratch workspace modes to load', () =>
+        evaluate(
+            `Boolean(document.querySelectorAll('.htp-telegram-fields select')[1]?.querySelector('option[value="ask"]'))`,
+        ),
+    );
+    await click('.htp-telegram-fields button[type="submit"]', 'Save Telegram settings');
+    await waitFor('the Telegram allowlist to save both IDs', () =>
+        evaluate(`document.querySelector('${telegramAllowlist}').value === '123, 456'`),
+    );
+    await click('.htp-destination', 'Customizations');
+    await click('.htp-destination', 'Settings');
+    await waitFor('the saved Scratch workspace to load', () =>
+        evaluate(
+            `document.querySelector('.htp-telegram-fields select')?.selectedOptions[0]?.textContent === 'Scratch Workspace'`,
+        ),
+    );
+    console.log('✓ Telegram settings save the Scratch workspace and a comma-separated allowlist');
     const fallbackInput = '[aria-label="Fallback context window"]';
     const thresholdInput = '[aria-label="Compaction threshold percentage"]';
     const enterNumber = async (selector, value) => {
@@ -481,6 +835,45 @@ try {
         async () => (await persistedSettings()).compactionModelId === null,
     );
     console.log('✓ Settings saves all compaction controls and can reset the summarizing model');
+
+    const externalFolder = join(sandbox, 'external-skills');
+    mkdirSync(externalFolder);
+    const reopen = await fetch(`${connection.serverUrl}/htp/workspaces/open`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${connection.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: closeFixture }),
+    });
+    if (!reopen.ok) {
+        throw new Error(`Could not reopen the workspace fixture (HTTP ${reopen.status}).`);
+    }
+    const grantInput = 'input[aria-label="External folder path"]';
+    const workspaceChoice = await waitFor('Settings to list the reopened workspace', () =>
+        evaluate(`[...document.querySelectorAll('.htp-external-folders label select option')]
+            .find((option) => option.textContent === 'close-fixture')?.value`),
+    );
+    await evaluate(`(() => {
+        const picker = document.querySelector('.htp-external-folders label select');
+        picker.value = ${JSON.stringify(workspaceChoice)};
+        picker.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await evaluate(`document.querySelector(${JSON.stringify(grantInput)}).scrollIntoView({ block: 'center' })`);
+    await click(grantInput);
+    await type(externalFolder);
+    await click('.htp-external-folders button', 'Add folder');
+    await waitFor('the read-only external folder to be saved for the workspace', async () =>
+        (await persistedSettings()).externalFolderGrants?.some(
+            (grant) =>
+                grant.workspacePath === workspaceChoice &&
+                grant.path === realpathSync(externalFolder) &&
+                grant.access === 'read',
+        ),
+    );
+    await click('.htp-external-folders button', 'Remove');
+    await waitFor(
+        'the external folder permission to be removed',
+        async () => (await persistedSettings()).externalFolderGrants?.length === 0,
+    );
+    console.log('✓ Settings adds and revokes a read-only folder grant for the selected workspace');
 
     socket.close();
     finish();

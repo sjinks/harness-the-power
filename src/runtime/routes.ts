@@ -129,7 +129,10 @@ function customizationView(
         instructions: workspace.customizations.instructions.files.map(({ content: _content, ...info }) => info),
         skills: workspace.customizations.skills,
         agents: workspace.customizations.agents,
-        mcpServers: workspace.mcpServers,
+        mcpServers: workspace.mcpServers.map((server) => {
+            const config = workspace.mcpConfig.find((item) => item.name === server.name);
+            return config?.disabledByUser ? { ...server, enabled: false, disabledByUser: true } : server;
+        }),
         ...WorkspaceManager.hookView(workspace),
         toolListing,
         lspServers: workspace.lspServers.map((server) => {
@@ -332,6 +335,13 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         route('/htp/settings', 'PUT', async (c) =>
             c.json(services.settings.update(await body<Partial<AppSettings>>(c))),
         ),
+        route('/htp/settings/telegram', 'GET', async (c) => c.json(services.telegram.view())),
+        route('/htp/settings/telegram', 'PUT', async (c) =>
+            c.json(await services.telegram.configure(await body<object>(c))),
+        ),
+        route('/htp/settings/telegram/scratch-workspace', 'POST', async (c) =>
+            c.json(modeInfos(await services.telegram.openScratchWorkspace())),
+        ),
 
         route('/htp/workspaces/open', 'POST', async (c) => {
             const { path, trusted } = await body<{ path?: string; trusted?: boolean }>(c);
@@ -348,13 +358,13 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json(WorkspaceManager.info(await services.workspaces.setTrusted(path, trusted)));
         }),
         route('/htp/workspaces/refresh', 'POST', async (c) => {
-            const { path } = await body<{ path?: string }>(c);
+            const { path, force } = await body<{ path?: string; force?: boolean }>(c);
             const workspace = path ? services.workspaces.find(path) : services.workspaces.quick();
             if (!workspace) {
                 throw new RouteError('Workspace is not open', 404);
             }
             return c.json({
-                rebuilt: await services.workspaces.refresh(workspace, { force: true }),
+                rebuilt: await services.workspaces.refresh(workspace, { force: force !== false }),
                 info: WorkspaceManager.info(workspace),
             });
         }),
@@ -373,6 +383,27 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         route('/htp/customizations', 'GET', async (c) => {
             const workspace = workspaceOf(services, c);
             return c.json(customizationView(services, workspace, await services.workspaces.toolListing(workspace)));
+        }),
+        route('/htp/customizations/enabled', 'PUT', async (c) => {
+            const workspace = workspaceOf(services, c);
+            const { id, enabled } = await body<{ id: string; enabled: boolean }>(c);
+            if (typeof id !== 'string' || typeof enabled !== 'boolean') {
+                throw new RouteError('Expected a customization ID and an enabled checkbox value', 400);
+            }
+            const { instructions, skills, agents } = workspace.customizations;
+            const items = [
+                ...instructions.files,
+                ...skills,
+                ...agents,
+                ...workspace.mcpConfig,
+                ...workspace.lspServers,
+                ...WorkspaceManager.hookView(workspace).hooks,
+            ];
+            if (!items.some((item) => item.toggleId === id)) {
+                throw new RouteError('This customization cannot be changed here', 404);
+            }
+            await services.workspaces.setCustomizationEnabled(id, enabled);
+            return c.json({ ok: true });
         }),
 
         route('/htp/sessions', 'GET', async (c) => {
@@ -395,11 +426,18 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json(session satisfies SessionSummary);
         }),
         route('/htp/sessions/:threadId/messages', 'POST', async (c) => {
-            const { workspacePath, content } = await body<{ workspacePath?: string; content: string }>(c);
-            if (!content.trim()) {
+            const { workspacePath, content, steer } = await body<{
+                workspacePath?: string;
+                content: string;
+                steer?: boolean;
+            }>(c);
+            if (typeof content !== 'string' || !content.trim()) {
                 throw new RouteError('The message is empty', 400);
             }
-            await services.workspaces.sendMessage(workspacePath, c.req.param('threadId'), content);
+            if (steer !== undefined && typeof steer !== 'boolean') {
+                throw new RouteError('Expected a boolean steering option', 400);
+            }
+            await services.workspaces.sendMessage(workspacePath, c.req.param('threadId'), content, undefined, steer);
             return c.json({ ok: true });
         }),
         route('/htp/sessions/:threadId/reasoning', 'PUT', async (c) => {
@@ -435,8 +473,28 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         route('/htp/mcp/authenticate', 'POST', async (c) => {
             const { workspacePath, name } = await body<{ workspacePath?: string; name: string }>(c);
             // The browser round trip takes minutes; progress arrives on the event stream instead of this response.
-            void services.mcp.authenticate(blankToUndefined(workspacePath), name, services.log);
+            void services.mcp
+                .authenticate(blankToUndefined(workspacePath), name, services.log)
+                .catch((error: unknown) => {
+                    services.log.warn('MCP sign-in failed', { server: name, error: String(error) });
+                });
             return c.json({ started: true });
+        }),
+        route('/htp/mcp/lifecycle', 'POST', async (c) => {
+            const { workspacePath, name, action } = await body<{
+                workspacePath?: string;
+                name: string;
+                action: string;
+            }>(c);
+            const workspace = blankToUndefined(workspacePath);
+            if (action === 'start') {
+                await services.mcp.start(workspace, name, services.log);
+            } else if (action === 'stop') {
+                await services.mcp.stop(workspace, name);
+            } else {
+                throw new RouteError('Unknown MCP server action', 400);
+            }
+            return c.json({ ok: true });
         }),
 
         // Whether a path exists is a question with an answer, not a failed request: a missing file is what a caller
@@ -469,8 +527,18 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ ok: true });
         }),
         route('/htp/fs/create', 'POST', async (c) => {
-            const { path, type } = await body<{ path: string; type: 'file' | 'directory' }>(c);
-            createEntry(editableFile(services, path), type);
+            const { path, type, content } = await body<{ path: string; type: 'file' | 'directory'; content?: string }>(
+                c,
+            );
+            const file = editableFile(services, path);
+            try {
+                createEntry(file, type, content);
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+                    throw new RouteError('A file or folder already exists at this path', 409);
+                }
+                throw error;
+            }
             return c.json({ ok: true });
         }),
         route('/htp/fs/delete', 'POST', async (c) => {

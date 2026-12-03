@@ -1,15 +1,19 @@
 import { statSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Customizations } from '../../shared/protocol.js';
 import { agentRoots, discoverAgentsWithHooks } from './agents.js';
 import { type InstructionSet, discoverInstructions, renderInstructionContext } from './instructions.js';
 export type { InstructionSet, LoadedInstruction } from './instructions.js';
-import { type HookConfig, type HookSet, discoverHooks } from './hooks.js';
+import { type HookConfig, type HookSet, allHooks, applyHookPreferences, discoverHooks } from './hooks.js';
 import { discoverSkills, skillRoots } from './skills.js';
+import { customizationToggle } from './preferences.js';
 
 export interface CustomizationSources {
     workspaceRoot?: string;
+    dataDir?: string;
     copilotHome: string;
     home: string;
+    disabled?: ReadonlySet<string>;
 }
 
 export interface CustomizationSnapshot {
@@ -39,28 +43,51 @@ function fingerprintOf(paths: string[]): string {
 
 /** Discovers instructions, skills, custom agents and hooks for a workspace from the Copilot, Claude and Codex locations. */
 export function discoverCustomizations(sources: CustomizationSources): CustomizationSnapshot {
-    const { workspaceRoot, copilotHome, home } = sources;
-    const instructions = discoverInstructions({ workspaceRoot, copilotHome, home });
-    const skills = discoverSkills(skillRoots(workspaceRoot, copilotHome, home));
+    const { workspaceRoot, copilotHome, home, dataDir, disabled = new Set<string>() } = sources;
+    const instructions = discoverInstructions(sources);
+    for (const file of instructions.files) {
+        Object.assign(file, customizationToggle(disabled, 'instruction', file.path, file.name));
+    }
+    for (const activation of ['always', 'nested', 'matching', 'manual'] as const) {
+        instructions[activation] = instructions[activation].filter((file) => !file.disabledByUser);
+    }
+    const skills = discoverSkills(skillRoots(workspaceRoot, copilotHome, home, dataDir));
+    for (const skill of skills) {
+        Object.assign(skill, customizationToggle(disabled, 'skill', skill.path));
+    }
     const workspaceSkillNames = new Set(
-        skills.filter((skill) => skill.scope === 'workspace').map((skill) => skill.name),
+        skills.filter((skill) => skill.scope === 'workspace' && !skill.disabledByUser).map((skill) => skill.name),
     );
     for (const skill of skills) {
         skill.shadowed = skill.scope === 'user' && workspaceSkillNames.has(skill.name);
     }
-    const { agents, agentHooks, hookIssues } = discoverAgentsWithHooks(agentRoots(workspaceRoot, copilotHome, home));
-    const hooks = discoverHooks({ workspaceRoot, copilotHome });
+    const { agents, agentHooks, hookIssues } = discoverAgentsWithHooks(
+        agentRoots(workspaceRoot, copilotHome, home, dataDir),
+    );
+    for (const agent of agents) {
+        Object.assign(agent, customizationToggle(disabled, 'agent', agent.path));
+    }
+    const hooks = discoverHooks({ workspaceRoot, copilotHome, dataDir });
+    applyHookPreferences(allHooks(hooks, [...agentHooks.values()].flat()), disabled);
     // A rejected map of an agent's hooks is a problem of a file; a dropped entry is reported as such.
     hooks.errors.push(...hookIssues.filter((issue) => issue.event === undefined));
     hooks.dropped.push(...hookIssues.filter((issue) => issue.event !== undefined));
     const fingerprint = fingerprintOf([
         ...instructions.files.map((file) => file.path),
-        ...skills.map((skill) => skill.path),
+        ...skills.map((skill) => join(skill.path, 'SKILL.md')),
         ...agents.map((agent) => agent.path),
         ...hooks.files,
         ...hooks.dirs,
     ]);
-    return { instructions, skills, agents, hooks, agentHooks, fingerprint };
+    const preferences = [
+        ...instructions.files,
+        ...skills,
+        ...agents,
+        ...allHooks(hooks, [...agentHooks.values()].flat()),
+    ]
+        .filter((item) => item.disabledByUser)
+        .map((item) => item.toggleId);
+    return { instructions, skills, agents, hooks, agentHooks, fingerprint: JSON.stringify([fingerprint, preferences]) };
 }
 
 export { renderInstructionContext };

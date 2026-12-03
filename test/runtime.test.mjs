@@ -1,6 +1,8 @@
 // End-to-end tests of the agent runtime process: its HTTP surface, the controller sessions behind it, and the
 // Copilot-compatible configuration it picks up from a workspace and from the user's home.
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -155,6 +157,47 @@ describe('agent runtime', () => {
         assert.equal(unknownId.modelId, 'mock/not-listed');
     });
 
+    it('lists existing sessions while another workspace is still opening', async () => {
+        const session = await runtime.call('POST', '/htp/sessions', { modelId: SCRIPTED });
+        const folder = mkdtempSync(join(tmpdir(), 'htp-pending-workspace-'));
+        const entered = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const mcp = createServer((_request, response) => {
+            entered.resolve();
+            void release.promise.then(() => response.writeHead(404).end());
+        });
+        mcp.listen(0, '127.0.0.1');
+        await once(mcp, 'listening');
+        writeFileSync(
+            join(folder, '.mcp.json'),
+            JSON.stringify({
+                mcpServers: { slow: { type: 'http', url: `http://127.0.0.1:${mcp.address().port}/mcp` } },
+            }),
+        );
+        const open = () => runtime.call('POST', '/htp/workspaces/open', { path: folder, trusted: true }, { raw: true });
+        const opening = open();
+        try {
+            await Promise.race([entered.promise, opening.then(() => assert.fail('The MCP request never started'))]);
+            const listed = await runtime.call('GET', '/htp/sessions?all=1', undefined, { raw: true });
+            assert.equal(listed.status, 200, JSON.stringify(listed.body));
+            assert.ok(listed.body.some(({ id }) => id === session.id));
+
+            const repeated = open();
+            release.resolve();
+            const [first, second] = await Promise.all([opening, repeated]);
+            assert.equal(first.status, 200);
+            assert.deepEqual(second, first);
+        } finally {
+            release.resolve();
+            await opening.catch(() => undefined);
+            mcp.closeAllConnections();
+            await new Promise((resolve) => mcp.close(resolve));
+            await runtime.call('POST', '/htp/workspaces/close', { path: folder });
+            await runtime.call('DELETE', `/htp/sessions/${session.id}`);
+            rmSync(folder, { recursive: true, force: true });
+        }
+    });
+
     it('opens a workspace and reports its customizations, models and git status', async () => {
         const info = await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root });
         controllerId = info.controllerId;
@@ -185,7 +228,17 @@ describe('agent runtime', () => {
         assert.match(skill('broken').error, /name/i);
 
         const agents = custom.agents.map((agent) => agent.name);
-        assert.deepEqual(agents.sort(), ['Reviewer', 'explorer']);
+        assert.deepEqual(agents.sort(), [
+            'Reviewer',
+            'bare',
+            'chain-a',
+            'chain-b',
+            'delegator',
+            'explorer',
+            'ghost',
+            'picky',
+            'seeker',
+        ]);
         assert.deepEqual(
             custom.agents.find((agent) => agent.name === 'explorer').tools,
             ['read', 'search'],
@@ -206,13 +259,11 @@ describe('agent runtime', () => {
         );
         assert.ok(models.some((model) => model.id === SCRIPTED));
         assert.equal(defaultModelId, SCRIPTED);
-        assert.deepEqual(modes.map((mode) => mode.id).sort(), [
-            'agent:explorer',
-            'agent:reviewer',
-            'ask',
-            'build',
-            'plan',
-        ]);
+        // The built-in modes, then one for every custom agent the folder has a file for.
+        assert.deepEqual(
+            modes.map((mode) => mode.id).sort(),
+            [...custom.agents.map((agent) => `agent:${agent.name.toLowerCase()}`), 'ask', 'build', 'plan'].sort(),
+        );
         assert.equal(
             modes.find((mode) => mode.id === 'agent:reviewer').modelId,
             ALTERNATE,
@@ -374,6 +425,61 @@ describe('agent runtime', () => {
         assert.ok(events.some((event) => event.type === 'message_update' && event.event.type === 'text-delta'));
         assert.match(text, /I listed the workspace root/);
         assert.match(text, /README\.md/, 'the answer repeats what the tool returned');
+    });
+
+    it('steers an active turn and keeps its queued follow-up', async () => {
+        const session = await newSession();
+        const observed = observe(runtime.client, controllerId, session.id);
+        const endpoint = `/htp/sessions/${session.id}/messages`;
+        try {
+            await runtime.call('POST', endpoint, { workspacePath: workspace.root, content: '[mock:slow]' });
+            await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta', {
+                label: 'original reply streaming',
+            });
+            await sessionClient(session.id).followUp('Queued fixture direction');
+            await observed.waitFor((event) => event.type === 'follow_up_queued' && event.count === 1, {
+                label: 'follow-up pending',
+            });
+            const steered = await runtime.call(
+                'POST',
+                endpoint,
+                {
+                    workspacePath: workspace.root,
+                    content: 'Steering fixture direction',
+                    steer: true,
+                },
+                { raw: true },
+            );
+            assert.equal(steered.status, 200);
+            await observed.waitFor((event) => event.type === 'agent_end' && event.reason === 'aborted', {
+                label: 'original turn interrupted',
+            });
+            await eventually(
+                () => assistantText(session.id),
+                (text) =>
+                    /You said:.*Steering fixture direction/.test(text) &&
+                    /You said:.*Queued fixture direction/.test(text),
+                'the steering reply and the queued reply',
+            );
+            const { messages } = await sessionClient(session.id).listMessages(session.id, {
+                orderBy: { field: 'createdAt', direction: 'ASC' },
+            });
+            const replies = messages
+                .filter(({ role }) => role === 'assistant')
+                .map(({ content }) =>
+                    content.parts
+                        .filter(({ type }) => type === 'text')
+                        .map(({ text }) => text)
+                        .join(''),
+                );
+            assert.doesNotMatch(replies.join('\n'), /Done working slowly/);
+            const directionReplies = replies.filter((reply) => reply.includes('fixture direction'));
+            assert.equal(directionReplies.length, 2);
+            assert.match(directionReplies[0], /Steering fixture direction/);
+            assert.match(directionReplies[1], /Queued fixture direction/);
+        } finally {
+            observed.close();
+        }
     });
 
     it('edits files without asking, and lists them as the changes of the session', async () => {
@@ -667,5 +773,126 @@ describe('agent runtime', () => {
         assert.equal(definition.kind, 'definition', JSON.stringify(definition));
         assert.equal(definition.locations[0]?.path, file('src/types.ts'));
         assert.equal(definition.locations[0]?.line, 1);
+    });
+
+    it('refreshes native global and workspace customizations with the correct scope and trust', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'htp-native-customizations-'));
+        const global = runtime.dataDir;
+        const skill = '---\nname: native-skill\ndescription: A native skill\n---\nReview the changes.\n';
+        const agent = (name) => `---\nname: ${name}\ndescription: Reviews code\n---\nReview the changes.\n`;
+        const hooks = JSON.stringify({ version: 1, hooks: { sessionStart: [{ command: 'true' }] } });
+        const lsp = (command) =>
+            JSON.stringify({ lspServers: { native: { command, fileExtensions: { '.fixture': 'fixture' } } } });
+        const create = (base, relative, content) =>
+            runtime.call(
+                'POST',
+                '/htp/fs/create',
+                { path: join(base, relative), type: 'file', content },
+                { raw: true },
+            );
+        const createdGlobalFiles = [];
+        try {
+            await runtime.call('POST', '/htp/workspaces/open', { path: root, trusted: false });
+            for (const [base, relative, content] of [
+                [global, 'AGENTS.md', '# Global directions\n'],
+                [
+                    global,
+                    'instructions/nested/global.instructions.md',
+                    "---\napplyTo: '**'\n---\nFollow global conventions.\n",
+                ],
+                [global, 'skills/native-skill/SKILL.md', skill],
+                [global, 'agents/native-reviewer.agent.md', agent('native-reviewer')],
+                [global, 'hooks/global.json', hooks],
+                [global, 'lsp-config.json', lsp('global-lsp')],
+                [
+                    global,
+                    'mcp-config.json',
+                    JSON.stringify({ mcpServers: { native: { command: 'false', disabled: true } } }),
+                ],
+                [root, '.htp/instructions/nested/workspace.instructions.md', 'Follow workspace conventions.\n'],
+                [root, '.htp/skills/native-skill/SKILL.md', skill],
+                [root, '.htp/agents/native-reviewer.agent.md', agent('native-reviewer')],
+                [root, '.agents/agents/codex-reviewer.md', agent('codex-reviewer')],
+                [root, '.htp/hooks/workspace.json', hooks],
+                [root, '.github/lsp.json', lsp('copilot-lsp')],
+                [root, '.htp/lsp.json', lsp('workspace-lsp')],
+            ]) {
+                assert.equal((await create(base, relative, content)).status, 200, relative);
+                if (base === global) {
+                    createdGlobalFiles.push(join(base, relative));
+                }
+            }
+            assert.equal((await create(global, 'AGENTS.md', 'overwrite')).status, 409);
+            assert.equal(readFileSync(join(global, 'AGENTS.md'), 'utf8'), '# Global directions\n');
+
+            const refreshedQuick = await runtime.call(
+                'POST',
+                '/htp/workspaces/refresh',
+                { force: false },
+                { raw: true },
+            );
+            assert.equal(refreshedQuick.status, 200, JSON.stringify(refreshedQuick.body));
+            assert.equal(refreshedQuick.body.rebuilt, true);
+            const unchanged = await runtime.call('POST', '/htp/workspaces/refresh', { force: false });
+            assert.equal(unchanged.rebuilt, false);
+            const quick = await runtime.call('GET', '/htp/customizations');
+            assert.deepEqual(
+                quick.instructions
+                    .filter((entry) => entry.path.startsWith(global))
+                    .map((entry) => [entry.path, entry.activation]),
+                [
+                    [join(global, 'AGENTS.md'), 'always'],
+                    [join(global, 'instructions/nested/global.instructions.md'), 'matching'],
+                ],
+            );
+            assert.equal(quick.agents.find((entry) => entry.name === 'native-reviewer')?.scope, 'user');
+            assert.equal(quick.skills.find((entry) => entry.name === 'native-skill')?.shadowed, false);
+            assert.equal(quick.lspServers.find((entry) => entry.name === 'native')?.command, 'global-lsp');
+            assert.equal(
+                quick.mcpServers.find((entry) => entry.name === 'native')?.sourceFile,
+                join(global, 'mcp-config.json'),
+            );
+            assert.equal(
+                quick.hooks.find((entry) => entry.sourceFile === join(global, 'hooks/global.json'))?.enabled,
+                true,
+            );
+
+            const refreshedWorkspace = await runtime.call(
+                'POST',
+                '/htp/workspaces/refresh',
+                { path: root },
+                { raw: true },
+            );
+            assert.equal(refreshedWorkspace.status, 200, JSON.stringify(refreshedWorkspace.body));
+            const scoped = await runtime.call('GET', `/htp/customizations?workspace=${encode(root)}`);
+            assert.equal(
+                scoped.instructions.find(
+                    (entry) => entry.path === join(root, '.htp/instructions/nested/workspace.instructions.md'),
+                )?.scope,
+                'workspace',
+            );
+            assert.equal(
+                scoped.skills.find((entry) => entry.name === 'native-skill' && entry.scope === 'user')?.shadowed,
+                true,
+            );
+            assert.equal(
+                scoped.agents.find((entry) => entry.name === 'native-reviewer')?.path,
+                join(root, '.htp/agents/native-reviewer.agent.md'),
+            );
+            assert.equal(scoped.agents.find((entry) => entry.name === 'codex-reviewer')?.scope, 'workspace');
+            const server = scoped.lspServers.find((entry) => entry.name === 'native');
+            assert.equal(server?.command, 'workspace-lsp');
+            assert.match(server?.error, /trust/i);
+            const hook = scoped.hooks.find((entry) => entry.sourceFile === join(root, '.htp/hooks/workspace.json'));
+            assert.equal(hook?.enabled, false);
+            assert.match(hook?.error, /trust/i);
+        } finally {
+            await runtime.call('POST', '/htp/workspaces/close', { path: root });
+            rmSync(root, { recursive: true, force: true });
+            for (const path of createdGlobalFiles) {
+                rmSync(path, { force: true });
+            }
+            await runtime.call('POST', '/htp/workspaces/refresh', {});
+        }
     });
 });

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState } from '../state/app';
 import { workspaceName } from '../state/app';
 import type { SessionSummary } from '../../shared/protocol';
-import { errorMessage } from '../lib/format';
+import { pendingUserMessage } from '../lib/messages';
 import { SessionConnection } from '../hooks/useSession';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
@@ -158,6 +158,14 @@ function SessionPane({
             }),
     );
     const view = useStore(connection.view);
+    const [openingMessage] = useState(() => {
+        const content = app.openingPrompt(session.id);
+        return content ? pendingUserMessage('pending-opening', content) : undefined;
+    });
+    const transcriptView =
+        openingMessage && app.openingPrompt(session.id)
+            ? { ...view, liveMessages: [openingMessage, ...view.liveMessages] }
+            : view;
     const running = view.running;
     const pane = useRef<HTMLDivElement>(null);
 
@@ -166,11 +174,20 @@ function SessionPane({
     }, [running]);
 
     useEffect(() => {
-        connection
-            .open()
-            .catch((error: unknown) => connection.view.set({ status: 'error', error: errorMessage(error) }));
+        void connection.open();
         return (): void => connection.close();
     }, [connection]);
+
+    useEffect(() => {
+        if (view.status === 'live') {
+            const content = app.takeOpeningPrompt(session.id);
+            if (content) {
+                connection
+                    .send(content, openingMessage)
+                    .catch((error: unknown) => app.fail(error, 'Sending the message'));
+            }
+        }
+    }, [app, connection, openingMessage, session.id, view.status]);
 
     // Escape stops a running agent, as in the VS Code Agents window. The conversation has to be the one on screen,
     // and nothing nearer may have taken the key: a menu or the `/` commands that closed on it closed on that key.
@@ -214,7 +231,12 @@ function SessionPane({
                     </span>
                 )}
             </header>
-            <Transcript app={app} connection={connection} view={view} queued={running ? queued : NO_FOLLOW_UPS} />
+            <Transcript
+                app={app}
+                connection={connection}
+                view={transcriptView}
+                queued={running ? queued : NO_FOLLOW_UPS}
+            />
             <Composer app={app} session={{ connection, view }} placeholder="Ask anything, or describe a task" />
         </div>
     );

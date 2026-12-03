@@ -1,8 +1,17 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import type { HookEvent, HookInfo, HookIssue, HookKind, HookSource } from '../../shared/protocol.js';
+import type {
+    CustomizationToggle,
+    HookEvent,
+    HookInfo,
+    HookIssue,
+    HookKind,
+    HookSource,
+} from '../../shared/protocol.js';
 import { TOOL } from '../tools.js';
 import { parseJsonc } from '../util.js';
+import { customizationToggle } from './preferences.js';
 
 /** Every event by the lower-cased spelling of its runtime name and of the aliases that select it. */
 const EVENT_NAMES: Record<string, HookEvent> = {
@@ -103,7 +112,9 @@ export interface HookAgent {
     sourceFile: string;
 }
 
-export interface HookConfigBase {
+export interface HookConfigBase extends CustomizationToggle {
+    /** Keeps a hook's preference attached to its definition when other hooks are inserted or reordered. */
+    entryId?: string;
     event: HookEvent;
     /** True when the event was written the VS Code way, which selects that payload. */
     vscodeFormat: boolean;
@@ -479,9 +490,14 @@ function parseHooksMap(
         if (!Array.isArray(entries)) {
             return { hooks: [], dropped, error: `the hooks of "${key}" are not a list` };
         }
+        const occurrences = new Map<string, number>();
         for (const entry of entriesOf(entries, named.event)) {
             const parsed = parseHookEntry(entry, { ...named, ...context });
             if (parsed.hook) {
+                const digest = createHash('sha256').update(JSON.stringify(entry)).digest('hex');
+                const count = occurrences.get(digest) ?? 0;
+                occurrences.set(digest, count + 1);
+                parsed.hook.entryId = `${key}:${digest}:${count}`;
                 hooks.push(parsed.hook);
             } else {
                 dropped.push({ event: key, reason: parsed.reason ?? 'invalid' });
@@ -621,10 +637,12 @@ export function policyHookFiles(): string[] {
  * then the user's own; the hooks of the open folder wait for trust, like its MCP servers. Hooks of plugins are not
  * read: this app has no plugins yet.
  */
-export function discoverHooks(options: { workspaceRoot?: string; copilotHome: string }): HookSet {
-    const { workspaceRoot, copilotHome } = options;
-    const userHooksDir = join(copilotHome, 'hooks');
-    const workspaceHooksDir = join(workspaceRoot ?? '', '.github', 'hooks');
+export function discoverHooks(options: { workspaceRoot?: string; copilotHome: string; dataDir?: string }): HookSet {
+    const { workspaceRoot, copilotHome, dataDir } = options;
+    const userHooksDirs = [...new Set([join(copilotHome, 'hooks'), ...(dataDir ? [join(dataDir, 'hooks')] : [])])];
+    const workspaceHooksDirs = workspaceRoot
+        ? [join(workspaceRoot, '.github', 'hooks'), join(workspaceRoot, '.htp', 'hooks')]
+        : [];
     const settings: [string, HookSource][] = [[join(copilotHome, 'settings.json'), 'user' as const]];
     for (const relative of [
         '.github/copilot/settings.json',
@@ -638,12 +656,12 @@ export function discoverHooks(options: { workspaceRoot?: string; copilotHome: st
     }
     const parts: HookSet[] = [
         ...policyHookFiles().map((file) => readHookFile(file, 'policy')),
-        ...jsonFiles(userHooksDir).map((file) => readHookFile(file, 'user')),
+        ...userHooksDirs.flatMap(jsonFiles).map((file) => readHookFile(file, 'user')),
         ...settings.map(([file, source]) => readSettingsFile(file, source)),
-        ...(workspaceRoot ? jsonFiles(workspaceHooksDir) : []).map((file) => readHookFile(file, 'workspace')),
+        ...workspaceHooksDirs.flatMap(jsonFiles).map((file) => readHookFile(file, 'workspace')),
     ];
     const set = emptyHookSet();
-    set.dirs = [policyHookDir(), userHooksDir, ...(workspaceRoot ? [workspaceHooksDir] : [])];
+    set.dirs = [policyHookDir(), ...userHooksDirs, ...workspaceHooksDirs];
     const disabling = parts.find((part) => part.allDisabled)?.files[0];
     set.allDisabled = disabling !== undefined;
     for (const part of parts) {
@@ -694,7 +712,7 @@ export function effectiveHooks(set: HookSet, options: { trusted: boolean; agent?
     }
     const needsTrust = (hook: HookConfig): boolean => hook.source === 'workspace' || hook.agent?.scope === 'workspace';
     return [...set.always, ...set.workspace, ...(options.agent ?? [])].filter(
-        (hook) => options.trusted || !needsTrust(hook),
+        (hook) => !hook.disabledByUser && (options.trusted || !needsTrust(hook)),
     );
 }
 
@@ -719,7 +737,7 @@ export function hookSummary(hook: HookConfig): string {
 /** Hooks as the Customizations view lists them: each with whether it runs now, and why not when it does not. */
 export function hookInfos(
     hooks: HookConfig[],
-    options: { trusted: boolean; disabledBy?: Map<HookConfig, string> },
+    options: { trusted: boolean; disabledBy?: Map<HookConfig, string>; disabledAgents?: Set<string> },
 ): HookInfo[] {
     return hooks.map((hook) => {
         const info: HookInfo = {
@@ -731,7 +749,14 @@ export function hookInfos(
             ...(hook.matcherText === undefined ? {} : { matcher: hook.matcherText }),
             ...(hook.agent ? { agent: { id: hook.agent.id, name: hook.agent.name } } : {}),
             enabled: true,
+            ...(hook.toggleId !== undefined ? { toggleId: hook.toggleId, disabledByUser: hook.disabledByUser } : {}),
         };
+        if (hook.disabledByUser) {
+            return { ...info, enabled: false, error: 'Disabled in Customizations' };
+        }
+        if (hook.agent && options.disabledAgents?.has(hook.agent.id)) {
+            return { ...info, enabled: false, error: 'The agent is disabled in Customizations' };
+        }
         if (options.disabledBy?.has(hook)) {
             return { ...info, enabled: false, error: `Disabled by disableAllHooks in ${options.disabledBy.get(hook)}` };
         }
@@ -743,4 +768,12 @@ export function hookInfos(
 /** Every hook of a set on one list, the ones that run first: for the view and the fingerprint. */
 export function allHooks(set: HookSet, agentHooks: HookConfig[] = []): HookConfig[] {
     return [...set.always, ...set.workspace, ...agentHooks, ...set.disabled.map((entry) => entry.hook)];
+}
+
+export function applyHookPreferences(hooks: HookConfig[], disabled: ReadonlySet<string>): void {
+    for (const hook of hooks) {
+        if (hook.source !== 'policy' && hook.entryId) {
+            Object.assign(hook, customizationToggle(disabled, 'hook', hook.sourceFile, hook.entryId));
+        }
+    }
 }

@@ -5,13 +5,12 @@ window. It runs an agent on a folder you open and reads the customization files 
 Claude Code and Codex: `AGENTS.md`, skills, custom agents, hooks, MCP servers and language servers.
 
 > **Status: working prototype.** Everything below is verified by automated tests against a scripted test model.
-> Not verified yet: a run in which a real model edits a repository, and completing an OpenID sign-in for an MCP
-> server in a browser. See [Known limits](#known-limits).
+> A run in which a real model edits a repository remains to be verified. See [Known limits](#known-limits).
 
 ## What it does
 
 - **Chat with an agent** that reads, edits and searches your folder, runs terminal commands, reports language-server
-  diagnostics, loads skills, calls MCP tools and delegates to custom agents.
+  diagnostics, loads skills, calls MCP tools and delegates to custom agents, which can delegate in turn.
 - **Modes**: Agent (changes things), Ask (reads only), Plan (writes only the plan file, waits for your approval, then
   carries the plan out in Agent mode), plus the custom agents your files define.
 - **Permissions**: by default reading and editing are allowed, and terminal commands and MCP tools wait for your
@@ -22,6 +21,8 @@ Claude Code and Codex: `AGENTS.md`, skills, custom agents, hooks, MCP servers an
 - **Copilot-compatible configuration**, read from the folder and from your home directory (see below).
 - **Hooks**: commands or HTTP endpoints that run when the agent calls a tool, when a turn starts or ends, around
   subagents and at the start and end of a session, in the format of Copilot's hooks.
+- **Code mode** (off by default): the agent answers what needs several reads with one TypeScript program, in an
+  interpreter that can reach nothing but the reading tools.
 
 ## Quick start
 
@@ -36,6 +37,21 @@ npm start
 
 The `postinstall` step downloads the Electron binary. A package manager that skips install scripts leaves it out;
 run `node node_modules/electron/install.js` once in that case.
+
+On Linux, installing the terminal's native dependency requires Python 3, Make, and a C++ compiler.
+
+### Standalone Linux build
+
+On Linux, run `npm ci` and `npm run package:linux` to build an AppImage for the machine's architecture. The output
+is `release/harness-the-power-<version>-<arch>.AppImage`. For example, on x86-64:
+
+```sh
+./release/harness-the-power-0.1.0-x86_64.AppImage
+```
+
+The AppImage bundles Electron, the terminal's native module, and the TypeScript language server. It runs without a
+separate Node.js or Electron installation. Use an absolute path as an argument to open a workspace on launch.
+The app uses the same user data folder as the development build.
 
 ### A model
 
@@ -66,6 +82,19 @@ The **Reasoning** picker next to the model shows supported effort levels for Ope
 with published levels. The effort is saved with the conversation for the selected model. Choose **Default** to use
 the provider’s default effort.
 
+### External folders
+
+In **Settings → External folders**, select a workspace and add a folder by absolute path or with `~/`. Choose
+**Read-only** to let agents open, list, and search files there, or **Read/write** to also allow in-place edits.
+Grants apply to that workspace’s file tools, including its Telegram sessions. Remove a grant to revoke access.
+
+### Agent memory
+
+In Agent mode, ask the agent to remember or forget a preference or project decision. Saved notes are local and
+available in new conversations in the same workspace. Quick Chat has its own notes. Ask and Plan can read notes.
+Telegram keeps a separate set of notes per user, bot and workspace. `/new` starts a fresh conversation and keeps
+those notes. A Telegram conversation continued from the desktop still uses its original Telegram memory.
+
 ### Context compaction
 
 Long conversations are automatically summarized while their original messages remain in the transcript. In
@@ -77,21 +106,54 @@ earlier summaries, and replies.
 
 ## Configuration it reads
 
-`$COPILOT_HOME` is `~/.copilot` unless the variable is set. When a folder and your home define a skill or an agent with
-the same name, the folder's wins.
+On Linux, the app profile is `~/.config/harness-the-power/`, or `$XDG_CONFIG_HOME/harness-the-power/` when set.
+On first launch, the desktop app moves the old `Harness the Power` profile if the new directory is absent. If both
+directories exist, it uses the new one and leaves the old profile intact.
 
-| Purpose          | In the folder                                                                                                                                                                      | In your home                                                                                                                                                      |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Instructions     | `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/CLAUDE.md`, `.github/AGENTS.md`, `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.claude/rules/*.md` | `$COPILOT_HOME/copilot-instructions.md`, `$COPILOT_HOME/instructions/*.instructions.md`, `$COPILOT_HOME/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.claude/rules/*.md` |
-| Skills           | `.github/skills`, `.claude/skills`, `.agents/skills`                                                                                                                               | `$COPILOT_HOME/skills`, `~/.claude/skills`, `~/.agents/skills`                                                                                                    |
-| Custom agents    | `.github/agents/*.agent.md`, `.claude/agents/*.md`                                                                                                                                 | `$COPILOT_HOME/agents`, `~/.claude/agents`                                                                                                                        |
-| MCP servers      | `.mcp.json` (`mcpServers`), `.vscode/mcp.json` (`servers`)                                                                                                                         | `$COPILOT_HOME/mcp-config.json`                                                                                                                                   |
-| Language servers | `.github/lsp.json`                                                                                                                                                                 | `$COPILOT_HOME/lsp-config.json`                                                                                                                                   |
-| Hooks            | `.github/hooks/*.json`, and the `hooks` block of `.github/copilot/settings.json`, `settings.local.json`, `.claude/settings.json`, `.claude/settings.local.json`                    | `$COPILOT_HOME/hooks/*.json`, and the `hooks` block of `$COPILOT_HOME/settings.json`                                                                              |
+In **Customizations**, choose **Global** or **Workspace**, then choose a file type under **New**. Global files go
+into the app profile and can be created with no workspace open.
+
+| Purpose          | Global, relative to the app profile              | Workspace creation path                            |
+| ---------------- | ------------------------------------------------ | -------------------------------------------------- |
+| Instructions     | `AGENTS.md`, `instructions/**/*.instructions.md` | `AGENTS.md`, `.htp/instructions/*.instructions.md` |
+| Skills           | `skills/<name>/SKILL.md`                         | `.htp/skills/<name>/SKILL.md`                      |
+| Custom agents    | `agents/*.agent.md`                              | `.htp/agents/*.agent.md`                           |
+| MCP servers      | `mcp-config.json`                                | `.mcp.json`                                        |
+| Language servers | `lsp-config.json`                                | `.htp/lsp.json`                                    |
+| Hooks            | `hooks/*.json`                                   | `.htp/hooks/*.json`                                |
+
+The compatible locations also apply. `$COPILOT_HOME` defaults to `~/.copilot`.
+
+- **Skills** also come from `.github/skills`, `.claude/skills`, `.agents/skills`, `$COPILOT_HOME/skills`,
+  `~/.claude/skills`, and `~/.agents/skills`. A workspace skill shadows a global skill of the same name.
+- **Agents** use the first matching ID in `.htp/agents`, `.github/agents`, `.claude/agents`, `.agents/agents`,
+  then the app profile's `agents`, `$COPILOT_HOME/agents`, and `~/.claude/agents`.
+- **MCP** merges by name in this order, with later definitions winning: `$COPILOT_HOME/mcp-config.json`, the app
+  profile's `mcp-config.json`, workspace `.mcp.json`, and `.vscode/mcp.json`.
+- **Language servers** merge by name in this order, with later definitions winning: `$COPILOT_HOME/lsp-config.json`,
+  the app profile's `lsp-config.json`, `.github/lsp.json`, and `.htp/lsp.json`.
+
+Use the **Enabled** checkbox in **Customizations** to turn individual instructions, skills, agents, hooks, MCP
+servers, and language servers off or back on. The app saves these choices in your profile and keeps the original
+files. A global item's checkbox applies wherever that definition is used. Running turns finish with the settings
+they started with. A chat whose selected agent is disabled switches to **Ask** on its next turn. System policy hooks
+are managed by the system administrator.
+
+In **Customizations → MCP servers**, choose **Sign in** when a remote server requests OAuth. Harness the Power opens
+your browser and connects after you approve access. Servers such as Linear can register an OAuth client automatically.
+If a server requires a registered client, set `oauthClientId` or `clientMetadataUrl` in its configuration.
+OAuth credentials are saved in `mcp-oauth/` under the app data directory. Global servers share one sign-in across
+workspaces. Servers configured inside a workspace use credentials for that workspace.
+**Stop** disconnects an individual server for the current workspace or Quick Chat until you choose **Start** or
+restart the app. A stopped server's tools are unavailable to new agent turns.
 
 How instruction files apply:
 
-- `AGENTS.md` at the root, `copilot-instructions.md` and your personal instructions are part of every request.
+- Workspace-wide instructions include `.github/copilot-instructions.md`, `.github/AGENTS.md`, and the first existing
+  root file from `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, and `.claude/CLAUDE.md`. Personal instructions are added first
+  from `$COPILOT_HOME/copilot-instructions.md`, `$COPILOT_HOME/AGENTS.md`, `~/.claude/CLAUDE.md`, and the app profile.
+- Path rules also come from `.github/instructions`, `$COPILOT_HOME/instructions`, `.claude/rules`, and
+  `~/.claude/rules`.
 - An `AGENTS.md`, `CLAUDE.md` or `CONTEXT.md` in a subfolder is added when the agent first works with a file there.
 - A `.instructions.md` file with `applyTo` is added when the agent works with a file that matches the pattern.
 - A `.instructions.md` file with only a `description` is listed for the agent, which reads it when a task matches.
@@ -132,7 +194,61 @@ Tools a mode leaves out are shown greyed, after the ones it has. Each row says w
 permissions treat it (reading, editing, running a command, an MCP tool), and whether the tool has an approval rule of
 its own. Assembling the tools needs a model, so until one is picked the tab says so instead of listing.
 
+### Agents starting other agents
+
+In Agent mode the main agent can delegate focused tasks and run independent assignments in parallel. It can choose
+a configured custom agent, Explorer (`explore`) for read-only investigation, or Generic (`generic`) for
+implementation and verification. Generic always starts in a fresh context. It uses workspace tools allowed by the
+calling agent and preapproved by the session. Tools that need approval stay with the main agent.
+The front matter of a custom agent file says which tools the agent has, and which agents it may start:
+
+- `tools` absent or `*` gives every tool. A list gives only those it names: Copilot's aliases (`read`, `search`,
+  `edit`, `execute`, `agent`, `todo`) or a tool's name. An empty list gives none. A name that matches nothing is
+  ignored.
+- `Agent(reviewer)` is the agent tool with a list of the agents it may start, by name or by id. An agent that is not
+  on the list cannot be started from it. The list holds for a subagent as well, where Claude Code ignores it.
+- `disallowed-tools` (or `disallowedTools`) takes tools away from those allowed, the agent tool included.
+
+An agent that has the agent tool may start another agent from inside a subagent, so agents can work in layers. The
+nesting stops three subagents below the main conversation: an agent at that depth is given no agent tool and does the
+work itself. A subagent started this way is shown in the transcript like any other, and `subagentStart`, `subagentStop`
+and the hooks of its file run inside it.
+
+An agent with a list starts each subagent in a context of its own. It cannot fork the conversation into one, as an
+agent without a list can: a fork runs the agent of the session again on a copy of the conversation, not an agent of
+the list.
+
+A delegation may specify `modelId` and `reasoningEffort`. The effort must be supported by the model that runs the
+task. A fresh run without a model override uses the model from the agent file when available, or the session model.
+A fork uses the parent model.
+
+The skill tools (`skill`, `skill_read`, `skill_search`) are the one exception to a subagent's list: Mastra gives them
+to every agent of a folder that has skills.
+
 Type `/` in the prompt box to invoke a skill or switch to a custom agent.
+
+### Code mode
+
+Settings has a switch for Code mode, which is off by default. With it on the agent has one more tool,
+`execute_typescript`, which is [Mastra's Code Mode](https://mastra.ai/docs/agents/code-mode): instead of calling the
+reading tools one at a time, the agent writes a TypeScript program that calls them as `external_*` functions and
+returns a single result. That saves round-trips, keeps large tool responses out of the context, and does arithmetic
+in JavaScript instead of in the model.
+
+The program runs in a QuickJS interpreter compiled to WebAssembly ([`@mastra/quickjs`](https://mastra.ai/reference/tools/quickjs-transport)),
+in-process. The interpreter is a boundary of its own: the program has no file, network or process access, and can do
+nothing beyond calling the tools it was given. Those are the reading tools the workspace provides, `view`,
+`find_files`, `search_content`, `file_info`, `lsp_inspect` and `lsp_diagnostics`. So the tool counts as reading and
+never waits for an approval, and nothing that writes or runs a command is given to it.
+
+- Agent, Ask and Plan mode have the tool. A custom agent has it when its file names `code` (or `execute_typescript`),
+  or gives it every tool, and its programs can call only the reading tools the file allows. The same goes for a
+  subagent.
+- The hooks of a session run for a tool the program calls. A `preToolUse` hook that denies it fails the program, and
+  the agent is told why.
+- A program ends after 30 seconds, which is Mastra's default.
+
+Switching Code mode on or off rebuilds the controllers. One with a run going is rebuilt once the run has ended.
 
 ## Trusting a folder
 
@@ -154,12 +270,12 @@ that of the
 [Copilot hooks reference](https://docs.github.com/en/copilot/reference/hooks-reference), so the hooks you already
 have run here too. Where they are read from:
 
-| Source | Location                                                                                                                                                                           | Runs                                                |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| Policy | `/etc/github-copilot/policy.d/*.json` (Linux, macOS), `%ProgramData%\GitHub\Copilot\policy.d\*.json` (Windows)                                                                     | Always; no setting switches them off                |
-| User   | `$COPILOT_HOME/hooks/*.json`, and the `hooks` block of `$COPILOT_HOME/settings.json`                                                                                               | Always                                              |
-| Folder | `.github/hooks/*.json`, and the `hooks` block of `.github/copilot/settings.json`, `.github/copilot/settings.local.json`, `.claude/settings.json` and `.claude/settings.local.json` | Once the folder is trusted                          |
-| Agent  | `hooks:` in the front matter of a custom agent                                                                                                                                     | While that agent is selected, or runs as a subagent |
+| Source | Location                                                                                                                                                                                                     | Runs                                                |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| Policy | `/etc/github-copilot/policy.d/*.json` (Linux, macOS), `%ProgramData%\GitHub\Copilot\policy.d\*.json` (Windows)                                                                                               | Always; no setting switches them off                |
+| User   | `$COPILOT_HOME/hooks/*.json`, the app profile's `hooks/*.json`, and the `hooks` block of `$COPILOT_HOME/settings.json`                                                                                       | Always                                              |
+| Folder | The `hooks` blocks of `.github/copilot/settings.json`, `.github/copilot/settings.local.json`, `.claude/settings.json` and `.claude/settings.local.json`, then `.github/hooks/*.json` and `.htp/hooks/*.json` | Once the folder is trusted                          |
+| Agent  | `hooks:` in the front matter of a custom agent                                                                                                                                                               | While that agent is selected, or runs as a subagent |
 
 A hook file is `{ "version": 1, "hooks": { <event>: [ ...entries ] } }`. The **Hooks** tab of the Customizations view
 lists every hook with whether it runs, and what is wrong with a file that could not be read. The **New** menu makes a
@@ -316,24 +432,60 @@ The runtime reads `.env` files from the app folder and from the data folder. The
 
 ## Keyboard shortcuts
 
-| Keys                   | Action                                                                                              |
-| ---------------------- | --------------------------------------------------------------------------------------------------- |
-| `Ctrl+N`               | New session                                                                                         |
-| `Ctrl+O`               | Open a folder                                                                                       |
-| `Ctrl+,`               | Settings                                                                                            |
-| `Ctrl+B`, `Ctrl+Alt+B` | Show or hide the side panel, the Changes and Files panel                                            |
-| `Ctrl+S`               | Save the open file                                                                                  |
-| `Enter`, `Shift+Enter` | Send, insert a new line                                                                             |
-| `Esc`                  | Stop the agent of the conversation on screen. An open menu or the `/` commands take the key instead |
-| `/`                    | Skills and agents in the prompt box                                                                 |
-| `↑`, `↓`, `Tab`, `Esc` | Move in an open menu; `Esc` closes it and returns to its button                                     |
+| Keys                     | Action                                                                                              |
+| ------------------------ | --------------------------------------------------------------------------------------------------- |
+| `Ctrl+N`                 | New session                                                                                         |
+| `Ctrl+O`                 | Open a folder                                                                                       |
+| `Ctrl+,`                 | Settings                                                                                            |
+| `Ctrl+B`, `Ctrl+Alt+B`   | Show or hide the side panel, the Changes and Files panel                                            |
+| `Ctrl+S`                 | Save the open file                                                                                  |
+| `Alt+Z`                  | Toggle word wrap in the editor                                                                      |
+| `Ctrl+PgUp`              | Switch to the previous open tab, wrapping to the last tab                                           |
+| `Ctrl+PgDn`              | Switch to the next open tab, wrapping to the conversation                                           |
+| `` Ctrl+` ``             | Show or hide the terminal                                                                           |
+| `Enter`, `Shift+Enter`   | Send or queue a follow-up, insert a new line                                                        |
+| `Ctrl+Enter` / `⌘+Enter` | Interrupt the running turn and send a steering message                                              |
+| `Esc`                    | Stop the agent of the conversation on screen. An open menu or the `/` commands take the key instead |
+| `/`                      | Skills and agents in the prompt box                                                                 |
+| `↑`, `↓`, `Tab`, `Esc`   | Move in an open menu; `Esc` closes it and returns to its button                                     |
+
+## Terminal
+
+Press `` Ctrl+` `` to show or hide the terminal. Choose **Terminal → New Terminal** or use the terminal button beside
+the editor tabs to open another shell. The terminal opens in the current workspace, or your home directory for a
+quick chat. Each tab has its own shell. Switching tabs keeps it running and closing the tab ends the shell. Commands
+you type run locally with your user's permissions.
+
+## Telegram tasks
+
+In **Settings → Telegram**, enter a token from [BotFather](https://t.me/BotFather) and one or more numeric Telegram
+user IDs separated by commas. To find an ID, have that user send the new bot a private message and inspect `message.from.id` with Telegram's
+[getUpdates API](https://core.telegram.org/bots/api#getupdates) before enabling polling. Choose **Scratch Workspace**,
+an open project workspace, or **Quick Chat**, select an agent or mode, then enable **Accept tasks from Telegram** and save.
+
+The app creates Scratch Workspace under its data directory and opens it on demand, including after a restart.
+Select **Agent** mode to use shell tools such as `gh` with approval from Telegram. You can send PR links from
+different repositories in the same conversation without switching the workspace.
+
+Each allowed user has a separate conversation in the selected workspace and mode. Follow-ups keep their context
+across restarts. Send `/new` or select it from the bot's command menu to start a fresh conversation. The conversations share access to the
+selected workspace under the agent's normal permissions.
+
+The bot reacts to each accepted task with 👀 and posts an activity update every two minutes while the agent is working.
+It sends immediate notices when the agent needs approval or input, resumes work, or finishes. Periodic updates pause
+while the agent is waiting for you.
+
+For a pending tool request, the user who started the turn can choose **Approve once** or **Deny** in Telegram.
+Use the desktop app for other input and for pending approvals from an earlier app run. The integration uses the
+[Telegram adapter documented by Mastra](https://mastra.ai/integrations/channels/telegram) in polling mode while
+the app is running. Use a dedicated bot with no webhook or other polling client. The token is stored separately
+from the app's regular settings in the local profile, with owner-only permissions on Unix.
 
 ## Known limits
 
 - **No real-model run yet.** The tests use the scripted model. Agent titles, for one, are only generated from a real
   conversation.
-- **MCP sign-in** is implemented with the OAuth flow of Mastra's MCP client, but no test completes it in a browser.
-- **Steering and the follow-up queue** are wired to the session API and not covered by a test.
+- **MCP sign-in** is tested with a local OAuth server. Live browser consent with Linear remains to be verified.
 - **Hooks** are verified against the scripted model only. `powershell` command hooks have not been run, since only
   Linux has been tried.
 - The folder is rescanned before each message, so a very large repository slows sending down.

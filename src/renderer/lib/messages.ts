@@ -1,5 +1,9 @@
 import type { MastraDBMessage } from '@mastra/client-js';
 
+export function pendingUserMessage(id: string, text: string): MastraDBMessage {
+    return { id, role: 'user', createdAt: new Date(), content: { format: 2, parts: [{ type: 'text', text }] } };
+}
+
 export function isUserMessage(message: MastraDBMessage): boolean {
     return (
         message.role === 'user' ||

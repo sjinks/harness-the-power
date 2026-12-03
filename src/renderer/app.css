@@ -99,8 +99,11 @@ button {
 .cyber-btn--ghost {
     --btn-border-color: var(--htp-line);
     --frame-border-color: var(--htp-line);
-    color: var(--color-text-secondary);
     border-color: var(--htp-line);
+}
+
+.cyber-btn--ghost:not(:hover, :active, [aria-pressed='true'], .cyber-btn--loading, [aria-busy='true']) {
+    color: var(--color-text-secondary);
 }
 
 .cyber-input,
@@ -847,6 +850,29 @@ button {
     display: none;
 }
 
+.htp-tabs__action {
+    align-self: center;
+    flex-shrink: 0;
+}
+
+.htp-terminal {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding: var(--space-sm);
+    background: var(--color-bg-primary);
+}
+
+.htp-terminal__screen {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--color-bg-primary);
+    color: var(--color-text-primary);
+}
+
 /* ---------- Chat ---------- */
 .htp-chat {
     display: flex;
@@ -904,6 +930,10 @@ button {
     scroll-padding-block: var(--space-lg);
 }
 
+.htp-transcript[data-following-latest='true'] {
+    overflow-anchor: none;
+}
+
 .htp-transcript__inner {
     display: flex;
     flex-direction: column;
@@ -942,7 +972,9 @@ button {
 }
 
 .htp-msg--user {
-    justify-content: flex-end;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--space-2xs);
     padding-inline-start: 15%;
 }
 
@@ -984,6 +1016,19 @@ button {
     user-select: text;
 }
 
+.htp-msg__time {
+    color: var(--color-text-muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+}
+
+.htp-msg__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    align-self: flex-start;
+}
+
 .htp-msg__meta {
     align-self: flex-end;
     font-family: var(--font-mono);
@@ -1006,6 +1051,7 @@ button {
 
 .htp-working {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-sm);
     padding: var(--space-xs) 0;
@@ -1905,6 +1951,19 @@ button {
     min-height: 0;
 }
 
+/* Monaco mounts fixed menus in a shadow root outside the editor's themed subtree. */
+.shadow-root-host,
+.context-view.monaco-menu-container {
+    --vscode-menu-background: var(--color-bg-elevated);
+    --vscode-menu-foreground: var(--color-text-primary);
+    --vscode-menu-border: var(--htp-line);
+    --vscode-menu-separatorBackground: var(--htp-line);
+    --vscode-list-hoverBackground: var(--htp-active);
+    --vscode-list-hoverForeground: var(--color-text-primary);
+    --vscode-widget-shadow: #0009;
+    --vscode-cornerRadius-large: var(--radius-sm);
+}
+
 .htp-file--document {
     overflow-y: auto;
 }
@@ -2009,8 +2068,9 @@ button {
     text-align: start;
 }
 
+.htp-table th,
 .htp-table td {
-    vertical-align: top;
+    vertical-align: middle;
 }
 
 .htp-table td:first-child {
@@ -2030,6 +2090,23 @@ button {
 .htp-table td:last-child {
     width: 34%;
     max-width: 420px;
+}
+
+.htp-table td.htp-customization-enabled {
+    width: 1%;
+    min-width: 0;
+    text-align: center;
+}
+
+.htp-table .htp-customization-enabled + td {
+    width: auto;
+    min-width: 170px;
+    max-width: 440px;
+}
+
+.htp-table .htp-customization-enabled + td + td {
+    width: 90px;
+    min-width: 0;
 }
 
 .htp-cell__detail {
@@ -2084,6 +2161,33 @@ button {
     align-items: center;
     gap: var(--space-xs);
     user-select: text;
+}
+
+.htp-external-folders {
+    display: grid;
+    gap: var(--space-sm);
+}
+
+.htp-external-folders p {
+    margin: 0;
+}
+
+.htp-external-folders code {
+    overflow-wrap: anywhere;
+}
+
+.htp-telegram-fields {
+    display: grid;
+    gap: var(--space-sm);
+    margin: 0;
+    max-width: 36rem;
+    padding: 0;
+    border: 0;
+}
+
+.htp-telegram-fields > label:not(.cyber-checkbox) {
+    display: grid;
+    gap: var(--space-2xs);
 }
 
 .htp-chatgpt-settings {
@@ -2370,12 +2474,16 @@ button {
 }
 
 /* The Tools table has a short name, a long description and two columns of badges: the reverse of the usual. */
+.htp-tools {
+    container-type: inline-size;
+}
+
 .htp-table--tools {
     table-layout: fixed;
 }
 
 .htp-table--tools th:nth-child(1) {
-    width: 11.5rem;
+    width: min(11.5rem, 22cqw);
 }
 
 .htp-table--tools th:nth-child(2) {
@@ -2383,11 +2491,11 @@ button {
 }
 
 .htp-table--tools th:nth-child(3) {
-    width: 5.5rem;
+    width: min(5.5rem, 15cqw);
 }
 
 .htp-table--tools th:nth-child(4) {
-    width: 9.5rem;
+    width: min(9.5rem, 23cqw);
 }
 
 .htp-table--tools td {

@@ -1,8 +1,9 @@
 import { strict as assert } from 'node:assert';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { MastraClient } from '@mastra/client-js';
 import { startRuntime } from '../dist/runtime/runtime.js';
 import { WorkspaceManager } from '../dist/runtime/workspaces.js';
 
@@ -31,6 +32,15 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     const reasoningModel = 'chatgpt/gpt-5';
     const otherModel = 'chatgpt/gpt-4o';
     const requests = [];
+    await mkdir(join(dataDir, 'agents'));
+    await writeFile(
+        join(dataDir, 'agents', 'fixture-worker.agent.md'),
+        '---\nname: fixture-worker\ndescription: Worker fixture\ntools: []\n---\nComplete the assignment.',
+    );
+    await writeFile(
+        join(dataDir, 'agents', 'fixture-delegator.agent.md'),
+        "---\nname: fixture-delegator\ndescription: Delegator fixture\ntools: ['Agent(generic)']\n---\nDelegate the assignment.",
+    );
     const loopbackFetch = fetch;
     const streamed = (events) =>
         new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
@@ -53,11 +63,46 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         if (target.href === 'https://api.openai.com/v1/responses') {
             const request = JSON.parse(init.body);
             requests.push(request);
+            const last = request.input?.at(-1);
+            const delegation =
+                last?.role === 'user' &&
+                /Delegate fixture (fresh|forked|allowlisted)/.exec(JSON.stringify(last.content));
+            if (delegation) {
+                const kind = delegation[1];
+                const forked = kind === 'forked';
+                const item = {
+                    type: 'function_call',
+                    id: `fc_reasoning_${kind}`,
+                    call_id: `call_reasoning_${kind}`,
+                    name: 'subagent',
+                    arguments: JSON.stringify({
+                        agentType: forked ? 'agent:fixture-worker' : 'generic',
+                        task: `Reasoning fixture assignment for ${kind}`,
+                        reasoningEffort: 'low',
+                        ...(forked && { forked: true, modelId: otherModel }),
+                    }),
+                };
+                return streamed([
+                    { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+                    { type: 'response.output_item.done', output_index: 0, item: { ...item, status: 'completed' } },
+                    { type: 'response.completed', response: {} },
+                ]);
+            }
             const id = `message_${requests.length}`;
             return streamed([
                 { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id } },
                 { type: 'response.output_text.delta', item_id: id, output_index: 0, delta: 'Hello.' },
-                { type: 'response.completed', response: {} },
+                {
+                    type: 'response.completed',
+                    response: {
+                        usage: {
+                            input_tokens: 14,
+                            output_tokens: 4,
+                            total_tokens: 18,
+                            input_tokens_details: { cached_tokens: 7 },
+                        },
+                    },
+                },
             ]);
         }
         if (target.origin === 'https://api.anthropic.com' && target.pathname === '/v1/messages') {
@@ -139,6 +184,9 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     const created = await response.json();
     const workspace = runtime.services.workspaces.quick();
     const { controller } = workspace.built;
+    const messages = new MastraClient({ baseUrl: runtime.url, headers: { Authorization: 'Bearer fixture-token' } })
+        .getAgentController(workspace.controllerId)
+        .session(created.id);
     closeSession = () => controller.deleteSession({ sessionId: created.id });
     let session = await WorkspaceManager.resume(workspace, created.id);
     async function send(content, expectedModel, expectedEffort) {
@@ -162,6 +210,43 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         effort: 'high',
     });
     await send('Resumed fixture prompt', 'gpt-5', 'high');
+
+    for (const kind of ['fresh', 'forked', 'allowlisted']) {
+        await context.test(`${kind} subagent uses the requested effort and stores its own token usage`, async () => {
+            if (kind === 'allowlisted') {
+                await session.mode.switch({ modeId: 'agent:fixture-delegator' });
+            }
+            const start = requests.length;
+            await session.sendMessage({ content: `Delegate fixture ${kind}`, untilIdle: true });
+            const sent = requests.slice(start);
+            const tool = sent[0]?.tools
+                ?.flatMap((entry) => (entry.type === 'namespace' ? entry.tools : [entry]))
+                .find(({ name }) => name === 'subagent');
+            assert.equal(tool?.parameters?.properties?.reasoningEffort?.type, 'string');
+            const delegated = sent.find(({ input }) =>
+                input.some(
+                    ({ role, content }) =>
+                        role === 'user' && JSON.stringify(content).includes(`Reasoning fixture assignment for ${kind}`),
+                ),
+            );
+            assert.equal(delegated?.model, 'gpt-5');
+            assert.equal(delegated?.reasoning?.effort, 'low');
+            assert.equal(sent[0].reasoning?.effort, 'high');
+            assert.equal(sent.at(-1).reasoning?.effort, 'high');
+            const result = (await messages.listMessages(created.id))
+                .flatMap(({ content }) => content.parts)
+                .filter(({ type }) => type === 'tool-invocation')
+                .find(({ toolInvocation }) => toolInvocation.toolCallId === `call_reasoning_${kind}`)
+                ?.toolInvocation.result;
+            assert.deepEqual(result?.subagentUsage?.usage, {
+                promptTokens: 14,
+                completionTokens: 4,
+                cachedInputTokens: 7,
+                totalTokens: 18,
+            });
+        });
+    }
+    await session.mode.switch({ modeId: 'build' });
 
     await session.model.switch(otherModel);
     assert.equal((await change(reasoningModel, 'low')).status, 409);
