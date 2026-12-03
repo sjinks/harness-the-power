@@ -32,6 +32,7 @@ export class RuntimeHost {
     readonly #logFile: string;
     readonly #chatGptAccess: () => Promise<ChatGptAccess | undefined>;
     #child: UtilityProcess | undefined;
+    #providerKeys: Record<string, string> = {};
     #log: WriteStream | undefined;
     readonly #logger = createLogger('electron');
     #generation = 0;
@@ -80,6 +81,11 @@ export class RuntimeHost {
         this.#child?.postMessage({ type: 'chatgpt-changed' });
     }
 
+    setProviderKeys(keys: Record<string, string>): void {
+        this.#providerKeys = keys;
+        this.#child?.postMessage({ type: 'provider-keys', keys });
+    }
+
     async #replyWithChatGptAccess(child: UtilityProcess, id: number): Promise<void> {
         const result = await this.#chatGptAccess().then(
             (access) => ({ access }),
@@ -124,6 +130,9 @@ export class RuntimeHost {
                 return;
             }
             const ready: RuntimeReady = { ...message, token };
+            if (Object.keys(this.#providerKeys).length > 0) {
+                child.postMessage({ type: 'provider-keys', keys: this.#providerKeys });
+            }
             this.#restarts = 0;
             this.#emit(ready);
         });

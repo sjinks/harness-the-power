@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import type { ChatGptAccess, ChatGptStatus } from '../shared/chatgpt.js';
+import { type ProtectedStorage, writeEncryptedFile } from './protected-storage.js';
 import {
     ChatGptReauthorizationRequired,
     authorizeChatGpt,
@@ -17,12 +18,6 @@ const profileSchema = z.object({
     accounts: z.array(chatGptRegistration.extend({ id: z.uuid(), planSeen: z.boolean() })),
 });
 type Profile = z.infer<typeof profileSchema>;
-
-interface ProtectedStorage {
-    isAvailable(): Promise<boolean>;
-    encrypt(text: string): Promise<Buffer>;
-    decrypt(data: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }>;
-}
 
 export class ChatGptAccounts {
     #profile: Profile | undefined;
@@ -87,13 +82,7 @@ export class ChatGptAccounts {
     async #save(profile: Profile): Promise<void> {
         await this.#checkStorage();
         const data = await this.storage.encrypt(JSON.stringify(profile));
-        const temp = `${this.path}.${randomUUID()}.tmp`;
-        try {
-            await writeFile(temp, data, { mode: 0o600, flag: 'wx' });
-            await rename(temp, this.path);
-        } finally {
-            await rm(temp, { force: true });
-        }
+        await writeEncryptedFile(this.path, data);
         this.#profile = profile;
     }
 

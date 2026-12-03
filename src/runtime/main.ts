@@ -35,6 +35,7 @@ function installRejectionGuards(): void {
 installRejectionGuards();
 
 let accessRequestId = 0;
+let providerKeys = new Map<string, string>();
 const accessRequests = new Map<number, (response: { access?: ChatGptAccess; error?: string }) => void>();
 
 function requestChatGptAccess(): Promise<ChatGptAccess | undefined> {
@@ -73,6 +74,7 @@ const runtime = await startRuntime({
     appRoot: process.env.HTP_APP_ROOT,
     logLevel: process.env.HTP_LOG_LEVEL === 'debug' ? 'debug' : process.env.HTP_LOG_LEVEL === 'warn' ? 'warn' : 'info',
     chatGptAccess: parentPort ? requestChatGptAccess : undefined,
+    providerApiKey: parentPort ? (provider) => providerKeys.get(provider) : undefined,
 }).catch((error: unknown) => {
     report({ type: 'error', message: error instanceof Error ? (error.stack ?? error.message) : String(error) });
     process.exit(1);
@@ -81,11 +83,15 @@ const runtime = await startRuntime({
 report({ type: 'ready', port: runtime.port, url: runtime.url });
 
 parentPort?.on('message', (event) => {
-    const type = (event.data as { type?: string })?.type;
+    const message = event.data as { type?: string; keys?: Record<string, string> } | undefined;
+    const type = message?.type;
     if (type === 'shutdown') {
         void runtime.shutdown().then(() => process.exit(0));
     } else if (type === 'chatgpt-changed') {
         runtime.refreshChatGptModels();
+    } else if (type === 'provider-keys' && message?.keys) {
+        providerKeys = new Map(Object.entries(message.keys));
+        runtime.refreshProviderModels();
     }
 });
 parentPort?.once('disconnect', () => {

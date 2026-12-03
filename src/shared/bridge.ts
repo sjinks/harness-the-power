@@ -9,6 +9,12 @@ export type TerminalRequest = { id: string } & (
 
 export type TerminalEvent = { id: string } & ({ type: 'data'; data: string } | { type: 'exit'; exitCode: number });
 
+export interface ProviderKeyStatus {
+    available: boolean;
+    savedProviders: string[];
+}
+export type ProviderKeyRequest = { type: 'status' } | { type: 'update'; provider: string; key: string | null };
+
 /** Shape of `window.htp`, the only bridge between the sandboxed renderer and the Electron shell. */
 export interface HtpBridge {
     bootstrap(): Promise<{
@@ -31,6 +37,7 @@ export interface HtpBridge {
     onRuntime(handler: (state: unknown) => void): () => void;
     chatGpt(action: ChatGptAction, accountId?: string): Promise<ChatGptStatus>;
     onChatGptChanged(handler: () => void): () => void;
+    providerKeys(request: ProviderKeyRequest): Promise<ProviderKeyStatus>;
     terminal(request: TerminalRequest): Promise<void>;
     onTerminal(handler: (event: TerminalEvent) => void): () => void;
     /** A workspace folder passed on the command line, delivered once the window is up. */

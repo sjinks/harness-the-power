@@ -10,6 +10,7 @@ import { loadTheme, saveTheme } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
 import { ChatGptSettings } from './ChatGptSettings';
+import { ProviderKeySettings } from './ProviderKeySettings';
 import { TelegramSettingsForm } from './TelegramSettings';
 import { ModelPicker, PermissionPicker } from './pickers';
 import { Alert, Icon } from './ui';
@@ -282,6 +283,9 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
     const localWarning =
         state.runtime?.ollama.reachable &&
         state.models.some((model) => model.hasApiKey && model.id.startsWith('ollama/'));
+    const availableProviders = new Map(
+        state.models.filter((model) => model.hasApiKey).map((model) => [model.provider, model.apiKeyEnvVar] as const),
+    );
     return (
         <div className="htp-view htp-settings">
             <header className="htp-view__header">
@@ -426,26 +430,30 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                     <Row label="ChatGPT" hint="Use your ChatGPT plan for eligible AI requests.">
                         <ChatGptSettings app={app} />
                     </Row>
-                    <Row label="Credentials" hint="Provider keys come from the environment and from .env files.">
-                        <div className="htp-settings__providers">
-                            {state.runtime?.providers.length ? (
-                                state.runtime.providers.map((provider) => (
+                    <Row
+                        label="API keys"
+                        hint="Saved keys use your system keyring. Environment variables and .env files work as a fallback."
+                    >
+                        <ProviderKeySettings models={state.models} active={activeTab === 'models'} />
+                    </Row>
+                    <Row label="Available providers">
+                        {availableProviders.size > 0 ? (
+                            [...availableProviders]
+                                .sort(([left], [right]) => left.localeCompare(right))
+                                .map(([id, variable]) => (
                                     <span
-                                        key={provider.id}
+                                        key={id}
                                         className="cyber-badge cyber-badge--sm cyber-badge--green"
-                                        title={
-                                            provider.apiKeyEnvVar ? `Set as ${provider.apiKeyEnvVar}` : 'Needs no key'
-                                        }
+                                        title={variable ? `Environment variable: ${variable}` : undefined}
                                     >
-                                        {provider.id}
+                                        {id}
                                     </span>
                                 ))
-                            ) : (
-                                <span className="cyber-badge cyber-badge--sm cyber-badge--magenta">
-                                    No provider keys found
-                                </span>
-                            )}
-                        </div>
+                        ) : (
+                            <span className="cyber-badge cyber-badge--sm cyber-badge--magenta">
+                                No providers available
+                            </span>
+                        )}
                     </Row>
                     <Row
                         label="Local models"

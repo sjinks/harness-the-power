@@ -378,6 +378,7 @@ export interface ModelInfo {
     releaseDate?: string;
     hasApiKey: boolean;
     apiKeyEnvVar?: string;
+    apiKeyProviderName?: string;
     useCount: number;
 }
 

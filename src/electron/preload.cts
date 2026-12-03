@@ -1,5 +1,5 @@
 import type { IpcRendererEvent } from 'electron';
-import type { TerminalEvent, TerminalRequest } from '../shared/bridge.js';
+import type { ProviderKeyRequest, TerminalEvent, TerminalRequest } from '../shared/bridge.js';
 
 const { contextBridge, ipcRenderer } = require('electron') as typeof import('electron');
 
@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('htp', {
     onRuntime: (handler: (state: unknown) => void): (() => void) => subscribe('htp:runtime', handler),
     chatGpt: (action: string, id?: string): Promise<unknown> => ipcRenderer.invoke('htp:chatgpt', action, id),
     onChatGptChanged: (handler: () => void): (() => void) => subscribe('htp:chatgpt-changed', handler),
+    providerKeys: (request: ProviderKeyRequest): Promise<unknown> => ipcRenderer.invoke('htp:provider-keys', request),
     terminal: (request: TerminalRequest): Promise<void> => ipcRenderer.invoke('htp:terminal', request),
     onTerminal: (handler: (event: TerminalEvent) => void): (() => void) =>
         subscribe('htp:terminal-event', (payload) => handler(payload as TerminalEvent)),

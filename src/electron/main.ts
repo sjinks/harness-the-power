@@ -4,6 +4,8 @@ import { extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RuntimeHost, type RuntimeState } from './runtime-process.js';
 import { ChatGptAccounts } from './chatgpt-accounts.js';
+import type { ProtectedStorage } from './protected-storage.js';
+import { ProviderKeys } from './provider-keys.js';
 import { TerminalSessions } from './terminal.js';
 import { contextMenuItems } from './context-menu.js';
 
@@ -160,18 +162,19 @@ async function startApp(): Promise<void> {
     });
 
     const rendererUrl = DEV_RENDERER_URL ?? APP_ORIGIN;
+    const protectedStorage: ProtectedStorage = {
+        async isAvailable() {
+            return (
+                (await safeStorage.isAsyncEncryptionAvailable()) &&
+                (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
+            );
+        },
+        encrypt: (value) => safeStorage.encryptStringAsync(value),
+        decrypt: (value) => safeStorage.decryptStringAsync(value),
+    };
     const chatGpt = new ChatGptAccounts(
         join(app.getPath('userData'), 'chatgpt-accounts.enc'),
-        {
-            async isAvailable() {
-                return (
-                    (await safeStorage.isAsyncEncryptionAvailable()) &&
-                    (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
-                );
-            },
-            encrypt: (value) => safeStorage.encryptStringAsync(value),
-            decrypt: (value) => safeStorage.decryptStringAsync(value),
-        },
+        protectedStorage,
         async (url) => {
             try {
                 await shell.openExternal(url);
@@ -198,6 +201,11 @@ async function startApp(): Promise<void> {
         logFile: join(app.getPath('userData'), 'logs', 'runtime.log'),
         chatGptAccess: () => chatGpt.access(),
     });
+    const providerKeys = new ProviderKeys(
+        join(app.getPath('userData'), 'provider-keys.enc'),
+        protectedStorage,
+        (keys) => runtime.setProviderKeys(keys),
+    );
 
     hardenSession();
     runtimeHost = runtime;
@@ -211,10 +219,11 @@ async function startApp(): Promise<void> {
         app.once('before-quit', () => rebuilt.close());
     }
     mainWindow = createWindow(rendererUrl);
-    registerIpc(chatGpt, rendererUrl);
+    registerIpc(chatGpt, providerKeys, rendererUrl);
     app.once('before-quit', () => chatGpt.cancel());
     Menu.setApplicationMenu(buildMenu());
     runtime.start();
+    void providerKeys.restore().catch(() => console.warn('Could not restore saved provider API keys.'));
     app.on('activate', () => {
         // macOS keeps the app alive without windows; re-open one on demand.
         if (BrowserWindow.getAllWindows().length === 0 && runtimeHost) {
@@ -393,7 +402,7 @@ function isTrusted(event: Electron.IpcMainInvokeEvent): boolean {
     return frame.processId === main.processId && frame.routingId === main.routingId;
 }
 
-function registerIpc(chatGpt: ChatGptAccounts, rendererUrl: string): void {
+function registerIpc(chatGpt: ChatGptAccounts, providerKeys: ProviderKeys, rendererUrl: string): void {
     runtimeHost?.onState((state) => {
         runtimeState = state;
         sendToRenderer('htp:runtime', state satisfies RuntimeState);
@@ -475,6 +484,19 @@ function registerIpc(chatGpt: ChatGptAccounts, rendererUrl: string): void {
                 throw new Error('Unknown ChatGPT account action.');
         }
         return chatGpt.status();
+    });
+    ipcMain.handle('htp:provider-keys', (event, request: unknown) => {
+        if (!isTrusted(event)) {
+            throw new Error('Provider API keys are available only from the main window.');
+        }
+        const action = request as { type?: unknown; provider?: unknown; key?: unknown } | null | undefined;
+        if (action?.type === 'status') {
+            return providerKeys.status();
+        }
+        if (action?.type === 'update') {
+            return providerKeys.update(action.provider, action.key);
+        }
+        throw new Error('Unknown provider API key action.');
     });
     ipcMain.handle('htp:window-action', (event, action: unknown): unknown => {
         if (!isTrusted(event) || !mainWindow || mainWindow.isDestroyed()) {

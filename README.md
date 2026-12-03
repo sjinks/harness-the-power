@@ -61,9 +61,10 @@ The model picker lists what the harness can use. It needs one of these:
   Complete sign-in and grant plan usage in your browser, then select a `chatgpt/` model. Eligible requests use the
   selected account’s ChatGPT plan. The app encrypts saved credentials with Electron’s `safeStorage` and requires
   a working system keyring on Linux. This gateway supports streaming Responses API requests.
-- **A provider key** in the environment, or in a `.env` file next to the app or in its data folder. Keys are named as
-  the provider expects; the Settings view shows which providers were found and which variable each one wants.
-  Models are written as `provider/model`.
+- **A provider key** saved under **Settings → Models → API keys** in the desktop app. Choose a provider and save its key
+  using Electron’s encrypted storage. A saved key takes precedence for that provider and uses its published HTTPS
+  endpoint. Removing it restores the environment or `.env` fallback. For a custom API endpoint, configure the key and
+  endpoint in the environment or `.env`. Models are written as `provider/model`.
 - **Ollama**, running locally at `OLLAMA_HOST` (default `http://127.0.0.1:11434`). Agent prompts with tools are long,
   so start the server with a larger context: `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`.
 - **No model at all**, to look around or to test: the scripted model answers from a directive in your message.

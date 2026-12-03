@@ -38,6 +38,7 @@ import { type McpServerConfig, loadMcpServers } from './mcp-config.js';
 import type { ModelUsageStore } from './model-usage.js';
 import type { OllamaGateway } from './models.js';
 import { REASONING_SETTING, reasoningEfforts, reasoningSelection, validateEffort } from './reasoning.js';
+import { providerApiKeyName } from './gateways/provider-api-keys.js';
 import type { SettingsStore } from './settings.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
 import { listTools } from './tool-listing.js';
@@ -57,7 +58,8 @@ const TITLE_SNIPPET_LENGTH = 80;
 
 type Variables = Record<string, string | undefined>;
 
-type CatalogModel = (AvailableModel | CustomAvailableModel) & Pick<ModelInfo, 'displayName' | 'reasoningEfforts'>;
+type CatalogModel = (AvailableModel | CustomAvailableModel) &
+    Pick<ModelInfo, 'displayName' | 'reasoningEfforts' | 'apiKeyProviderName'>;
 
 const CATALOG_WAIT_MS = 8_000;
 /** Shape of a model id that names its provider, such as `ollama/qwen3:8b`. */
@@ -815,6 +817,7 @@ export class WorkspaceManager {
                 ...model,
                 displayName: this.#options.modelDisplayName?.(model.id),
                 reasoningEfforts: reasoningEfforts(model.id),
+                apiKeyProviderName: providerApiKeyName(model.provider),
             }));
             this.#applyDefaultModel();
             runtimeEvents.emit({ type: 'models-changed' });

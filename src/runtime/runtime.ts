@@ -26,6 +26,7 @@ import { OllamaGateway } from './models.js';
 import { ScriptedMockGateway } from './mock-model.js';
 import { VireonixGateway } from './gateways/vireonix.js';
 import { ChatGptGateway } from './gateways/chatgpt.js';
+import { ProviderApiKeyGateway } from './gateways/provider-api-keys.js';
 import type { ChatGptAccess } from '../shared/chatgpt.js';
 import { TelegramService } from './telegram.js';
 
@@ -38,6 +39,7 @@ export interface RuntimeOptions {
     appRoot?: string;
     logLevel?: LogLevel;
     chatGptAccess?: () => Promise<ChatGptAccess | undefined>;
+    providerApiKey?: (provider: string) => string | undefined;
     telegramApiUrl?: string;
 }
 
@@ -49,6 +51,7 @@ export interface RunningRuntime {
     mastra: Mastra;
     services: RuntimeServices;
     refreshChatGptModels: () => void;
+    refreshProviderModels: () => void;
     shutdown: () => Promise<void>;
 }
 
@@ -80,6 +83,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
     const gateways = [
         ollama,
         vireonix,
+        ...(options.providerApiKey ? [new ProviderApiKeyGateway(options.providerApiKey)] : []),
         ...(chatGpt ? [chatGpt] : []),
         ...(process.env.HTP_MOCK_MODEL === '1' ? [new ScriptedMockGateway()] : []),
     ];
@@ -212,11 +216,24 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         return closing;
     };
     log.info('Runtime listening', { port, dataDir: paths.dataDir });
-    const refreshChatGptModels = (): void => {
-        chatGpt?.invalidate();
+    const refreshProviderModels = (): void => {
         void services.workspaces.models({ refresh: true });
     };
-    return { url: `http://127.0.0.1:${port}`, port, paths, log, mastra, services, shutdown, refreshChatGptModels };
+    const refreshChatGptModels = (): void => {
+        chatGpt?.invalidate();
+        refreshProviderModels();
+    };
+    return {
+        url: `http://127.0.0.1:${port}`,
+        port,
+        paths,
+        log,
+        mastra,
+        services,
+        shutdown,
+        refreshChatGptModels,
+        refreshProviderModels,
+    };
 }
 
 function readAppVersion(appRoot: string): string {

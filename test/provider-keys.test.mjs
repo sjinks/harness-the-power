@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { ProviderKeys } from '../dist/electron/provider-keys.js';
+import { startRuntime } from '../dist/runtime/runtime.js';
+import { WorkspaceManager } from '../dist/runtime/workspaces.js';
+
+const { Headers, Response } = globalThis;
+
+test('provider keys are stored through secure storage and restored without returning their values to Settings', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'htp-provider-vault-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const path = join(dir, 'provider-keys.enc');
+    // Stand in for the OS cipher. Only the injected storage adapter can translate these opaque bytes.
+    const ciphertexts = new Map();
+    let available = false;
+    const storage = {
+        isAvailable: async () => available,
+        encrypt: async (text) => {
+            const id = `ciphertext-${ciphertexts.size}`;
+            ciphertexts.set(id, text);
+            return Buffer.from(id);
+        },
+        decrypt: async (data) => ({ result: ciphertexts.get(data.toString()), shouldReEncrypt: false }),
+    };
+    const changes = [];
+    const vault = new ProviderKeys(path, storage, (keys) => changes.push(keys));
+    assert.deepEqual(await vault.status(), { available: false, savedProviders: [] });
+    await assert.rejects(vault.update('openai', 'fixture-secret'), /storage is unavailable/);
+    await assert.rejects(stat(path), { code: 'ENOENT' });
+
+    available = true;
+    await Promise.all([vault.update('openai', 'fixture-secure'), vault.update('anthropic', 'fixture-anthropic')]);
+    assert.deepEqual(await vault.status(), { available: true, savedProviders: ['anthropic', 'openai'] });
+    assert.equal(await readFile(path, 'utf8'), 'ciphertext-1');
+    if (process.platform !== 'win32') {
+        assert.equal((await stat(path)).mode & 0o777, 0o600);
+    }
+    const reopened = new ProviderKeys(path, storage, (keys) => changes.push(keys));
+    await reopened.restore();
+    assert.deepEqual(changes.at(-1), { openai: 'fixture-secure', anthropic: 'fixture-anthropic' });
+    assert.deepEqual(await reopened.update('openai', null), { available: true, savedProviders: ['anthropic'] });
+    assert.deepEqual(changes.at(-1), { anthropic: 'fixture-anthropic' });
+});
+
+test('saved API keys use the published endpoint and removal restores dotenv routing', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'htp-provider-requests-'));
+    const names = ['COPILOT_HOME', 'OPENAI_API_KEY', 'OPENAI_BASE_URL'];
+    const original = names.map((name) => process.env[name]);
+    let runtime;
+    let session;
+    t.after(async () => {
+        await runtime?.services.workspaces
+            .quick()
+            ?.built.controller.deleteSession({ sessionId: session?.thread.getId() ?? '' });
+        await runtime?.shutdown();
+        await rm(dir, { recursive: true, force: true });
+        for (const [index, name] of names.entries()) {
+            if (original[index] === undefined) {
+                delete process.env[name];
+            } else {
+                process.env[name] = original[index];
+            }
+        }
+    });
+    process.env.COPILOT_HOME = dir;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_BASE_URL;
+    await writeFile(
+        join(dir, '.env'),
+        'OPENAI_API_KEY=fixture-dotenv\nOPENAI_BASE_URL=https://proxy.example.test/v1\n',
+    );
+
+    let saved = 'fixture-saved';
+    const outbound = [];
+    const fetchLoopback = fetch;
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+        const target = new URL(typeof url === 'string' || url instanceof URL ? url : url.url);
+        if (target.hostname === '127.0.0.1') {
+            return fetchLoopback(url, init);
+        }
+        if (target.href === 'https://models.dev/api.json') {
+            return Response.json({
+                openai: { env: ['OPENAI_API_KEY'], npm: '@ai-sdk/openai', models: { 'gpt-5': {} } },
+            });
+        }
+        if (target.hostname === 'api.netlify.com') {
+            return Response.json({ providers: {} });
+        }
+        if (target.pathname === '/v1/responses') {
+            outbound.push({
+                prompt: JSON.stringify(JSON.parse(init.body).input?.at(-1)?.content),
+                url: target.href,
+                key: new Headers(init.headers).get('authorization'),
+                marker: new Headers(init.headers).get('x-htp-saved-provider-key'),
+            });
+            return new Response(
+                [
+                    { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'fixture' } },
+                    { type: 'response.output_text.delta', output_index: 0, item_id: 'fixture', delta: 'Hello.' },
+                    { type: 'response.completed', response: {} },
+                ]
+                    .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+                    .join(''),
+                { headers: { 'Content-Type': 'text/event-stream' } },
+            );
+        }
+        return new Response(null, { status: 503 });
+    });
+    runtime = await startRuntime({
+        token: 'fixture-token',
+        dataDir: dir,
+        appRoot: dir,
+        rendererOrigin: 'http://localhost',
+        providerApiKey: (provider) => (provider === 'openai' ? saved : undefined),
+    });
+    const call = (route, body) =>
+        fetch(`${runtime.url}/htp/${route}`, {
+            method: body ? 'POST' : 'GET',
+            body: body && JSON.stringify(body),
+            headers: { Authorization: 'Bearer fixture-token' },
+        });
+    const modelsResponse = await call('models');
+    const { models } = await modelsResponse.json();
+    const model = models.find(({ id }) => id === 'openai/gpt-5');
+    assert.ok(model?.hasApiKey);
+    assert.equal(model.apiKeyProviderName, 'OpenAI');
+    assert.ok(!JSON.stringify(models).includes(saved));
+    const created = await call('sessions', { modelId: model.id });
+    assert.equal(created.status, 200);
+    session = await WorkspaceManager.resume(runtime.services.workspaces.quick(), (await created.json()).id);
+
+    await session.sendMessage({ content: 'First key', untilIdle: true });
+    saved = 'fixture-replacement';
+    await session.sendMessage({ content: 'Replacement key', untilIdle: true });
+    saved = undefined;
+    await session.sendMessage({ content: 'Fallback key', untilIdle: true });
+    for (const [phrase, expectedUrl, expectedKey] of [
+        ['First key', 'https://api.openai.com/v1/responses', 'fixture-saved'],
+        ['Replacement key', 'https://api.openai.com/v1/responses', 'fixture-replacement'],
+        ['Fallback key', 'https://proxy.example.test/v1/responses', 'fixture-dotenv'],
+    ]) {
+        const request = outbound.find(({ prompt }) => prompt?.includes(phrase));
+        assert.equal(request?.url, expectedUrl);
+        assert.equal(request.key, `Bearer ${expectedKey}`);
+        assert.equal(request.marker, null);
+    }
+    assert.equal(process.env.OPENAI_API_KEY, 'fixture-dotenv');
+});

@@ -843,6 +843,37 @@ try {
     await click(telegramAllowlist);
     await type('123 ,  456');
     await click(settingsTabs, 'Models');
+    const keyStatus = await evaluate("window.htp.providerKeys({ type: 'status' })");
+    if (typeof keyStatus.available !== 'boolean' || keyStatus.savedProviders.length !== 0) {
+        throw new Error('Expected the isolated profile to report secure API key availability and no saved keys.');
+    }
+    if (keyStatus.available) {
+        const providerPicker = 'select[aria-label="API key provider"]';
+        await waitFor('the API key provider picker to offer OpenAI', () =>
+            evaluate(`Boolean(document.querySelector('${providerPicker}:enabled option[value="openai"]'))`),
+        );
+        await evaluate(`(() => {
+            const select = document.querySelector('${providerPicker}');
+            select.value = 'openai';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        await click('input[aria-label="Provider API key"]');
+        await type('fixture-desktop-provider-key');
+        await click('.htp-provider-keys button', 'Save key');
+        await waitFor('the provider key to save', async () => (await text()).includes('saved securely'));
+        if (readFileSync(join(runtime.dataDir, 'provider-keys.enc')).includes('fixture-desktop-provider-key')) {
+            throw new Error('The provider key was stored as plaintext.');
+        }
+        await click('.htp-provider-keys button', 'Remove saved key');
+        await waitFor('removing the saved key to restore the environment status', async () =>
+            (await text()).includes('using environment or .env'),
+        );
+    } else {
+        await waitFor('the unavailable keyring message', async () =>
+            (await text()).includes('unlock or enable your system keyring'),
+        );
+    }
+    console.log('✓ Models settings report secure API key availability for the desktop profile');
     await click(settingsTabs, 'Telegram');
     await waitFor('the unsaved Telegram draft after switching Settings tabs', () =>
         evaluate(`document.querySelector('${telegramAllowlist}').value === '123 ,  456'`),
