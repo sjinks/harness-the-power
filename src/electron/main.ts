@@ -1,6 +1,7 @@
 import { BrowserWindow, Menu, app, clipboard, dialog, ipcMain, protocol, safeStorage, session, shell } from 'electron';
 import { existsSync, readFileSync, renameSync, statSync, watch, writeFileSync } from 'node:fs';
-import { extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import { basename, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RuntimeHost, type RuntimeState } from './runtime-process.js';
 import { ChatGptAccounts } from './chatgpt-accounts.js';
@@ -427,6 +428,30 @@ function registerIpc(chatGpt: ChatGptAccounts, providerKeys: ProviderKeys, rende
             throw new TypeError('Expected text to copy.');
         }
         await clipboard.writeText(text);
+    });
+    ipcMain.handle('htp:save-transcript', async (event, filename: unknown, markdown: unknown): Promise<boolean> => {
+        const source = URL.parse(event.senderFrame?.url ?? '');
+        if (
+            !isTrusted(event) ||
+            source?.protocol !== renderer.protocol ||
+            source.host !== renderer.host ||
+            !mainWindow
+        ) {
+            throw new Error('Transcript export is available only from the app window.');
+        }
+        if (typeof filename !== 'string' || typeof markdown !== 'string') {
+            throw new TypeError('Expected a filename and Markdown transcript.');
+        }
+        const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+            title: 'Export conversation',
+            defaultPath: join(app.getPath('downloads'), basename(filename)),
+            filters: [{ name: 'Markdown', extensions: ['md'] }],
+        });
+        if (canceled || !filePath) {
+            return false;
+        }
+        await writeFile(filePath, markdown, 'utf8');
+        return true;
     });
     ipcMain.handle('htp:terminal', (event, payload: unknown): void => {
         const source = URL.parse(event.senderFrame?.url ?? '');

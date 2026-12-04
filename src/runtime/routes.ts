@@ -449,6 +449,27 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             await WorkspaceManager.setReasoning(workspaceOf(services, c), c.req.param('threadId'), modelId, effort);
             return c.json({ ok: true });
         }),
+        route('/htp/sessions/:threadId/daybreak', 'POST', async (c) =>
+            c.json(await services.workspaces.toggleDaybreak(workspaceOf(services, c), c.req.param('threadId'))),
+        ),
+        route('/htp/sessions/:threadId/compact', 'POST', async (c) =>
+            c.json(
+                await services.workspaces.summarizeConversation(
+                    workspaceOf(services, c),
+                    c.req.param('threadId'),
+                    'compact',
+                ),
+            ),
+        ),
+        route('/htp/sessions/:threadId/recap', 'POST', async (c) =>
+            c.json(
+                await services.workspaces.summarizeConversation(
+                    workspaceOf(services, c),
+                    c.req.param('threadId'),
+                    'recap',
+                ),
+            ),
+        ),
         route('/htp/sessions/:threadId/done', 'POST', async (c) => {
             const { workspacePath, done } = await body<{ workspacePath?: string; done: boolean }>(c);
             await services.workspaces.markDone(workspacePath, c.req.param('threadId'), done);

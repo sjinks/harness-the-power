@@ -448,8 +448,20 @@ The runtime reads `.env` files from the app folder and from the data folder. The
 | `Enter`, `Shift+Enter`   | Send or queue a follow-up, insert a new line                                                        |
 | `Ctrl+Enter` / `⌘+Enter` | Interrupt the running turn and send a steering message                                              |
 | `Esc`                    | Stop the agent of the conversation on screen. An open menu or the `/` commands take the key instead |
-| `/`                      | Skills and agents in the prompt box                                                                 |
+| `/`                      | Slash commands, skills, and agents in the prompt box                                                |
 | `↑`, `↓`, `Tab`, `Esc`   | Move in an open menu; `Esc` closes it and returns to its button                                     |
+
+### Conversation commands
+
+Use `/daybreak` with a compatible OpenAI model such as GPT-6 Sol to toggle Daybreak Blue for that model in the current
+conversation. The composer shows when it is on. OpenAI checks access for your signed-in account or API project.
+
+| Command    | Action                                                                                                             |
+| ---------- | ------------------------------------------------------------------------------------------------------------------ |
+| `/compact` | Summarize older context for future turns while preserving the transcript.                                          |
+| `/recap`   | Show a summary of the conversation without compacting it.                                                          |
+| `/copy`    | Copy the latest completed response, or select a code block or quote from it.                                       |
+| `/export`  | Copy the conversation's messages as Markdown or save them to a file. Use `/export notes.md` to suggest a filename. |
 
 ## Terminal
 

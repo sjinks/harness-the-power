@@ -7,7 +7,7 @@ import { MastraClient } from '@mastra/client-js';
 import { startRuntime } from '../dist/runtime/runtime.js';
 import { WorkspaceManager } from '../dist/runtime/workspaces.js';
 
-const { Response } = globalThis;
+const { Headers, Response } = globalThis;
 
 test('saved reasoning effort governs the actual provider requests', async (context) => {
     const dataDir = await mkdtemp(join(tmpdir(), 'htp-reasoning-'));
@@ -39,6 +39,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     const reasoningModel = 'chatgpt/gpt-5';
     const otherModel = 'chatgpt/gpt-4o';
     const requests = [];
+    const daybreakHeaders = [];
     await mkdir(join(dataDir, 'agents'));
     await writeFile(
         join(dataDir, 'agents', 'fixture-worker.agent.md'),
@@ -64,12 +65,14 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 models: [
                     { slug: 'gpt-5', display_name: 'GPT-5', visibility: 'list' },
                     { slug: 'gpt-4o', display_name: 'GPT-4o', visibility: 'list' },
+                    { slug: 'gpt-6-sol', display_name: 'GPT-6 Sol', visibility: 'list' },
                 ],
             });
         }
         if (target.href === 'https://api.openai.com/v1/responses') {
             const request = JSON.parse(init.body);
             requests.push(request);
+            daybreakHeaders.push(new Headers(init.headers).get('x-htp-daybreak-blue'));
             const last = request.input?.at(-1);
             const delegation =
                 last?.role === 'user' &&
@@ -162,7 +165,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                     env: ['OPENAI_API_KEY'],
                     npm: '@ai-sdk/openai',
                     api: 'https://api.openai.com/v1',
-                    models: { 'gpt-5': {} },
+                    models: { 'gpt-5': {}, 'gpt-6-sol': {} },
                 },
                 anthropic: {
                     env: ['ANTHROPIC_API_KEY'],
@@ -370,4 +373,32 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     const defaultGlm = await requestFor('Default GLM fixture prompt', 'glm-5.3');
     assert.equal(defaultGlm.reasoning_effort, undefined);
     assert.equal(defaultGlm.thinking, undefined);
+
+    await context.test('Daybreak Blue toggles the OpenAI request field on both authentication paths', async () => {
+        const toggle = () => call(`sessions/${created.id}/daybreak`, 'POST');
+        assert.equal((await toggle()).status, 409, 'a non-OpenAI model cannot enable Daybreak');
+        for (const modelId of ['chatgpt/gpt-6-sol', 'openai/gpt-6-sol']) {
+            await session.model.switch(modelId);
+            const before = await requestFor(`${modelId} before Daybreak`, 'gpt-6-sol');
+            assert.equal(before.access_programs, undefined);
+            const enabled = await toggle();
+            assert.equal(enabled.status, 200);
+            assert.deepEqual(await enabled.json(), { enabled: true, modelId });
+            const active = await requestFor(`${modelId} with Daybreak`, 'gpt-6-sol');
+            assert.deepEqual(active.access_programs, { cyber: 'daybreak_blue' }, modelId);
+            const list = await (await call('sessions')).json();
+            assert.equal(list.find(({ id }) => id === created.id).daybreakModelId, modelId);
+            await session.model.switch(otherModel);
+            const switched = await requestFor(`${modelId} after selecting another model`, 'gpt-4o');
+            assert.equal(switched.access_programs, undefined);
+            await session.model.switch(modelId);
+            assert.deepEqual(await (await toggle()).json(), { enabled: false, modelId });
+            const disabled = await requestFor(`${modelId} after Daybreak`, 'gpt-6-sol');
+            assert.equal(disabled.access_programs, undefined);
+        }
+        assert.ok(
+            daybreakHeaders.every((header) => header === null),
+            'the internal marker never reaches OpenAI',
+        );
+    });
 });

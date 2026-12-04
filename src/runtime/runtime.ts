@@ -83,7 +83,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
     const gateways = [
         ollama,
         vireonix,
-        ...(options.providerApiKey ? [new ProviderApiKeyGateway(options.providerApiKey)] : []),
+        new ProviderApiKeyGateway(options.providerApiKey ?? (() => undefined)),
         ...(chatGpt ? [chatGpt] : []),
         ...(process.env.HTP_MOCK_MODEL === '1' ? [new ScriptedMockGateway()] : []),
     ];

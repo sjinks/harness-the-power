@@ -8,6 +8,7 @@ import type {
 } from '../../shared/protocol';
 import { errorMessage } from '../lib/format';
 import {
+    type ChoiceRequest,
     type ConfirmRequest,
     type DialogRequest,
     type EditorTab,
@@ -88,6 +89,12 @@ export class AppController {
     /** Asks a yes-or-no question in a dialog of the window. Resolves with the answer. */
     confirm(request: Omit<ConfirmRequest, 'kind'>): Promise<boolean> {
         return this.#ask({ kind: 'confirm', ...request }).then((answer) => answer === true);
+    }
+
+    choose(request: Omit<ChoiceRequest, 'kind'>): Promise<string | undefined> {
+        return this.#ask({ kind: 'choice', ...request }).then((answer) =>
+            typeof answer === 'string' ? answer : undefined,
+        );
     }
 
     #ask(request: DialogRequest): Promise<DialogAnswer> {

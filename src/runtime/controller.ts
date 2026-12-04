@@ -18,6 +18,8 @@ import { type CustomLSPServer, LocalSandbox, Workspace, createWorkspaceTools } f
 import { z } from 'zod';
 import type { InputProcessor, OutputProcessor } from '@mastra/core/processors';
 import type { AgentInfo, ExternalFolderGrant } from '../shared/protocol.js';
+import { supportsDaybreakBlue } from '../shared/daybreak.js';
+import { DAYBREAK_SETTING } from './daybreak.js';
 import type { AgentMemory } from './agent-memory.js';
 import type { CompactionMemory } from './compaction.js';
 import { createCodeModeTools } from './code-mode.js';
@@ -741,6 +743,11 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const selected =
                 effort === undefined ? await controller?.getThreadSetting?.(REASONING_SETTING) : { modelId, effort };
             const providerOptions = reasoningProviderOptions(modelId, selected);
+            const daybreak =
+                supportsDaybreakBlue(modelId) && (await controller?.getThreadSetting?.(DAYBREAK_SETTING)) === modelId;
+            if (daybreak) {
+                return { providerOptions: { ...providerOptions, htp: { daybreakBlue: true } } };
+            }
             return providerOptions ? { providerOptions } : {};
         },
         instructions: ({ requestContext }) => {

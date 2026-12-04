@@ -1,3 +1,4 @@
+import { createOpenAI } from '@ai-sdk/openai';
 import {
     type GatewayAuthRequest,
     type GatewayAuthResult,
@@ -6,6 +7,8 @@ import {
     type ProviderConfig,
     parseModelString,
 } from '@mastra/core/llm';
+import { supportsDaybreakBlue } from '../../shared/daybreak.js';
+import { daybreakCallOptions, fetchWithDaybreak } from '../daybreak.js';
 
 const bundledProviders = Object.fromEntries(
     Object.entries(PROVIDER_REGISTRY).filter(([, config]) => config.gateway === 'models.dev'),
@@ -88,6 +91,25 @@ export class ProviderApiKeyGateway extends ModelsDevGateway {
 
     override resolveLanguageModel(args: Parameters<ModelsDevGateway['resolveLanguageModel']>[0]) {
         const { [SAVED_KEY_HEADER]: saved, ...headers } = args.headers ?? {};
+        const id = `${args.providerId}/${args.modelId}`;
+        if (args.providerId === 'openai' && supportsDaybreakBlue(id)) {
+            const model = createOpenAI({
+                apiKey: args.apiKey,
+                baseURL: (saved ? this.#published : this).buildUrl(id),
+                headers,
+                fetch: fetchWithDaybreak,
+            }).responses(args.modelId);
+            return Promise.resolve({
+                specificationVersion: model.specificationVersion,
+                modelId: model.modelId,
+                provider: model.provider,
+                supportedUrls: model.supportedUrls,
+                doStream: (options: Parameters<typeof model.doStream>[0]) =>
+                    model.doStream(daybreakCallOptions(options)),
+                doGenerate: (options: Parameters<typeof model.doGenerate>[0]) =>
+                    model.doGenerate(daybreakCallOptions(options)),
+            });
+        }
         return saved ? this.#published.resolveLanguageModel({ ...args, headers }) : super.resolveLanguageModel(args);
     }
 }

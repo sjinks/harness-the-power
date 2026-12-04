@@ -13,24 +13,30 @@ export function Dialog({
     readonly onAnswer: (answer: string | boolean | undefined) => void;
 }): React.ReactNode {
     const asking = request.kind === 'text';
+    const choosing = request.kind === 'choice';
     const titleId = useId();
     const input = useRef<HTMLInputElement>(null);
-    const [value, setValue] = useState(request.kind === 'text' ? (request.value ?? '') : '');
-    const danger = !asking && request.danger;
-    const confirmLabel = request.confirmLabel ?? 'OK';
-    const cancelLabel = request.cancelLabel ?? 'Cancel';
+    const [value, setValue] = useState(
+        asking ? (request.value ?? '') : choosing ? (request.choices[0]?.value ?? '') : '',
+    );
+    const danger = request.kind === 'confirm' && request.danger;
+    const confirmLabel = choosing ? 'Continue' : (request.confirmLabel ?? 'OK');
+    const cancelLabel = choosing ? 'Cancel' : (request.cancelLabel ?? 'Cancel');
     const fieldId = useId();
     const confirmButton = useRef<HTMLButtonElement>(null);
+    const select = useRef<HTMLSelectElement>(null);
     useEffect(() => {
         // Something in the dialog has the keyboard from the start: the field, with its text selected so that a new
         // name replaces it, or else the button that confirms.
         if (asking) {
             input.current?.focus();
             input.current?.select();
+        } else if (choosing) {
+            select.current?.focus();
         } else {
             confirmButton.current?.focus();
         }
-    }, [asking]);
+    }, [asking, choosing]);
 
     return (
         <div
@@ -44,7 +50,7 @@ export function Dialog({
         >
             <div
                 className="cyber-modal__dialog htp-dialog__box"
-                role={asking ? 'form' : 'alertdialog'}
+                role={choosing ? 'dialog' : asking ? 'form' : 'alertdialog'}
                 aria-modal="true"
                 aria-labelledby={titleId}
                 onKeyDown={(event) => {
@@ -81,6 +87,20 @@ export function Dialog({
                                 onChange={(event) => setValue(event.target.value)}
                             />
                         </>
+                    ) : request.kind === 'choice' ? (
+                        <select
+                            ref={select}
+                            aria-label={request.title}
+                            className="cyber-select"
+                            value={value}
+                            onChange={(event) => setValue(event.currentTarget.value)}
+                        >
+                            {request.choices.map((choice) => (
+                                <option key={choice.value} value={choice.value}>
+                                    {choice.label}
+                                </option>
+                            ))}
+                        </select>
                     ) : (
                         <p className="htp-dialog__message">{request.message}</p>
                     )}
@@ -93,8 +113,8 @@ export function Dialog({
                         ref={confirmButton}
                         type="button"
                         className={`cyber-btn cyber-btn--sm ${danger ? 'cyber-btn--magenta' : 'cyber-btn--filled'}`}
-                        disabled={asking && value.trim().length === 0}
-                        onClick={() => onAnswer(asking ? value.trim() : true)}
+                        disabled={(asking || choosing) && value.trim().length === 0}
+                        onClick={() => onAnswer(asking || choosing ? value.trim() : true)}
                     >
                         {confirmLabel}
                     </button>

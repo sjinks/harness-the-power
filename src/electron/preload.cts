@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('htp', {
     pickFolder: (title: string): Promise<unknown> => ipcRenderer.invoke('htp:pick-folder', title),
     openExternal: (url: string): Promise<unknown> => ipcRenderer.invoke('htp:open-external', url),
     copyText: (text: string): Promise<void> => ipcRenderer.invoke('htp:copy-text', text),
+    saveTranscript: (filename: string, markdown: string): Promise<boolean> =>
+        ipcRenderer.invoke('htp:save-transcript', filename, markdown),
     showItemInFolder: (path: string): Promise<unknown> => ipcRenderer.invoke('htp:show-item', path),
     windowAction: (action: string): Promise<unknown> => ipcRenderer.invoke('htp:window-action', action),
     onMenu: (handler: (action: string) => void): (() => void) =>

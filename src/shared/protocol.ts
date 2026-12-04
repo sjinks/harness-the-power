@@ -270,6 +270,7 @@ export interface SessionSummary {
     modeId?: string;
     modelId?: string;
     reasoning?: ReasoningSelection;
+    daybreakModelId?: string;
     createdAt: string;
     updatedAt: string;
     done: boolean;

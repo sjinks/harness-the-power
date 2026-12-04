@@ -64,7 +64,13 @@ export interface ConfirmRequest {
     danger?: boolean;
 }
 
-export type DialogRequest = TextRequest | ConfirmRequest;
+export interface ChoiceRequest {
+    kind: 'choice';
+    title: string;
+    choices: readonly { value: string; label: string }[];
+}
+
+export type DialogRequest = TextRequest | ConfirmRequest | ChoiceRequest;
 
 /** Options for the next session, chosen on the welcome screen. */
 export interface SessionDraft {
@@ -104,6 +110,7 @@ export interface AppState {
     toasts: Toast[];
     /** Questions waiting for the user; the first one is on screen. */
     dialogs: DialogRequest[];
+    commandProgress: ReadonlyMap<string, string>;
     eventStream: 'connecting' | 'open' | 'closed';
     /** Progress indicator shown in the status bar while an operation runs. */
     busy: string | null;
@@ -157,6 +164,7 @@ export function initialState(): AppState {
         sessionEdits: [],
         toasts: [],
         dialogs: [],
+        commandProgress: new Map(),
         eventStream: 'connecting',
         busy: null,
     };

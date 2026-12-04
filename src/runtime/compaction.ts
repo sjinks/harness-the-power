@@ -4,6 +4,7 @@ import { Memory } from '@mastra/memory';
 import { z } from 'zod';
 import type { OllamaGateway } from './models.js';
 import type { SettingsStore } from './settings.js';
+import { RouteError } from './util.js';
 
 const CATALOG_URL = 'https://models.dev/api.json';
 const CATALOG_TTL_MS = 5 * 60_000;
@@ -104,6 +105,44 @@ export class CompactionMemory {
         ]);
         const context = catalog?.context ?? fallback;
         return { ...catalog, context: Math.min(context, runningContext ?? Infinity) };
+    }
+
+    async compact(threadId: string, resourceId: string, modelId: string): Promise<boolean> {
+        const memory = await this.forModel(modelId);
+        const engine = await memory.omEngine;
+        if (!engine) {
+            throw new RouteError('Conversation compaction is not available.', 409);
+        }
+        let failed = false;
+        const result = await engine.observe({
+            threadId,
+            resourceId,
+            force: true,
+            hooks: {
+                onObservationEnd: ({ error }) => {
+                    failed = error !== undefined;
+                },
+            },
+        });
+        if (failed) {
+            throw new RouteError('The conversation could not be compacted.', 502);
+        }
+        return result.observed || result.reflected;
+    }
+
+    async recap(threadId: string, resourceId: string, modelId: string): Promise<string> {
+        const settings = this.settings.get();
+        const summaryModel = settings.compactionModelId ?? modelId;
+        const limits = await this.#limits(summaryModel, settings.compactionContextTokens);
+        const { summary } = await this.#plain.summarizeThread({
+            threadId,
+            resourceId,
+            model: new ModelRouterLanguageModel(summaryModel, this.gateways),
+            maxInputTokens: conversationBudget(limits),
+            instructions:
+                'Summarize the conversation so far for the user. Include progress, decisions, and open items.',
+        });
+        return summary;
     }
 
     async forModel(modelId: string | undefined): Promise<Memory> {

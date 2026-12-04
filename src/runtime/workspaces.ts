@@ -38,6 +38,8 @@ import { type McpServerConfig, loadMcpServers } from './mcp-config.js';
 import type { ModelUsageStore } from './model-usage.js';
 import type { OllamaGateway } from './models.js';
 import { REASONING_SETTING, reasoningEfforts, reasoningSelection, validateEffort } from './reasoning.js';
+import { supportsDaybreakBlue } from '../shared/daybreak.js';
+import { DAYBREAK_SETTING } from './daybreak.js';
 import { providerApiKeyName } from './gateways/provider-api-keys.js';
 import type { SettingsStore } from './settings.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
@@ -172,6 +174,7 @@ export function pathsOfEdit(toolName: string, args: unknown): string[] {
  * MCP servers or LSP servers change, which is what picks up edits to AGENTS.md, skills or agent files.
  */
 export class WorkspaceManager {
+    readonly #conversationCommands = new Set<string>();
     readonly #options: WorkspaceManagerOptions;
     readonly #open = new Map<string, OpenWorkspace>();
     readonly #opening = new Map<string, Promise<OpenWorkspace>>();
@@ -1087,6 +1090,8 @@ export class WorkspaceManager {
                 modeId: typeof metadata.currentModeId === 'string' ? metadata.currentModeId : undefined,
                 modelId: typeof metadata.currentModelId === 'string' ? metadata.currentModelId : undefined,
                 reasoning: reasoningSelection.safeParse(metadata[REASONING_SETTING]).data,
+                daybreakModelId:
+                    typeof metadata[DAYBREAK_SETTING] === 'string' ? metadata[DAYBREAK_SETTING] : undefined,
                 createdAt: thread.createdAt.toISOString(),
                 updatedAt: thread.updatedAt.toISOString(),
                 done: metadata.htpDone === true,
@@ -1202,6 +1207,56 @@ export class WorkspaceManager {
         runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
     }
 
+    async toggleDaybreak(workspace: OpenWorkspace, threadId: string): Promise<{ enabled: boolean; modelId: string }> {
+        const thread = await workspace.built.controller.queryThreadById({ threadId });
+        const session =
+            thread?.resourceId === workspace.resourceId && (await WorkspaceManager.resume(workspace, threadId));
+        if (!session) {
+            throw new RouteError('Session not found', 404);
+        }
+        if (session.run.isRunning() || session.run.getRunId() || this.#conversationCommands.has(threadId)) {
+            throw new RouteError('Wait for the current action to finish.', 409);
+        }
+        const modelId = session.model.get();
+        if (!modelId || !supportsDaybreakBlue(modelId)) {
+            throw new RouteError('Choose a compatible OpenAI model, such as GPT-6 Sol.', 409);
+        }
+        this.#conversationCommands.add(threadId);
+        try {
+            const enabled = (await session.thread.getSetting({ key: DAYBREAK_SETTING })) !== modelId;
+            await session.thread.setSetting({ key: DAYBREAK_SETTING, value: enabled ? modelId : null });
+            runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
+            return { enabled, modelId };
+        } finally {
+            this.#conversationCommands.delete(threadId);
+        }
+    }
+
+    async summarizeConversation(workspace: OpenWorkspace, threadId: string, command: 'compact' | 'recap') {
+        const thread = await workspace.built.controller.queryThreadById({ threadId });
+        const session =
+            thread?.resourceId === workspace.resourceId && (await WorkspaceManager.resume(workspace, threadId));
+        if (!session) {
+            throw new RouteError('Session not found', 404);
+        }
+        if (session.run.isRunning() || session.run.getRunId() || this.#conversationCommands.has(threadId)) {
+            throw new RouteError('Wait for the current action to finish.', 409);
+        }
+        this.#conversationCommands.add(threadId);
+        try {
+            const modelId = session.model.get();
+            if (!modelId) {
+                throw new RouteError('Choose a model for this conversation first.', 409);
+            }
+            if (command === 'compact') {
+                return { compacted: await this.#options.memory.compact(threadId, workspace.resourceId, modelId) };
+            }
+            return { summary: await this.#options.memory.recap(threadId, workspace.resourceId, modelId) };
+        } finally {
+            this.#conversationCommands.delete(threadId);
+        }
+    }
+
     /** Sends a user message through the in-process session so the workspace is rescanned first. */
     async sendMessage(
         workspacePath: string | undefined,
@@ -1210,6 +1265,9 @@ export class WorkspaceManager {
         beforeSend?: (session: Session) => void,
         steer = false,
     ): Promise<void> {
+        if (this.#conversationCommands.has(threadId)) {
+            throw new RouteError('Wait for the current conversation command to finish.', 409);
+        }
         const workspace = workspacePath ? this.find(workspacePath) : this.quick();
         const thread = await workspace?.built.controller.queryThreadById({ threadId });
         if (!workspace || thread?.resourceId !== workspace.resourceId) {
@@ -1229,6 +1287,9 @@ export class WorkspaceManager {
         // A failure before the stream starts would otherwise be an unhandled rejection.
         beforeSend?.(session);
         await announcePrompt(workspace, session, content);
+        if (this.#conversationCommands.has(threadId)) {
+            throw new RouteError('Wait for the current conversation command to finish.', 409);
+        }
         const turn = steer ? session.steer({ content }) : session.sendMessage({ content });
         turn.catch((error: unknown) => {
             session.emit({ type: 'error', error: error instanceof Error ? error : new Error(String(error)) });

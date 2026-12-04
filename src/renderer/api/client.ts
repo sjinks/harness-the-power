@@ -155,6 +155,27 @@ export class Api {
         return this.#request('POST', '/htp/sessions', request);
     }
 
+    toggleDaybreak(threadId: string, workspacePath?: string): Promise<{ enabled: boolean; modelId: string }> {
+        return this.#request(
+            'POST',
+            `/htp/sessions/${encodeURIComponent(threadId)}/daybreak${query({ workspace: workspacePath })}`,
+        );
+    }
+
+    compactConversation(threadId: string, workspacePath?: string): Promise<{ compacted: boolean }> {
+        return this.#request(
+            'POST',
+            `/htp/sessions/${encodeURIComponent(threadId)}/compact${query({ workspace: workspacePath })}`,
+        );
+    }
+
+    recapConversation(threadId: string, workspacePath?: string): Promise<{ summary: string }> {
+        return this.#request(
+            'POST',
+            `/htp/sessions/${encodeURIComponent(threadId)}/recap${query({ workspace: workspacePath })}`,
+        );
+    }
+
     setReasoning(
         threadId: string,
         workspacePath: string | undefined,

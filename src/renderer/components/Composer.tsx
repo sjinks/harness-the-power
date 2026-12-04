@@ -1,7 +1,9 @@
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { CHATGPT_USAGE_URL } from '../../shared/chatgpt';
+import { supportsDaybreakBlue } from '../../shared/daybreak';
 import type { PermissionPreset, SkillInfo } from '../../shared/protocol';
 import type { SessionConnection, SessionViewState } from '../hooks/useSession';
+import { SESSION_COMMANDS, runSessionCommand } from '../lib/session-commands';
 import { type AppState, workspaceHome, workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
@@ -144,16 +146,68 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [state.modes, skills, session],
     );
-    const matches = slash ? commands.filter((command) => command.id.toLowerCase().includes(query)) : [];
+    const actionCommands = session
+        ? SESSION_COMMANDS.filter(({ id }) => id !== '/daybreak' || supportsDaybreakBlue(session.view.modelId)).map(
+              (command) => ({ ...command, label: command.id, apply: () => command.id }),
+          )
+        : [];
+    const matches = slash
+        ? [...actionCommands, ...commands.filter(({ id }) => !SESSION_COMMANDS.some((command) => command.id === id))]
+              .filter((command) => command.id.toLowerCase().includes(query))
+              .slice(0, 12)
+        : [];
+    const threadId = session?.connection.threadId;
+    const commandProgress = threadId && state.commandProgress.get(threadId);
+    const selectCommand = (command: SlashCommand): void => {
+        const action = session && SESSION_COMMANDS.some(({ id }) => id === command.id);
+        if (action) {
+            void submit(false, command.id);
+        } else {
+            setText(command.apply(text));
+            setDismissed(true);
+        }
+    };
 
-    const submit = async (steer = false): Promise<void> => {
-        const raw = text.trim();
+    const submit = async (steer = false, input = text): Promise<void> => {
+        const raw = input.trim();
         if (
             !raw ||
             savingReasoning ||
+            (threadId && app.state.commandProgress.has(threadId)) ||
             session?.view.status === 'connecting' ||
             (steer && session?.view.status !== 'live')
         ) {
+            return;
+        }
+        const [name] = raw.split(/\s/, 1);
+        const command = SESSION_COMMANDS.find(({ id }) => id === name.toLowerCase());
+        if (command) {
+            const args = raw.slice(name.length).trim();
+            if (!session || !threadId || running || (args && command.id !== '/export')) {
+                const detail =
+                    !session || !threadId
+                        ? 'Open a conversation first.'
+                        : running
+                          ? 'Wait for the current turn to finish.'
+                          : `${command.id} takes no arguments.`;
+                app.toast('info', detail);
+                return;
+            }
+            setText('');
+            setDismissed(false);
+            app.set((state) => ({ commandProgress: new Map(state.commandProgress).set(threadId, command.progress) }));
+            try {
+                await runSessionCommand(app, session.connection, command.id, args);
+            } catch (error) {
+                setText((current) => current || raw);
+                app.fail(error, `Running ${command.id}`);
+            } finally {
+                app.set((state) => {
+                    const commandProgress = new Map(state.commandProgress);
+                    commandProgress.delete(threadId);
+                    return { commandProgress };
+                });
+            }
             return;
         }
         const content = expandSlash(raw, skills);
@@ -203,8 +257,13 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             }
             if (event.key === 'Enter' || event.key === 'Tab') {
                 event.preventDefault();
-                setText(matches[highlight % matches.length].apply(text));
-                setDismissed(true);
+                const command = matches[highlight % matches.length];
+                if (event.key === 'Tab' && SESSION_COMMANDS.some(({ id }) => id === command.id)) {
+                    setText(command.id);
+                    setDismissed(true);
+                } else {
+                    selectCommand(command);
+                }
                 return;
             }
             if (event.key === 'Escape') {
@@ -223,9 +282,9 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const modeId = session ? session.view.modeId : draft.modeId;
     const modelId = session ? session.view.modelId : (draft.modelId ?? state.defaultModelId);
     const efforts = state.models.find((model) => model.id === modelId && model.hasApiKey)?.reasoningEfforts;
-    const reasoning = session
-        ? state.sessions.find((summary) => summary.id === session.connection.threadId)?.reasoning
-        : draft.reasoning;
+    const summary = session && state.sessions.find(({ id }) => id === session.connection.threadId);
+    const reasoning = session ? summary?.reasoning : draft.reasoning;
+    const daybreakEnabled = Boolean(modelId && summary?.daybreakModelId === modelId);
     const effort =
         reasoning && reasoning.modelId === modelId && efforts?.includes(reasoning.effort) ? reasoning.effort : null;
     const selectReasoning = async (selected: string | null): Promise<void> => {
@@ -350,7 +409,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             <div className="htp-composer__box">
                 {slash && matches.length > 0 && (
                     <ul className="htp-slash" role="listbox" aria-label="Commands">
-                        {matches.slice(0, 12).map((command, index) => (
+                        {matches.map((command, index) => (
                             <li key={command.id}>
                                 <button
                                     type="button"
@@ -359,8 +418,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                     className={`htp-slash__item ${index === highlight % matches.length ? 'htp-slash__item--active' : ''}`}
                                     onMouseDown={(event) => event.preventDefault()}
                                     onClick={() => {
-                                        setText(command.apply(text));
-                                        setDismissed(true);
+                                        selectCommand(command);
                                         textarea.current?.focus();
                                     }}
                                 >
@@ -387,18 +445,23 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     onKeyDown={onKeyDown}
                 />
                 <div className="htp-composer__bar">
-                    <span className="htp-composer__hint">
-                        {session?.view.status === 'error' ? (
+                    <span className="htp-composer__hint" role="status">
+                        {commandProgress ? (
+                            <>
+                                <Spinner /> {commandProgress}
+                            </>
+                        ) : session?.view.status === 'error' ? (
                             'Reconnecting…'
                         ) : running ? (
                             <>
                                 <Spinner /> Enter queues · Ctrl/⌘+Enter steers
                             </>
                         ) : (
-                            'Enter to send · Shift+Enter for a new line · / for skills'
+                            'Enter to send · Shift+Enter for a new line · / for commands'
                         )}
                     </span>
                     <span className="htp-grow" />
+                    {daybreakEnabled && <span className="htp-composer__hint">Daybreak Blue on</span>}
                     {usingChatGptPlan && (
                         <a
                             className="htp-link"
@@ -460,7 +523,12 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                             type="button"
                             className="cyber-btn cyber-btn--sm cyber-btn--filled htp-send"
                             title="Send (Enter)"
-                            disabled={!text.trim() || savingReasoning || session?.view.status === 'connecting'}
+                            disabled={
+                                !!commandProgress ||
+                                !text.trim() ||
+                                savingReasoning ||
+                                session?.view.status === 'connecting'
+                            }
                             onClick={() => void submit()}
                         >
                             <Icon name="arrow-up" size={14} /> Send

@@ -61,7 +61,7 @@ test('compaction settings persist and invalid settings leave the saved values in
     assert.equal(config.observation.messageTokens, 1_020);
 });
 
-test('an AgentController turn uses the configured summarizer and keeps the original history', async (context) => {
+test('automatic and manual compaction use the configured summarizer and keep the original history', async (context) => {
     const { settings, storage } = await fixture(context);
     settings.update({
         compactionContextTokens: 1_024,
@@ -158,4 +158,35 @@ test('an AgentController turn uses the configured summarizer and keeps the origi
         perPage: 20,
     });
     assert.ok(JSON.stringify(messages).includes(first), 'the full transcript should remain in storage');
+
+    settings.update({ compactionContextTokens: 20_000, compactionThresholdPercent: 80 });
+    const manual = await controller.createSession({ id: 'manual-compaction-session' });
+    const threadId = manual.thread.getId();
+    const thread = await controller.queryThreadById({ threadId });
+    sampled.length = 0;
+    await manual.sendMessage({ content: first, untilIdle: true });
+    assert.equal(
+        sampled.some(({ modelId }) => modelId === 'summary'),
+        false,
+    );
+
+    const recap = await memory.recap(threadId, thread.resourceId, 'mock/main');
+    assert.ok(recap.includes(observation));
+    assert.equal(
+        await memory.compact(threadId, thread.resourceId, 'mock/main'),
+        true,
+        'recap leaves context available',
+    );
+    assert.equal(
+        await memory.compact(threadId, thread.resourceId, 'mock/main'),
+        false,
+        'no messages remain to compact',
+    );
+    await manual.sendMessage({ content: next, untilIdle: true });
+    const manualInput = JSON.stringify(sampled.findLast(({ modelId }) => modelId === 'main')?.prompt);
+    assert.ok(manualInput.includes(observation));
+    assert.ok(manualInput.includes(next));
+    assert.equal(manualInput.includes(first), false);
+    const history = await controller.queryThreadMessages({ threadId, page: 0, perPage: 20 });
+    assert.ok(JSON.stringify(history.messages).includes(first));
 });

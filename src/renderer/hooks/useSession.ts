@@ -202,19 +202,24 @@ export class SessionConnection {
         this.#subscription = undefined;
     }
 
+    async history(): Promise<MastraDBMessage[]> {
+        const result = await this.#session.listMessages(this.threadId, {
+            perPage: false,
+            orderBy: { field: 'createdAt', direction: 'ASC' },
+        });
+        return result.messages;
+    }
+
     async #snapshot(): Promise<Snapshot> {
         const [state, history, permissions] = await Promise.all([
             this.#session.state(),
-            this.#session.listMessages(this.threadId, {
-                perPage: false,
-                orderBy: { field: 'createdAt', direction: 'ASC' },
-            }),
+            this.history(),
             this.#session.getPermissions(),
         ]);
         return {
             modeId: state.modeId,
             modelId: state.modelId,
-            messages: history.messages,
+            messages: history,
             permissions: permissions ?? {},
         };
     }

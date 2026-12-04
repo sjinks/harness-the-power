@@ -2,6 +2,7 @@ import { createOpenAI } from '@ai-sdk/openai';
 import type { MastraModelGatewayInterface, ProviderConfig } from '@mastra/core/llm';
 import { z } from 'zod';
 import type { ChatGptAccess } from '../../shared/chatgpt.js';
+import { daybreakCallOptions, fetchWithDaybreak } from '../daybreak.js';
 import { createLogger } from '../log.js';
 import { reasoningEfforts } from '../reasoning.js';
 
@@ -121,7 +122,7 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
                 payload.store = false;
                 const headers = new Headers(init.headers);
                 headers.set('Authorization', `Bearer ${access.accessToken}`);
-                return fetch(url, { ...init, headers, body: JSON.stringify(payload), redirect: 'error' });
+                return fetchWithDaybreak(url, { ...init, headers, body: JSON.stringify(payload), redirect: 'error' });
             },
         }).responses(modelId);
 
@@ -160,7 +161,7 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
                     };
                 });
                 return model.doStream({
-                    ...streamOptions,
+                    ...daybreakCallOptions(streamOptions),
                     tools,
                     providerOptions: {
                         ...options.providerOptions,

@@ -519,6 +519,24 @@ try {
     }
     console.log('✓ steering interrupts the active turn and preserves the queued follow-up');
 
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type('/');
+    for (const command of ['/compact', '/recap', '/copy', '/export']) {
+        await waitFor(command + ' in the command menu', () => centerOf('.htp-slash__label', command));
+    }
+    await type('copy');
+    await press('Enter', 'Enter', 13);
+    await waitFor('copy confirmation', () => centerOf('.htp-toasts', 'Copied to clipboard'));
+    await type('/export');
+    await press('Enter', 'Enter', 13);
+    await waitFor('export options', () => centerOf('.htp-dialog__title', 'Export conversation'));
+    await waitFor('persistent slash command feedback', () =>
+        centerOf('.htp-composer__hint', 'Preparing conversation export…'),
+    );
+    await click('.htp-dialog button', 'Continue');
+    await waitFor('export confirmation', () => centerOf('.htp-toasts', 'Conversation copied to clipboard'));
+    console.log('✓ conversation slash commands appear and show progress and clipboard confirmations');
+
     await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
     await click(reasoningPicker, 'Default');
     await click('.htp-menu--floating [role=menuitem]', 'Medium');
