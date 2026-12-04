@@ -535,6 +535,29 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                 .sort();
             const steps = stepsSoFar(prompt);
             const userText = lastUserText(prompt);
+            const judge = promptText(prompt.filter((message) => message.role === 'system')).includes(
+                'You are the goal judge.',
+            );
+            if (judge || promptText(prompt).includes('[Goal attempt ')) {
+                const waiting = userText.includes('[mock:goal-wait]');
+                const pending =
+                    userText.includes('[mock:goal-continue]') && !userText.includes('Goal fixture completed.');
+                const answer = judge
+                    ? JSON.stringify({
+                          decision: waiting ? 'waiting' : pending ? 'continue' : 'done',
+                          reason: 'Fixture result.',
+                      })
+                    : 'Goal fixture completed.';
+                return {
+                    stream: simulateReadableStream({
+                        chunks: [
+                            { type: 'stream-start', warnings: [] },
+                            ...textParts('goal-result', answer),
+                            finishChunk('stop', 24),
+                        ] as never,
+                    }),
+                };
+            }
             const scenarioName = DIRECTIVE.exec(userText)?.[1];
             const scenario = scenarioName ? SCENARIOS[scenarioName] : undefined;
             if (!scenario) {

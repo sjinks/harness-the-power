@@ -45,6 +45,7 @@ export interface TextRequest {
     label: string;
     value?: string;
     placeholder?: string;
+    multiline?: boolean;
     /** `OK` when left out. */
     confirmLabel?: string;
     /** `Cancel` when left out. */

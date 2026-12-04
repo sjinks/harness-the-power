@@ -5,7 +5,7 @@ import {
     type MastraDBMessage,
     isKnownAgentControllerEvent,
 } from '@mastra/client-js';
-import type { PermissionPolicyView, PermissionRulesView } from '../../shared/protocol';
+import type { ConversationGoal, PermissionPolicyView, PermissionRulesView } from '../../shared/protocol';
 import type { Api } from '../api/client';
 import { errorMessage } from '../lib/format';
 import { isUserMessage, pendingUserMessage, userMessageTextParts } from '../lib/messages';
@@ -42,6 +42,7 @@ export interface SessionViewState {
     modeId?: string;
     modelId?: string;
     permissions: PermissionRulesView;
+    goal?: ConversationGoal | null;
 }
 
 type MessageUpdate = Extract<KnownAgentControllerEvent, { type: 'message_update' }>['event'];
@@ -76,6 +77,7 @@ interface Snapshot {
     modelId?: string;
     messages: MastraDBMessage[];
     permissions: PermissionRulesView;
+    goal: ConversationGoal | null;
 }
 
 /** Resume payload shapes for the tools the harness renders as interactive cards. */
@@ -211,16 +213,18 @@ export class SessionConnection {
     }
 
     async #snapshot(): Promise<Snapshot> {
-        const [state, history, permissions] = await Promise.all([
+        const [state, history, permissions, goal] = await Promise.all([
             this.#session.state(),
             this.history(),
             this.#session.getPermissions(),
+            this.api.goal(this.threadId, this.workspacePath),
         ]);
         return {
             modeId: state.modeId,
             modelId: state.modelId,
             messages: history,
             permissions: permissions ?? {},
+            goal,
         };
     }
 
@@ -247,6 +251,13 @@ export class SessionConnection {
                 // A steer or queued follow-up may already be streaming while history catches up.
                 this.view.set((current) => ({
                     ...snapshot,
+                    goal:
+                        snapshot.goal?.status === 'active' &&
+                        snapshot.goal.objective === current.goal?.objective &&
+                        snapshot.goal.runsUsed === current.goal.runsUsed &&
+                        current.goal.waitingForUser
+                            ? { ...snapshot.goal, waitingForUser: true }
+                            : snapshot.goal,
                     liveMessages: current.liveMessages.filter((message) => !finished.has(message.id)),
                     status: 'live',
                     error: undefined,
@@ -270,12 +281,25 @@ export class SessionConnection {
             return;
         }
         switch (event.type) {
+            case 'goal_evaluation': {
+                const { objective, status, iteration, maxRuns, pausedReason, waitingForUser, pending } = event.payload;
+                if (!pending) {
+                    this.view.set({
+                        goal: { objective, status, runsUsed: iteration, maxRuns, pausedReason, waitingForUser },
+                    });
+                }
+                break;
+            }
             case 'display_state_changed':
                 // Opening or reconnecting mid-run can miss agent_start, but the snapshot includes its state.
                 this.view.set({ display: event.displayState, running: event.displayState.isRunning });
                 break;
             case 'agent_start':
-                this.view.set({ running: true, runError: undefined });
+                this.view.set((current) => ({
+                    running: true,
+                    runError: undefined,
+                    goal: current.goal?.waitingForUser ? { ...current.goal, waitingForUser: false } : current.goal,
+                }));
                 break;
             case 'message_start': {
                 const incoming = structuredClone<MastraDBMessage>(event.message);

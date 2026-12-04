@@ -13,9 +13,11 @@ export function Dialog({
     readonly onAnswer: (answer: string | boolean | undefined) => void;
 }): React.ReactNode {
     const asking = request.kind === 'text';
+    const multiline = asking && request.multiline;
     const choosing = request.kind === 'choice';
     const titleId = useId();
     const input = useRef<HTMLInputElement>(null);
+    const textarea = useRef<HTMLTextAreaElement>(null);
     const [value, setValue] = useState(
         asking ? (request.value ?? '') : choosing ? (request.choices[0]?.value ?? '') : '',
     );
@@ -29,14 +31,15 @@ export function Dialog({
         // Something in the dialog has the keyboard from the start: the field, with its text selected so that a new
         // name replaces it, or else the button that confirms.
         if (asking) {
-            input.current?.focus();
-            input.current?.select();
+            const field = multiline ? textarea.current : input.current;
+            field?.focus();
+            field?.select();
         } else if (choosing) {
             select.current?.focus();
         } else {
             confirmButton.current?.focus();
         }
-    }, [asking, choosing]);
+    }, [asking, choosing, multiline]);
 
     return (
         <div
@@ -58,7 +61,12 @@ export function Dialog({
                         event.preventDefault();
                         event.stopPropagation();
                         onAnswer(undefined);
-                    } else if (asking && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    } else if (
+                        asking &&
+                        event.key === 'Enter' &&
+                        !event.nativeEvent.isComposing &&
+                        (!multiline || event.ctrlKey || event.metaKey)
+                    ) {
                         event.preventDefault();
                         onAnswer(value.trim());
                     }
@@ -75,17 +83,30 @@ export function Dialog({
                             <label className="htp-dialog__label" htmlFor={fieldId}>
                                 {request.label}
                             </label>
-                            <input
-                                ref={input}
-                                id={fieldId}
-                                className="cyber-input"
-                                type="text"
-                                value={value}
-                                spellCheck={false}
-                                autoComplete="off"
-                                placeholder={request.placeholder}
-                                onChange={(event) => setValue(event.target.value)}
-                            />
+                            {multiline ? (
+                                <textarea
+                                    ref={textarea}
+                                    id={fieldId}
+                                    className="cyber-input"
+                                    rows={5}
+                                    value={value}
+                                    spellCheck={false}
+                                    placeholder={request.placeholder}
+                                    onChange={(event) => setValue(event.target.value)}
+                                />
+                            ) : (
+                                <input
+                                    ref={input}
+                                    id={fieldId}
+                                    className="cyber-input"
+                                    type="text"
+                                    value={value}
+                                    spellCheck={false}
+                                    autoComplete="off"
+                                    placeholder={request.placeholder}
+                                    onChange={(event) => setValue(event.target.value)}
+                                />
+                            )}
                         </>
                     ) : request.kind === 'choice' ? (
                         <select

@@ -25,7 +25,89 @@ export const SESSION_COMMANDS = [
         progress: 'Preparing conversation export…',
     },
     { id: '/daybreak', detail: 'Turn Daybreak Blue on or off', icon: 'shield', progress: 'Updating Daybreak Blue…' },
+    { id: '/goal', detail: 'Start or manage a persistent objective', icon: 'flag', progress: 'Updating goal…' },
 ] as const;
+
+export async function runGoalCommand(
+    app: AppController,
+    session: SessionConnection | undefined,
+    args: string,
+): Promise<void> {
+    const [verb] = args.split(/\s/, 1);
+    const action = /^(edit|status|pause|resume|clear)$/i.test(verb) ? verb.toLowerCase() : 'set';
+    const value = action === 'set' ? args : args.slice(verb.length).trim();
+    if (action !== 'set' && action !== 'edit' && value) {
+        app.toast('info', `/goal ${action} takes no arguments.`);
+        return;
+    }
+    const current = session && (await app.api.goal(session.threadId, session.workspacePath));
+    if (action === 'status' || (!args && current)) {
+        if (current) {
+            await app.confirm({
+                title: `Goal ${current.status === 'done' ? 'completed' : current.status}`,
+                message: [
+                    current.objective,
+                    `${current.runsUsed} of ${current.maxRuns} evaluations`,
+                    current.pausedReason,
+                ]
+                    .filter(Boolean)
+                    .join('\n\n'),
+                confirmLabel: 'Close',
+            });
+        } else {
+            app.toast('info', 'This conversation has no goal.');
+        }
+        return;
+    }
+    if (action !== 'set' && !current) {
+        app.toast('info', 'This conversation has no goal.');
+        return;
+    }
+    if (action === 'pause' || action === 'resume' || action === 'clear') {
+        if (!session) {
+            return;
+        }
+        const goal = await app.api.goal(session.threadId, session.workspacePath, { action });
+        session.view.set({ goal });
+        app.toast(
+            'success',
+            goal
+                ? goal.status === 'paused'
+                    ? 'Goal paused'
+                    : goal.status === 'done'
+                      ? 'Goal already completed'
+                      : 'Goal resumed'
+                : 'Goal cleared',
+        );
+        return;
+    }
+    const objective =
+        value ||
+        (await app.askText({
+            title: action === 'edit' ? 'Edit goal' : 'Start a goal',
+            label: 'Objective',
+            multiline: true,
+            value: action === 'edit' ? current?.objective : undefined,
+            confirmLabel: action === 'edit' ? 'Save' : 'Start',
+        }));
+    if (!objective) {
+        return;
+    }
+    if (objective.length > 4000) {
+        app.toast('info', 'A goal cannot exceed 4000 characters.');
+        return;
+    }
+    const created = session ? undefined : await app.newSession();
+    const threadId = session?.threadId ?? created?.id;
+    if (threadId) {
+        const goal = await app.api.goal(threadId, session?.workspacePath ?? created?.workspacePath, {
+            action: action === 'edit' ? 'edit' : 'set',
+            objective,
+        });
+        session?.view.set({ goal });
+        app.toast('success', action === 'edit' ? 'Goal updated' : 'Goal started');
+    }
+}
 
 function markdownTurns(messages: MastraDBMessage[]): { role: 'User' | 'Assistant'; text: string }[] {
     const turns: { role: 'User' | 'Assistant'; text: string }[] = [];
@@ -97,6 +179,10 @@ export async function runSessionCommand(
     filenameHint: string,
 ): Promise<void> {
     const { threadId, workspacePath } = session;
+    if (name === '/goal') {
+        await runGoalCommand(app, session, filenameHint);
+        return;
+    }
     if (name === '/daybreak') {
         const { enabled, modelId } = await app.api.toggleDaybreak(threadId, workspacePath);
         app.set((state) => ({

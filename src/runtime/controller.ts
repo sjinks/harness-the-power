@@ -729,6 +729,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         id: `${inputs.controllerId}:agent`,
         name: 'Harness the Power',
         description: 'Coding agent with workspace tools, Agent Skills, custom agents and MCP tools.',
+        goal: { judge: ({ requestContext }) => firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel) },
         model: ({ requestContext }) => {
             const modelId = firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel);
             if (!modelId) {

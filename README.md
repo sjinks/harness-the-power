@@ -474,6 +474,10 @@ ORDER BY startedAt;
 
 ### Conversation commands
 
+Use `/goal <objective>` to start work toward a goal that stays attached to the conversation. The selected model also
+evaluates progress. Use `/goal` to view the goal, `/goal edit` to revise it, and `/goal pause`, `/goal resume`, or
+`/goal clear` to manage it.
+
 Use `/daybreak` with a compatible OpenAI model such as GPT-6 Sol to toggle Daybreak Blue for that model in the current
 conversation. The composer shows when it is on. OpenAI checks access for your signed-in account or API project.
 

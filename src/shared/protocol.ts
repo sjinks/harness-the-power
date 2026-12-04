@@ -261,6 +261,17 @@ export interface ReasoningSelection {
     effort: string;
 }
 
+export interface ConversationGoal {
+    objective: string;
+    status: 'active' | 'paused' | 'done';
+    runsUsed: number;
+    maxRuns: number;
+    pausedReason?: string;
+    waitingForUser?: boolean;
+}
+
+export type GoalAction = { action: 'set' | 'edit'; objective: string } | { action: 'pause' | 'resume' | 'clear' };
+
 export interface SessionSummary {
     /** Thread id; sessions use one thread each, so it doubles as the session id. */
     id: string;

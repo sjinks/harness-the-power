@@ -1489,6 +1489,23 @@ button {
     padding-inline-start: var(--space-sm);
 }
 
+.htp-goal {
+    display: flex;
+    align-items: center;
+    gap: var(--space-xs);
+    min-width: 0;
+    padding: var(--space-xs) var(--space-sm);
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-bg-secondary);
+    color: var(--color-text-secondary);
+    text-align: start;
+    cursor: pointer;
+}
+
+.htp-goal strong {
+    flex: none;
+}
+
 .htp-composer__box {
     position: relative;
     display: flex;

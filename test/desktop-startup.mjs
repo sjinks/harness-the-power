@@ -272,6 +272,20 @@ try {
     await delay(800);
     console.log('✓ the app starts with no folder and shows the welcome screen');
 
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type('/');
+    for (const name of ['/compact', '/recap', '/copy', '/export']) {
+        await waitFor(`${name} on the welcome screen`, () => centerOf('.htp-slash__label', name));
+    }
+    await type('recap');
+    await press('Enter', 'Enter', 13);
+    await waitFor('a conversation requirement on the welcome screen', () =>
+        centerOf('.htp-toasts', 'Open a conversation first.'),
+    );
+    await evaluate("document.querySelector('.htp-composer__input').select()");
+    await press('Backspace', 'Backspace', 8);
+    console.log('✓ conversation slash commands are discoverable at startup');
+
     const expected = process.platform === 'linux' ? join(configHome, 'harness-the-power') : legacyDataDir;
     const connection = await evaluate('window.htp.bootstrap()');
     const readCustomizations = async () => {
@@ -1062,6 +1076,35 @@ try {
         async () => (await persistedSettings()).externalFolderGrants?.length === 0,
     );
     console.log('✓ Settings adds and revokes a read-only folder grant for the selected workspace');
+
+    await click('.htp-new-session', 'New session');
+    await searchModels('.htp-composer', 'scripted', { choose: true });
+    const goalCommand = async (value) => {
+        await evaluate("document.querySelector('.htp-composer__input').focus()");
+        await type(value);
+        await press('Enter', 'Enter', 13);
+    };
+    await goalCommand('/goal Complete the fixture [mock:goal-continue]');
+    await waitFor('the goal to complete after automatic continuation', () => centerOf('.htp-goal', 'Goal completed'));
+    await goalCommand('/goal');
+    await waitFor('two goal evaluations', () => centerOf('.htp-dialog__message', '2 of 50 evaluations'));
+    await click('.htp-dialog button', 'Close');
+
+    await goalCommand('/goal Wait for input [mock:goal-wait]');
+    await waitFor('the goal to request input', () => centerOf('.htp-goal', 'Goal waiting for input'));
+    await waitFor('the waiting goal turn to finish', () => centerOf('.htp-composer .htp-send', 'Send'));
+    await goalCommand('/goal pause');
+    await waitFor('paused goal', () => centerOf('.htp-goal', 'Goal paused'));
+    await goalCommand('/goal edit');
+    await waitFor('the goal editor', () => centerOf('.htp-dialog textarea'));
+    await type('Finish the revised fixture\nVerify the final result.');
+    await click('.htp-dialog button', 'Save');
+    await waitFor('the revised objective on the pause row', () => centerOf('.htp-goal', 'Finish the revised fixture'));
+    await goalCommand('/goal resume');
+    await waitFor('the revised goal to complete', () => centerOf('.htp-goal', 'Goal completed'));
+    await goalCommand('/goal clear');
+    await waitFor('cleared goal', () => centerOf('.htp-toasts', 'Goal cleared'));
+    console.log('✓ goal mode starts, continues, displays progress, pauses, resumes, edits, and clears');
 
     socket.close();
     finish();

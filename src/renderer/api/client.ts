@@ -2,6 +2,7 @@ import { MastraClient } from '@mastra/client-js';
 import type { TelegramSettingsUpdate, TelegramSettingsView } from '../../shared/telegram';
 import type {
     AppSettings,
+    ConversationGoal,
     CreateScheduleRequest,
     CreateSessionRequest,
     Customizations,
@@ -10,6 +11,7 @@ import type {
     GitDiff,
     GitFileInfo,
     GitStatus,
+    GoalAction,
     LspQuery,
     LspQueryResult,
     ModeInfo,
@@ -153,6 +155,14 @@ export class Api {
 
     createSession(request: CreateSessionRequest): Promise<SessionSummary> {
         return this.#request('POST', '/htp/sessions', request);
+    }
+
+    goal(threadId: string, workspacePath?: string, change?: GoalAction): Promise<ConversationGoal | null> {
+        return this.#request(
+            change ? 'PUT' : 'GET',
+            `/htp/sessions/${encodeURIComponent(threadId)}/goal${query({ workspace: workspacePath })}`,
+            change,
+        );
     }
 
     toggleDaybreak(threadId: string, workspacePath?: string): Promise<{ enabled: boolean; modelId: string }> {

@@ -3,7 +3,7 @@ import { CHATGPT_USAGE_URL } from '../../shared/chatgpt';
 import { supportsDaybreakBlue } from '../../shared/daybreak';
 import type { PermissionPreset, SkillInfo } from '../../shared/protocol';
 import type { SessionConnection, SessionViewState } from '../hooks/useSession';
-import { SESSION_COMMANDS, runSessionCommand } from '../lib/session-commands';
+import { SESSION_COMMANDS, runGoalCommand, runSessionCommand } from '../lib/session-commands';
 import { type AppState, workspaceHome, workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
@@ -101,6 +101,8 @@ const MAX_HEIGHT = 360;
 /** The prompt box. Its controls target the open session, or the options for the next one on the welcome screen. */
 export function Composer({ app, session, placeholder, autoFocus }: ComposerProps): React.ReactNode {
     const state = useStore(app.store);
+    const draft = state.draft;
+    const modelId = session ? session.view.modelId : (draft.modelId ?? state.defaultModelId);
     const [text, setText] = useState('');
     const [highlight, setHighlight] = useState(0);
     const [dismissed, setDismissed] = useState(false);
@@ -146,11 +148,14 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [state.modes, skills, session],
     );
-    const actionCommands = session
-        ? SESSION_COMMANDS.filter(({ id }) => id !== '/daybreak' || supportsDaybreakBlue(session.view.modelId)).map(
-              (command) => ({ ...command, label: command.id, apply: () => command.id }),
-          )
-        : [];
+    const actionCommands = SESSION_COMMANDS.filter(({ id }) => id !== '/daybreak' || supportsDaybreakBlue(modelId)).map(
+        (command) => ({
+            ...command,
+            label: command.id,
+            detail: session || command.id === '/goal' ? command.detail : 'Open a conversation first',
+            apply: () => command.id,
+        }),
+    );
     const matches = slash
         ? [...actionCommands, ...commands.filter(({ id }) => !SESSION_COMMANDS.some((command) => command.id === id))]
               .filter((command) => command.id.toLowerCase().includes(query))
@@ -159,7 +164,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const threadId = session?.connection.threadId;
     const commandProgress = threadId && state.commandProgress.get(threadId);
     const selectCommand = (command: SlashCommand): void => {
-        const action = session && SESSION_COMMANDS.some(({ id }) => id === command.id);
+        const action = SESSION_COMMANDS.some(({ id }) => id === command.id);
         if (action) {
             void submit(false, command.id);
         } else {
@@ -183,7 +188,23 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         const command = SESSION_COMMANDS.find(({ id }) => id === name.toLowerCase());
         if (command) {
             const args = raw.slice(name.length).trim();
-            if (!session || !threadId || running || (args && command.id !== '/export')) {
+            if (!session && command.id === '/goal') {
+                setText('');
+                setDismissed(false);
+                try {
+                    await runGoalCommand(app, undefined, args);
+                } catch (error) {
+                    setText((current) => current || raw);
+                    app.fail(error, 'Running /goal');
+                }
+                return;
+            }
+            if (
+                !session ||
+                !threadId ||
+                (running && command.id !== '/goal') ||
+                (args && command.id !== '/export' && command.id !== '/goal')
+            ) {
                 const detail =
                     !session || !threadId
                         ? 'Open a conversation first.'
@@ -278,13 +299,12 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         }
     };
 
-    const draft = state.draft;
     const modeId = session ? session.view.modeId : draft.modeId;
-    const modelId = session ? session.view.modelId : (draft.modelId ?? state.defaultModelId);
     const efforts = state.models.find((model) => model.id === modelId && model.hasApiKey)?.reasoningEfforts;
     const summary = session && state.sessions.find(({ id }) => id === session.connection.threadId);
     const reasoning = session ? summary?.reasoning : draft.reasoning;
     const daybreakEnabled = Boolean(modelId && summary?.daybreakModelId === modelId);
+    const goal = session?.view.goal;
     const effort =
         reasoning && reasoning.modelId === modelId && efforts?.includes(reasoning.effort) ? reasoning.effort : null;
     const selectReasoning = async (selected: string | null): Promise<void> => {
@@ -406,6 +426,28 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     }}
                 />
             </div>
+            {goal && (
+                <button
+                    className="htp-goal"
+                    type="button"
+                    title={goal.objective}
+                    onClick={() =>
+                        void runGoalCommand(app, session?.connection, 'status').catch((error: unknown) =>
+                            app.fail(error, 'Viewing the goal'),
+                        )
+                    }
+                >
+                    <Icon name="flag" size={14} />
+                    <strong>
+                        {goal.waitingForUser
+                            ? 'Goal waiting for input'
+                            : goal.status === 'done'
+                              ? 'Goal completed'
+                              : `Goal ${goal.status}`}
+                    </strong>
+                    <span className="htp-truncate">{goal.objective}</span>
+                </button>
+            )}
             <div className="htp-composer__box">
                 {slash && matches.length > 0 && (
                     <ul className="htp-slash" role="listbox" aria-label="Commands">

@@ -7,9 +7,12 @@ import type { AgentController, AvailableModel, CustomAvailableModel, Session } f
 import type { Mastra } from '@mastra/core/mastra';
 import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import type { MastraCompositeStore } from '@mastra/core/storage';
+import { DEFAULT_GOAL_MAX_RUNS } from '@mastra/core/tools';
 import type {
+    ConversationGoal,
     CreateSessionRequest,
     GitFileInfo,
+    GoalAction,
     HookInfo,
     HookIssue,
     LspServerInfo,
@@ -1230,6 +1233,109 @@ export class WorkspaceManager {
         } finally {
             this.#conversationCommands.delete(threadId);
         }
+    }
+
+    async conversationGoal(
+        workspace: OpenWorkspace,
+        threadId: string,
+        change?: GoalAction,
+    ): Promise<ConversationGoal | null> {
+        const { controller, agent } = workspace.built;
+        const thread = await controller.queryThreadById({ threadId });
+        if (thread?.resourceId !== workspace.resourceId) {
+            throw new RouteError('Session not found', 404);
+        }
+        const options = { threadId };
+        let current;
+        let prompt: string | undefined;
+        if (change) {
+            const session = await WorkspaceManager.resume(workspace, threadId);
+            if (!session) {
+                throw new RouteError('Session not found', 404);
+            }
+            if (this.#conversationCommands.has(threadId)) {
+                throw new RouteError('Wait for the current conversation command to finish.', 409);
+            }
+            this.#conversationCommands.add(threadId);
+            try {
+                current = await agent.getObjective(options);
+                if (change.action !== 'set' && !current) {
+                    throw new RouteError('This conversation has no goal.', 409);
+                }
+                if (change.action === 'resume' && current?.status === 'done') {
+                    throw new RouteError('This goal is already complete. Set a new goal to continue.', 409);
+                }
+                if (session.run.isRunning() || session.run.getRunId()) {
+                    if (change.action !== 'pause' && change.action !== 'clear') {
+                        throw new RouteError('Pause the goal or wait for the current turn to finish.', 409);
+                    }
+                    if (current?.status === 'active') {
+                        session.abort();
+                        await session.abortSettled({ untilIdle: true });
+                        if (session.run.isRunning() || session.run.getRunId()) {
+                            throw new RouteError(
+                                'The current turn is still stopping. Try again when it finishes.',
+                                409,
+                            );
+                        }
+                        current = await agent.getObjective(options);
+                    }
+                }
+                switch (change.action) {
+                    case 'set':
+                    case 'edit': {
+                        const paused = change.action === 'edit' && current?.status === 'paused';
+                        current = await agent.setObjective(change.objective, {
+                            ...options,
+                            resourceId: workspace.resourceId,
+                        });
+                        if (paused) {
+                            current = await agent.updateObjectiveOptions({ ...options, status: 'paused' });
+                        } else {
+                            prompt = change.objective;
+                        }
+                        break;
+                    }
+                    case 'pause':
+                        if (current?.status !== 'done') {
+                            current = await agent.updateObjectiveOptions({ ...options, status: 'paused' });
+                        }
+                        break;
+                    case 'resume': {
+                        const budget = current?.maxRuns ?? DEFAULT_GOAL_MAX_RUNS;
+                        const runsUsed = current?.runsUsed ?? 0;
+                        current = await agent.updateObjectiveOptions({
+                            ...options,
+                            status: 'active',
+                            ...(runsUsed >= budget && { maxRuns: runsUsed + DEFAULT_GOAL_MAX_RUNS }),
+                        });
+                        prompt = 'Continue working toward the current goal.';
+                        break;
+                    }
+                    case 'clear':
+                        await agent.clearObjective(options);
+                        current = undefined;
+                        break;
+                    default:
+                        throw new RouteError('Unknown goal action.', 400);
+                }
+                if (!current && change.action !== 'clear') {
+                    throw new RouteError('The goal could not be saved.', 502);
+                }
+            } finally {
+                this.#conversationCommands.delete(threadId);
+            }
+        } else {
+            current = await agent.getObjective(options);
+        }
+        if (prompt) {
+            await this.sendMessage(workspace.path, threadId, prompt);
+        }
+        if (!current) {
+            return null;
+        }
+        const { objective, status, runsUsed, maxRuns = DEFAULT_GOAL_MAX_RUNS, pausedReason } = current;
+        return { objective, status, runsUsed, maxRuns, pausedReason };
     }
 
     async summarizeConversation(workspace: OpenWorkspace, threadId: string, command: 'compact' | 'recap') {

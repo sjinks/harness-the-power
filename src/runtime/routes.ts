@@ -449,6 +449,25 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             await WorkspaceManager.setReasoning(workspaceOf(services, c), c.req.param('threadId'), modelId, effort);
             return c.json({ ok: true });
         }),
+        route('/htp/sessions/:threadId/goal', 'GET', async (c) =>
+            c.json(await services.workspaces.conversationGoal(workspaceOf(services, c), c.req.param('threadId'))),
+        ),
+        route('/htp/sessions/:threadId/goal', 'PUT', async (c) => {
+            const { action, objective } = await body<{ action?: unknown; objective?: unknown }>(c);
+            const workspace = workspaceOf(services, c);
+            const threadId = c.req.param('threadId');
+            if (action === 'pause' || action === 'resume' || action === 'clear') {
+                return c.json(await services.workspaces.conversationGoal(workspace, threadId, { action }));
+            }
+            if (action !== 'set' && action !== 'edit') {
+                throw new RouteError('Unknown goal action.', 400);
+            }
+            const text = typeof objective === 'string' ? objective.trim() : '';
+            if (!text || text.length > 4000) {
+                throw new RouteError('A goal must contain 1 to 4000 characters.', 400);
+            }
+            return c.json(await services.workspaces.conversationGoal(workspace, threadId, { action, objective: text }));
+        }),
         route('/htp/sessions/:threadId/daybreak', 'POST', async (c) =>
             c.json(await services.workspaces.toggleDaybreak(workspaceOf(services, c), c.req.param('threadId'))),
         ),
