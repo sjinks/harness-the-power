@@ -456,6 +456,12 @@ export interface ExternalFolderGrant {
 
 export const DEFAULT_GIT_CO_AUTHOR = 'sahaayaka[bot] <sahaayaka@users.noreply.github.com>';
 
+export interface RecordedSystemMessage {
+    role: 'system';
+    content: string;
+    createdAt: string;
+}
+
 export interface AppSettings {
     recentWorkspaces: string[];
     /** Workspaces whose own `.mcp.json` / `.vscode/mcp.json` servers may start without asking again. */

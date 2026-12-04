@@ -6,6 +6,7 @@ import type { ToolsInput } from '@mastra/core/agent';
 import type { AgentController, AvailableModel, CustomAvailableModel, Session } from '@mastra/core/agent-controller';
 import type { Mastra } from '@mastra/core/mastra';
 import type { MastraModelGatewayInterface } from '@mastra/core/llm';
+import { SpanType } from '@mastra/core/observability';
 import type { MastraCompositeStore } from '@mastra/core/storage';
 import { DEFAULT_GOAL_MAX_RUNS } from '@mastra/core/tools';
 import type {
@@ -19,6 +20,7 @@ import type {
     McpServerInfo,
     ModelInfo,
     PermissionPreset,
+    RecordedSystemMessage,
     SessionStatus,
     SessionSummary,
     ToolListing,
@@ -1347,6 +1349,54 @@ export class WorkspaceManager {
         }
         const { objective, status, runsUsed, maxRuns = DEFAULT_GOAL_MAX_RUNS, pausedReason } = current;
         return { objective, status, runsUsed, maxRuns, pausedReason };
+    }
+
+    /** System messages from the earliest recorded model call in this conversation. */
+    async recordedSystemPrompt(workspace: OpenWorkspace, threadId: string): Promise<RecordedSystemMessage[]> {
+        const { resourceId } = workspace;
+        const thread = await workspace.built.controller.queryThreadById({ threadId });
+        if (thread?.resourceId !== resourceId) {
+            throw new RouteError('Session not found', 404);
+        }
+        await this.#options.mastra.observability.flush();
+        const store = await this.#options.storage.getStore('observability');
+        if (!store) {
+            return [];
+        }
+        for (let page = 0; ; page += 1) {
+            const result = await store.listTracesLight({
+                filters: { threadId, resourceId, spanType: SpanType.AGENT_RUN },
+                pagination: { page, perPage: 10 },
+                orderBy: { field: 'startedAt', direction: 'ASC' },
+            });
+            for (const { traceId } of result.spans) {
+                const trace = await store.getStructure({ traceId });
+                const first = trace?.spans
+                    .filter(
+                        (span) =>
+                            span.spanType === SpanType.MODEL_INFERENCE &&
+                            span.threadId === threadId &&
+                            span.resourceId === resourceId,
+                    )
+                    .sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime())[0];
+                if (!first) {
+                    continue;
+                }
+                const recorded = await store.getSpan({ traceId, spanId: first.spanId });
+                const input: unknown = recorded?.span.input;
+                return Array.isArray(input)
+                    ? input.flatMap<RecordedSystemMessage>((message: unknown) => {
+                          const item = message as { role?: unknown; content?: unknown } | null | undefined;
+                          return item?.role === 'system' && typeof item.content === 'string'
+                              ? [{ role: 'system', content: item.content, createdAt: first.startedAt.toISOString() }]
+                              : [];
+                      })
+                    : [];
+            }
+            if (!result.pagination?.hasMore) {
+                return [];
+            }
+        }
     }
 
     async summarizeConversation(workspace: OpenWorkspace, threadId: string, command: 'compact' | 'recap') {

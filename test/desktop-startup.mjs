@@ -635,6 +635,17 @@ try {
     await waitFor('export confirmation', () => centerOf('.htp-toasts', 'Conversation copied to clipboard'));
     console.log('✓ conversation slash commands appear and show progress and clipboard confirmations');
 
+    const setTracing = async (enabled) => {
+        const response = await fetch(`${connection.serverUrl}/htp/settings`, {
+            method: 'PUT',
+            headers: { Authorization: `Bearer ${connection.token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ conversationTracing: enabled }),
+        });
+        if (!response.ok) {
+            throw new Error(`Could not update conversation tracing (HTTP ${response.status}).`);
+        }
+    };
+    await setTracing(true);
     const multiline = 'First JSON Lines fixture line\nSecond JSON Lines fixture line';
     await click('.htp-composer__input');
     await type(multiline);
@@ -658,10 +669,13 @@ try {
         .trimEnd()
         .split('\n')
         .map((line) => JSON.parse(line));
-    const first = records[0];
+    const firstUser = records.find(({ role }) => role === 'user');
     const lastUser = records.findLast(({ role }) => role === 'user');
-    if (first.content !== 'hello without a project' || lastUser?.content !== multiline) {
+    if (firstUser?.content !== 'hello without a project' || lastUser?.content !== multiline) {
         throw new Error('The JSON Lines export must preserve message order and embedded newlines.');
+    }
+    if (records[0].role !== 'system' || !records[0].content.includes('## Working on a task')) {
+        throw new Error('The JSON Lines export must start with the recorded system prompt.');
     }
     if (
         !records.some(({ role }) => role === 'assistant') ||
@@ -671,7 +685,8 @@ try {
     }
     await press('a', 'KeyA', 65, primaryModifier);
     await press('Backspace', 'Backspace', 8);
-    console.log('✓ /export jsonl copies one JSON record per text message');
+    await setTracing(false);
+    console.log('✓ /export jsonl includes recorded system messages and one record per text message');
 
     await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
     await click(reasoningPicker, 'Default');

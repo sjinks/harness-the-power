@@ -478,6 +478,9 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         route('/htp/sessions/:threadId/daybreak', 'POST', async (c) =>
             c.json(await services.workspaces.toggleDaybreak(workspaceOf(services, c), c.req.param('threadId'))),
         ),
+        route('/htp/sessions/:threadId/system-prompt', 'GET', async (c) =>
+            c.json(await services.workspaces.recordedSystemPrompt(workspaceOf(services, c), c.req.param('threadId'))),
+        ),
         route('/htp/sessions/:threadId/compact', 'POST', async (c) =>
             c.json(
                 await services.workspaces.summarizeConversation(

@@ -89,7 +89,10 @@ test('conversation tracing saves model inputs locally only while enabled', async
     };
     assert.equal((await call('settings')).conversationTracing, false);
     const before = await send('Untraced before opt-in');
+    const recordedPrompt = (threadId) =>
+        call(`sessions/${threadId}/system-prompt?workspace=${encodeURIComponent(workspacePath)}`);
     assert.deepEqual((await storage.listTraces({ filters: { threadId: before } })).spans, []);
+    assert.deepEqual(await recordedPrompt(before), []);
 
     assert.equal((await call('settings', { conversationTracing: true })).conversationTracing, true);
     const recorded = await send('Trace fixture user prompt [mock:inspect]');
@@ -126,6 +129,10 @@ test('conversation tracing saves model inputs locally only while enabled', async
             .map((message) => message.content)
             .join('\n\n');
     const customPrompt = systemPrompt(spans);
+    const exported = await recordedPrompt(recorded);
+    assert.ok(exported.every(({ role, createdAt }) => role === 'system' && Number.isFinite(Date.parse(createdAt))));
+    assert.equal(exported.map(({ content }) => content).join('\n\n'), customPrompt);
+    await call(`sessions/${recorded}/system-prompt`, undefined, 404);
     const buildPrompt = systemPrompt(await traceSpans(build));
     const sharedPrefix = customPrompt.split('## Tool guidance')[0];
     assert.match(sharedPrefix, /^## Working on a task$/m);

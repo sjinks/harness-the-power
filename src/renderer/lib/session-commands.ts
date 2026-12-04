@@ -250,9 +250,10 @@ export async function runSessionCommand(
     const selectJsonl = /^jsonl$/i.test(args);
     const filenameHint = selectJsonl ? '' : args;
     const format = selectJsonl || /\.jsonl$/i.test(filenameHint) ? 'jsonl' : 'md';
+    const system = format === 'jsonl' ? await app.api.recordedSystemPrompt(threadId, workspacePath) : [];
     const content =
         format === 'jsonl'
-            ? messages.map((message) => `${JSON.stringify(message)}\n`).join('')
+            ? [...system, ...messages].map((message) => `${JSON.stringify(message)}\n`).join('')
             : `${[`# ${title}`, ...markdownTurns(messages).map(({ role, text }) => `## ${role}\n\n${text}`)].join('\n\n')}\n`;
     const choice = filenameHint
         ? 'save'
@@ -263,15 +264,17 @@ export async function runSessionCommand(
                   { value: 'save', label: 'Save to file' },
               ],
           });
+    const detail =
+        format === 'jsonl' && !system.length ? 'No system prompt was recorded for this conversation.' : undefined;
     if (choice === 'copy') {
         await copyText(content);
-        app.toast('success', 'Conversation copied to clipboard');
+        app.toast('success', 'Conversation copied to clipboard', detail);
     } else if (choice === 'save') {
         const filename = (filenameHint || title).replace(/[<>:"/\\|?*]/g, '-').slice(0, 120);
         const extension = `.${format}`;
         const suggestedName = filename.toLowerCase().endsWith(extension) ? filename : `${filename}${extension}`;
         if (await saveTranscript(suggestedName, content, format)) {
-            app.toast('success', 'Conversation exported');
+            app.toast('success', 'Conversation exported', detail);
         }
     }
 }

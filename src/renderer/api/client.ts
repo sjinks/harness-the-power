@@ -16,6 +16,7 @@ import type {
     LspQueryResult,
     ModeInfo,
     ModelInfo,
+    RecordedSystemMessage,
     RuntimeEvent,
     RuntimeInfo,
     ScheduleInfo,
@@ -169,6 +170,13 @@ export class Api {
             change ? 'PUT' : 'GET',
             `/htp/sessions/${encodeURIComponent(threadId)}/goal${query({ workspace: workspacePath })}`,
             change,
+        );
+    }
+
+    recordedSystemPrompt(threadId: string, workspacePath?: string): Promise<RecordedSystemMessage[]> {
+        return this.#request(
+            'GET',
+            `/htp/sessions/${encodeURIComponent(threadId)}/system-prompt${query({ workspace: workspacePath })}`,
         );
     }
 

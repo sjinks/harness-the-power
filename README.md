@@ -505,6 +505,8 @@ conversation. The composer shows when it is on. OpenAI checks access for your si
 
 JSON Lines exports contain one record per user or assistant text message, in conversation order. Each record contains
 `role`, `content`, and `createdAt`.
+When conversation tracing has recorded the model input, the export starts with the system messages from the first
+recorded model call. Conversations without recorded model input export their transcript alone.
 
 ## Terminal
 
