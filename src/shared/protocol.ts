@@ -460,6 +460,8 @@ export interface AppSettings {
      * reading tools. Off when omitted.
      */
     codeMode?: boolean;
+    /** Whether new runs write local conversation traces. Off when omitted. */
+    conversationTracing?: boolean;
 }
 
 export interface PermissionRulesView {

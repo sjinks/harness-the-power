@@ -51,6 +51,7 @@
         "@mastra/libsql": "^1.32.0",
         "@mastra/mcp": "^2.10.0",
         "@mastra/memory": "^1.41.3",
+        "@mastra/observability": "^1.24.4",
         "@mastra/quickjs": "^0.2.0",
         "@modelcontextprotocol/client": "2.4.0",
         "@types/react": "^19.3.3",

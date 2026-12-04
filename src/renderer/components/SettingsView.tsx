@@ -491,6 +491,22 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                     <ExternalFolders app={app} />
                 </Section>
                 <Section title="Data">
+                    <Row
+                        label="Conversation tracing"
+                        hint="Save prompts, responses, and tool activity in the local database for new runs. Traces can contain private project data."
+                    >
+                        <label className="cyber-switch">
+                            <input
+                                type="checkbox"
+                                role="switch"
+                                aria-label="Conversation tracing"
+                                checked={settings?.conversationTracing === true}
+                                onChange={(event) => save({ conversationTracing: event.currentTarget.checked })}
+                            />
+                            <span className="cyber-switch__track" />
+                            <span className="cyber-switch__label">{settings?.conversationTracing ? 'On' : 'Off'}</span>
+                        </label>
+                    </Row>
                     <Row label="Runtime data" hint="Conversations, settings and logs live here.">
                         <button
                             type="button"

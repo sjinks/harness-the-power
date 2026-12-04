@@ -432,6 +432,27 @@ The runtime reads `.env` files from the app folder and from the data folder. The
 (`htp.db`), `settings.json`, the runtime log and the stored model usage. Its name comes from `productName` in
 `package.json`: renaming the product gives the app a new, empty data folder.
 
+### Conversation tracing
+
+Turn on **Settings → Workspace & data → Conversation tracing** before reproducing a conversation issue. New runs
+save Mastra spans in the local `htp.db`, including model inputs and outputs, tool activity, and errors. The setting
+takes effect without a restart. Turning it off stops tracing new runs and leaves previously recorded spans available.
+Trace payloads can contain conversation text and private workspace data. Mastra applies its sensitive-field filter
+and serialization limits. Per-step spans show a text preview of the input.
+
+To inspect model inputs for a conversation, open the database read-only. Find its thread ID by title, then read
+the model spans for that thread.
+
+```sql
+SELECT id, title FROM mastra_threads ORDER BY updatedAt DESC;
+
+SELECT startedAt, traceId, spanType, input
+FROM mastra_ai_spans
+WHERE traceId IN (SELECT traceId FROM mastra_ai_spans WHERE threadId = '<thread ID>')
+  AND spanType IN ('model_generation', 'model_step', 'model_inference')
+ORDER BY startedAt;
+```
+
 ## Keyboard shortcuts
 
 | Keys                     | Action                                                                                              |

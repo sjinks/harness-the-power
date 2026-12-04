@@ -34,6 +34,7 @@ const DEFAULTS: AppSettings = {
     compactionContextTokens: DEFAULT_COMPACTION_CONTEXT_TOKENS,
     compactionThresholdPercent: DEFAULT_COMPACTION_THRESHOLD_PERCENT,
     codeMode: false,
+    conversationTracing: false,
 };
 
 const MAX_RECENT = 20;
@@ -120,6 +121,7 @@ export class SettingsStore {
                 .parse(saved.compactionThresholdPercent),
             compactionModelId: modelId.optional().catch(undefined).parse(saved.compactionModelId),
             codeMode: z.boolean().catch(false).parse(saved.codeMode),
+            conversationTracing: z.boolean().catch(false).parse(saved.conversationTracing),
             disabledCustomizations: disabledCustomizations.catch([]).parse(saved.disabledCustomizations),
             externalFolderGrants: externalFolderGrants
                 .catch([])
@@ -155,6 +157,9 @@ export class SettingsStore {
         const codeMode = z.boolean().optional().safeParse(patch.codeMode);
         if (!codeMode.success) {
             throw new RouteError('Code Mode is switched on or off: give true or false.', 400);
+        }
+        if (patch.conversationTracing !== undefined && typeof patch.conversationTracing !== 'boolean') {
+            throw new RouteError('Conversation tracing must be true or false.', 400);
         }
         const disabled = disabledCustomizations.optional().safeParse(patch.disabledCustomizations);
         if (!disabled.success) {

@@ -7,6 +7,7 @@ import { type HonoBindings, type HonoVariables, MastraServer } from '@mastra/hon
 import { Mastra } from '@mastra/core/mastra';
 import { SimpleAuth } from '@mastra/core/server';
 import { LibSQLStore } from '@mastra/libsql';
+import { MastraStorageExporter, Observability, SamplingStrategyType } from '@mastra/observability';
 import { AgentMemory } from './agent-memory.js';
 import { AutomationService } from './automations.js';
 import { CompactionMemory } from './compaction.js';
@@ -101,6 +102,19 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
     const mastra = new Mastra({
         storage,
         logger: createMastraLogger(log.child({ source: 'mastra' })),
+        observability: new Observability({
+            configs: {
+                local: {
+                    serviceName: 'harness-the-power',
+                    sampling: {
+                        type: SamplingStrategyType.CUSTOM,
+                        sampler: () => settings.get().conversationTracing === true,
+                    },
+                    exporters: [new MastraStorageExporter({ maxBatchWaitMs: 1000 })],
+                    logging: { enabled: false },
+                },
+            },
+        }),
         gateways: Object.fromEntries(gateways.map((gateway) => [gateway.id, gateway])),
         server: {
             auth: new SimpleAuth({

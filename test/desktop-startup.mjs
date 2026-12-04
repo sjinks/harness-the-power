@@ -969,6 +969,18 @@ try {
         throw new Error(`Could not reopen the workspace fixture (HTTP ${reopen.status}).`);
     }
     await click(settingsTabs, 'Workspace & data');
+    const tracing = 'input[aria-label="Conversation tracing"]';
+    await waitFor('conversation tracing to start turned off', () =>
+        evaluate(`document.querySelector('${tracing}')?.checked === false`),
+    );
+    await click(`label:has(${tracing}) .cyber-switch__track`);
+    await waitFor('conversation tracing to be enabled', async () => (await persistedSettings()).conversationTracing);
+    await click(`label:has(${tracing}) .cyber-switch__track`);
+    await waitFor(
+        'conversation tracing to be disabled again',
+        async () => (await persistedSettings()).conversationTracing === false,
+    );
+    console.log('✓ Settings can turn conversation tracing on and off');
     const grantInput = 'input[aria-label="External folder path"]';
     const workspaceChoice = await waitFor('Settings to list the reopened workspace', () =>
         evaluate(`[...document.querySelectorAll('.htp-external-folders label select option')]
