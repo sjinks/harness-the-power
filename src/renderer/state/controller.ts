@@ -46,6 +46,7 @@ export class AppController {
     #requestedWorkspace: string | undefined;
     readonly #closingWorkspaces = new Set<string>();
     #workspaceRefresh = 0;
+    #workspaceSelection = 0;
     #modelLoad = 0;
     #sessionLoad = 0;
     #customizationLoad = 0;
@@ -175,9 +176,9 @@ export class AppController {
             // The workspace comes first. A runtime that has just started, or restarted, does not have it open yet, and
             // nothing can be loaded for a workspace that is not open.
             if (this.#requestedWorkspace) {
-                await this.openWorkspace(this.#requestedWorkspace, { backgroundMcp: true });
+                await this.openWorkspace(this.#requestedWorkspace);
             } else if (runtime.workspaces.length === 0 && settings.recentWorkspaces[0]) {
-                await this.openWorkspace(settings.recentWorkspaces[0], { backgroundMcp: true });
+                await this.openWorkspace(settings.recentWorkspaces[0]);
             }
             // Models load in the background: a slow model catalog must not hold back the first paint. A chat without a
             // folder needs no workspace, so its models are ready to load; a folder that is not open yet is not.
@@ -449,34 +450,53 @@ export class AppController {
         }
     }
 
-    async pickWorkspace(): Promise<void> {
-        const picked = await window.htp?.pickFolder('Open a workspace folder');
-        if (picked) {
-            await this.openWorkspace(picked);
+    selectWorkspace(path?: string): void {
+        this.#workspaceSelection += 1;
+        if (this.state.busy?.startsWith('Opening ')) {
+            this.set({ busy: null });
+        }
+        this.updateDraft({ workspacePath: path });
+        const active = this.state.sessions.find(({ id }) => id === this.state.activeSessionId);
+        if (active && active.workspacePath !== path) {
+            this.selectSession();
         }
     }
 
-    async openWorkspace(path: string, options: { trusted?: boolean; backgroundMcp?: boolean } = {}): Promise<void> {
-        this.set({ busy: `Opening ${path.slice(path.lastIndexOf('/') + 1)}…` });
+    async pickWorkspace(options: { showDraft?: boolean } = {}): Promise<void> {
+        const picked = await window.htp?.pickFolder('Open a workspace folder');
+        if (picked) {
+            await this.openWorkspace(picked, options);
+        }
+    }
+
+    async openWorkspace(path: string, { showDraft = false }: { showDraft?: boolean } = {}): Promise<void> {
+        const selection = ++this.#workspaceSelection;
+        const sessionId = this.state.activeSessionId;
+        const busy = `Opening ${path.slice(path.lastIndexOf('/') + 1)}…`;
+        this.set({ busy });
         try {
-            const workspace = await this.api.openWorkspace(path, options);
-            const openPath = workspace.path;
-            await this.refreshWorkspaces();
-            await this.refreshSessions();
-            this.set((state) => {
-                const draft = { ...state.draft, workspacePath: openPath };
-                persistDraft(draft);
-                return { draft, customizationsWorkspacePath: openPath };
-            });
-            await Promise.all([
-                this.loadModels(openPath),
-                this.loadCustomizations(openPath),
-                this.refreshGit(openPath),
-            ]);
+            const workspace = await this.api.openWorkspace(path, { backgroundMcp: true });
+            if (selection === this.#workspaceSelection) {
+                this.set((state) => ({
+                    workspaces: state.workspaces.some(({ path }) => path === workspace.path)
+                        ? state.workspaces.map((item) => (item.path === workspace.path ? workspace : item))
+                        : [...state.workspaces, workspace],
+                }));
+                if (!showDraft || this.state.activeSessionId !== sessionId) {
+                    this.updateDraft({ workspacePath: workspace.path });
+                } else {
+                    this.selectWorkspace(workspace.path);
+                }
+            }
+            void Promise.all([this.refreshWorkspaces(), this.refreshSessions()]).catch((error: unknown) =>
+                this.fail(error, 'Refreshing workspaces'),
+            );
         } catch (error) {
             this.fail(error, 'Opening workspace');
         } finally {
-            this.set({ busy: null });
+            if (selection === this.#workspaceSelection && this.state.busy === busy) {
+                this.set({ busy: null });
+            }
         }
     }
 

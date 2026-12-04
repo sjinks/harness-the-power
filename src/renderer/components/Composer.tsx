@@ -332,7 +332,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     detail="Chat without file access"
                     onSelect={() => {
                         close();
-                        app.updateDraft({ workspacePath: undefined });
+                        app.selectWorkspace();
                     }}
                 >
                     No workspace
@@ -346,7 +346,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                         detail={workspaceHome(candidate.path, state.runtime?.homeDir)}
                         onSelect={() => {
                             close();
-                            app.updateDraft({ workspacePath: candidate.path });
+                            app.selectWorkspace(candidate.path);
                         }}
                     >
                         {workspaceName(candidate.path)}
@@ -367,7 +367,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                       detail={workspaceHome(path, state.runtime?.homeDir)}
                                       onSelect={() => {
                                           close();
-                                          void app.openWorkspace(path);
+                                          void app.openWorkspace(path, { showDraft: true });
                                       }}
                                   >
                                       {workspaceName(path)}
@@ -381,7 +381,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     icon="folder-open"
                     onSelect={() => {
                         close();
-                        void app.pickWorkspace();
+                        void app.pickWorkspace({ showDraft: true });
                     }}
                 >
                     Open folder…

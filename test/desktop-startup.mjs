@@ -411,6 +411,14 @@ try {
     if (!open.ok) {
         throw new Error(`Could not open the workspace fixture (HTTP ${open.status}).`);
     }
+    const trust = await fetch(`${connection.serverUrl}/htp/workspaces/trust`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${connection.token}` },
+        body: JSON.stringify({ path: closeFixture, trusted: true }),
+    });
+    if (!trust.ok) {
+        throw new Error(`Could not trust the workspace fixture (HTTP ${trust.status}).`);
+    }
     await waitFor('the open workspace', () => centerOf('.htp-group [title="Workspace actions"]'));
     await click('.htp-composer .cyber-dropdown__trigger', 'No workspace');
     await click('.htp-menu--floating [role=menuitem]', 'close-fixture');
@@ -432,6 +440,51 @@ try {
     }
     await command('Network.disable');
     console.log('✓ closing the last workspace reloads quick-chat models and customizations without stale requests');
+
+    const workspaceMarker = readyMarker('recent-workspace');
+    writeFileSync(
+        join(closeFixture, '.mcp.json'),
+        JSON.stringify({
+            mcpServers: { slowWorkspace: { type: 'stdio', command: 'node', args: [mcpScript, workspaceMarker] } },
+        }),
+    );
+    await command('Fetch.enable', { patterns: [{ urlPattern: '*/htp/bootstrap' }] });
+    await click('.htp-composer .cyber-dropdown__trigger', 'No workspace');
+    await click('.htp-menu--floating [role=menuitem]', 'close-fixture');
+    await waitFor(
+        'the recent workspace to open before its MCP server responds',
+        () => centerOf('.htp-composer .cyber-dropdown__trigger', 'close-fixture'),
+        5000,
+    );
+    await waitFor('the workspace list refresh to be held while the picker updates', () => openingStream);
+    await command('Fetch.disable');
+    openingStream = undefined;
+    const workspaceCustomizations = async () => {
+        const response = await fetch(
+            `${connection.serverUrl}/htp/customizations?workspace=${encodeURIComponent(closeFixture)}`,
+            {
+                headers: { Authorization: `Bearer ${connection.token}` },
+            },
+        );
+        return response.json();
+    };
+    await waitFor('the workspace MCP server to be connecting', async () =>
+        (await workspaceCustomizations()).mcpServers?.some(
+            (server) => server.name === 'slowWorkspace' && server.status === 'connecting',
+        ),
+    );
+    writeFileSync(workspaceMarker, '');
+    await waitFor('the workspace MCP server to finish connecting', async () =>
+        (await workspaceCustomizations()).mcpServers?.some(
+            (server) => server.name === 'slowWorkspace' && server.status === 'connected',
+        ),
+    );
+    await click('.htp-group [title="Workspace actions"]');
+    await click('.htp-menu--floating [role=menuitem]', 'Close workspace');
+    await waitFor('quick chat after closing the recent workspace fixture', () =>
+        centerOf('.htp-composer [title="Quick chat without a workspace"]'),
+    );
+    console.log('✓ selecting a recent workspace does not wait for its MCP server');
 
     // Hold the stream at the network boundary to exercise a slow connection to a new chat.
     await command('Network.enable');
