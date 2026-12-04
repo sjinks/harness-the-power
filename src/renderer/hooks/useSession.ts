@@ -35,6 +35,8 @@ export interface SessionViewState {
     messages: MastraDBMessage[];
     /** Messages of the run in flight, rebuilt from the stream; merged into `messages` once the run ends. */
     liveMessages: MastraDBMessage[];
+    /** Follow-ups submitted from this view that have yet to reach the transcript. */
+    queuedMessages: { id: number; text: string }[];
     running: boolean;
     /** Last failure the agent reported for this run. */
     runError?: string;
@@ -87,6 +89,7 @@ const IDLE_VIEW: SessionViewState = {
     status: 'connecting',
     messages: [],
     liveMessages: [],
+    queuedMessages: [],
     running: false,
     display: null,
     permissions: {},
@@ -147,7 +150,6 @@ export class SessionConnection {
     readonly #listener: {
         onChanged: () => void;
         onError: (message: string) => void;
-        onQueued?: (content: string) => void;
         onFilesChanged?: () => void;
     };
 
@@ -315,10 +317,16 @@ export class SessionConnection {
                           )
                         : undefined;
                     const replace = existing ?? pending;
+                    const queuedIndex =
+                        text && !replace ? current.queuedMessages.findIndex((message) => message.text === text) : -1;
                     return {
                         liveMessages: replace
                             ? liveMessages.map((message) => (message.id === replace.id ? incoming : message))
                             : [...liveMessages, incoming],
+                        queuedMessages:
+                            queuedIndex < 0
+                                ? current.queuedMessages
+                                : current.queuedMessages.filter((_, index) => index !== queuedIndex),
                     };
                 });
                 break;
@@ -387,8 +395,16 @@ export class SessionConnection {
 
     /** Queues a message for after the current turn; sent immediately when the session is idle. */
     async followUp(content: string): Promise<void> {
-        this.#listener.onQueued?.(content);
-        await this.#session.followUp(content);
+        const id = ++this.#pendingMessageId;
+        this.view.set((current) => ({ queuedMessages: [...current.queuedMessages, { id, text: content }] }));
+        try {
+            await this.#session.followUp(content);
+        } catch (error) {
+            this.view.set((current) => ({
+                queuedMessages: current.queuedMessages.filter((message) => message.id !== id),
+            }));
+            throw error;
+        }
     }
 
     /** Aborts the running turn and sends `content` as the next one. */

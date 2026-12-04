@@ -429,7 +429,7 @@ function registerIpc(chatGpt: ChatGptAccounts, providerKeys: ProviderKeys, rende
         }
         await clipboard.writeText(text);
     });
-    ipcMain.handle('htp:save-transcript', async (event, filename: unknown, markdown: unknown): Promise<boolean> => {
+    ipcMain.handle('htp:save-transcript', async (event, filename: unknown, content: unknown): Promise<boolean> => {
         const source = URL.parse(event.senderFrame?.url ?? '');
         if (
             !isTrusted(event) ||
@@ -439,18 +439,20 @@ function registerIpc(chatGpt: ChatGptAccounts, providerKeys: ProviderKeys, rende
         ) {
             throw new Error('Transcript export is available only from the app window.');
         }
-        if (typeof filename !== 'string' || typeof markdown !== 'string') {
-            throw new TypeError('Expected a filename and Markdown transcript.');
+        if (typeof filename !== 'string' || typeof content !== 'string') {
+            throw new TypeError('Expected a filename and transcript text.');
         }
         const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
             title: 'Export conversation',
             defaultPath: join(app.getPath('downloads'), basename(filename)),
-            filters: [{ name: 'Markdown', extensions: ['md'] }],
+            filters: /\.jsonl$/i.test(filename)
+                ? [{ name: 'JSON Lines', extensions: ['jsonl'] }]
+                : [{ name: 'Markdown', extensions: ['md'] }],
         });
         if (canceled || !filePath) {
             return false;
         }
-        await writeFile(filePath, markdown, 'utf8');
+        await writeFile(filePath, content, 'utf8');
         return true;
     });
     ipcMain.handle('htp:terminal', (event, payload: unknown): void => {

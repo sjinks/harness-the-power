@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { startRuntime } from '../dist/runtime/runtime.js';
 import { WorkspaceManager } from '../dist/runtime/workspaces.js';
+import { fixtureGit } from './helpers/fixture.mjs';
 
 test('conversation tracing saves model inputs locally only while enabled', async (t) => {
     const dataDir = await mkdtemp(join(tmpdir(), 'htp-tracing-'));
@@ -37,8 +38,18 @@ test('conversation tracing saves model inputs locally only while enabled', async
     );
     const workspacePath = join(dataDir, 'workspace');
     await mkdir(join(workspacePath, 'src/feature'), { recursive: true });
+    fixtureGit(workspacePath, 'init', '--quiet', '--initial-branch=trace-fixture-branch');
+    fixtureGit(workspacePath, 'commit', '--quiet', '-m', 'Initial', '--allow-empty');
     await mkdir(join(workspacePath, '.github/instructions'), { recursive: true });
+    const skillPath = join(workspacePath, '.github/skills/trace-skill');
+    await mkdir(skillPath, { recursive: true });
+    await writeFile(
+        join(skillPath, 'SKILL.md'),
+        '---\nname: trace-skill\ndescription: Skill catalog fixture\n---\nUse the trace skill.',
+    );
     await writeFile(join(workspacePath, 'src/feature/feature.ts'), 'export const value = 42;');
+    await writeFile(join(dataDir, 'AGENTS.md'), 'Trace fixture user instructions.\n');
+    await writeFile(join(workspacePath, 'AGENTS.md'), 'Trace fixture workspace instructions.\n');
     await writeFile(
         join(workspacePath, '.github/instructions/trace.instructions.md'),
         "---\napplyTo: '**/*.ts'\n---\nTrace fixture path reminder.",
@@ -50,20 +61,21 @@ test('conversation tracing saves model inputs locally only while enabled', async
         appRoot: dataDir,
     });
     const workspace = await runtime.services.workspaces.open(workspacePath);
+    assert.equal(workspace.branch, 'trace-fixture-branch');
     const storage = await runtime.mastra.getStorage().getStore('observability');
-    const call = async (path, settings) => {
+    const call = async (path, settings, status = 200) => {
         const response = await fetch(`${runtime.url}/htp/${path}`, {
             method: settings === undefined ? 'GET' : 'PUT',
             headers: { Authorization: 'Bearer trace-fixture', 'Content-Type': 'application/json' },
             body: settings === undefined ? undefined : JSON.stringify(settings),
         });
-        assert.equal(response.status, 200);
+        assert.equal(response.status, status);
         return response.json();
     };
-    const send = async (content) => {
+    const send = async (content, modeId = 'agent:trace-fixture') => {
         const created = await runtime.services.workspaces.createSession({
             modelId: 'mock/scripted',
-            modeId: 'agent:trace-fixture',
+            modeId,
             workspacePath: workspace.path,
         });
         const session = await WorkspaceManager.resume(workspace, created.id);
@@ -81,10 +93,13 @@ test('conversation tracing saves model inputs locally only while enabled', async
 
     assert.equal((await call('settings', { conversationTracing: true })).conversationTracing, true);
     const recorded = await send('Trace fixture user prompt [mock:inspect]');
-    const traces = await storage.listTraces({ filters: { threadId: recorded } });
-    const spans = (await Promise.all(traces.spans.map(({ traceId }) => storage.getTrace({ traceId })))).flatMap(
-        (trace) => trace.spans,
-    );
+    const traceSpans = async (threadId) => {
+        const { spans } = await storage.listTraces({ filters: { threadId } });
+        return (await Promise.all(spans.map(({ traceId }) => storage.getTrace({ traceId })))).flatMap(
+            (trace) => trace.spans,
+        );
+    };
+    const spans = await traceSpans(recorded);
     const generation = spans.find((span) => span.spanType === 'model_generation');
     assert.ok(generation);
     assert.match(JSON.stringify(generation.input), /Trace fixture user prompt/);
@@ -98,6 +113,61 @@ test('conversation tracing saves model inputs locally only while enabled', async
         ),
         'the next model call records the path reminder added after the tool call',
     );
+
+    const configuredCoAuthor = 'Trace Fixture <trace@example.test>';
+    assert.equal((await call('settings', { gitCoAuthor: ` ${configuredCoAuthor} ` })).gitCoAuthor, configuredCoAuthor);
+    await call('settings', { gitCoAuthor: `${configuredCoAuthor}\nSigned-off-by: Other <other@example.test>` }, 400);
+    assert.equal((await call('settings')).gitCoAuthor, configuredCoAuthor);
+    const build = await send('Trace fixture Agent mode prompt', 'build');
+    const systemPrompt = (trace) =>
+        trace
+            .find((span) => span.spanType === 'model_inference')
+            .input.filter((message) => message.role === 'system')
+            .map((message) => message.content)
+            .join('\n\n');
+    const customPrompt = systemPrompt(spans);
+    const buildPrompt = systemPrompt(await traceSpans(build));
+    const sharedPrefix = customPrompt.split('## Tool guidance')[0];
+    assert.match(sharedPrefix, /^## Working on a task$/m);
+    assert.match(sharedPrefix, /Trace fixture user instructions\./);
+    assert.match(sharedPrefix, /Trace fixture workspace instructions\./);
+    assert.doesNotMatch(sharedPrefix, /^Working directory:/m);
+    assert.ok(buildPrompt.startsWith(sharedPrefix));
+    assert.match(customPrompt, /Trace fixture custom instructions\./);
+    assert.ok(customPrompt.includes('Co-Authored-By: sahaayaka[bot] <sahaayaka@users.noreply.github.com>'));
+    assert.ok(buildPrompt.includes(`Co-Authored-By: ${configuredCoAuthor}`));
+    for (const prompt of [buildPrompt, customPrompt]) {
+        assert.doesNotMatch(prompt, /^(?:Workspace|Date|Mode|Git branch):/m);
+        assert.doesNotMatch(prompt, /\/goal/);
+        assert.match(prompt, /^# Available Skills$/m);
+        assert.match(prompt, /^- \*\*trace-skill\*\* .*: Skill catalog fixture$/m);
+        assert.doesNotMatch(prompt, /<available_skills>/);
+        assert.match(prompt, /When a skill matches the task, load it with `skill` by name\./);
+        assert.doesNotMatch(prompt, /IMPORTANT: Skills are NOT tools|load Agent Skills listed in your context/);
+        assert.equal(prompt.split('Working directory:').length - 1, 1);
+        assert.ok(prompt.includes(`Local command execution. Working directory: "${workspace.path}".`));
+        assert.ok(prompt.includes(`Local filesystem at "${workspace.path}".`));
+        assert.doesNotMatch(prompt, /trace-fixture-branch/);
+    }
+
+    assert.equal((await call('settings', { gitCoAuthor: '' })).gitCoAuthor, '');
+    const noCoAuthor = await send('Trace fixture with co-author disabled');
+    assert.doesNotMatch(systemPrompt(await traceSpans(noCoAuthor)), /Co-Authored-By:/);
+
+    const override = 'Trace fixture replacement prompt.\nKeep answers short.';
+    assert.equal((await call('settings')).systemPrompt, null);
+    assert.equal((await call('settings', { systemPrompt: override })).systemPrompt, override);
+    await call('settings', { systemPrompt: 42 }, 400);
+    const overridden = systemPrompt(await traceSpans(await send('Trace fixture with the replacement prompt')));
+    assert.ok(overridden.startsWith(`${override}\n\n`));
+    assert.doesNotMatch(overridden, /^## Working on a task$/m);
+    assert.match(overridden, /Trace fixture workspace instructions\./);
+    assert.match(overridden, /Trace fixture custom instructions\./);
+    assert.match(overridden, /^# Available Skills$/m);
+    assert.equal((await call('settings', { systemPrompt: null })).systemPrompt, null);
+    const restored = systemPrompt(await traceSpans(await send('Trace fixture with the restored prompt')));
+    assert.match(restored, /^## Working on a task$/m);
+    assert.doesNotMatch(restored, /Trace fixture replacement prompt/);
 
     assert.equal((await call('settings', { conversationTracing: false })).conversationTracing, false);
     const after = await send('Untraced after opt-out');

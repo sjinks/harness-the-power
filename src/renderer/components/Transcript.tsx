@@ -738,7 +738,7 @@ function SubagentUsageList({ agents }: { readonly agents: SubagentUsage[] }): Re
     );
 }
 
-function FollowUps({ items }: { readonly items: string[] }): React.ReactNode {
+function FollowUps({ items }: { readonly items: SessionViewState['queuedMessages'] }): React.ReactNode {
     if (items.length === 0) {
         return null;
     }
@@ -746,9 +746,9 @@ function FollowUps({ items }: { readonly items: string[] }): React.ReactNode {
         <div className="htp-queued">
             <Icon name="clock" size={14} />
             Queued for after this turn:
-            {items.map((item, index) => (
-                <span key={index} className="htp-queued__item">
-                    {truncate(item, 80)}
+            {items.map(({ id, text }) => (
+                <span key={id} className="htp-queued__item">
+                    {truncate(text, 80)}
                 </span>
             ))}
         </div>
@@ -759,11 +759,10 @@ interface TranscriptProps {
     readonly app: AppController;
     readonly connection: SessionConnection;
     readonly view: SessionViewState;
-    readonly queued: string[];
 }
 
 /** The conversation: stored messages, the run in flight, and the cards that need the user's decision. */
-export function Transcript({ app, connection, view, queued }: TranscriptProps): React.ReactNode {
+export function Transcript({ app, connection, view }: TranscriptProps): React.ReactNode {
     const transcript = useRef<HTMLDivElement>(null);
     const content = useRef<HTMLDivElement>(null);
     const followsLatest = useRef(true);
@@ -971,7 +970,7 @@ export function Transcript({ app, connection, view, queued }: TranscriptProps): 
                     );
                 })}
                 <TaskList tasks={display?.tasks ?? []} />
-                <FollowUps items={queued} />
+                <FollowUps items={view.queuedMessages} />
                 {(view.running || tokens) && (
                     <div className="htp-working">
                         {view.running && (

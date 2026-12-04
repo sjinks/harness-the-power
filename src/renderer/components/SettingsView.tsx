@@ -5,7 +5,13 @@ import {
     MAX_COMPACTION_CONTEXT_TOKENS,
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../../shared/compaction';
-import type { AppSettings, ExternalFolderGrant, PermissionPreset } from '../../shared/protocol';
+import { DEFAULT_SYSTEM_PROMPT } from '../../shared/default-system-prompt';
+import {
+    type AppSettings,
+    DEFAULT_GIT_CO_AUTHOR,
+    type ExternalFolderGrant,
+    type PermissionPreset,
+} from '../../shared/protocol';
 import { loadTheme, saveTheme } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
@@ -268,12 +274,80 @@ function ExternalFolders({ app }: { readonly app: AppController }): React.ReactN
 }
 
 /** Application settings: defaults for new sessions, appearance and where the runtime keeps its data. */
+function SystemPromptSetting({
+    app,
+    value,
+}: {
+    readonly app: AppController;
+    readonly value: string | null;
+}): React.ReactNode {
+    const saved = value ?? DEFAULT_SYSTEM_PROMPT;
+    const [draft, setDraft] = useState(saved);
+    const [saving, setSaving] = useState(false);
+    const hint = useId();
+    const save = async (systemPrompt: string | null): Promise<void> => {
+        setSaving(true);
+        try {
+            const settings = await app.api.updateSettings({ systemPrompt });
+            setDraft(settings.systemPrompt ?? DEFAULT_SYSTEM_PROMPT);
+            app.set({ settings });
+        } catch (error) {
+            app.fail(error, 'Saving the system prompt');
+        } finally {
+            setSaving(false);
+        }
+    };
+    return (
+        <form
+            className="htp-system-prompt"
+            onSubmit={(event) => {
+                event.preventDefault();
+                void save(draft.trim() && draft !== DEFAULT_SYSTEM_PROMPT ? draft : null);
+            }}
+        >
+            <p id={hint} className="htp-text-muted">
+                Replace the base prompt. The app still adds workspace instructions, agent instructions, and tool
+                guidance.
+            </p>
+            <textarea
+                className="cyber-textarea"
+                aria-label="Base system prompt"
+                aria-describedby={hint}
+                rows={12}
+                value={draft}
+                disabled={saving}
+                onChange={(event) => setDraft(event.currentTarget.value)}
+            />
+            <div className="htp-row htp-row--wrap">
+                <button className="cyber-btn cyber-btn--sm" type="submit" disabled={saving || draft === saved}>
+                    Save prompt
+                </button>
+                <button
+                    className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                    type="button"
+                    disabled={saving || (value === null && draft === DEFAULT_SYSTEM_PROMPT)}
+                    onClick={() => {
+                        if (value === null) {
+                            setDraft(DEFAULT_SYSTEM_PROMPT);
+                        } else {
+                            void save(null);
+                        }
+                    }}
+                >
+                    Restore default
+                </button>
+            </div>
+        </form>
+    );
+}
+
 export function SettingsView({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     const [theme, setTheme] = useState(loadTheme());
     const [activeTab, setActiveTab] = useState<(typeof SETTINGS_TABS)[number]['id']>('agent');
     const tabsId = useId();
     const settings = state.settings;
+    const coAuthor = settings?.gitCoAuthor ?? DEFAULT_GIT_CO_AUTHOR;
     const save = (patch: Partial<AppSettings>): void => {
         void app.api.updateSettings(patch).then(
             (next) => app.set({ settings: next }),
@@ -357,6 +431,41 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             value={settings?.defaultModelId}
                             defaultModelId={settings?.defaultModelId}
                             onSelect={(modelId: string) => save({ defaultModelId: modelId })}
+                        />
+                    </Row>
+                </Section>
+                <Section title="System prompt">
+                    {settings && (
+                        <SystemPromptSetting
+                            key={settings.systemPrompt ?? ''}
+                            app={app}
+                            value={settings.systemPrompt ?? null}
+                        />
+                    )}
+                </Section>
+                <Section title="Git">
+                    <Row label="Commit co-author" hint="Enter Name <email>, or leave blank to omit the trailer.">
+                        <input
+                            key={coAuthor}
+                            className="cyber-input cyber-input--sm"
+                            aria-label="Commit co-author"
+                            defaultValue={coAuthor}
+                            disabled={!settings}
+                            maxLength={256}
+                            size={40}
+                            type="text"
+                            onBlur={(event) => {
+                                const gitCoAuthor = event.currentTarget.value.trim();
+                                event.currentTarget.value = gitCoAuthor;
+                                if (gitCoAuthor !== coAuthor) {
+                                    save({ gitCoAuthor });
+                                }
+                            }}
+                            onKeyDown={(event) => {
+                                if (event.key === 'Enter') {
+                                    event.currentTarget.blur();
+                                }
+                            }}
                         />
                     </Row>
                 </Section>

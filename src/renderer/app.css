@@ -2242,6 +2242,16 @@ button {
     width: 8rem;
 }
 
+.htp-system-prompt {
+    display: grid;
+    gap: var(--space-sm);
+}
+
+.htp-system-prompt textarea {
+    width: 100%;
+    resize: vertical;
+}
+
 .htp-settings__shortcuts {
     display: grid;
     grid-template-columns: max-content 1fr;

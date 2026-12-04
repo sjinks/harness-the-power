@@ -109,9 +109,6 @@ function Welcome({ app, state }: { readonly app: AppController; readonly state: 
     );
 }
 
-/** Nothing is queued for the turn while none runs. Kept outside the component so the list keeps its identity. */
-const NO_FOLLOW_UPS: string[] = [];
-
 /** The conversation of one session. Its parent keys it by session, so switching sessions makes a new connection. */
 function SessionPane({
     app,
@@ -122,9 +119,6 @@ function SessionPane({
     readonly state: AppState;
     readonly session: SessionSummary;
 }): React.ReactNode {
-    const [queued, setQueued] = useState<string[]>([]);
-    // Read by the queue handler below, and so written from an effect rather than while rendering.
-    const runningRef = useRef(false);
     const callbacks = useMemo(
         () => ({
             onChanged: () => {
@@ -132,8 +126,6 @@ function SessionPane({
                 callbacks.timer = setTimeout(() => void app.refreshSessions(), 150);
             },
             onError: (message: string) => app.toast('error', 'Agent error', message),
-            // A follow-up waits for the end of the turn, so the list starts over with each turn.
-            onQueued: (content: string) => setQueued((current) => [...(runningRef.current ? current : []), content]),
             // What the agent edited belongs in open editors, the file tree and the Changes panel without a manual refresh.
             onFilesChanged: () => {
                 clearTimeout(callbacks.filesTimer);
@@ -166,12 +158,7 @@ function SessionPane({
         openingMessage && app.openingPrompt(session.id)
             ? { ...view, liveMessages: [openingMessage, ...view.liveMessages] }
             : view;
-    const running = view.running;
     const pane = useRef<HTMLDivElement>(null);
-
-    useEffect(() => {
-        runningRef.current = running;
-    }, [running]);
 
     useEffect(() => {
         void connection.open();
@@ -231,12 +218,7 @@ function SessionPane({
                     </span>
                 )}
             </header>
-            <Transcript
-                app={app}
-                connection={connection}
-                view={transcriptView}
-                queued={running ? queued : NO_FOLLOW_UPS}
-            />
+            <Transcript app={app} connection={connection} view={transcriptView} />
             <Composer app={app} session={{ connection, view }} placeholder="Ask anything, or describe a task" />
         </div>
     );

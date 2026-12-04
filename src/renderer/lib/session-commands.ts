@@ -20,7 +20,7 @@ export const SESSION_COMMANDS = [
     },
     {
         id: '/export',
-        detail: 'Export the conversation as Markdown',
+        detail: 'Export as Markdown or use /export jsonl',
         icon: 'file',
         progress: 'Preparing conversation export…',
     },
@@ -109,23 +109,40 @@ export async function runGoalCommand(
     }
 }
 
-function markdownTurns(messages: MastraDBMessage[]): { role: 'User' | 'Assistant'; text: string }[] {
-    const turns: { role: 'User' | 'Assistant'; text: string }[] = [];
-    for (const message of messages) {
+interface ConversationMessage {
+    role: 'user' | 'assistant';
+    content: string;
+    createdAt: MastraDBMessage['createdAt'];
+}
+
+function conversationMessages(messages: MastraDBMessage[]): ConversationMessage[] {
+    return messages.flatMap<ConversationMessage>((message) => {
         if (isUserMessage(message)) {
-            turns.push({ role: 'User', text: userMessageTextParts(message).join('\n\n') });
-        } else if (message.role === 'assistant') {
-            const text = message.content.parts
+            return [
+                { role: 'user', content: userMessageTextParts(message).join('\n\n'), createdAt: message.createdAt },
+            ];
+        }
+        if (message.role === 'assistant') {
+            const content = message.content.parts
                 .flatMap((part) => (part.type === 'text' ? [part.text] : []))
                 .join('\n\n');
-            if (text.trim()) {
-                const previous = turns.at(-1);
-                if (previous?.role === 'Assistant') {
-                    previous.text += `\n\n${text}`;
-                } else {
-                    turns.push({ role: 'Assistant', text });
-                }
+            if (content.trim()) {
+                return [{ role: 'assistant', content, createdAt: message.createdAt }];
             }
+        }
+        return [];
+    });
+}
+
+function markdownTurns(messages: ConversationMessage[]): { role: 'User' | 'Assistant'; text: string }[] {
+    const turns: { role: 'User' | 'Assistant'; text: string }[] = [];
+    for (const message of messages) {
+        const role = message.role === 'user' ? 'User' : 'Assistant';
+        const previous = turns.at(-1);
+        if (role === 'Assistant' && previous?.role === 'Assistant') {
+            previous.text += `\n\n${message.content}`;
+        } else {
+            turns.push({ role, text: message.content });
         }
     }
     return turns;
@@ -159,11 +176,12 @@ async function copyResponse(app: AppController, response: string): Promise<void>
     }
 }
 
-async function saveMarkdown(filename: string, markdown: string): Promise<boolean> {
+async function saveTranscript(filename: string, content: string, format: 'md' | 'jsonl'): Promise<boolean> {
     if (window.htp) {
-        return window.htp.saveTranscript(filename, markdown);
+        return window.htp.saveTranscript(filename, content);
     }
-    const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
+    const type = format === 'jsonl' ? 'application/jsonl;charset=utf-8' : 'text/markdown;charset=utf-8';
+    const url = URL.createObjectURL(new Blob([content], { type }));
     const link = document.createElement('a');
     link.href = url;
     link.download = filename;
@@ -176,11 +194,11 @@ export async function runSessionCommand(
     app: AppController,
     session: SessionConnection,
     name: (typeof SESSION_COMMANDS)[number]['id'],
-    filenameHint: string,
+    args: string,
 ): Promise<void> {
     const { threadId, workspacePath } = session;
     if (name === '/goal') {
-        await runGoalCommand(app, session, filenameHint);
+        await runGoalCommand(app, session, args);
         return;
     }
     if (name === '/daybreak') {
@@ -217,9 +235,9 @@ export async function runSessionCommand(
         }
         return;
     }
-    const turns = markdownTurns(await session.history());
+    const messages = conversationMessages(await session.history());
     if (name === '/copy') {
-        const reply = turns.findLast((turn) => turn.role === 'Assistant');
+        const reply = markdownTurns(messages).findLast((turn) => turn.role === 'Assistant');
         if (!reply) {
             app.toast('info', 'There is no completed response to copy');
             return;
@@ -229,22 +247,30 @@ export async function runSessionCommand(
     }
     const title =
         app.state.sessions.find(({ id }) => id === threadId)?.title.replace(/[\r\n]+/g, ' ') ?? 'Conversation';
-    const markdown = `${[`# ${title}`, ...turns.map(({ role, text }) => `## ${role}\n\n${text}`)].join('\n\n')}\n`;
+    const selectJsonl = /^jsonl$/i.test(args);
+    const filenameHint = selectJsonl ? '' : args;
+    const format = selectJsonl || /\.jsonl$/i.test(filenameHint) ? 'jsonl' : 'md';
+    const content =
+        format === 'jsonl'
+            ? messages.map((message) => `${JSON.stringify(message)}\n`).join('')
+            : `${[`# ${title}`, ...markdownTurns(messages).map(({ role, text }) => `## ${role}\n\n${text}`)].join('\n\n')}\n`;
     const choice = filenameHint
         ? 'save'
         : await app.choose({
-              title: 'Export conversation',
+              title: format === 'jsonl' ? 'Export conversation as JSON Lines' : 'Export conversation',
               choices: [
                   { value: 'copy', label: 'Copy to clipboard' },
                   { value: 'save', label: 'Save to file' },
               ],
           });
     if (choice === 'copy') {
-        await copyText(markdown);
+        await copyText(content);
         app.toast('success', 'Conversation copied to clipboard');
     } else if (choice === 'save') {
         const filename = (filenameHint || title).replace(/[<>:"/\\|?*]/g, '-').slice(0, 120);
-        if (await saveMarkdown(/\.md$/i.test(filename) ? filename : `${filename}.md`, markdown)) {
+        const extension = `.${format}`;
+        const suggestedName = filename.toLowerCase().endsWith(extension) ? filename : `${filename}${extension}`;
+        if (await saveTranscript(suggestedName, content, format)) {
             app.toast('success', 'Conversation exported');
         }
     }

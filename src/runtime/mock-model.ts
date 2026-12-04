@@ -199,6 +199,12 @@ const SCENARIOS: Record<string, Scenario> = {
     prompt: {
         reply: (_output, context, userText) => contextReport(context, userText),
     },
+    'prompt-count': {
+        reply: (_output, context, userText) =>
+            [...userText.matchAll(/"([^"\n]+)"/g)]
+                .map(([, phrase]) => `"${phrase}": ${context.split(phrase).length - 1}`)
+                .join('\n'),
+    },
     'memory-save': {
         tool: 'update_memory',
         args: { key: 'review-style', value: 'Amber orchard' },

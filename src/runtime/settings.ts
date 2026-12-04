@@ -8,11 +8,20 @@ import {
     MAX_COMPACTION_CONTEXT_TOKENS,
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../shared/compaction.js';
-import type { AppSettings, ExternalFolderGrant } from '../shared/protocol.js';
+import { type AppSettings, DEFAULT_GIT_CO_AUTHOR, type ExternalFolderGrant } from '../shared/protocol.js';
 import { RouteError } from './util.js';
 
 const contextTokens = z.number().int().min(MIN_COMPACTION_CONTEXT_TOKENS).max(MAX_COMPACTION_CONTEXT_TOKENS);
 const thresholdPercent = z.number().int().min(1).max(100);
+const systemPrompt = z
+    .string()
+    .nullable()
+    .transform((value) => (value?.trim() ? value : null));
+const gitCoAuthor = z
+    .string()
+    .trim()
+    .max(256)
+    .regex(/^(?:[^<>`\p{Cc}\p{Zl}\p{Zp}]+ <[^<>`@\s]+@[^<>`@\s]+>)?$/u);
 const modelId = z
     .string()
     .trim()
@@ -31,6 +40,8 @@ const DEFAULTS: AppSettings = {
     recentWorkspaces: [],
     trustedWorkspaces: [],
     permissionPreset: 'manual',
+    gitCoAuthor: DEFAULT_GIT_CO_AUTHOR,
+    systemPrompt: null,
     compactionContextTokens: DEFAULT_COMPACTION_CONTEXT_TOKENS,
     compactionThresholdPercent: DEFAULT_COMPACTION_THRESHOLD_PERCENT,
     codeMode: false,
@@ -113,6 +124,8 @@ export class SettingsStore {
         this.#value = {
             ...DEFAULTS,
             ...saved,
+            gitCoAuthor: gitCoAuthor.catch(DEFAULT_GIT_CO_AUTHOR).parse(saved.gitCoAuthor),
+            systemPrompt: systemPrompt.catch(null).parse(saved.systemPrompt),
             compactionContextTokens: contextTokens
                 .catch(DEFAULTS.compactionContextTokens)
                 .parse(saved.compactionContextTokens),
@@ -161,11 +174,25 @@ export class SettingsStore {
         if (patch.conversationTracing !== undefined && typeof patch.conversationTracing !== 'boolean') {
             throw new RouteError('Conversation tracing must be true or false.', 400);
         }
+        const coAuthor = gitCoAuthor.optional().safeParse(patch.gitCoAuthor);
+        if (!coAuthor.success) {
+            throw new RouteError('Enter a co-author as Name <email> on one line, or leave the field blank.', 400);
+        }
+        const prompt = systemPrompt.optional().safeParse(patch.systemPrompt);
+        if (!prompt.success) {
+            throw new RouteError('The system prompt must be text or null.', 400);
+        }
         const disabled = disabledCustomizations.optional().safeParse(patch.disabledCustomizations);
         if (!disabled.success) {
             throw new RouteError('Invalid disabled customizations', 400);
         }
         const next = { ...this.#value, ...patch, ...validated.data };
+        if (coAuthor.data !== undefined) {
+            next.gitCoAuthor = coAuthor.data;
+        }
+        if (prompt.data !== undefined) {
+            next.systemPrompt = prompt.data;
+        }
         if (patch.externalFolderGrants !== undefined) {
             next.externalFolderGrants = normalizeFolderGrants(
                 patch.externalFolderGrants,

@@ -31,7 +31,7 @@ export interface HtpBridge {
     pickFolder(title: string): Promise<string | undefined>;
     openExternal(url: string): Promise<void>;
     copyText(text: string): Promise<void>;
-    saveTranscript(filename: string, markdown: string): Promise<boolean>;
+    saveTranscript(filename: string, content: string): Promise<boolean>;
     showItemInFolder(path: string): Promise<void>;
     windowAction(action: 'close' | 'minimize' | 'maximize'): Promise<void>;
     onMenu(handler: (action: string) => void): () => void;

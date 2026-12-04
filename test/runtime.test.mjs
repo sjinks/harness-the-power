@@ -768,6 +768,13 @@ describe('agent runtime', () => {
         );
         const pinned = await newSession({ modeId: 'agent:reviewer' });
         assert.equal((await sessionClient(pinned.id).state()).modelId, SCRIPTED, 'a model chosen for the session wins');
+        const prompt = await turn(
+            pinned,
+            '[mock:prompt-count] "Prefer concise answers." "Run `npm test` after changes." "Report actionable findings."',
+        );
+        assert.match(prompt.text, /"Prefer concise answers\.": 1\b/);
+        assert.match(prompt.text, /"Run `npm test` after changes\.": 1\b/);
+        assert.match(prompt.text, /"Report actionable findings\.": 1\b/);
     });
 
     it('refuses an automation that has no name, prompt or schedule', async () => {

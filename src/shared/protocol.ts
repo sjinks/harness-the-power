@@ -454,6 +454,8 @@ export interface ExternalFolderGrant {
     access: 'read' | 'write';
 }
 
+export const DEFAULT_GIT_CO_AUTHOR = 'sahaayaka[bot] <sahaayaka@users.noreply.github.com>';
+
 export interface AppSettings {
     recentWorkspaces: string[];
     /** Workspaces whose own `.mcp.json` / `.vscode/mcp.json` servers may start without asking again. */
@@ -462,6 +464,10 @@ export interface AppSettings {
     externalFolderGrants?: ExternalFolderGrant[];
     defaultModelId?: string;
     permissionPreset: PermissionPreset;
+    /** Name and email for the Co-Authored-By trailer. Empty disables the prompt instruction. */
+    gitCoAuthor: string;
+    /** Text that replaces the built-in base prompt. Null uses the built-in prompt. */
+    systemPrompt: string | null;
     compactionContextTokens: number;
     compactionThresholdPercent: number;
     /** Null or omitted follows the session's model. */

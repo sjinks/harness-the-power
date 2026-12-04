@@ -101,6 +101,17 @@ available in new conversations in the same workspace. Quick Chat has its own not
 Telegram keeps a separate set of notes per user, bot and workspace. `/new` starts a fresh conversation and keeps
 those notes. A Telegram conversation continued from the desktop still uses its original Telegram memory.
 
+### System prompt
+
+In **Settings → Agent → System prompt**, edit and save the base prompt used for new turns in desktop and Telegram
+chats. Workspace instructions, custom-agent instructions, tool guidance, and the skills catalog are still added
+automatically. Use **Restore default** to return to the built-in prompt.
+
+### Git commit attribution
+
+In **Settings → Agent → Git**, set **Commit co-author** to `Name <email>` to customize the agent’s
+`Co-Authored-By` trailer. Clear the field to omit the trailer from the agent’s instructions.
+
 ### Context compaction
 
 Long conversations are automatically summarized while their original messages remain in the transcript. In
@@ -485,12 +496,15 @@ evaluates progress. Use `/goal` to view the goal, `/goal edit` to revise it, and
 Use `/daybreak` with a compatible OpenAI model such as GPT-6 Sol to toggle Daybreak Blue for that model in the current
 conversation. The composer shows when it is on. OpenAI checks access for your signed-in account or API project.
 
-| Command    | Action                                                                                                             |
-| ---------- | ------------------------------------------------------------------------------------------------------------------ |
-| `/compact` | Summarize older context for future turns while preserving the transcript.                                          |
-| `/recap`   | Show a summary of the conversation without compacting it.                                                          |
-| `/copy`    | Copy the latest completed response, or select a code block or quote from it.                                       |
-| `/export`  | Copy the conversation's messages as Markdown or save them to a file. Use `/export notes.md` to suggest a filename. |
+| Command    | Action                                                                                                                         |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `/compact` | Summarize older context for future turns while preserving the transcript.                                                      |
+| `/recap`   | Show a summary of the conversation without compacting it.                                                                      |
+| `/copy`    | Copy the latest completed response, or select a code block or quote from it.                                                   |
+| `/export`  | Copy or save the conversation as Markdown. Use `/export jsonl` for JSON Lines, or `/export notes.jsonl` to suggest a filename. |
+
+JSON Lines exports contain one record per user or assistant text message, in conversation order. Each record contains
+`role`, `content`, and `createdAt`.
 
 ## Terminal
 

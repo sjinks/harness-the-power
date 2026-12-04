@@ -248,6 +248,7 @@ try {
         }
         await delay(150);
     };
+    const primaryModifier = process.platform === 'darwin' ? 4 : 2;
     const type = (value) => command('Input.insertText', { text: value });
     const menuRows = () =>
         evaluate(
@@ -586,6 +587,36 @@ try {
     }
     console.log('✓ steering interrupts the active turn and preserves the queued follow-up');
 
+    const stoppedPrompt = 'Stop the original run [mock:slow]';
+    const queuedPrompt = 'Run this after stopping [mock:slow]';
+    const nextPrompt = 'Keep this queued until the next turn';
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type(stoppedPrompt);
+    await press('Enter', 'Enter', 13);
+    await waitFor('the original run to start', () => centerOf('.htp-composer button', 'Stop'));
+    await type(queuedPrompt);
+    await press('Enter', 'Enter', 13);
+    await waitFor('the follow-up to be queued before stopping', () => centerOf('.htp-queued__item', queuedPrompt));
+    await type(nextPrompt);
+    await press('Enter', 'Enter', 13);
+    await waitFor('both follow-ups to be queued', () => centerOf('.htp-queued__item', nextPrompt));
+    await click('.htp-composer button', 'Stop');
+    await waitFor('the queued message to reach the transcript', () => centerOf('.htp-msg--user', queuedPrompt));
+    await waitFor('the follow-up to be running', () => centerOf('.htp-composer button', 'Stop'));
+    if (await centerOf('.htp-queued__item', queuedPrompt)) {
+        throw new Error('Delivered follow-up is still shown in the queue after stopping the preceding run');
+    }
+    if (!(await centerOf('.htp-queued__item', nextPrompt))) {
+        throw new Error('The next follow-up left the queue before it was delivered');
+    }
+    await click('.htp-composer button', 'Stop');
+    await waitFor('the second follow-up to answer', async () =>
+        (await text()).includes('you said: keep this queued until the next turn'),
+    );
+    await waitFor('the follow-up run to finish', () => centerOf('.htp-composer .htp-send', 'Send'));
+    await waitFor('the queue to empty', async () => !(await centerOf('.htp-queued__item', nextPrompt)));
+    console.log('✓ a follow-up leaves the queue when it starts after Stop');
+
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('/');
     for (const command of ['/compact', '/recap', '/copy', '/export']) {
@@ -603,6 +634,44 @@ try {
     await click('.htp-dialog button', 'Continue');
     await waitFor('export confirmation', () => centerOf('.htp-toasts', 'Conversation copied to clipboard'));
     console.log('✓ conversation slash commands appear and show progress and clipboard confirmations');
+
+    const multiline = 'First JSON Lines fixture line\nSecond JSON Lines fixture line';
+    await click('.htp-composer__input');
+    await type(multiline);
+    await press('Enter', 'Enter', 13);
+    await waitFor('the multiline message to get a reply', async () =>
+        (await text()).includes('you said: first json lines fixture line'),
+    );
+    await waitFor('the multiline turn to finish', () => centerOf('.htp-composer .htp-send', 'Send'));
+    await type('/export jsonl');
+    await press('Enter', 'Enter', 13);
+    await waitFor('JSON Lines export options', () =>
+        centerOf('.htp-dialog__title', 'Export conversation as JSON Lines'),
+    );
+    await click('.htp-dialog button', 'Continue');
+    await click('.htp-composer__input');
+    await press('v', 'KeyV', 86, primaryModifier);
+    const jsonl = await waitFor('the pasted JSON Lines transcript', () =>
+        evaluate("document.querySelector('.htp-composer__input').value"),
+    );
+    const records = jsonl
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+    const first = records[0];
+    const lastUser = records.findLast(({ role }) => role === 'user');
+    if (first.content !== 'hello without a project' || lastUser?.content !== multiline) {
+        throw new Error('The JSON Lines export must preserve message order and embedded newlines.');
+    }
+    if (
+        !records.some(({ role }) => role === 'assistant') ||
+        !records.every(({ createdAt }) => Number.isFinite(Date.parse(createdAt)))
+    ) {
+        throw new Error('Expected JSON Lines transcript records with assistant messages and timestamps.');
+    }
+    await press('a', 'KeyA', 65, primaryModifier);
+    await press('Backspace', 'Backspace', 8);
+    console.log('✓ /export jsonl copies one JSON record per text message');
 
     await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
     await click(reasoningPicker, 'Default');
@@ -848,15 +917,14 @@ try {
     console.log('✓ Monaco context menu has an opaque background and light text');
     const template = readFileSync(agentFile, 'utf8');
     const edit = `Keep replies concise. ${'long editor line '.repeat(100).trim()}`;
-    const saveModifier = process.platform === 'darwin' ? 4 : 2;
     await click('.htp-file .monaco-editor .view-lines', 'Describe');
-    await press('End', 'End', 35, saveModifier);
+    await press('End', 'End', 35, primaryModifier);
     await type(edit);
     await waitFor('the edited agent to be marked unsaved', () => centerOf('.htp-file__dirty'));
     if (readFileSync(agentFile, 'utf8') !== template) {
         throw new Error('The agent file changed before pressing the save shortcut.');
     }
-    await press('s', 'KeyS', 83, saveModifier);
+    await press('s', 'KeyS', 83, primaryModifier);
     await waitFor(
         'the new agent edit to reach disk after the save shortcut',
         () => readFileSync(agentFile, 'utf8') === template + edit,
@@ -989,11 +1057,15 @@ try {
     await click(settingsTabs, 'Agent');
     const fallbackInput = '[aria-label="Fallback context window"]';
     const thresholdInput = '[aria-label="Compaction threshold percentage"]';
-    const enterNumber = async (selector, value) => {
+    const enterSetting = async (selector, value) => {
         await evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: 'center' })`);
         await click(selector);
-        await press('a', 'KeyA', 65, saveModifier);
-        await type(value);
+        await press('a', 'KeyA', 65, primaryModifier);
+        if (value) {
+            await type(value);
+        } else {
+            await press('Backspace', 'Backspace', 8);
+        }
         await press('Enter', 'Enter', 13);
     };
     const persistedSettings = async () =>
@@ -1002,12 +1074,12 @@ try {
                 headers: { Authorization: `Bearer ${connection.token}` },
             })
         ).json();
-    await enterNumber(fallbackInput, '16000');
+    await enterSetting(fallbackInput, '16000');
     await waitFor(
         'the new fallback context to be saved',
         async () => (await persistedSettings()).compactionContextTokens === 16_000,
     );
-    await enterNumber(thresholdInput, '65');
+    await enterSetting(thresholdInput, '65');
     await waitFor(
         'the new compaction threshold to be saved',
         async () => (await persistedSettings()).compactionThresholdPercent === 65,
@@ -1024,6 +1096,31 @@ try {
         async () => (await persistedSettings()).compactionModelId === null,
     );
     console.log('✓ Settings saves all compaction controls and can reset the summarizing model');
+    const coAuthorInput = '[aria-label="Commit co-author"]';
+    const coAuthor = 'Desktop Fixture <desktop@example.test>';
+    await enterSetting(coAuthorInput, coAuthor);
+    await waitFor('the co-author to be saved', async () => (await persistedSettings()).gitCoAuthor === coAuthor);
+    await enterSetting(coAuthorInput, '');
+    await waitFor('the co-author to be cleared', async () => (await persistedSettings()).gitCoAuthor === '');
+    console.log('✓ Settings saves and clears the Git commit co-author');
+
+    const promptInput = 'textarea[aria-label="Base system prompt"]';
+    const systemPrompt = 'Desktop system prompt fixture.';
+    await evaluate(`document.querySelector(${JSON.stringify(promptInput)}).scrollIntoView({ block: 'center' })`);
+    await click(promptInput);
+    await press('a', 'KeyA', 65, primaryModifier);
+    await type(systemPrompt);
+    await click('.htp-system-prompt button', 'Save prompt');
+    await waitFor(
+        'the base system prompt to save',
+        async () => (await persistedSettings()).systemPrompt === systemPrompt,
+    );
+    await click('.htp-system-prompt button', 'Restore default');
+    await waitFor(
+        'the default system prompt to be restored',
+        async () => (await persistedSettings()).systemPrompt === null,
+    );
+    console.log('✓ Settings saves and restores the base system prompt');
 
     const externalFolder = join(sandbox, 'external-skills');
     mkdirSync(externalFolder);

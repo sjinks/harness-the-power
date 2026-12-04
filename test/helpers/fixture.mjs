@@ -27,7 +27,7 @@ process.stdin.on('data', (chunk) => {
 `;
 
 // The fixture's history must not depend on the developer's Git configuration, such as commit signing.
-const sh = (cwd, ...args) =>
+export const fixtureGit = (cwd, ...args) =>
     // Git is found through `PATH`, as it is when a developer runs it.
     // eslint-disable-next-line sonarjs/no-os-command-from-path
     execFileSync('git', args, {
@@ -143,9 +143,9 @@ export function createWorkspace() {
     write('sample.marker', '');
     write('.env', 'HTP_TEST_DOTENV=from-workspace-env\n');
     write('.gitignore', 'mcp-server.cjs\n');
-    sh(root, 'init', '-q');
-    sh(root, 'add', '.');
-    sh(root, 'commit', '-q', '-m', 'init');
+    fixtureGit(root, 'init', '-q');
+    fixtureGit(root, 'add', '.');
+    fixtureGit(root, 'commit', '-q', '-m', 'init');
     write('app.ts', 'export const answer: number = 42;\n');
     write('notes.txt', 'untracked\n');
     return { root, write };

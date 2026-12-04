@@ -20,6 +20,7 @@ import {
     scopeOf,
 } from './hook-events.js';
 import { reasoningProviderOptions, subagentReasoningEffort, validateEffort } from './reasoning.js';
+import { skillsGuidance } from './skills-guidance.js';
 import { contextWithin, mayDelegate } from './subagent-depth.js';
 import { SUBAGENT_USAGE, addModelUsage, subagentUsage } from './token-usage.js';
 import { GENERIC_SUBAGENT_ID, TOOL } from './tools.js';
@@ -206,8 +207,9 @@ async function runSubagent(
         model: modelId,
         tools,
         workspace,
+        skillsFormat: 'markdown',
         mastra: host.mastra(),
-        ...(generic ? { inputProcessors: host.genericProcessors } : {}),
+        inputProcessors: generic ? [...host.genericProcessors, skillsGuidance] : [skillsGuidance],
     });
     const link = controllerLinkOf(requestContext);
     const emit = (event: AgentControllerEvent): void => link?.emitEvent?.(event);
