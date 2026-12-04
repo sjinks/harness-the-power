@@ -429,6 +429,13 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             }
             return c.json(session satisfies SessionSummary);
         }),
+        route('/htp/sessions/:threadId/resume', 'POST', async (c) => {
+            const session = await WorkspaceManager.resume(workspaceOf(services, c), c.req.param('threadId'));
+            if (!session) {
+                throw new RouteError('Session not found', 404);
+            }
+            return c.json({ ok: true });
+        }),
         route('/htp/sessions/:threadId/messages', 'POST', async (c) => {
             const { workspacePath, content, steer } = await body<{
                 workspacePath?: string;

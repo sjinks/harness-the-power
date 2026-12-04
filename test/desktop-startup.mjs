@@ -1079,32 +1079,64 @@ try {
 
     await click('.htp-new-session', 'New session');
     await searchModels('.htp-composer', 'scripted', { choose: true });
-    const goalCommand = async (value) => {
+    const submitPrompt = async (value) => {
         await evaluate("document.querySelector('.htp-composer__input').focus()");
         await type(value);
         await press('Enter', 'Enter', 13);
     };
-    await goalCommand('/goal Complete the fixture [mock:goal-continue]');
+    await submitPrompt('/goal Complete the fixture [mock:goal-continue]');
     await waitFor('the goal to complete after automatic continuation', () => centerOf('.htp-goal', 'Goal completed'));
-    await goalCommand('/goal');
+    await submitPrompt('/goal');
     await waitFor('two goal evaluations', () => centerOf('.htp-dialog__message', '2 of 50 evaluations'));
     await click('.htp-dialog button', 'Close');
 
-    await goalCommand('/goal Wait for input [mock:goal-wait]');
+    await submitPrompt('/goal Wait for input [mock:goal-wait]');
     await waitFor('the goal to request input', () => centerOf('.htp-goal', 'Goal waiting for input'));
     await waitFor('the waiting goal turn to finish', () => centerOf('.htp-composer .htp-send', 'Send'));
-    await goalCommand('/goal pause');
+    await submitPrompt('/goal pause');
     await waitFor('paused goal', () => centerOf('.htp-goal', 'Goal paused'));
-    await goalCommand('/goal edit');
+    await submitPrompt('/goal edit');
     await waitFor('the goal editor', () => centerOf('.htp-dialog textarea'));
     await type('Finish the revised fixture\nVerify the final result.');
     await click('.htp-dialog button', 'Save');
     await waitFor('the revised objective on the pause row', () => centerOf('.htp-goal', 'Finish the revised fixture'));
-    await goalCommand('/goal resume');
+    await submitPrompt('/goal resume');
     await waitFor('the revised goal to complete', () => centerOf('.htp-goal', 'Goal completed'));
-    await goalCommand('/goal clear');
+    await submitPrompt('/goal clear');
     await waitFor('cleared goal', () => centerOf('.htp-toasts', 'Goal cleared'));
     console.log('✓ goal mode starts, continues, displays progress, pauses, resumes, edits, and clears');
+
+    await click('.htp-destination', 'Settings');
+    await click(settingsTabs, 'Agent');
+    await click('.htp-settings__row .cyber-dropdown__trigger', 'Manual permissions');
+    await click('.htp-menu--floating [role=menuitem]', 'Allow all');
+    await waitFor(
+        'Allow All to be saved as the default',
+        async () => (await persistedSettings()).permissionPreset === 'allow-all',
+    );
+    await click('.htp-new-session', 'New session');
+    const composerPicker = '.htp-composer .cyber-dropdown__trigger';
+    await waitFor('the welcome composer to show Allow All', () => centerOf(composerPicker, 'Allow all'));
+    await submitPrompt('Desktop session using default permissions');
+    await waitFor('the new chat to load its Allow All permissions', () =>
+        centerOf('.htp-composer:not(.htp-composer--welcome) .cyber-dropdown__trigger', 'Allow all'),
+    );
+
+    await click('.htp-new-session', 'New session');
+    await click(composerPicker, 'Allow all');
+    await click('.htp-menu--floating [role=menuitem]', 'Manual permissions');
+    await submitPrompt('Desktop session with explicit manual permissions');
+    await waitFor('the manual-override conversation to reply', async () =>
+        (await text()).includes('you said: desktop session with explicit manual permissions'),
+    );
+    await waitFor('the new chat to load its Manual override', () =>
+        centerOf('.htp-composer:not(.htp-composer--welcome) .cyber-dropdown__trigger', 'Manual permissions'),
+    );
+    await click('.htp-new-session', 'New session');
+    await waitFor('the next desktop draft to return to the default preset', () =>
+        centerOf(composerPicker, 'Allow all'),
+    );
+    console.log('✓ new desktop sessions inherit the current default and respect a one-chat override');
 
     socket.close();
     finish();

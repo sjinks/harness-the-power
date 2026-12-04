@@ -38,8 +38,13 @@ export default function TerminalView({
             },
         });
         const fit = new FitAddon();
-        terminal.loadAddon(fit);
-        terminal.open(element);
+        try {
+            terminal.loadAddon(fit);
+            terminal.open(element);
+        } catch (error) {
+            terminal.dispose();
+            throw error;
+        }
         currentTerminal.current = terminal;
 
         let disposed = false;
@@ -53,7 +58,11 @@ export default function TerminalView({
         const resize = (): void => {
             // An inactive tab is still mounted, but has no layout to measure.
             if (element.clientWidth > 0 && element.clientHeight > 0) {
-                fit.fit();
+                try {
+                    fit.fit();
+                } catch (error) {
+                    fail(error);
+                }
             }
         };
         const input = terminal.onData((data) => {

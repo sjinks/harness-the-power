@@ -19,7 +19,9 @@ import { z } from 'zod';
 import type { InputProcessor, OutputProcessor } from '@mastra/core/processors';
 import type { AgentInfo, ExternalFolderGrant } from '../shared/protocol.js';
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
+import { EXTERNAL_FILE_TOOLS } from '../shared/external-file-tools.js';
 import { DAYBREAK_SETTING } from './daybreak.js';
+import { createExternalFileTools } from './external-file-tools.js';
 import type { AgentMemory } from './agent-memory.js';
 import type { CompactionMemory } from './compaction.js';
 import { createCodeModeTools } from './code-mode.js';
@@ -273,6 +275,7 @@ function toolWorld(inputs: ControllerInputs): { known: Set<string>; mcpToolNames
         ...WORKSPACE_TOOL_NAMES,
         ...Object.keys(inputs.extraTools ?? {}),
         ...BUILTIN_TOOL_NAMES,
+        ...(inputs.workspacePath ? EXTERNAL_FILE_TOOLS : []),
     ]);
     const mcpToolNames = new Set(Object.keys(inputs.mcpTools));
     return { known, mcpToolNames, everything: [...known, ...mcpToolNames] };
@@ -475,6 +478,7 @@ function createPlanWriterTool(plans: { directory: string; base: string }) {
  */
 export function buildController(inputs: ControllerInputs): BuiltController {
     const { workspacePath, customizations } = inputs;
+    const externalFileTools = workspacePath ? createExternalFileTools(workspacePath, inputs.externalFolders) : {};
     const controllerTools: ToolsInput = {
         ...inputs.mcpTools,
         ...(inputs.extraTools ?? {}),
@@ -524,7 +528,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             name: 'Ask',
             description: 'Answers questions about the code. Reads files but never changes them.',
             instructions: ASK_INSTRUCTIONS,
-            availableTools: [...READ_ONLY_TOOLS, TOOL.lspDiagnostics, ...mcpToolNames],
+            availableTools: [...READ_ONLY_TOOLS, TOOL.lspDiagnostics, TOOL.readExternalFile, ...mcpToolNames],
             metadata: { kind: 'builtin' },
         },
         {
@@ -532,7 +536,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             name: 'Plan',
             description: 'Investigates and proposes a plan for approval before anything changes.',
             instructions: PLAN_INSTRUCTIONS,
-            availableTools: [...PLANNING_TOOLS, TOOL.lspDiagnostics, ...mcpToolNames],
+            availableTools: [...PLANNING_TOOLS, TOOL.lspDiagnostics, TOOL.readExternalFile, ...mcpToolNames],
             transitionsTo: 'build',
             metadata: { kind: 'builtin' },
         },
@@ -758,6 +762,11 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const canDelegate = mode && (mode.availableTools?.includes(TOOL.subagent) ?? true);
             const guidance = [TOOL_GUIDANCE];
             const folders = inputs.externalFolders();
+            if (workspacePath && !requestContext?.get(FORKED_SUBAGENT)) {
+                guidance.push(
+                    '- For one-off access outside the workspace, use `read_external_file`, `write_external_file`, or `edit_external_file` when available. Provide the exact absolute file path and let the tool request confirmation.',
+                );
+            }
             if (folders.length > 0) {
                 guidance.push(
                     '- Use absolute paths with file tools for these additional folders:',
@@ -893,6 +902,9 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         // Code Mode on, the agent of a session has its tool when the tools of its mode name it.
         tools: async ({ requestContext }) => {
             const shared = Object.fromEntries(inputs.hooks.patchTools(controllerTools)) as ToolsInput;
+            if (!requestContext?.get(FORKED_SUBAGENT)) {
+                Object.assign(shared, externalFileTools);
+            }
             if (!inputs.codeMode()) {
                 return shared;
             }

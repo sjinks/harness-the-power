@@ -855,6 +855,13 @@ button {
     flex-shrink: 0;
 }
 
+.htp-terminal-error {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-sm);
+    padding: var(--space-md);
+}
+
 .htp-terminal {
     display: flex;
     flex: 1 1 auto;

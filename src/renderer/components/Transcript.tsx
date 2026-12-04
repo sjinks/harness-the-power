@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MastraDBMessage, MastraMessagePart } from '@mastra/client-js';
 import type { PermissionPolicyView } from '../../shared/protocol';
+import { EXTERNAL_FILE_TOOLS } from '../../shared/external-file-tools';
 import { fileLinkLocation, parseFileLink, resolveFileLinkPath } from '../../shared/file-links';
 import type { SubagentUsage, TokenBreakdown } from '../../shared/token-usage';
 import type { DisplayState, SessionConnection, SessionViewState } from '../hooks/useSession';
@@ -453,14 +454,16 @@ function ApprovalCard({
                 >
                     Skip
                 </button>
-                <button
-                    type="button"
-                    className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                    disabled={busy}
-                    onClick={() => act(true)}
-                >
-                    Allow for this session
-                </button>
+                {!EXTERNAL_FILE_TOOLS.includes(invocation.toolName) && (
+                    <button
+                        type="button"
+                        className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                        disabled={busy}
+                        onClick={() => act(true)}
+                    >
+                        Allow for this session
+                    </button>
+                )}
                 <button
                     type="button"
                     className="cyber-btn cyber-btn--sm cyber-btn--filled"

@@ -21,7 +21,7 @@ interface PromptMessage {
 interface Scenario {
     /** Tool the scenario calls first; a scenario without one answers straight away. */
     tool?: string;
-    args?: Record<string, unknown>;
+    args?: Record<string, unknown> | ((userText: string) => Record<string, unknown>);
     /** `context` is the text of the whole conversation as the model receives it, for scenarios that report on it. */
     reply: (output: unknown, context: string, userText: string) => string;
     /** Pause between the parts of the reply. The `slow` scenario streams for a while, so that a test finds the agent busy. */
@@ -151,6 +151,25 @@ const SCENARIOS: Record<string, Scenario> = {
         tool: 'write_file',
         args: { path: 'mock-note.md', content: '# Mock note\n\nWritten by the scripted mock model.\n' },
         reply: () => 'Created `mock-note.md` with a short note. It shows up under **Changes**.',
+    },
+    'external-read': {
+        tool: 'read_external_file',
+        args: (text) => ({ path: text.replace(DIRECTIVE, '').trim() }),
+        reply: asText,
+    },
+    'external-write': {
+        tool: 'write_external_file',
+        args: (text) => ({ path: text.replace(DIRECTIVE, '').trim(), content: 'external-file fixture' }),
+        reply: asText,
+    },
+    'external-edit': {
+        tool: 'edit_external_file',
+        args: (text) => ({
+            path: text.replace(DIRECTIVE, '').trim(),
+            old_string: 'external-file fixture',
+            new_string: 'edited external-file fixture',
+        }),
+        reply: asText,
     },
     command: {
         tool: 'execute_command',
@@ -626,7 +645,11 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                               { type: 'reasoning-end', id: 'reasoning-without-summary' },
                           ]
                         : []),
-                    ...toolCallParts(`call-${scenarioName}`, scenario.tool, scenario.args ?? {}),
+                    ...toolCallParts(
+                        `call-${scenarioName}`,
+                        scenario.tool,
+                        typeof scenario.args === 'function' ? scenario.args(userText) : (scenario.args ?? {}),
+                    ),
                     ...(scenarioName === 'generic-parallel'
                         ? toolCallParts('call-parallel-second', 'subagent', {
                               agentType: 'generic',

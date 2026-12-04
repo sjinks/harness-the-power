@@ -30,6 +30,9 @@ const HARNESS_TOOLS: Record<string, ToolSource> = {
     [TOOL.lspDiagnostics]: 'controller',
     [TOOL.writePlan]: 'controller',
     [TOOL.codeMode]: 'controller',
+    [TOOL.readExternalFile]: 'controller',
+    [TOOL.writeExternalFile]: 'controller',
+    [TOOL.editExternalFile]: 'controller',
 };
 
 function sourceOf(name: string, tool: ListedTool): ToolSource {

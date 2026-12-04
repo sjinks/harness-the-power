@@ -80,7 +80,7 @@ export interface SessionDraft {
     modeId?: string;
     modelId?: string;
     reasoning?: SessionSummary['reasoning'];
-    permissions: PermissionPreset;
+    permissions?: PermissionPreset;
 }
 
 export interface AppState {
@@ -120,8 +120,45 @@ export interface AppState {
 const LAYOUT_KEY = 'htp.layout';
 const DRAFT_KEY = 'htp.draft';
 const THEME_KEY = 'htp.theme';
+const TERMINALS_KEY = 'htp.terminals';
 
-export const DEFAULT_DRAFT: SessionDraft = { permissions: 'manual' };
+function restoreTerminals(): Pick<AppState, 'tabs' | 'activeTabId' | 'activeSessionId'> {
+    try {
+        const saved = JSON.parse(sessionStorage.getItem(TERMINALS_KEY) ?? '{}') as Partial<
+            Pick<AppState, 'tabs' | 'activeTabId' | 'activeSessionId'>
+        > | null;
+        const tabs = Array.isArray(saved?.tabs)
+            ? saved.tabs.filter(
+                  (tab) =>
+                      tab?.kind === 'terminal' &&
+                      typeof tab.id === 'string' &&
+                      typeof tab.title === 'string' &&
+                      (tab.workspacePath === undefined || typeof tab.workspacePath === 'string'),
+              )
+            : [];
+        return {
+            tabs,
+            activeTabId: tabs.some(({ id }) => id === saved?.activeTabId) ? saved?.activeTabId : undefined,
+            activeSessionId:
+                tabs.length && typeof saved?.activeSessionId === 'string' ? saved.activeSessionId : undefined,
+        };
+    } catch {
+        return { tabs: [] };
+    }
+}
+
+export function persistTerminals({ tabs, activeTabId, activeSessionId }: AppState): void {
+    try {
+        const terminals = tabs.filter(({ kind }) => kind === 'terminal');
+        if (terminals.length) {
+            sessionStorage.setItem(TERMINALS_KEY, JSON.stringify({ tabs: terminals, activeTabId, activeSessionId }));
+        } else {
+            sessionStorage.removeItem(TERMINALS_KEY);
+        }
+    } catch {
+        // The terminal still works when browser storage is unavailable.
+    }
+}
 
 function readJson<T>(key: string): Partial<T> {
     try {
@@ -142,21 +179,19 @@ export function saveTheme(theme: string): void {
 
 export function initialState(): AppState {
     const layout = readJson<Pick<AppState, 'sidebarOpen' | 'secondaryOpen'>>(LAYOUT_KEY);
-    const draft = { ...DEFAULT_DRAFT, ...readJson<SessionDraft>(DRAFT_KEY) };
+    const { workspacePath, modeId, modelId, reasoning } = readJson<SessionDraft>(DRAFT_KEY);
     return {
         phase: 'waiting-runtime',
         runtime: null,
         settings: null,
         workspaces: [],
         sessions: [],
-        draft,
+        draft: { workspacePath, modeId, modelId, reasoning },
         models: [],
         modes: [],
         customizations: null,
         automations: [],
-        tabs: [],
-        /** `undefined` shows the chat (or welcome screen) instead of an editor tab. */
-        activeTabId: undefined,
+        ...restoreTerminals(),
         sidebarOpen: layout.sidebarOpen ?? true,
         secondaryOpen: layout.secondaryOpen ?? true,
         fileRevision: 0,
@@ -178,8 +213,8 @@ export function persistLayout(state: AppState): void {
     );
 }
 
-export function persistDraft(draft: SessionDraft): void {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+export function persistDraft({ workspacePath, modeId, modelId, reasoning }: SessionDraft): void {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ workspacePath, modeId, modelId, reasoning }));
 }
 
 /** The Mastra controller key that serves a session's workspace. */

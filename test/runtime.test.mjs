@@ -1,7 +1,16 @@
 // End-to-end tests of the agent runtime process: its HTTP surface, the controller sessions behind it, and the
 // Copilot-compatible configuration it picks up from a workspace and from the user's home.
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -73,8 +82,8 @@ describe('agent runtime', () => {
     });
 
     /** Text the assistant wrote in a session so far. */
-    async function assistantText(sessionId) {
-        const page = await sessionClient(sessionId).listMessages(sessionId);
+    async function assistantText(sessionId, client = sessionClient(sessionId)) {
+        const page = await client.listMessages(sessionId);
         const messages = Array.isArray(page) ? page : page.messages;
         const parts = (message) => {
             const { content } = message;
@@ -498,6 +507,50 @@ describe('agent runtime', () => {
         assert.equal(edits[0].additions, 3);
     });
 
+    it('keeps reopened chats bound to their own threads in a shared workspace', async () => {
+        const open = await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root });
+        const older = await newSession();
+        await runtime.call('POST', `/htp/sessions/${older.id}/done`, {
+            workspacePath: workspace.root,
+            done: false,
+        });
+        const newer = await newSession();
+        const controller = runtime.client.getAgentController(open.controllerId);
+        const oldClient = controller.session(older.id);
+        const resume = (id, path = workspace.root) =>
+            runtime.call('POST', `/htp/sessions/${id}/resume?workspace=${encode(path)}`, undefined, { raw: true });
+        const boundThread = async () => (await oldClient.state()).threadId;
+
+        // The legacy reconnect starts a live session by id without specifying its stored thread.
+        assert.equal((await oldClient.create()).threadId, newer.id);
+        assert.equal((await resume(older.id)).status, 200);
+        assert.equal(await boundThread(), older.id);
+        assert.equal((await resume('missing-thread')).status, 404);
+        assert.equal((await resume(older.id, '')).status, 404);
+
+        // A send must also repair a stale binding when it reaches the runtime before the view reconnects.
+        assert.equal((await oldClient.create({ threadId: newer.id })).threadId, newer.id);
+        const message = 'Message for the older thread only';
+        const observed = observe(runtime.client, open.controllerId, older.id);
+        try {
+            await runtime.call('POST', `/htp/sessions/${older.id}/messages`, {
+                workspacePath: workspace.root,
+                content: message,
+            });
+            assert.equal(
+                (await observed.waitFor((event) => event.type === 'agent_end', { label: 'older chat reply' })).reason,
+                'complete',
+            );
+        } finally {
+            observed.close();
+        }
+        assert.equal(await boundThread(), older.id);
+        const olderMessages = await oldClient.listMessages(older.id);
+        const newerMessages = await controller.session(newer.id).listMessages(newer.id);
+        assert.ok(JSON.stringify(olderMessages).includes(message));
+        assert.ok(!JSON.stringify(newerMessages).includes(message));
+    });
+
     it('asks before a terminal command, and remembers the answer for the rest of the session', async () => {
         const session = await newSession();
         const observed = observe(runtime.client, controllerId, session.id);
@@ -529,6 +582,73 @@ describe('agent runtime', () => {
             'the category was allowed for this session',
         );
         assert.deepEqual(toolsRun(again.events), ['call-command:ok']);
+    });
+
+    it('asks about each external file operation even with Allow All enabled', async () => {
+        const path = join(realpathSync(userHome), 'external-note.txt');
+        const open = await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root });
+        const session = await newSession({ permissions: 'allow-all' });
+        const client = runtime.client.getAgentController(open.controllerId).session(session.id);
+
+        async function externalTurn(operation, target, approved, beforeApproval) {
+            const observed = observe(runtime.client, open.controllerId, session.id);
+            try {
+                await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
+                    workspacePath: workspace.root,
+                    content: `[mock:external-${operation}] ${target}`,
+                });
+                const approval = await observed.waitFor((event) => event.type === 'tool_approval_required', {
+                    label: `external ${operation} approval`,
+                });
+                assert.equal(approval.toolName, `${operation}_external_file`);
+                assert.equal(approval.args.path, target);
+                beforeApproval?.();
+                assert.equal((await client.approveTool(approval.toolCallId, approved)).ok, true);
+                await observed.waitFor((event) => event.type === 'agent_end', { label: 'external file turn end' });
+                return toolsRun(observed.events);
+            } finally {
+                observed.close();
+            }
+        }
+
+        await externalTurn('write', path, false, () => assert.equal(existsSync(path), false));
+        assert.equal(existsSync(path), false);
+        assert.deepEqual(await externalTurn('write', path, true), ['call-external-write:ok']);
+        assert.equal(readFileSync(path, 'utf8'), 'external-file fixture');
+        assert.deepEqual(
+            await externalTurn('edit', path, true, () => {
+                assert.equal(readFileSync(path, 'utf8'), 'external-file fixture');
+            }),
+            ['call-external-edit:ok'],
+        );
+        assert.equal(readFileSync(path, 'utf8'), 'edited external-file fixture');
+        assert.doesNotMatch(await assistantText(session.id, client), /edited external-file fixture/);
+        assert.deepEqual(await externalTurn('read', path, true), ['call-external-read:ok']);
+        assert.match(await assistantText(session.id, client), /edited external-file fixture/);
+
+        const link = join(realpathSync(userHome), 'external-link.txt');
+        symlinkSync(path, link);
+        assert.deepEqual(await externalTurn('write', link, true), ['call-external-write:error']);
+        assert.equal(readFileSync(path, 'utf8'), 'edited external-file fixture');
+        const inside = join(realpathSync(workspace.root), 'external-tool-must-not-create.txt');
+        assert.deepEqual(await externalTurn('write', inside, true), ['call-external-write:error']);
+        assert.equal(existsSync(inside), false);
+
+        const readOnlyFolder = join(realpathSync(userHome), 'read-only');
+        const readOnlyFile = join(readOnlyFolder, 'note.txt');
+        mkdirSync(readOnlyFolder);
+        writeFileSync(readOnlyFile, 'read-only fixture');
+        await runtime.call('PUT', '/htp/settings', {
+            externalFolderGrants: [
+                { workspacePath: realpathSync(workspace.root), path: readOnlyFolder, access: 'read' },
+            ],
+        });
+        try {
+            assert.deepEqual(await externalTurn('write', readOnlyFile, true), ['call-external-write:error']);
+            assert.equal(readFileSync(readOnlyFile, 'utf8'), 'read-only fixture');
+        } finally {
+            await runtime.call('PUT', '/htp/settings', { externalFolderGrants: [] });
+        }
     });
 
     it('stops for a question, and continues with the answer', async () => {

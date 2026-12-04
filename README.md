@@ -90,6 +90,10 @@ In **Settings → Workspace & data → External folders**, select a workspace an
 **Read-only** to let agents open, list, and search files there, or **Read/write** to also allow in-place edits.
 Grants apply to that workspace’s file tools, including its Telegram sessions. Remove a grant to revoke access.
 
+For one-off access, give the agent the full path to an external file. In a workspace chat, `read_external_file`,
+`write_external_file`, and `edit_external_file` ask for confirmation for each operation, including with **Allow All**
+enabled. Ask and Plan offer the read tool. Writes and edits respect read-only folder grants.
+
 ### Agent memory
 
 In Agent mode, ask the agent to remember or forget a preference or project decision. Saved notes are local and
@@ -492,8 +496,8 @@ conversation. The composer shows when it is on. OpenAI checks access for your si
 
 Press `` Ctrl+` `` to show or hide the terminal. Choose **Terminal → New Terminal** or use the terminal button beside
 the editor tabs to open another shell. The terminal opens in the current workspace, or your home directory for a
-quick chat. Each tab has its own shell. Switching tabs keeps it running and closing the tab ends the shell. Commands
-you type run locally with your user's permissions.
+quick chat. Each tab has its own shell. Switching tabs keeps it running and closing the tab ends the shell. Reloading
+the window restores terminal tabs with fresh shells. Commands you type run locally with your user's permissions.
 
 ## Telegram tasks
 
@@ -507,10 +511,11 @@ Select **Agent** mode to use shell tools such as `gh` with approval from Telegra
 different repositories in the same conversation without switching the workspace.
 
 Each allowed user has a separate conversation in the selected workspace and mode. Follow-ups keep their context
-across restarts. Send `/new` or select it from the bot's command menu to start a fresh conversation. The conversations share access to the
-selected workspace under the agent's normal permissions.
+across restarts. Send `/new` or select it from the bot's command menu to start a fresh conversation. New Telegram
+conversations use the permission preset in **Settings → Agent → New sessions** and share access to the selected workspace.
 
-The bot reacts to each accepted task with 👀 and posts an activity update every two minutes while the agent is working.
+The bot acknowledges each accepted task with 👀, or a reply if it cannot react, and posts an activity update every
+two minutes while the agent is working.
 It sends immediate notices when the agent needs approval or input, resumes work, or finishes. Periodic updates pause
 while the agent is waiting for you.
 

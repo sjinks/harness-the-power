@@ -9,6 +9,7 @@ import type { ToolCategory } from '@mastra/core/agent-controller';
 import type { WorkspaceToolHooks } from '@mastra/core/workspace';
 import type { ToolsInput } from '@mastra/core/agent';
 import type { HookEvent } from '../shared/protocol.js';
+import { EXTERNAL_FILE_TOOLS } from '../shared/external-file-tools.js';
 import {
     type HookAgent,
     type HookConfig,
@@ -515,6 +516,7 @@ export class HookRuntime {
         let args = call.args;
         let allowed = false;
         let asked = false;
+        const confirmExternalFile = EXTERNAL_FILE_TOOLS.includes(call.toolName);
         for (const hook of plan.pre) {
             const run = await this.run(hook, call.scope, {
                 toolName: payloadToolName(hook, call.toolName),
@@ -543,10 +545,13 @@ export class HookRuntime {
                 asked = true;
             }
             if (isRecord(run.output.modifiedArgs)) {
+                if (confirmExternalFile && stableJson(run.output.modifiedArgs) !== stableJson(args)) {
+                    return { kind: 'deny', text: 'External file tool arguments must match the approval prompt.' };
+                }
                 args = run.output.modifiedArgs;
             }
         }
-        if (allowed && !asked) {
+        if (allowed && !asked && !confirmExternalFile) {
             return { kind: 'pass', args, needsApproval: false };
         }
         if (plan.permission.length > 0) {
@@ -576,7 +581,7 @@ export class HookRuntime {
                     interrupt: answer.interrupt === true,
                 };
             }
-            if (answer.behavior === 'allow' && !bypass) {
+            if (answer.behavior === 'allow' && !bypass && !confirmExternalFile) {
                 return { kind: 'pass', args, needsApproval: false };
             }
         }

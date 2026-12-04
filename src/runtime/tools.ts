@@ -1,5 +1,6 @@
 import type { PermissionRules, ToolCategory } from '@mastra/core/agent-controller';
 import { WORKSPACE_TOOLS, type WorkspaceToolName, type WorkspaceToolsConfig } from '@mastra/core/workspace';
+import { EXTERNAL_FILE_TOOL } from '../shared/external-file-tools.js';
 import type { PermissionPreset } from '../shared/protocol.js';
 
 export const EXPLORER_SUBAGENT_ID = 'explore';
@@ -12,6 +13,9 @@ export const TOOL = {
     searchContent: 'search_content',
     writeFile: 'write_file',
     editFile: 'edit_file',
+    readExternalFile: EXTERNAL_FILE_TOOL.read,
+    writeExternalFile: EXTERNAL_FILE_TOOL.write,
+    editExternalFile: EXTERNAL_FILE_TOOL.edit,
     astEdit: 'ast_edit',
     deletePath: 'delete_path',
     fileInfo: 'file_info',
@@ -62,15 +66,33 @@ const RENAMES: Partial<Record<WorkspaceToolName, string>> = {
 
 /** Copilot's built-in tool aliases, mapped onto the tools this harness exposes. `code` is this harness's own. */
 export const TOOL_SETS: Record<string, readonly string[]> = {
-    read: [TOOL.view, TOOL.findFiles, TOOL.searchContent, TOOL.fileInfo, TOOL.lspInspect, TOOL.lspDiagnostics],
+    read: [
+        TOOL.view,
+        TOOL.findFiles,
+        TOOL.searchContent,
+        TOOL.fileInfo,
+        TOOL.lspInspect,
+        TOOL.lspDiagnostics,
+        TOOL.readExternalFile,
+    ],
     search: [TOOL.searchContent, TOOL.findFiles],
-    edit: [TOOL.writeFile, TOOL.editFile, TOOL.deletePath, TOOL.mkdir, TOOL.applyPatch, TOOL.updateMemory],
+    edit: [
+        TOOL.writeFile,
+        TOOL.editFile,
+        TOOL.deletePath,
+        TOOL.mkdir,
+        TOOL.applyPatch,
+        TOOL.updateMemory,
+        TOOL.writeExternalFile,
+        TOOL.editExternalFile,
+    ],
     execute: [TOOL.executeCommand, TOOL.getProcessOutput, TOOL.killProcess],
     agent: [TOOL.subagent],
     code: [TOOL.codeMode],
     todo: [TOOL.taskWrite, TOOL.taskUpdate, TOOL.taskComplete, TOOL.taskCheck],
 };
 
+// External file tools stay uncategorized so a category grant cannot approve them.
 const CATEGORIES: Record<string, ToolCategory> = {
     [TOOL.view]: 'read',
     [TOOL.findFiles]: 'read',

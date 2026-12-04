@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Component, Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { FileContent } from '../../shared/protocol';
 import { errorMessage } from '../lib/format';
 import { useLatest, useShortcut } from '../lib/hooks';
@@ -12,9 +12,32 @@ import { ChatView } from './ChatView';
 import { CustomizationsView } from './CustomizationsView';
 import { Markdown } from './Markdown';
 import { SettingsView } from './SettingsView';
-import { Icon, IconButton } from './ui';
+import { Alert, Icon, IconButton } from './ui';
 
 const TerminalView = lazy(() => import('./TerminalView'));
+
+class TerminalErrorBoundary extends Component<{ readonly children: React.ReactNode }, { error?: string }> {
+    override state: { error?: string } = {};
+
+    static getDerivedStateFromError(error: unknown): { error: string } {
+        return { error: errorMessage(error) };
+    }
+
+    override render(): React.ReactNode {
+        return this.state.error === undefined ? (
+            this.props.children
+        ) : (
+            <div className="htp-terminal-error">
+                <Alert tone="error" title="Could not open the terminal">
+                    {this.state.error}
+                </Alert>
+                <button className="cyber-btn cyber-btn--sm" type="button" onClick={() => window.location.reload()}>
+                    Reload window
+                </button>
+            </div>
+        );
+    }
+}
 
 const TAB_ICONS: Record<EditorTab['kind'], string> = {
     file: 'file-code',
@@ -163,9 +186,11 @@ function TabContent({
 }): React.ReactNode {
     if (tab.kind === 'terminal') {
         return (
-            <Suspense fallback={<div className="htp-empty htp-text-muted">Opening terminal…</div>}>
-                <TerminalView cwd={tab.workspacePath} active={active} />
-            </Suspense>
+            <TerminalErrorBoundary>
+                <Suspense fallback={<div className="htp-empty htp-text-muted">Opening terminal…</div>}>
+                    <TerminalView cwd={tab.workspacePath} active={active} />
+                </Suspense>
+            </TerminalErrorBoundary>
         );
     }
     if (tab.kind === 'file') {

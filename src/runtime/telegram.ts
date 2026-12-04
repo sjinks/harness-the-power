@@ -226,7 +226,7 @@ export class TelegramService {
                         async (reply) => {
                             await adapter.postMessage(thread.id, reply, message.id);
                         },
-                        () => adapter.addReaction(thread.id, message.id, '👀'),
+                        (emoji) => adapter.addReaction(thread.id, message.id, emoji),
                     );
                 }
             });
@@ -327,7 +327,7 @@ export class TelegramService {
         telegramThreadId: string,
         content: string,
         send: TelegramReply,
-        acknowledge?: () => Promise<void>,
+        acknowledge?: (emoji: string) => Promise<void>,
     ): Promise<void> {
         const post: TelegramReply = async (text) => {
             if (!connection.lifetime.signal.aborted) {
@@ -368,7 +368,28 @@ export class TelegramService {
         };
         connection.jobs.set(owner, finish);
         if (!reset) {
-            void acknowledge?.().catch(() => this.#log.warn('Could not react to the Telegram message'));
+            void acknowledge?.('👀').catch(async (error: unknown) => {
+                const isCurrent = () => !connection.lifetime.signal.aborted && connection.jobs.get(owner) === finish;
+                const invalidReaction = error instanceof Error && /\bREACTION_INVALID\b/.test(error.message);
+                this.#log.warn('Could not react to the Telegram message', {
+                    reason: invalidReaction
+                        ? 'REACTION_INVALID'
+                        : error instanceof Error
+                          ? error.name
+                          : 'Unknown error',
+                });
+                if (isCurrent() && invalidReaction) {
+                    try {
+                        await acknowledge('👍');
+                        return;
+                    } catch {
+                        // Some chats restrict all bot reactions. Send an acknowledgement in the chat instead.
+                    }
+                }
+                if (isCurrent()) {
+                    progress.reply('Received. Working on it.');
+                }
+            });
             progress.working('Preparing the agent session.');
         }
         try {
@@ -398,7 +419,7 @@ export class TelegramService {
                     ? latest.id
                     : (
                           await this.#workspaces.createSession(
-                              { workspacePath: workspace.path, modeId, permissions: 'manual' },
+                              { workspacePath: workspace.path, modeId },
                               { telegramConversation },
                           )
                       ).id;

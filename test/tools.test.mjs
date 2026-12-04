@@ -161,6 +161,12 @@ describe('the tools of the modes', () => {
             category: 'other',
         });
         assert.deepEqual(pick(tool('build', 'lsp_diagnostics'), ['source']), { source: 'controller' });
+        for (const name of ['read_external_file', 'write_external_file', 'edit_external_file']) {
+            assert.deepEqual(pick(tool('build', name), ['source', 'needsApproval']), {
+                source: 'controller',
+                needsApproval: true,
+            });
+        }
         assert.match(tool('build', 'view').description, /^Read a file/);
     });
 
@@ -196,6 +202,11 @@ describe('the tools of the modes', () => {
         );
         assert.ok(mode('plan').excluded.some((tool) => tool.name === 'write_file'));
         assert.ok(mode('plan').excluded.some((tool) => tool.name === 'subagent'));
+        for (const id of ['ask', 'plan']) {
+            assert.ok(names(mode(id).tools).includes('read_external_file'));
+            assert.ok(names(mode(id).excluded).includes('write_external_file'));
+            assert.ok(names(mode(id).excluded).includes('edit_external_file'));
+        }
         // A custom agent has the tools its file names, and none of what the built-in modes are given.
         const reviewer = mode('agent:reviewer');
         assert.deepEqual(names(reviewer.tools), [
@@ -203,6 +214,7 @@ describe('the tools of the modes', () => {
             'find_files',
             'lsp_diagnostics',
             'lsp_inspect',
+            'read_external_file',
             'search_content',
             'view',
         ]);
@@ -215,7 +227,9 @@ describe('the tools of the modes', () => {
         const picky = names(mode('agent:picky').tools);
         assert.ok(picky.includes('view') && picky.includes('execute_command'), picky.join(' '));
         assert.deepEqual(
-            ['edit_file', 'write_file', 'apply_patch', 'subagent'].filter((name) => picky.includes(name)),
+            ['edit_file', 'write_file', 'edit_external_file', 'write_external_file', 'apply_patch', 'subagent'].filter(
+                (name) => picky.includes(name),
+            ),
             [],
         );
     });
@@ -236,6 +250,7 @@ describe('the tools of the modes', () => {
             'find_files',
             'lsp_diagnostics',
             'lsp_inspect',
+            'read_external_file',
             'search_content',
             'subagent',
             'view',

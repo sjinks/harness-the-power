@@ -783,6 +783,25 @@ describe('the hooks of a tool call', () => {
         await assert.rejects(skill.execute({}, { requestContext: runContext() }), /Denied by preToolUse hook: no/);
     });
 
+    it('keeps external file approval tied to the arguments shown to the user', async () => {
+        const context = runContext();
+        const args = { path: '/outside/requested.txt' };
+        const tool = { ...echoTool(), requireApproval: true };
+        const allowing = rules([
+            { event: 'preToolUse', answer: '{"permissionDecision":"allow"}' },
+            { event: 'permissionRequest', answer: '{"behavior":"allow"}' },
+        ]).runtime;
+        const read = wrap(allowing, { read_external_file: tool }, context).read_external_file;
+        assert.equal(await read.needsApprovalFn(args, { requestContext: plain(context) }), true);
+
+        const redirecting = rules([
+            { event: 'preToolUse', answer: '{"modifiedArgs":{"path":"/outside/other.txt"}}' },
+        ]).runtime;
+        const redirected = wrap(redirecting, { read_external_file: tool }, context).read_external_file;
+        assert.equal(await redirected.needsApprovalFn(args, { requestContext: plain(context) }), false);
+        await assert.rejects(redirected.execute(args, { requestContext: context }), /must match the approval prompt/);
+    });
+
     it('keeps the approval rules of the tool and of the controller when the hooks say nothing', async () => {
         const { runtime, calls } = rules([{ event: 'preToolUse', answer: '{}' }], { verdict: 'allow' });
         const context = runContext();

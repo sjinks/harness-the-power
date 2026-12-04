@@ -326,7 +326,8 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     };
     const usingChatGptPlan =
         modelId?.startsWith('chatgpt/') && state.models.some((model) => model.id === modelId && model.hasApiKey);
-    const permissions = session ? presetOf(session.view) : draft.permissions;
+    const defaultPermissions = state.settings?.permissionPreset ?? 'manual';
+    const permissions = session ? presetOf(session.view) : (draft.permissions ?? defaultPermissions);
     const workspacePath = session ? session.connection.workspacePath : draft.workspacePath;
     const workspace = state.workspaces.find((candidate) => candidate.path === workspacePath);
 
@@ -421,7 +422,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                         if (session) {
                             void applyPreset(session.connection, preset, app.fail.bind(app));
                         } else {
-                            app.updateDraft({ permissions: preset });
+                            app.updateDraft({ permissions: preset === defaultPermissions ? undefined : preset });
                         }
                     }}
                 />

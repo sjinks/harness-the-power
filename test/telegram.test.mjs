@@ -13,7 +13,7 @@ const fixtureToken = '12345:fixture-token';
 const owner = 123;
 const secondUser = 125;
 
-async function botApi(t, { rejectReaction = false } = {}) {
+async function botApi(t, { reactionError = () => undefined } = {}) {
     const updates = [];
     const sent = [];
     const reactions = [];
@@ -57,10 +57,11 @@ async function botApi(t, { rejectReaction = false } = {}) {
         }
         if (method === 'setMessageReaction') {
             reactions.push(input);
-            if (rejectReaction) {
+            const description = reactionError(input);
+            if (description) {
                 return response
                     .writeHead(400, { 'Content-Type': 'application/json' })
-                    .end(JSON.stringify({ ok: false, error_code: 400, description: 'Reaction unavailable' }));
+                    .end(JSON.stringify({ ok: false, error_code: 400, description }));
             }
             return reply(true);
         }
@@ -405,14 +406,13 @@ test(
 );
 
 test(
-    'a Telegram task waits for desktop approval even when new desktop sessions allow all tools',
+    'Telegram /new uses the current default permission preset for the new conversation',
     { timeout: 25_000 },
     async (t) => {
         const bot = await botApi(t);
         const { dataDir, api, runtime } = await harness(t, bot);
         const project = join(dataDir, 'project');
         mkdirSync(project);
-        await api('/htp/settings', { permissionPreset: 'allow-all' });
         const workspace = await runtime.services.workspaces.open(project);
         const enabled = await api('/htp/settings/telegram', { ...settings, workspacePath: project, modeId: 'build' });
         assert.equal(enabled.body.status, 'polling');
@@ -431,6 +431,24 @@ test(
         await waitFor(() => bot.sent.length > 1, 'reply after approval');
         assert.match(bot.sent.at(-1).text, /hello from the agent shell/);
         assert.equal(bot.sent.at(-1).reply_parameters.message_id, 1);
+
+        assert.equal(
+            (await api('/htp/settings', { permissionPreset: 'allow-all' })).body.permissionPreset,
+            'allow-all',
+        );
+        push(bot, 2, '/new');
+        await waitFor(
+            () => bot.sent.some(({ text }) => /New conversation started/.test(text)),
+            'new Telegram conversation',
+        );
+        push(bot, 3, 'Run without an approval prompt [mock:command]');
+        await waitFor(
+            () => bot.sent.some((message) => message.reply_parameters?.message_id === 3),
+            'new conversation reply',
+        );
+        const reply = bot.sent.find((message) => message.reply_parameters?.message_id === 3);
+        assert.doesNotMatch(reply.text, /requires approval/i);
+        assert.match(reply.text, /hello from the agent shell/);
     },
 );
 
@@ -481,18 +499,25 @@ test(
 );
 
 test(
-    'Telegram sends a formatted final reply even when the acknowledgement reaction fails',
+    'Telegram falls back when reactions fail and still replies to the message and follow-up',
     { timeout: 20_000 },
     async (t) => {
-        const bot = await botApi(t, { rejectReaction: true });
+        const bot = await botApi(t, {
+            reactionError: ({ message_id, reaction }) => {
+                if (message_id === 1) return 'Reaction unavailable';
+                return reaction[0].emoji === '👀' ? 'Bad Request: REACTION_INVALID' : undefined;
+            },
+        });
         const { api } = await harness(t, bot);
         const result = await api('/htp/settings/telegram', settings);
         assert.equal(result.body.status, 'polling');
 
         push(bot, 1, 'Show the scripted review [mock:markdown-review]');
-        await waitFor(() => bot.sent.length === 1, 'formatted review reply');
+        await waitFor(() => bot.sent.length === 2, 'fallback acknowledgement and formatted review reply');
         assert.equal(bot.reactions[0].message_id, 1);
-        const reply = bot.sent[0];
+        assert.match(bot.sent[0].text, /Received.*Working on it/);
+        assert.equal(bot.sent[0].reply_parameters.message_id, 1);
+        const reply = bot.sent[1];
         assert.equal(reply.parse_mode, 'MarkdownV2');
         assert.equal(
             reply.text,
@@ -500,6 +525,20 @@ test(
                 'Left a [comment](https://github.com/example/project/pull/42#discussion_r200) about `--app=`\\.',
         );
         assert.equal(reply.reply_parameters.message_id, 1);
+
+        push(bot, 2, 'Follow up on that review.');
+        await waitFor(
+            () => bot.sent.length === 3 && bot.reactions.length === 3,
+            'follow-up reply and fallback reaction',
+        );
+        assert.deepEqual(
+            bot.reactions.slice(1).map(({ message_id, reaction }) => [message_id, reaction[0].emoji]),
+            [
+                [2, '👀'],
+                [2, '👍'],
+            ],
+        );
+        assert.equal(bot.sent[2].reply_parameters.message_id, 2);
     },
 );
 

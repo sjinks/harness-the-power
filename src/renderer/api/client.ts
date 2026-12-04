@@ -157,6 +157,13 @@ export class Api {
         return this.#request('POST', '/htp/sessions', request);
     }
 
+    resumeSession(threadId: string, workspacePath?: string): Promise<void> {
+        return this.#request(
+            'POST',
+            `/htp/sessions/${encodeURIComponent(threadId)}/resume${query({ workspace: workspacePath })}`,
+        );
+    }
+
     goal(threadId: string, workspacePath?: string, change?: GoalAction): Promise<ConversationGoal | null> {
         return this.#request(
             change ? 'PUT' : 'GET',

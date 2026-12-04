@@ -20,6 +20,7 @@ import {
     initialState,
     persistDraft,
     persistLayout,
+    persistTerminals,
 } from './app';
 import { Store } from './store';
 
@@ -67,7 +68,16 @@ export class AppController {
     }
 
     set(patch: Parameters<Store<typeof this.state>['set']>[0]): void {
+        const previous = this.state;
         this.store.set(patch);
+        const next = this.state;
+        if (
+            previous.tabs !== next.tabs ||
+            previous.activeTabId !== next.activeTabId ||
+            previous.activeSessionId !== next.activeSessionId
+        ) {
+            persistTerminals(next);
+        }
     }
 
     toast(kind: Toast['kind'], message: string, detail?: string): void {
@@ -522,7 +532,8 @@ export class AppController {
         draftOverride?: Partial<SessionDraft>,
         openingPrompt?: string,
     ): Promise<SessionSummary | undefined> {
-        const draft = { ...this.state.draft, ...draftOverride };
+        const currentDraft = this.state.draft;
+        const draft = { ...currentDraft, ...draftOverride };
         const modelId = draft.modelId ?? this.state.defaultModelId;
         try {
             const session = await this.api.createSession({
@@ -537,6 +548,9 @@ export class AppController {
             }
             this.set((state) => ({
                 sessions: [session, ...state.sessions.filter((other) => other.id !== session.id)],
+                ...(state.draft === currentDraft && draftOverride?.permissions === undefined && currentDraft.permissions
+                    ? { draft: { ...currentDraft, permissions: undefined } }
+                    : {}),
                 activeSessionId: session.id,
                 activeTabId: undefined,
                 sessionEdits: [],

@@ -156,8 +156,7 @@ export class SessionConnection {
         this.#openId = id;
         const isOpen = (): boolean => this.#openId === id;
         try {
-            // Get-or-create on the server: after a runtime restart this recovers the session from its stored thread.
-            await this.#session.create();
+            await this.api.resumeSession(this.threadId, this.workspacePath);
             if (!isOpen()) {
                 return;
             }

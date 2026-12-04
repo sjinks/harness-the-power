@@ -18,6 +18,7 @@ import type {
     LspServerInfo,
     McpServerInfo,
     ModelInfo,
+    PermissionPreset,
     SessionStatus,
     SessionSummary,
     ToolListing,
@@ -1106,14 +1107,25 @@ export class WorkspaceManager {
     /** Live session for a stored thread, recreated from storage when the runtime restarted in between. */
     static async resume(workspace: OpenWorkspace, threadId: string): Promise<Session | undefined> {
         try {
+            const { controller } = workspace.built;
+            const thread = await controller.queryThreadById({ threadId });
+            if (thread?.resourceId !== workspace.resourceId) {
+                return undefined;
+            }
+            const live = await controller.getSession(threadId);
+            // A session created without a thread ID can be bound to a different thread in the same workspace.
             const session =
-                (await workspace.built.controller.getSession(threadId)) ??
-                (await workspace.built.controller.createSession({
-                    id: threadId,
-                    resourceId: workspace.resourceId,
-                    threadId,
-                    resumeOnly: true,
-                }));
+                live?.thread.getId() === threadId && live.identity.getResourceId() === workspace.resourceId
+                    ? live
+                    : await controller.createSession({
+                          id: threadId,
+                          resourceId: workspace.resourceId,
+                          threadId,
+                          resumeOnly: true,
+                      });
+            if (session.thread.getId() !== threadId) {
+                return undefined;
+            }
             const disabledAgents = workspace.customizations.agents.filter((agent) => agent.disabledByUser);
             if (disabledAgents.length > 0) {
                 // Mastra initializes a session with the default mode when the stored mode is unavailable.
@@ -1172,9 +1184,7 @@ export class WorkspaceManager {
         if (selected) {
             await session.thread.setSetting({ key: REASONING_SETTING, value: selected });
         }
-        if (request.permissions) {
-            await applyPermissions(session, request.permissions);
-        }
+        await applyPermissions(session, request.permissions ?? this.#options.settings.get().permissionPreset);
         const summary = (await WorkspaceManager.sessions(workspace)).find((candidate) => candidate.id === id);
         if (!summary) {
             throw new Error('The session could not be created');
@@ -1498,8 +1508,8 @@ async function announcePrompt(workspace: OpenWorkspace, session: Session, conten
     await hooks.promptSubmitted(sessionId, content);
 }
 
-async function applyPermissions(session: Session, preset: CreateSessionRequest['permissions']): Promise<void> {
-    const rules = permissionRulesFor(preset!);
+async function applyPermissions(session: Session, preset: PermissionPreset): Promise<void> {
+    const rules = permissionRulesFor(preset);
     for (const [category, policy] of Object.entries(rules.categories)) {
         if (policy) {
             await session.permissions.setForCategory({

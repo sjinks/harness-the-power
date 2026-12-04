@@ -1707,6 +1707,38 @@ try {
     if (problemsAfterBoot.length > 0) {
         throw new Error(`Renderer reported problems:\n${problemsAfterBoot.join('\n')}`);
     }
+
+    if (process.platform !== 'win32') {
+        await evaluate(`(() => {
+            const appendChild = HTMLElement.prototype.appendChild;
+            HTMLElement.prototype.appendChild = function (child) {
+                if (this.matches('.htp-terminal__screen')) throw new Error('Fixture terminal mount failure');
+                return appendChild.call(this, child);
+            };
+        })()`);
+        await press('`', 'Backquote', 192, 2);
+        await waitFor('the terminal error to stay inside its tab', async () =>
+            evaluate(
+                "Boolean(document.querySelector('.htp-root .htp-tabs') && document.querySelector('.htp-terminal-error')?.innerText.includes('Fixture terminal mount failure'))",
+            ),
+        );
+        await press('`', 'Backquote', 192, 2);
+        await waitFor('the chat to still work after the failed terminal load', async () =>
+            evaluate("Boolean(document.querySelector('.htp-main__pane:not([hidden]) .htp-composer__input'))"),
+        );
+        await press('`', 'Backquote', 192, 2);
+        await click('.htp-terminal-error button', 'Reload window');
+        await waitFor(
+            'the restored terminal tab to start a fresh shell',
+            async () =>
+                evaluate(
+                    "Boolean(document.querySelector('.htp-main__pane:not([hidden]) .xterm-rows')?.innerText.trim())",
+                ),
+            15000,
+        );
+        await click('[aria-label="Close Terminal"]');
+        console.log('✓ a failed terminal load leaves chat usable and reload restores the terminal tab');
+    }
     await finish(0);
 } catch (error) {
     console.error(error.message.slice(0, 3000));
