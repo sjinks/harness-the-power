@@ -129,7 +129,7 @@ function WorkspaceGroup({
     const [open, setOpen] = useState(true);
     const needsTrust = workspace.trustReasons.length > 0;
     return (
-        <section className="htp-group">
+        <section className="htp-group htp-group--workspace">
             <div className="htp-group__header">
                 <button
                     type="button"
@@ -336,11 +336,16 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                 </label>
             </div>
             <div className="htp-sidebar__tree" role="tree" aria-label="Session list">
-                {groups.chats.length > 0 && (
-                    <section className="htp-group">
-                        <div className="htp-group__header htp-group__header--plain">
-                            <span className="htp-group__name">Chats</span>
-                        </div>
+                <section className="htp-group">
+                    <div className="htp-group__header htp-group__header--plain">
+                        <span className="htp-group__name htp-grow">Chats</span>
+                        <IconButton
+                            icon="plus"
+                            label="New session without a workspace"
+                            onClick={() => void app.newSession({ workspacePath: undefined })}
+                        />
+                    </div>
+                    {groups.chats.length > 0 && (
                         <div className="htp-group__items">
                             {groups.chats.map((session) => (
                                 <SessionRow
@@ -351,8 +356,8 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                                 />
                             ))}
                         </div>
-                    </section>
-                )}
+                    )}
+                </section>
                 {groups.workspaces.map(({ workspace, sessions }) => (
                     <WorkspaceGroup
                         key={workspace.path}

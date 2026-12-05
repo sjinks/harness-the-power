@@ -607,7 +607,24 @@ button {
 }
 
 .htp-group__header--plain {
-    padding-inline: var(--space-md);
+    padding-inline: var(--space-md) var(--space-sm);
+}
+
+.htp-group--workspace > .htp-group__header {
+    height: 32px;
+    border-inline-start: 2px solid var(--cyber-cyan-500);
+    border-radius: var(--radius-sm);
+    background: var(--htp-hover);
+    color: var(--color-text-primary);
+}
+
+.htp-group--workspace > .htp-group__header .htp-group__toggle {
+    font-weight: 700;
+}
+
+.htp-group--workspace > .htp-group__items {
+    margin-inline-start: var(--space-md);
+    padding-block-start: var(--space-2xs);
 }
 
 .htp-group__header--button {

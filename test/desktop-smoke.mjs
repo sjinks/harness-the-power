@@ -454,6 +454,41 @@ try {
     await shot('01-welcome');
     console.log('✓ welcome screen with a running runtime and the workspace open');
 
+    const quickChatButton = '[aria-label="New session without a workspace"]';
+    await waitFor('the Chats group to offer a new session before any chats exist', () =>
+        evaluate(`Boolean(document.querySelector('${quickChatButton}'))`),
+    );
+    const workspaceHeaderHighlighted = await evaluate(`(() => {
+        const workspaceHeader = document.querySelector('[aria-label="New session in this workspace"]').parentElement;
+        const chatsHeader = document.querySelector('${quickChatButton}').parentElement;
+        return getComputedStyle(workspaceHeader).backgroundColor !== getComputedStyle(chatsHeader).backgroundColor;
+    })()`);
+    if (!workspaceHeaderHighlighted) {
+        throw new Error('Workspace headers are not visually distinguished from the Chats group');
+    }
+    const quickChatCount = () =>
+        evaluate(
+            `document.querySelector('${quickChatButton}').closest('section').querySelectorAll('[role="treeitem"]').length`,
+        );
+    const quickChatSelected = () =>
+        evaluate(
+            `document.querySelector('${quickChatButton}').closest('section').querySelector('[role="treeitem"]')?.getAttribute('aria-selected') === 'true'`,
+        );
+    const initialQuickChats = await quickChatCount();
+    await click(quickChatButton);
+    await waitFor(
+        'the first workspace-free chat to be selected',
+        async () => (await quickChatCount()) === initialQuickChats + 1 && (await quickChatSelected()),
+    );
+    await click(quickChatButton);
+    await waitFor(
+        'a second workspace-free chat to be selected',
+        async () => (await quickChatCount()) === initialQuickChats + 2 && (await quickChatSelected()),
+    );
+    await click('.htp-new-session');
+    await waitFor('the workspace welcome screen to return', async () => (await text()).includes("what's the move"));
+    console.log('✓ the Chats group starts additional workspace-free sessions even with a workspace open');
+
     // A button shows its label: cybercore gives it the accent, or a dark label on the accent when it is filled. A
     // rule of the app once took that colour from every button, and Send and Create looked blank.
     const labelColours = JSON.parse(
