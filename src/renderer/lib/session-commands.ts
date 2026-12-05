@@ -49,6 +49,12 @@ export async function runGoalCommand(
                     current.objective,
                     `${current.runsUsed} of ${current.maxRuns} evaluations`,
                     current.pausedReason,
+                    current.checkpoint?.nextTaskId &&
+                        `Next required task: ${current.checkpoint.criteria.find((task) => task.id === current.checkpoint?.nextTaskId)?.content ?? current.checkpoint.nextTaskId}`,
+                    ...(current.checkpoint?.criteria
+                        .filter((task) => task.status !== 'completed' && task.blocker)
+                        .slice(0, 3)
+                        .map((task) => `Blocker claim (${task.id}): ${task.blocker}`) ?? []),
                 ]
                     .filter(Boolean)
                     .join('\n\n'),

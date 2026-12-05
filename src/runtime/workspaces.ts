@@ -8,7 +8,6 @@ import type { Mastra } from '@mastra/core/mastra';
 import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import { SpanType } from '@mastra/core/observability';
 import type { MastraCompositeStore } from '@mastra/core/storage';
-import { DEFAULT_GOAL_MAX_RUNS } from '@mastra/core/tools';
 import type {
     ConversationGoal,
     CreateSessionRequest,
@@ -701,6 +700,7 @@ export class WorkspaceManager {
             workspaceName: workspace.name,
             gitCoAuthor: () => this.#options.settings.get().gitCoAuthor,
             systemPrompt: () => this.#options.settings.get().systemPrompt,
+            executionSettings: () => this.#options.settings.get(),
             externalFolders: () =>
                 (this.#options.settings.get().externalFolderGrants ?? []).filter(
                     ({ workspacePath }) => workspacePath === workspace.path,
@@ -1278,6 +1278,7 @@ export class WorkspaceManager {
             throw new RouteError('Session not found', 404);
         }
         const options = { threadId };
+        const goalMaxRuns = this.#options.settings.get().goalMaxRuns;
         let current;
         let prompt: string | undefined;
         if (change) {
@@ -1320,7 +1321,11 @@ export class WorkspaceManager {
                         current = await agent.setObjective(change.objective, {
                             ...options,
                             resourceId: workspace.resourceId,
+                            maxRuns: goalMaxRuns,
                         });
+                        if (current) {
+                            await workspace.built.progress.reset(threadId);
+                        }
                         if (paused) {
                             current = await agent.updateObjectiveOptions({ ...options, status: 'paused' });
                         } else {
@@ -1334,18 +1339,18 @@ export class WorkspaceManager {
                         }
                         break;
                     case 'resume': {
-                        const budget = current?.maxRuns ?? DEFAULT_GOAL_MAX_RUNS;
                         const runsUsed = current?.runsUsed ?? 0;
                         current = await agent.updateObjectiveOptions({
                             ...options,
                             status: 'active',
-                            ...(runsUsed >= budget && { maxRuns: runsUsed + DEFAULT_GOAL_MAX_RUNS }),
+                            maxRuns: runsUsed + goalMaxRuns,
                         });
                         prompt = 'Continue working toward the current goal.';
                         break;
                     }
                     case 'clear':
                         await agent.clearObjective(options);
+                        await workspace.built.progress.reset(threadId);
                         current = undefined;
                         break;
                     default:
@@ -1366,8 +1371,15 @@ export class WorkspaceManager {
         if (!current) {
             return null;
         }
-        const { objective, status, runsUsed, maxRuns = DEFAULT_GOAL_MAX_RUNS, pausedReason } = current;
-        return { objective, status, runsUsed, maxRuns, pausedReason };
+        const { objective, status, runsUsed, maxRuns = goalMaxRuns, pausedReason } = current;
+        return {
+            objective,
+            status,
+            runsUsed,
+            maxRuns,
+            pausedReason,
+            checkpoint: await workspace.built.progress.read(threadId, current),
+        };
     }
 
     /** System messages from the earliest recorded model call in this conversation. */

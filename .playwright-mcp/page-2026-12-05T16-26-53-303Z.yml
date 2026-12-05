@@ -1,0 +1,7 @@
+- generic [ref=f3e2]:
+  - heading "Confirm you are human" [level=1] [ref=f3e3]
+  - generic [ref=f3e4]:
+    - generic [ref=f3e5]: We need to check you're not a robot before you can enter this site.
+    - generic [ref=f3e6]:
+      - checkbox "I am human" [ref=f3e7]
+      - text: I am human

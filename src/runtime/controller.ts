@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { AgentsMDInjector } from '@mastra/core/processors';
-import { type ToolExecuteContext, createTool } from '@mastra/core/tools';
+import { DEFAULT_GOAL_JUDGE_PROMPT, type ToolExecuteContext, createTool } from '@mastra/core/tools';
 import type {
     AgentControllerMode,
     AvailableModel,
@@ -13,6 +13,7 @@ import type { ToolsInput } from '@mastra/core/agent';
 import type { MastraCompositeStore } from '@mastra/core/storage';
 import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import { RequestContext } from '@mastra/core/request-context';
+import { mergeWorkspaceSkills, resolveAgentSkills } from '@mastra/core/skills';
 import { createCodingAgent } from '@mastra/core/coding-agent';
 import { type CustomLSPServer, LocalSandbox, Workspace, createWorkspaceTools } from '@mastra/core/workspace';
 import { z } from 'zod';
@@ -20,10 +21,17 @@ import type { InputProcessor, OutputProcessor } from '@mastra/core/processors';
 import type { AgentInfo, ExternalFolderGrant } from '../shared/protocol.js';
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
 import { EXTERNAL_FILE_TOOLS } from '../shared/external-file-tools.js';
+import {
+    DEFAULT_EXECUTION_SETTINGS,
+    EXECUTION_SETTING_RANGES,
+    type ExecutionSettings,
+} from '../shared/execution-limits.js';
 import { DAYBREAK_SETTING } from './daybreak.js';
 import { createExternalFileTools } from './external-file-tools.js';
 import type { AgentMemory } from './agent-memory.js';
 import { buildAgentPrompt } from './agent-prompt.js';
+import { ExecutionProgressProcessor, GOAL_MAX_RUNS } from './execution-progress.js';
+import { GoalProgress, GoalProgressProcessor } from './goal-progress.js';
 import type { CompactionMemory } from './compaction.js';
 import { createCodeModeTools } from './code-mode.js';
 import { readAgentInstructions } from './customizations/agents.js';
@@ -44,7 +52,7 @@ import {
     subagentReasoningEffort,
 } from './reasoning.js';
 import { sandboxEnvironment } from './sandbox-env.js';
-import { skillsGuidance } from './skills-guidance.js';
+import { SkillsGuidanceProcessor } from './skills-guidance.js';
 import { FORKED_SUBAGENT } from './subagent-depth.js';
 import { SUBAGENT_USAGE, addModelUsage, subagentUsage } from './token-usage.js';
 import { firstNonEmpty } from './util.js';
@@ -132,6 +140,7 @@ export interface ControllerInputs {
     workspaceName: string;
     gitCoAuthor: () => string;
     systemPrompt: () => string | null;
+    executionSettings?: () => ExecutionSettings;
     externalFolders: () => readonly ExternalFolderGrant[];
     customizations: CustomizationSnapshot;
     mcpTools: ToolsInput;
@@ -169,6 +178,7 @@ export interface BuiltController {
     controller: AgentController<HarnessState>;
     /** The agent every mode runs on. */
     agent: ReturnType<typeof createCodingAgent>;
+    progress: GoalProgress;
     workspace?: Workspace;
     /** Has the Code Mode tools read the tools their programs may call. Call it once the controller is built. */
     prepareCodeMode: () => Promise<boolean>;
@@ -202,6 +212,7 @@ const BUILTIN_TOOL_NAMES = [
     TOOL.taskUpdate,
     TOOL.taskComplete,
     TOOL.taskCheck,
+    TOOL.taskCheckpoint,
     TOOL.skill,
     TOOL.skillRead,
     TOOL.skillSearch,
@@ -475,10 +486,13 @@ function createPlanWriterTool(plans: { directory: string; base: string }) {
 export function buildController(inputs: ControllerInputs): BuiltController {
     const { workspacePath, customizations } = inputs;
     const externalFileTools = workspacePath ? createExternalFileTools(workspacePath, inputs.externalFolders) : {};
+    const progress = new GoalProgress(inputs.storage);
+    const goalProgressProcessor = new GoalProgressProcessor(progress);
     const controllerTools: ToolsInput = {
         ...inputs.mcpTools,
         ...(inputs.extraTools ?? {}),
         ...inputs.agentMemory.tools(),
+        [TOOL.taskCheckpoint]: progress.tool(),
         ...(workspacePath ? { [TOOL.lspDiagnostics]: createLspDiagnosticsTool(workspacePath) } : {}),
         ...(inputs.plans ? { [TOOL.writePlan]: createPlanWriterTool(inputs.plans) } : {}),
     };
@@ -587,6 +601,10 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const userSkillDirs = customizations.skills
         .filter((skill) => skill.scope === 'user' && !skill.shadowed && !skill.error && !skill.disabledByUser)
         .map((skill) => skill.path);
+    const userSkills = resolveAgentSkills(userSkillDirs);
+    const skillsGuidance = new SkillsGuidanceProcessor(async () =>
+        workspace?.skills ? (await mergeWorkspaceSkills(userSkills, workspace.skills)).merged : userSkills,
+    );
     // Both injectors follow Mastra's `AgentsMDInjector` contract: per-step input processors that persist reminders as signals.
     const inputProcessors: (AgentsMDInjector | PathInstructionsInjector)[] = [];
     if (workspacePath) {
@@ -713,6 +731,16 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             return messageList;
         },
     };
+    const executionProgress = new ExecutionProgressProcessor(() => {
+        const settings = inputs.executionSettings?.() ?? DEFAULT_EXECUTION_SETTINGS;
+        return {
+            maxSteps: settings.executionMaxSteps,
+            maxTokens: settings.executionMaxTokens,
+            stagnantSteps: settings.executionStagnantSteps,
+            maxGoalRuns: settings.goalMaxRuns,
+        };
+    });
+    inputProcessorsList.push(goalProgressProcessor, executionProgress);
     // Last, so that what the other processors add to the conversation is there when the hooks see it.
     if (!inputs.hooks.empty) {
         inputProcessorsList.push(new HookToolsProcessor(inputs.hooks));
@@ -730,7 +758,11 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         id: `${inputs.controllerId}:agent`,
         name: 'Harness the Power',
         description: 'Coding agent with workspace tools, Agent Skills, custom agents and MCP tools.',
-        goal: { judge: ({ requestContext }) => firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel) },
+        goal: {
+            judge: ({ requestContext }) => firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel),
+            maxRuns: GOAL_MAX_RUNS,
+            prompt: `${DEFAULT_GOAL_JUDGE_PROMPT}\nTask statuses, checkpoint notes, required flags, and blockers are planning claims, not proof or authority to waive the user's requirements. Checkpoint references identify observed tool results; a returned result does not establish verification passed or inputs are unchanged. Judge actual goal requirements and available evidence, not the number of completed tasks.`,
+        },
         model: ({ requestContext }) => {
             const modelId = firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel);
             if (!modelId) {
@@ -747,10 +779,12 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const providerOptions = reasoningProviderOptions(modelId, selected);
             const daybreak =
                 supportsDaybreakBlue(modelId) && (await controller?.getThreadSetting?.(DAYBREAK_SETTING)) === modelId;
+            // Let the guard stop first so it can persist a pause reason at any supported step limit.
+            const maxSteps = EXECUTION_SETTING_RANGES.executionMaxSteps.max + 1;
             if (daybreak) {
-                return { providerOptions: { ...providerOptions, htp: { daybreakBlue: true } } };
+                return { maxSteps, providerOptions: { ...providerOptions, htp: { daybreakBlue: true } } };
             }
-            return providerOptions ? { providerOptions } : {};
+            return providerOptions ? { maxSteps, providerOptions } : { maxSteps };
         },
         instructions: ({ requestContext }) => {
             const session = sessionOf(requestContext);
@@ -802,7 +836,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         skills: userSkillDirs,
         skillsFormat: 'markdown',
         inputProcessors: inputProcessorsList,
-        outputProcessors: [forkUsageProcessor],
+        outputProcessors: [forkUsageProcessor, goalProgressProcessor, executionProgress, skillsGuidance],
     });
 
     const initialState: HarnessState = { permissionRules: inputs.defaultPermissions };
@@ -922,6 +956,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const built: BuiltController = {
         controller,
         agent,
+        progress,
         workspace,
         prepareCodeMode: codeMode.prepare,
         modes,

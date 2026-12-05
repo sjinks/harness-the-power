@@ -37,6 +37,7 @@ export const TOOL = {
     taskUpdate: 'task_update',
     taskComplete: 'task_complete',
     taskCheck: 'task_check',
+    taskCheckpoint: 'task_checkpoint',
     readMemory: 'read_memory',
     updateMemory: 'update_memory',
     codeMode: 'execute_typescript',
@@ -89,7 +90,7 @@ export const TOOL_SETS: Record<string, readonly string[]> = {
     execute: [TOOL.executeCommand, TOOL.getProcessOutput, TOOL.killProcess],
     agent: [TOOL.subagent],
     code: [TOOL.codeMode],
-    todo: [TOOL.taskWrite, TOOL.taskUpdate, TOOL.taskComplete, TOOL.taskCheck],
+    todo: [TOOL.taskWrite, TOOL.taskUpdate, TOOL.taskComplete, TOOL.taskCheck, TOOL.taskCheckpoint],
 };
 
 // External file tools stay uncategorized so a category grant cannot approve them.
@@ -120,6 +121,7 @@ const CATEGORIES: Record<string, ToolCategory> = {
     [TOOL.taskUpdate]: 'other',
     [TOOL.taskComplete]: 'other',
     [TOOL.taskCheck]: 'other',
+    [TOOL.taskCheckpoint]: 'other',
     [TOOL.readMemory]: 'read',
     [TOOL.updateMemory]: 'edit',
     [TOOL.codeMode]: 'read',
@@ -172,6 +174,7 @@ export const PLANNING_TOOLS: readonly string[] = [
     TOOL.taskUpdate,
     TOOL.taskComplete,
     TOOL.taskCheck,
+    TOOL.taskCheckpoint,
 ];
 
 /** Manual permissions: reading and editing are allowed, terminal commands and MCP tools are reviewed. */

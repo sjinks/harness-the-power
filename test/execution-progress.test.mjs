@@ -1,0 +1,555 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { LocalSandbox } from '@mastra/core/workspace';
+import { setTimeout as delay } from 'node:timers/promises';
+import { build } from 'vite';
+import { createScorer } from '@mastra/core/evals';
+import { Agent } from '@mastra/core/agent';
+import { Mastra } from '@mastra/core/mastra';
+import { LibSQLStore } from '@mastra/libsql';
+import { Memory } from '@mastra/memory';
+import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
+import { RequestContext } from '@mastra/core/request-context';
+import { ExecutionProgressProcessor } from '../dist/runtime/execution-progress.js';
+import { buildAgentPrompt } from '../dist/runtime/agent-prompt.js';
+
+function fixture(limits = {}) {
+    const processor = new ExecutionProgressProcessor(limits);
+    const warnings = [];
+    const state = {};
+    const context = {
+        state,
+        messages: [
+            {
+                id: 'initial-request',
+                role: 'user',
+                content: { format: 2, parts: [{ type: 'text', text: 'Implement the requirement.' }] },
+            },
+        ],
+        messageList: {
+            clearSystemMessages() {},
+            addSystem(text) {
+                warnings.push(text);
+            },
+        },
+        abort(reason) {
+            throw new Error(reason);
+        },
+    };
+    const input = () => processor.processInputStep(context);
+    const output = (calls = 0, text = '', tokens = 1) =>
+        processor.processOutputStep({
+            ...context,
+            toolCalls: Array.from({ length: calls }, () => ({})),
+            text,
+            usage: { totalTokens: tokens },
+        });
+    const result = (toolName, args, value) =>
+        processor.processToolResult({ ...context, toolName, args, result: value });
+    const tool = async (
+        name = 'execute_command',
+        args = { command: 'npm test' },
+        value = { exitCode: 0, stdout: 'passed' },
+    ) => {
+        await input();
+        output(1);
+        result(name, args, value);
+    };
+    return { processor, warnings, context, input, output, result, tool };
+}
+
+test('repeated verification warns, redirects, and pauses without suppressing tool results', async () => {
+    const f = fixture();
+    for (let index = 0; index < 4; index += 1) {
+        await f.tool(
+            'execute_command',
+            { command: 'node --test', description: `Verification attempt ${index}` },
+            `✔ requirement (${index + 1}.5ms)\nℹ tests 1\nℹ pass 1\nℹ duration_ms ${index + 10}`,
+        );
+    }
+    assert.match(f.warnings[0], /Reuse established verification results/);
+    assert.match(f.warnings[1], /Change approach now/);
+    await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+});
+
+test('new investigation evidence and changed arguments reset stagnation, including reordered object keys', async () => {
+    const f = fixture();
+    await f.tool('view', { path: 'a', start: 1 }, 'first');
+    await f.tool('view', { start: 1, path: 'a' }, 'first');
+    await f.input();
+    assert.equal(f.warnings.length, 1);
+    f.output(1);
+    f.result('view', { path: 'a', start: 1 }, 'changed externally');
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 0);
+    f.output(1);
+    f.result('view', { path: 'b' }, 'first');
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 0);
+});
+
+test('file changes invalidate earlier evidence, but repeated identical edits do not manufacture progress', async () => {
+    const f = fixture();
+    await f.tool();
+    await f.tool('edit_file', { path: 'a', old: 'a', new: 'b' }, { success: true });
+    await f.tool();
+    await f.input();
+    assert.equal(f.warnings.length, 0);
+    const repeated = fixture();
+    for (let index = 0; index < 4; index += 1) {
+        await repeated.tool('edit_file', { path: 'a', old: 'a', new: 'b' }, { success: true });
+    }
+    await assert.rejects(repeated.input(), /Execution stalled/);
+});
+
+test('planning-only steps and repeated final answers cannot keep a run alive', async () => {
+    const plan = fixture();
+    for (let index = 0; index < 3; index += 1) {
+        await plan.tool('write_plan', { plan: `Plan revision ${index}` }, 'saved');
+    }
+    await assert.rejects(plan.input(), /Execution stalled/);
+    const answer = fixture();
+    for (let index = 0; index < 4; index += 1) {
+        await answer.input();
+        answer.output(0, 'Tests pass; implementation is still incomplete.');
+    }
+    await assert.rejects(answer.input(), /Execution stalled/);
+});
+
+test('polling and pending approvals are exempt from stagnation but not execution budgets', async () => {
+    const poll = fixture({ maxSteps: 6 });
+    for (let index = 0; index < 6; index += 1) {
+        await poll.tool('get_process_output', { processId: 'background' }, 'running');
+    }
+    assert.equal(poll.warnings.length, 0);
+    await assert.rejects(poll.input(), /6-step budget/);
+    const approval = fixture();
+    for (let index = 0; index < 5; index += 1) {
+        await approval.input();
+        approval.output(1);
+    }
+    assert.equal(approval.warnings.length, 0);
+    const tokens = fixture({ maxTokens: 10 });
+    await tokens.input();
+    tokens.output(0, 'Working', 10);
+    await assert.rejects(tokens.input(), /10-token budget/);
+});
+
+test('pauses an active durable goal with a reason but does not change a parent goal from a subagent', async () => {
+    const f = fixture({ maxSteps: 1 });
+    const changes = [];
+    f.context.requestContext = new RequestContext([['controller', { sessionId: 'thread' }]]);
+    f.context.agent = {
+        getObjective: async () => ({ status: 'active', maxRuns: 12, runsUsed: 0 }),
+        updateObjectiveOptions: async (change) => {
+            changes.push(change);
+        },
+    };
+    await f.input();
+    await assert.rejects(f.input(), /budget/);
+    assert.equal(changes[0].threadId, 'thread');
+    assert.equal(changes[0].status, 'paused');
+    assert.match(changes[0].pausedReason, /budget/);
+    const { FORKED_SUBAGENT } = await import('../dist/runtime/subagent-depth.js');
+    f.context.requestContext.set(FORKED_SUBAGENT, true);
+    await assert.rejects(f.input(), /budget/);
+    assert.equal(changes.length, 1);
+    const fresh = fixture();
+    await fresh.input();
+    assert.equal(fresh.warnings.length, 0);
+});
+
+test('paraphrased status reports do not erase repeated verification evidence', async () => {
+    const f = fixture();
+    for (let index = 0; index < 3; index += 1) {
+        await f.tool();
+        await f.input();
+        f.output(0, `Verification is passing; missing requirement remains. Status update ${index}.`);
+    }
+    await f.tool();
+    await assert.rejects(f.input(), /Execution stalled/);
+});
+
+test('shell-driven edits permit verification to be repeated without false warnings', async () => {
+    const f = fixture();
+    await f.tool();
+    await f.tool('execute_command', { command: 'node update-source.mjs' }, '(no output)');
+    await f.tool();
+    await f.input();
+    assert.equal(f.warnings.length, 0);
+});
+
+test('alternating old shell commands cannot keep invalidating one another', async () => {
+    const f = fixture();
+    for (const command of ['npm test', 'npm run lint', 'npm test', 'npm run lint', 'npm test', 'npm run lint']) {
+        await f.tool('execute_command', { command }, 'passed');
+    }
+    await assert.rejects(f.input(), /Execution stalled/);
+});
+
+test('long investigations and changing failures remain actionable progress', async () => {
+    const f = fixture();
+    for (let index = 0; index < 20; index += 1) {
+        await f.tool('view', { path: `source-${index}.ts` }, `Evidence ${index}`);
+        await f.tool(
+            'execute_command',
+            { command: 'npm test' },
+            `Error: remaining failing case ${index}\nExit code: 1`,
+        );
+    }
+    await f.input();
+    assert.equal(f.warnings.length, 0);
+});
+
+test('mid-run user updates reset repetition evidence, not execution budgets', async () => {
+    for (const role of ['user', 'signal']) {
+        const f = fixture({ maxSteps: 6 });
+        await f.tool();
+        await f.tool();
+        await f.tool();
+        f.context.messages.push({
+            id: 'steering-request',
+            role,
+            content: {
+                format: 2,
+                parts: [{ type: 'text', text: 'Inputs changed outside the workspace. Run verification again.' }],
+                ...(role === 'signal' && { metadata: { signal: { type: 'user' } } }),
+            },
+        });
+        await f.tool();
+        const warningsBefore = f.warnings.length;
+        await f.input();
+        assert.equal(f.warnings.length, warningsBefore, role);
+        f.output(1);
+        f.result('view', { path: 'new-source.ts' }, 'new information');
+        await f.input();
+        f.output(0, 'Continuing');
+        await assert.rejects(f.input(), /6-step budget/);
+    }
+});
+
+test('step limit changes apply to the next execution without shortening the current one', async () => {
+    const limits = { maxSteps: 3 };
+    const active = fixture(() => limits);
+    await active.tool();
+    limits.maxSteps = 1;
+    await active.tool();
+    await active.tool();
+    await assert.rejects(active.input(), /3-step budget/);
+    const next = fixture(() => limits);
+    await next.tool();
+    await assert.rejects(next.input(), /1-step budget/);
+});
+
+test('token limit changes do not alter an execution already accumulating usage', async () => {
+    const limits = { maxTokens: 10 };
+    const active = fixture(() => limits);
+    await active.tool();
+    limits.maxTokens = 1;
+    await active.input();
+    active.output(0, 'Working', 9);
+    await assert.rejects(active.input(), /10-token budget/);
+    const next = fixture(() => limits);
+    await next.tool();
+    await assert.rejects(next.input(), /1-token budget/);
+});
+
+test('stagnation threshold changes apply only to fresh repetition accounting', async () => {
+    const limits = { stagnantSteps: 3 };
+    const active = fixture(() => limits);
+    await active.tool();
+    limits.stagnantSteps = 1;
+    for (let index = 0; index < 3; index += 1) {
+        await active.tool();
+    }
+    await assert.rejects(active.input(), /3 evidence steps/);
+    const next = fixture(() => limits);
+    await next.tool();
+    await next.tool();
+    await assert.rejects(next.input(), /1 evidence steps/);
+});
+
+test('progress guidance survives system prompt overrides without duplication in the default prompt', () => {
+    const prompt = (systemPrompt) => buildAgentPrompt({ systemPrompt, toolGuidance: [], gitCoAuthor: '' });
+    assert.match(prompt('You are a custom assistant.'), /Reuse established results/);
+    assert.equal(prompt(null).match(/## Goals, progress, and termination/g).length, 1);
+});
+
+async function agentFixture(t, { model, tools, scorer, limits }) {
+    const storage = new LibSQLStore({ id: 'progress-storage', url: 'file::memory:' });
+    await storage.init();
+    const memory = new Memory({ storage });
+    await memory.createThread({ threadId: 'progress-thread', resourceId: 'progress-resource' });
+    const processor = new ExecutionProgressProcessor(limits);
+    const agent = new Agent({
+        id: 'progress-fixture',
+        name: 'Progress fixture',
+        model,
+        instructions: 'Complete the requirement.',
+        tools,
+        memory,
+        goal: { judge: model, maxRuns: 12, ...(scorer && { scorer }) },
+        inputProcessors: [processor],
+        outputProcessors: [processor],
+    });
+    const mastra = new Mastra({ storage, agents: { worker: agent } });
+    const runs = [];
+    t.after(async () => {
+        const workflows = await storage.getStore('workflows');
+        try {
+            for (const runId of runs) {
+                const deadline = Date.now() + 5_000;
+                while (await workflows.getWorkflowRunById({ workflowName: 'agentic-loop', runId })) {
+                    assert.ok(Date.now() < deadline, 'agentic-loop snapshot cleanup must settle before storage closes');
+                    await delay(10);
+                }
+            }
+        } finally {
+            await mastra.shutdown();
+        }
+    });
+    await agent.setObjective('Implement the missing requirement', { threadId: 'progress-thread', maxRuns: 12 });
+    const requestContext = new RequestContext([['controller', { sessionId: 'progress-thread' }]]);
+    return {
+        agent,
+        async run() {
+            const runId = randomUUID();
+            runs.push(runId);
+            return agent.generate('Implement the missing requirement', {
+                runId,
+                maxSteps: 30,
+                requestContext,
+                memory: { thread: 'progress-thread', resource: 'progress-resource' },
+            });
+        },
+    };
+}
+
+test('Mastra runs the guard across real tool-loop steps and persists a paused goal', async (t) => {
+    let executions = 0;
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async () => ({
+            content: [{ type: 'tool-call', toolCallId: `call-${executions}`, toolName: 'verify', input: '{}' }],
+            finishReason: 'tool-calls',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            warnings: [],
+        }),
+    });
+    const { agent, run } = await agentFixture(t, {
+        model,
+        tools: {
+            verify: {
+                description: 'Verify',
+                inputSchema: { jsonSchema: { type: 'object', properties: {} } },
+                execute: async () => {
+                    executions += 1;
+                    return 'passed';
+                },
+            },
+        },
+    });
+    const result = await run();
+    assert.equal(executions, 4);
+    assert.match(result.tripwire?.reason ?? '', /Execution stalled/);
+    const goal = await agent.getObjective({ threadId: 'progress-thread' });
+    assert.equal(goal.status, 'paused');
+    assert.match(goal.pausedReason, /Execution stalled/);
+    await agent.updateObjectiveOptions({ threadId: 'progress-thread', status: 'active' });
+    assert.equal((await agent.getObjective({ threadId: 'progress-thread' })).pausedReason, undefined);
+});
+
+test('goal budgets stay fixed while running and use new settings only after explicit resume', async (t) => {
+    const limits = { maxGoalRuns: 2 };
+    let calls = 0;
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async () => {
+            calls += 1;
+            limits.maxGoalRuns = 5;
+            return {
+                content: [{ type: 'text', text: `Incomplete progress report ${calls}` }],
+                finishReason: 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                warnings: [],
+            };
+        },
+    });
+    const scorer = createScorer({ id: 'budget-fixture', description: 'The requirement is not complete.' })
+        .generateScore(() => 0)
+        .generateReason(() => 'Complete the remaining requirement.');
+    const { agent, run } = await agentFixture(t, { model, scorer, limits: () => limits });
+    await run();
+    assert.equal(calls, 2);
+    const paused = await agent.getObjective({ threadId: 'progress-thread' });
+    assert.equal(paused.status, 'paused');
+    assert.equal(paused.runsUsed, 2);
+    assert.equal(paused.maxRuns, 2);
+    await agent.updateObjectiveOptions({ threadId: 'progress-thread', status: 'active' });
+    await run();
+    assert.equal(calls, 7, 'explicit resume grants the new five-evaluation budget, not the previous two');
+    const resumed = await agent.getObjective({ threadId: 'progress-thread' });
+    assert.equal(resumed.status, 'paused');
+    assert.equal(resumed.runsUsed, 7);
+    assert.equal(resumed.maxRuns, 7);
+});
+
+test('native execution can edit through a process, repeat passing verification, and complete its goal', async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'htp-progress-'));
+    const sandbox = new LocalSandbox({ workingDirectory: directory });
+    t.after(async () => {
+        await sandbox.destroy();
+        await rm(directory, { recursive: true, force: true });
+    });
+    await writeFile(join(directory, 'source.txt'), 'original');
+    const check = 'process.stdout.write("passed")';
+    const commands = [check, 'require("node:fs").writeFileSync("source.txt", "updated")', check];
+    let calls = 0;
+    const prompts = [];
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async ({ prompt }) => {
+            prompts.push(JSON.stringify(prompt));
+            const index = calls++;
+            return {
+                content:
+                    index < commands.length
+                        ? [
+                              {
+                                  type: 'tool-call',
+                                  toolCallId: `operation-${index}`,
+                                  toolName: 'execute_command',
+                                  input: JSON.stringify({ command: commands[index] }),
+                              },
+                          ]
+                        : [{ type: 'text', text: 'Source updated and verified.' }],
+                finishReason: index < commands.length ? 'tool-calls' : 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                warnings: [],
+            };
+        },
+    });
+    const scorer = createScorer({
+        id: 'file-updated-fixture',
+        description: 'Confirm the requested file change.',
+    }).generateScore(async () => ((await readFile(join(directory, 'source.txt'), 'utf8')) === 'updated' ? 1 : 0));
+    const { agent, run } = await agentFixture(t, {
+        model,
+        scorer,
+        tools: {
+            execute_command: {
+                description: 'Run a Node process in the fixture directory',
+                inputSchema: {
+                    jsonSchema: {
+                        type: 'object',
+                        properties: { command: { type: 'string', enum: commands } },
+                        required: ['command'],
+                    },
+                },
+                execute: async ({ command }) => {
+                    const result = await sandbox.executeCommand(process.execPath, ['-e', command]);
+                    assert.equal(result.success, true, result.stderr);
+                    return result.stdout || '(no output)';
+                },
+            },
+        },
+    });
+    const result = await run();
+    assert.equal(calls, 4);
+    assert.equal(result.tripwire, undefined);
+    assert.ok(prompts.every((prompt) => !prompt.includes('Execution progress warning')));
+    assert.equal((await agent.getObjective({ threadId: 'progress-thread' })).status, 'done');
+    assert.equal(await readFile(join(directory, 'source.txt'), 'utf8'), 'updated');
+});
+
+test('replays passing checks and paraphrased incomplete answers, then shows the saved pause reason', async (t) => {
+    const prompts = [];
+    let calls = 0;
+    let verifications = 0;
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async ({ prompt }) => {
+            prompts.push(JSON.stringify(prompt));
+            const index = calls++;
+            return {
+                content:
+                    index % 2 === 0
+                        ? [
+                              {
+                                  type: 'tool-call',
+                                  toolCallId: `check-${index}`,
+                                  toolName: 'execute_command',
+                                  input: JSON.stringify({
+                                      command: 'npm run check',
+                                      description: `Check attempt ${index}`,
+                                  }),
+                              },
+                          ]
+                        : [
+                              {
+                                  type: 'text',
+                                  text: `Checks pass. The requested comparison and delivery are still outstanding. Report ${index}.`,
+                              },
+                          ],
+                finishReason: index % 2 === 0 ? 'tool-calls' : 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                warnings: [],
+            };
+        },
+    });
+    const scorer = createScorer({ id: 'unfinished-fixture', description: 'The requested comparison is still missing.' })
+        .generateScore(() => 0)
+        .generateReason(() => 'Produce the missing comparison; do not rerun unchanged checks.');
+    const { agent, run } = await agentFixture(t, {
+        model,
+        scorer,
+        tools: {
+            execute_command: {
+                description: 'Run checks',
+                inputSchema: {
+                    jsonSchema: {
+                        type: 'object',
+                        properties: { command: { type: 'string' }, description: { type: 'string' } },
+                        required: ['command'],
+                    },
+                },
+                execute: async () => {
+                    verifications += 1;
+                    return 'All checks passed';
+                },
+            },
+        },
+    });
+    const result = await run();
+    assert.equal(verifications, 4, 'stop redundant checks, not just at the goal-evaluation budget');
+    assert.equal(calls, 7, 'paraphrased incomplete responses cannot reset stagnation');
+    assert.ok(prompts.some((prompt) => prompt.includes('Change approach now')));
+    assert.match(result.tripwire?.reason ?? '', /Execution stalled/);
+    const saved = await agent.getObjective({ threadId: 'progress-thread' });
+    assert.equal(saved.status, 'paused');
+    assert.equal(saved.runsUsed, 3, 'a final response is not treated as a completed goal');
+    assert.match(saved.pausedReason, /Execution stalled/);
+
+    const bundled = await build({
+        configFile: false,
+        logLevel: 'silent',
+        ssr: { noExternal: true },
+        build: { ssr: 'src/renderer/lib/session-commands.ts', write: false },
+    });
+    const { runGoalCommand } = await import(
+        `data:text/javascript;base64,${Buffer.from(bundled.output[0].code).toString('base64')}`
+    );
+    const dialogs = [];
+    await runGoalCommand(
+        {
+            api: { goal: () => agent.getObjective({ threadId: 'progress-thread' }) },
+            confirm: async (dialog) => {
+                dialogs.push(dialog);
+            },
+        },
+        { threadId: 'progress-thread' },
+        'status',
+    );
+    assert.equal(dialogs[0].title, 'Goal paused');
+    assert.ok(dialogs[0].message.includes(saved.pausedReason), 'the renderer must display the persisted pause reason');
+});

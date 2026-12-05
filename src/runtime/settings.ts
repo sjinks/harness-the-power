@@ -9,6 +9,7 @@ import {
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../shared/compaction.js';
 import { type AppSettings, DEFAULT_GIT_CO_AUTHOR, type ExternalFolderGrant } from '../shared/protocol.js';
+import { DEFAULT_EXECUTION_SETTINGS, EXECUTION_SETTING_RANGES } from '../shared/execution-limits.js';
 import { RouteError } from './util.js';
 
 const contextTokens = z.number().int().min(MIN_COMPACTION_CONTEXT_TOKENS).max(MAX_COMPACTION_CONTEXT_TOKENS);
@@ -36,7 +37,19 @@ const compactionPatch = z
     })
     .partial();
 
+const executionLimit = (key: keyof typeof EXECUTION_SETTING_RANGES) => {
+    const { min, max } = EXECUTION_SETTING_RANGES[key];
+    return z.number().int().min(min).max(max);
+};
+const executionPatch = z.object({
+    executionMaxSteps: executionLimit('executionMaxSteps').optional(),
+    executionMaxTokens: executionLimit('executionMaxTokens').optional(),
+    executionStagnantSteps: executionLimit('executionStagnantSteps').optional(),
+    goalMaxRuns: executionLimit('goalMaxRuns').optional(),
+});
+
 const DEFAULTS: AppSettings = {
+    ...DEFAULT_EXECUTION_SETTINGS,
     recentWorkspaces: [],
     trustedWorkspaces: [],
     permissionPreset: 'manual',
@@ -124,6 +137,16 @@ export class SettingsStore {
         this.#value = {
             ...DEFAULTS,
             ...saved,
+            executionMaxSteps: executionLimit('executionMaxSteps')
+                .catch(DEFAULTS.executionMaxSteps)
+                .parse(saved.executionMaxSteps),
+            executionMaxTokens: executionLimit('executionMaxTokens')
+                .catch(DEFAULTS.executionMaxTokens)
+                .parse(saved.executionMaxTokens),
+            executionStagnantSteps: executionLimit('executionStagnantSteps')
+                .catch(DEFAULTS.executionStagnantSteps)
+                .parse(saved.executionStagnantSteps),
+            goalMaxRuns: executionLimit('goalMaxRuns').catch(DEFAULTS.goalMaxRuns).parse(saved.goalMaxRuns),
             gitCoAuthor: gitCoAuthor.catch(DEFAULT_GIT_CO_AUTHOR).parse(saved.gitCoAuthor),
             systemPrompt: systemPrompt.catch(null).parse(saved.systemPrompt),
             compactionContextTokens: contextTokens
@@ -160,6 +183,10 @@ export class SettingsStore {
     }
 
     update(patch: Partial<AppSettings>): AppSettings {
+        const execution = executionPatch.safeParse(patch);
+        if (!execution.success) {
+            throw new RouteError('Invalid execution limits. Enter whole numbers within the displayed ranges.', 400);
+        }
         const validated = compactionPatch.safeParse(patch);
         if (!validated.success) {
             throw new RouteError(
@@ -186,7 +213,7 @@ export class SettingsStore {
         if (!disabled.success) {
             throw new RouteError('Invalid disabled customizations', 400);
         }
-        const next = { ...this.#value, ...patch, ...validated.data };
+        const next = { ...this.#value, ...patch, ...validated.data, ...execution.data };
         if (coAuthor.data !== undefined) {
             next.gitCoAuthor = coAuthor.data;
         }

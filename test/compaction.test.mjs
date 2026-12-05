@@ -7,6 +7,7 @@ import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import { LibSQLStore } from '@mastra/libsql';
 import { CompactionMemory } from '../dist/runtime/compaction.js';
+import { GoalProgress, GoalProgressProcessor } from '../dist/runtime/goal-progress.js';
 import { OllamaGateway } from '../dist/runtime/models.js';
 import { SettingsStore } from '../dist/runtime/settings.js';
 
@@ -128,6 +129,8 @@ test('automatic and manual compaction use the configured summarizer and keep the
         },
     };
     const memory = new CompactionMemory(storage, settings, new OllamaGateway('http://ollama.test'), [gateway]);
+    const progress = new GoalProgress(storage);
+    const checkpoints = new GoalProgressProcessor(progress);
     const controller = new AgentController({
         id: 'compaction-controller',
         storage,
@@ -137,6 +140,8 @@ test('automatic and manual compaction use the configured summarizer and keep the
             name: 'Compaction agent',
             instructions: 'Help with the rollout.',
             model: 'mock/main',
+            inputProcessors: [checkpoints],
+            outputProcessors: [checkpoints],
         }),
         modes: [{ id: 'build', defaultModelId: 'mock/main' }],
         memory: ({ requestContext }) => memory.forModel(requestContext.get('controller')?.session.modelId),
@@ -163,6 +168,31 @@ test('automatic and manual compaction use the configured summarizer and keep the
     const manual = await controller.createSession({ id: 'manual-compaction-session' });
     const threadId = manual.thread.getId();
     const thread = await controller.queryThreadById({ threadId });
+    const state = await storage.getStore('threadState');
+    await state.setState({
+        threadId,
+        type: 'goal',
+        value: {
+            id: 'rollout-audit-goal',
+            objective: 'Finish the rollout audit',
+            status: 'paused',
+            runsUsed: 0,
+            startedAt: Date.now(),
+            updatedAt: Date.now(),
+        },
+    });
+    await state.setState({
+        threadId,
+        type: 'task',
+        value: [
+            {
+                id: 'audit',
+                content: 'Run the outstanding rollout audit',
+                status: 'pending',
+                activeForm: 'Auditing the rollout',
+            },
+        ],
+    });
     sampled.length = 0;
     await manual.sendMessage({ content: first, untilIdle: true });
     assert.equal(
@@ -187,6 +217,19 @@ test('automatic and manual compaction use the configured summarizer and keep the
     assert.ok(manualInput.includes(observation));
     assert.ok(manualInput.includes(next));
     assert.equal(manualInput.includes(first), false);
+    assert.ok(
+        manualInput.includes('Run the outstanding rollout audit'),
+        'the durable checkpoint survives real context compaction',
+    );
+    assert.ok(
+        manualInput.includes('nextTaskId'),
+        'the next actionable native task is restored separately from conversation history',
+    );
+    assert.equal(
+        (await progress.read(threadId)).goalStatus,
+        'paused',
+        'restoring a checkpoint does not resume its goal',
+    );
     const history = await controller.queryThreadMessages({ threadId, page: 0, perPage: 20 });
     assert.ok(JSON.stringify(history.messages).includes(first));
 });

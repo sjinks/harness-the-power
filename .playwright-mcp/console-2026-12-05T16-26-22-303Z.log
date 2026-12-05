@@ -1,0 +1,18 @@
+[    1818ms] [LOG] JQMIGRATE: Migrate is installed, version 3.6.0 @ https://make.wordpress.org/core/wp-includes/js/jquery/jquery-migrate.min.js?ver=3.6.0:2
+[    1877ms] [ERROR] Permissions policy violation: unload is not allowed in this document. @ https://make.wordpress.org/core/wp-includes/js/jquery/jquery.min.js?ver=3.7.1:2
+[    2514ms] [WARNING] jQuery.Deferred exception: Cannot read properties of undefined (reading 'open') TypeError: Cannot read properties of undefined (reading 'open')
+    at n.initialize (https://make.wordpress.org/core/wp-content/plugins/o2/js/app/main.js?ver=7.3-alpha-65936:212:21)
+    at h.Router (https://make.wordpress.org/core/wp-includes/js/backbone.min.js?ver=1.6.1:2:18364)
+    at new n (https://make.wordpress.org/core/wp-includes/js/backbone.min.js?ver=1.6.1:2:23911)
+    at o2.start (https://make.wordpress.org/core/wp-content/plugins/o2/js/app/main.js?ver=7.3-alpha-65936:507:22)
+    at HTMLDocument.<anonymous> (https://make.wordpress.org/core/handbook/testing/automated-testing/phpunit/:2211:9)
+    at e (https://make.wordpress.org/core/wp-includes/js/jquery/jquery.min.js?ver=3.7.1:2:27028)
+    at t (https://make.wordpress.org/core/wp-includes/js/jquery/jquery.min.js?ver=3.7.1:2:27330) undefined @ https://make.wordpress.org/core/wp-includes/js/jquery/jquery.min.js?ver=3.7.1:2
+[    2533ms] TypeError: Cannot read properties of undefined (reading 'open')
+    at n.initialize (https://make.wordpress.org/core/wp-content/plugins/o2/js/app/main.js?ver=7.3-alpha-65936:212:21)
+    at h.Router (https://make.wordpress.org/core/wp-includes/js/backbone.min.js?ver=1.6.1:2:18364)
+    at new n (https://make.wordpress.org/core/wp-includes/js/backbone.min.js?ver=1.6.1:2:23911)
+    at o2.start (https://make.wordpress.org/core/wp-content/plugins/o2/js/app/main.js?ver=7.3-alpha-65936:507:22)
+    at HTMLDocument.<anonymous> (https://make.wordpress.org/core/handbook/testing/automated-testing/phpunit/:2211:9)
+    at e (https://make.wordpress.org/core/wp-includes/js/jquery/jquery.min.js?ver=3.7.1:2:27028)
+    at t (https://make.wordpress.org/core/wp-includes/js/jquery/jquery.min.js?ver=3.7.1:2:27330)

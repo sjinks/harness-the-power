@@ -1,0 +1,910 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e2]:
+    - link "Skip toolbar" [ref=e3] [cursor=pointer]:
+      - /url: "#wp-toolbar-skip-target"
+    - navigation "Toolbar":
+      - menu [ref=e4]:
+        - group [ref=e5]:
+          - menuitem "Log In" [ref=e6] [cursor=pointer]
+        - group [ref=e7]:
+          - menuitem "Register" [ref=e8] [cursor=pointer]
+  - link "Skip to content" [ref=e9] [cursor=pointer]:
+    - /url: "#wp--skip-link--target"
+  - generic [ref=e10]:
+    - generic [ref=e11]:
+      - banner [ref=e12]:
+        - figure [ref=e13]:
+          - link "WordPress.org" [ref=e14] [cursor=pointer]:
+            - /url: https://wordpress.org/
+            - img "WordPress.org" [ref=e15]
+        - navigation "Main" [ref=e18]:
+          - button "Open menu" [ref=e19] [cursor=pointer]
+        - navigation "Search" [ref=e20]:
+          - button "Open Search" [ref=e21] [cursor=pointer]
+      - generic [ref=e22]:
+        - generic [ref=e23]:
+          - paragraph [ref=e24]:
+            - link " Make WordPress Core" [ref=e25] [cursor=pointer]:
+              - /url: https://make.wordpress.org/core
+          - text: •
+        - navigation "Section" [ref=e26]:
+          - list "Section" [ref=e31]:
+            - listitem [ref=e32]:
+              - link "People" [ref=e33] [cursor=pointer]:
+                - /url: https://make.wordpress.org/core/pledges/
+            - listitem [ref=e34]:
+              - link "Tickets" [ref=e35] [cursor=pointer]:
+                - /url: https://make.wordpress.org/core/reports/
+            - listitem [ref=e36]:
+              - link "Components" [ref=e37] [cursor=pointer]:
+                - /url: https://make.wordpress.org/core/components/
+            - listitem [ref=e38]:
+              - link "Handbook" [ref=e39] [cursor=pointer]:
+                - /url: https://make.wordpress.org/core/handbook/
+            - listitem [ref=e40]:
+              - link " Browse Source" [ref=e41] [cursor=pointer]:
+                - /url: https://core.trac.wordpress.org/browser
+                - text: 
+                - generic [ref=e42]: Browse Source
+            - listitem [ref=e43]:
+              - link " Trac Timeline" [ref=e44] [cursor=pointer]:
+                - /url: https://core.trac.wordpress.org/timeline
+                - text: 
+                - generic [ref=e45]: Trac Timeline
+            - listitem [ref=e46]:
+              - text: •
+              - link "Log in" [ref=e47] [cursor=pointer]:
+                - /url: https://login.wordpress.org/?redirect_to=https%3A%2F%2Fmake.wordpress.org%2Fcore%2Fhandbook%2Ftesting%2Fautomated-testing%2Fphpunit&locale=en_US
+        - text:  
+      - navigation "Breadcrumbs" [ref=e49]:
+        - list [ref=e50]:
+          - listitem [ref=e51]:
+            - link "Home" [ref=e52] [cursor=pointer]:
+              - /url: https://make.wordpress.org/core
+          - listitem [ref=e53]:
+            - link "Handbook" [ref=e54] [cursor=pointer]:
+              - /url: https://make.wordpress.org/core/handbook/
+          - listitem [ref=e55]:
+            - link "Contribute with Testing" [ref=e56] [cursor=pointer]:
+              - /url: https://make.wordpress.org/core/handbook/testing/
+          - listitem [ref=e57]:
+            - link "Automated Testing" [ref=e58] [cursor=pointer]:
+              - /url: https://make.wordpress.org/core/handbook/testing/automated-testing/
+          - listitem [ref=e59]: "PHP: PHPUnit"
+    - generic [ref=e62]:
+      - generic [ref=e63]: Search
+      - generic [ref=e64]:
+        - searchbox "Search" [ref=e65]
+        - button "Search" [ref=e66] [cursor=pointer]
+    - generic [ref=e70]:
+      - main [ref=e71]:
+        - article [ref=e72]:
+          - 'heading "PHP: PHPUnit" [level=1] [ref=e73]'
+          - generic [ref=e76]:
+            - heading "In this article" [level=2] [ref=e77]
+            - button "Table of Contents" [ref=e78] [cursor=pointer]
+          - generic [ref=e80]:
+            - paragraph [ref=e81]: PHPUnit is the official testing framework chosen by the core team to test our PHP code.
+            - heading [level=2] [ref=e82]:
+              - link "Setup" [ref=e83] [cursor=pointer]:
+                - /url: "#setup"
+            - paragraph [ref=e84]:
+              - strong [ref=e85]: "Step 1: Check out the test repository."
+            - paragraph [ref=e86]: "The WordPress tests live in the core development repository, available via SVN at:"
+            - table [ref=e90]:
+              - rowgroup [ref=e91]:
+                - row [ref=e92]:
+                  - cell "1 2" [ref=e93]:
+                    - generic [ref=e94]: "1"
+                    - generic [ref=e95]: "2"
+                  - cell [ref=e96]:
+                    - generic [ref=e97]:
+                      - generic [ref=e98]:
+                        - code [ref=e99]: "svn co https:"
+                        - code [ref=e100]: //develop
+                        - code [ref=e101]: .svn.wordpress.org
+                        - code [ref=e102]: /trunk/
+                        - code [ref=e103]: wordpress-develop
+                      - generic [ref=e104]:
+                        - code [ref=e105]: cd
+                        - code [ref=e106]: wordpress-develop
+            - paragraph [ref=e107]: "Or Git:"
+            - table [ref=e111]:
+              - rowgroup [ref=e112]:
+                - row [ref=e113]:
+                  - cell "1 2" [ref=e114]:
+                    - generic [ref=e115]: "1"
+                    - generic [ref=e116]: "2"
+                  - cell [ref=e117]:
+                    - generic [ref=e118]:
+                      - generic [ref=e119]:
+                        - code [ref=e120]: "git clone git:"
+                        - code [ref=e121]: //develop
+                        - code [ref=e122]: .git.wordpress.org/ wordpress-develop
+                      - generic [ref=e123]:
+                        - code [ref=e124]: cd
+                        - code [ref=e125]: wordpress-develop
+            - paragraph [ref=e126]:
+              - strong [ref=e127]: "Step 2: Set up a config file."
+            - paragraph [ref=e128]:
+              - text: Copy
+              - code [ref=e129]: wp-tests-config-sample.php
+              - text: to
+              - code [ref=e130]: wp-tests-config.php
+              - text: ", and enter your database credentials."
+              - emphasis [ref=e131]: Use a separate database.
+            - heading [level=3] [ref=e132]:
+              - link "Test running workflow options" [ref=e133] [cursor=pointer]:
+                - /url: "#test-running-workflow-options"
+            - paragraph [ref=e134]: There are several different ways of running the PHPUnit tests. It’s up to you to choose whichever workflow suits you best.
+            - paragraph [ref=e135]: Some workflows require more set-up than others, when in doubt, we recommend you start with the Docker workflow as that will do most setup for you.
+            - list [ref=e136]:
+              - listitem [ref=e137]: Docker container
+              - listitem [ref=e138]: Composer
+              - listitem [ref=e139]: PHPUnit PHAR file with Composer available
+              - listitem [ref=e140]: PHPUnit PHAR file without Composer
+            - generic [ref=e143]:
+              - paragraph [ref=e144]:
+                - strong [ref=e145]: "Pre-requisite for non-Docker workflows:"
+              - paragraph [ref=e146]: For non-Docker workflows, you need to make sure that PHP and MySQL/MariaDB are available.
+              - paragraph [ref=e147]:
+                - text: For more information on setting up PHP and a database locally, please see the
+                - link "Installing a local server" [ref=e148] [cursor=pointer]:
+                  - /url: https://make.wordpress.org/core/handbook/tutorials/installing-a-local-server/
+                - text: handbook pages.
+              - paragraph [ref=e149]:
+                - text: Please note that both
+                - link "PHPUnit" [ref=e150] [cursor=pointer]:
+                  - /url: https://docs.phpunit.de/en/9.6/installation.html#requirements
+                - text: ", as well as the WordPress test suite have requirements for"
+                - link "certain PHP extensions" [ref=e151] [cursor=pointer]:
+                  - /url: https://make.wordpress.org/hosting/handbook/server-environment/#php-extensions
+                - text: to be enabled in your install to be able to run the full test suite.
+              - paragraph [ref=e152]:
+                - text: "Typical extensions which should be enabled are:"
+                - code [ref=e153]: gd
+                - text: ","
+                - code [ref=e154]: mysql[i]
+                - text: ","
+                - code [ref=e155]: zip
+                - text: ","
+                - code [ref=e156]: exif
+                - text: ","
+                - code [ref=e157]: intl
+                - text: ","
+                - code [ref=e158]: mbstring
+                - text: ","
+                - code [ref=e159]: xml
+                - text: ","
+                - code [ref=e160]: xsl
+                - text: .
+              - paragraph [ref=e161]: Optionally, the PHP external extensions Xdebug, MemCache and Imagick should also be installed and enabled.
+            - heading [level=4] [ref=e162]:
+              - 'link "Workflow 1: Setting up the Docker container environment" [ref=e163] [cursor=pointer]':
+                - /url: "#workflow-1-setting-up-the-docker-container-environment"
+            - paragraph [ref=e164]:
+              - strong [ref=e165]: Step 1
+              - text: ": Install and then start"
+              - link "Docker" [ref=e166] [cursor=pointer]:
+                - /url: https://www.docker.com/products/docker-desktop
+            - paragraph [ref=e167]:
+              - strong [ref=e168]: Step 2
+              - text: ": Install"
+              - link "NPM" [ref=e169] [cursor=pointer]:
+                - /url: https://nodejs.org/en/download/
+            - paragraph [ref=e170]:
+              - strong [ref=e171]: Step 3
+              - text: ": Make sure you are in the root directory of where you installed WordPress"
+            - paragraph [ref=e172]:
+              - strong [ref=e173]: Step 4
+              - text: ": Run from the command-line:"
+            - table [ref=e177]:
+              - rowgroup [ref=e178]:
+                - row [ref=e179]:
+                  - cell "1 2 3 4" [ref=e180]:
+                    - generic [ref=e181]: "1"
+                    - generic [ref=e182]: "2"
+                    - generic [ref=e183]: "3"
+                    - generic [ref=e184]: "4"
+                  - cell [ref=e185]:
+                    - generic [ref=e186]:
+                      - generic [ref=e187]:
+                        - code [ref=e188]: npm
+                        - code [ref=e189]: install
+                      - code [ref=e191]: npm run build:dev
+                      - generic [ref=e192]:
+                        - code [ref=e193]: npm run
+                        - code [ref=e194]: env
+                        - code [ref=e195]: :start
+                      - generic [ref=e196]:
+                        - code [ref=e197]: npm run
+                        - code [ref=e198]: env
+                        - code [ref=e199]: ":"
+                        - code [ref=e200]: install
+            - paragraph [ref=e201]:
+              - strong [ref=e202]: Running the tests
+            - paragraph [ref=e203]:
+              - text: "Once the docker container is set up and provisioned, you can run the tests from the command-line:"
+              - code [ref=e204]: npm run test:php
+              - text: .
+            - paragraph [ref=e205]: If you want to pass additional command-line arguments to PHPUnit, you will need to add an extra double-dash separator between the NPM command and the extra PHPUnit arguments to get NPM to pass them onto PHPUnit.
+            - heading [level=4] [ref=e206]:
+              - 'link "Workflow 2: Setting up the Composer environment" [ref=e207] [cursor=pointer]':
+                - /url: "#workflow-2-setting-up-the-composer-environment"
+            - paragraph [ref=e208]:
+              - strong [ref=e209]: Step 1
+              - text: ": Install"
+              - link "Composer" [ref=e210] [cursor=pointer]:
+                - /url: https://getcomposer.org/download/
+            - paragraph [ref=e211]:
+              - strong [ref=e212]: Step 2
+              - text: ": Make sure you are in the root directory of where you installed WordPress"
+            - paragraph [ref=e213]:
+              - strong [ref=e214]: Step 3
+              - text: ": Run from the command-line:"
+              - code [ref=e215]: composer update -W
+            - paragraph [ref=e216]:
+              - strong [ref=e217]: Running the tests
+            - paragraph [ref=e218]:
+              - text: "Once the Composer dependencies are installed, you can run the tests from the command-line:"
+              - code [ref=e219]: vendor/bin/phpunit
+              - text: .
+            - heading [level=4] [ref=e220]:
+              - 'link "Workflow 3: Setting up to run with the PHPUnit PHAR file with Composer available" [ref=e221] [cursor=pointer]':
+                - /url: "#workflow-3-setting-up-to-run-with-the-phpunit-phar-file-with-composer-available"
+            - paragraph [ref=e222]:
+              - strong [ref=e223]: Step 1
+              - text: ": Install PHPUnit Phar"
+            - paragraph [ref=e224]:
+              - text: Install the PHAR which is
+              - link "appropriate for your PHP version" [ref=e225] [cursor=pointer]:
+                - /url: https://phpunit.de/supported-versions.html
+              - text: . Installation instructions can be found in
+              - link "the PHPUnit manual" [ref=e226] [cursor=pointer]:
+                - /url: https://docs.phpunit.de/en/9.6/installation.html
+              - text: or on
+              - link "the PHPUnit website" [ref=e227] [cursor=pointer]:
+                - /url: https://phpunit.de/getting-started/phpunit-9.html
+              - text: .
+            - paragraph [ref=e228]:
+              - strong [ref=e229]: Step 2
+              - text: ": Install"
+              - link "Composer" [ref=e230] [cursor=pointer]:
+                - /url: https://getcomposer.org/download/
+            - paragraph [ref=e231]:
+              - strong [ref=e232]: Step 3
+              - text: ": Make sure you are in the root directory of where you installed WordPress"
+            - paragraph [ref=e233]:
+              - strong [ref=e234]: Step 4
+              - text: ": Install Composer dependencies"
+            - paragraph [ref=e235]:
+              - text: "Run from the command-line:"
+              - code [ref=e236]: composer update -W
+            - paragraph [ref=e237]:
+              - strong [ref=e238]: Running the tests
+            - paragraph [ref=e239]:
+              - text: "Once the PHPUnit PHAR and the Composer dependencies are installed, you can run the tests from the command-line:"
+              - code [ref=e240]: "[path/to/]phpunit"
+              - text: .
+            - heading [level=4] [ref=e241]:
+              - 'link "Workflow 4: Setting up to run with the PHPUnit PHAR file without Composer" [ref=e242] [cursor=pointer]':
+                - /url: "#workflow-4-setting-up-to-run-with-the-phpunit-phar-file-without-composer"
+            - paragraph [ref=e243]: This method is most suitable if you want to install PHPUnit and the PHPUnit Polyfills globally and run tests in multiple directories.
+            - paragraph [ref=e244]:
+              - strong [ref=e245]: Step 1
+              - text: ": Install PHPUnit PHAR"
+            - paragraph [ref=e246]:
+              - text: Install the PHAR which is
+              - link "appropriate for your PHP version" [ref=e247] [cursor=pointer]:
+                - /url: https://phpunit.de/supported-versions.html
+              - text: . Installation instructions can be found in
+              - link "the PHPUnit manual" [ref=e248] [cursor=pointer]:
+                - /url: https://docs.phpunit.de/en/9.6/installation.html
+              - text: or on
+              - link "the PHPUnit website" [ref=e249] [cursor=pointer]:
+                - /url: https://phpunit.de/getting-started/phpunit-9.html
+              - text: .
+            - paragraph [ref=e250]:
+              - strong [ref=e251]: Step 2
+              - text: ": Install"
+              - link "PHPUnit Polyfills" [ref=e252] [cursor=pointer]:
+                - /url: https://github.com/Yoast/PHPUnit-Polyfills/
+            - paragraph [ref=e253]: "Typically, you would clone the GitHub repository:"
+            - table [ref=e257]:
+              - rowgroup [ref=e258]:
+                - row [ref=e259]:
+                  - cell "1" [ref=e260]
+                  - cell [ref=e262]:
+                    - generic [ref=e264]:
+                      - code [ref=e265]: git clone git@github.com:Yoast
+                      - code [ref=e266]: /PHPUnit-Polyfills
+                      - code [ref=e267]: .git [target
+                      - code [ref=e268]: /path
+                      - code [ref=e269]: "]"
+            - paragraph [ref=e270]:
+              - strong [ref=e271]: Step 3
+              - text: ": Define path to Polyfills"
+            - paragraph [ref=e272]:
+              - text: Once the Polyfills are installed, tell the WordPress test bootstrap where to find them by passing the path via a
+              - code [ref=e273]: WP_TESTS_PHPUNIT_POLYFILLS_PATH
+              - text: constant.
+            - paragraph [ref=e274]:
+              - text: This constant can be declared in the
+              - code [ref=e275]: phpunit.xml[.dist]
+              - text: "file like this:"
+            - table [ref=e279]:
+              - rowgroup [ref=e280]:
+                - row [ref=e281]:
+                  - cell "1 2 3" [ref=e282]:
+                    - generic [ref=e283]: "1"
+                    - generic [ref=e284]: "2"
+                    - generic [ref=e285]: "3"
+                  - cell [ref=e286]:
+                    - generic [ref=e287]:
+                      - code [ref=e289]: <php>
+                      - generic [ref=e290]:
+                        - code [ref=e291]
+                        - code [ref=e292]: <
+                        - code [ref=e293]: const
+                        - code [ref=e294]: name=
+                        - code [ref=e295]: "\"WP_TESTS_PHPUNIT_POLYFILLS_PATH\""
+                        - code [ref=e296]: value=
+                        - code [ref=e297]: "\"path/to/yoast/phpunit-polyfills\""
+                        - code [ref=e298]: />
+                      - code [ref=e300]: </php>
+            - paragraph [ref=e301]:
+              - text: or can be declared as a PHP constant in the
+              - code [ref=e302]: wp-tests-config.php
+              - text: file.
+            - paragraph [ref=e303]:
+              - strong [ref=e304]: Running the tests
+            - paragraph [ref=e305]:
+              - text: "Once the PHPUnit PHAR and Polyfills are installed, you can run the tests from the root directory of your WordPress install via the command-line:"
+              - code [ref=e306]: "[path/to/]phpunit"
+              - text: .
+            - generic [ref=e307]: If you use this workflow, please ensure you keep your local clone of the PHPUnit Polyfills up to date.
+            - heading [level=2] [ref=e310]:
+              - link "Running the Test Suite" [ref=e311] [cursor=pointer]:
+                - /url: "#running-the-test-suite"
+            - generic [ref=e314]:
+              - paragraph [ref=e315]: Once you have chosen your preferred workflow and set up your machine according to the above instructions, you can run the tests via the command listed with your preferred workflow above.
+              - paragraph [ref=e316]:
+                - text: All examples below will use
+                - code [ref=e317]: phpunit
+                - text: . Replace this with your workflow specific command for running these examples locally.
+            - paragraph [ref=e318]: "You should see output that looks roughly like the following:"
+            - table [ref=e322]:
+              - rowgroup [ref=e323]:
+                - row [ref=e324]:
+                  - cell [ref=e325]:
+                    - generic [ref=e326]:
+                      - code [ref=e328]: ........................................................... 59 / 12524 ( 0%)
+                      - code [ref=e330]: ........................................................... 118 / 12524 ( 0%)
+                      - code [ref=e332]: ........................................................... 177 / 12524 ( 1%)
+                      - code [ref=e334]: ........................................................... 236 / 12524 ( 1%)
+                      - code [ref=e336]: ........................................................... 295 / 12524 ( 2%)
+                      - code [ref=e338]: .......SS.................................................. 354 / 12524 ( 2%)
+                      - code [ref=e340]: ...
+                      - code [ref=e342]: ........................................................... 12449 / 12524 ( 99%)
+                      - code [ref=e344]: ........................................................... 12508 / 12524 ( 99%)
+                      - code [ref=e346]: ................ 12524 / 12524 (100%)
+                      - code [ref=e349]: "Time: 01:46.744, Memory: 235.10 MB"
+                      - code [ref=e352]: OK, but incomplete or skipped tests!
+                      - code [ref=e354]: "Tests: 12524, Assertions: 57712, Skipped: 56."
+            - paragraph [ref=e355]: "What each symbol means:"
+            - list [ref=e356]:
+              - listitem [ref=e357]:
+                - code [ref=e358]: .
+                - text: – Each dot signifies one “test” that passed.
+              - listitem [ref=e359]:
+                - code [ref=e360]: S
+                - text: means a test was skipped. This usually means that the test is only valid in certain configurations, such as when a test requires Multisite or a certain PHP extension.
+              - listitem [ref=e361]:
+                - code [ref=e362]: F
+                - text: means a test failed. More output will be shown for what exactly failed and where.
+              - listitem [ref=e363]:
+                - code [ref=e364]: E
+                - text: means a test failed due to a PHP error, warning, or notice.
+              - listitem [ref=e365]:
+                - code [ref=e366]: R
+                - text: means a test is marked as “risky”. What will be marked as risky, very much depends on the configuration in the
+                - code [ref=e367]: phpunit.xml.dist
+                - text: file. This can be tests which are particularly slow or don’t perform assertions.
+              - listitem [ref=e368]:
+                - code [ref=e369]: I
+                - text: means a test was marked as incomplete, i.e. not yet implemented.
+            - generic [ref=e372]:
+              - text: On Windows and seeing weird codes in your command-line screen output? Try running with
+              - code [ref=e373]: "--colors=never"
+              - text: .
+            - heading [level=3] [ref=e374]:
+              - link "Running Specific Tests" [ref=e375] [cursor=pointer]:
+                - /url: "#running-specific-tests"
+            - heading [level=4] [ref=e376]:
+              - link "Individual Tests" [ref=e377] [cursor=pointer]:
+                - /url: "#individual-tests"
+            - paragraph [ref=e378]:
+              - text: To run an
+              - strong [ref=e379]: individual class
+              - text: ", use"
+              - code [ref=e380]: "--filter"
+              - text: "with the name of the class:"
+            - table [ref=e384]:
+              - rowgroup [ref=e385]:
+                - row [ref=e386]:
+                  - cell "1" [ref=e387]
+                  - cell [ref=e389]:
+                    - code [ref=e392]: phpunit --filter Tests_Formatting_wpParseStr
+            - paragraph [ref=e393]:
+              - text: The
+              - code [ref=e394]: "--filter"
+              - text: option in PHPUnit is very flexible and has lots of supported options. Please see the
+              - link "PHPUnit Manual" [ref=e395] [cursor=pointer]:
+                - /url: https://docs.phpunit.de/en/9.6/textui.html#textui-examples-filter-patterns
+              - text: for more examples.
+            - heading [level=4] [ref=e396]:
+              - link "Groups" [ref=e397] [cursor=pointer]:
+                - /url: "#groups"
+            - paragraph [ref=e398]:
+              - text: To run a
+              - strong [ref=e399]: group of tests
+              - text: – defined by
+              - code [ref=e400]: "@group"
+              - text: "in code comments:"
+            - table [ref=e404]:
+              - rowgroup [ref=e405]:
+                - row [ref=e406]:
+                  - cell "1 2" [ref=e407]:
+                    - generic [ref=e408]: "1"
+                    - generic [ref=e409]: "2"
+                  - cell [ref=e410]:
+                    - generic [ref=e411]:
+                      - code [ref=e413]: phpunit --group dependencies
+                      - code [ref=e415]: phpunit --group themes
+            - paragraph [ref=e416]: "You may also combine groups: (Depending on your platform you may have to wrap the groups in double quotes)"
+            - table [ref=e420]:
+              - rowgroup [ref=e421]:
+                - row [ref=e422]:
+                  - cell "1" [ref=e423]
+                  - cell [ref=e425]:
+                    - code [ref=e428]: phpunit --group shortcode,17657,6562,14050
+            - table [ref=e432]:
+              - rowgroup [ref=e433]:
+                - row [ref=e434]:
+                  - cell "1 2" [ref=e435]:
+                    - generic [ref=e436]: "1"
+                    - generic [ref=e437]: "2"
+                  - cell [ref=e438]:
+                    - generic [ref=e439]:
+                      - code [ref=e441]: ...
+                      - code [ref=e443]: OK (229 tests, 417 assertions)
+            - generic [ref=e446]:
+              - paragraph [ref=e447]:
+                - text: Many tests are marked with a
+                - code [ref=e448]: "@ticket"
+                - text: annotation, which indicates they were the result of that WordPress Trac ticket.
+              - paragraph [ref=e449]:
+                - text: The
+                - code [ref=e450]: "@ticket"
+                - text: annotation is an alias for the
+                - code [ref=e451]: "@group"
+                - text: annotation, so any tests linked to any individual Trac ticket can be run by passing the Trac ticket number as the “group”.
+            - paragraph [ref=e452]: "To view all groups:"
+            - table [ref=e456]:
+              - rowgroup [ref=e457]:
+                - row [ref=e458]:
+                  - cell "1" [ref=e459]
+                  - cell [ref=e461]:
+                    - generic [ref=e463]:
+                      - code [ref=e464]: phpunit --list-
+                      - code [ref=e465]: groups
+            - paragraph [ref=e466]:
+              - text: To see information about skipped and incomplete tests, use
+              - code [ref=e467]: "--verbose"
+              - text: ":"
+            - table [ref=e471]:
+              - rowgroup [ref=e472]:
+                - row [ref=e473]:
+                  - cell "1" [ref=e474]
+                  - cell [ref=e476]:
+                    - code [ref=e479]: phpunit --group wpdb --verbose
+            - table [ref=e483]:
+              - rowgroup [ref=e484]:
+                - row [ref=e485]:
+                  - cell "1 2 3 4 5" [ref=e486]:
+                    - generic [ref=e487]: "1"
+                    - generic [ref=e488]: "2"
+                    - generic [ref=e489]: "3"
+                    - generic [ref=e490]: "4"
+                    - generic [ref=e491]: "5"
+                  - cell [ref=e492]:
+                    - generic [ref=e493]:
+                      - generic [ref=e494]:
+                        - code [ref=e495]: There was 1 skipped
+                        - code [ref=e496]: test
+                        - code [ref=e497]: ":"
+                      - code [ref=e499]: 1) Tests_DB::test_charset_switched_to_utf8
+                      - generic [ref=e500]:
+                        - code [ref=e501]: This
+                        - code [ref=e502]: test
+                        - code [ref=e503]: requires utf8mb4 to not be supported.
+                      - generic [ref=e505]:
+                        - code [ref=e506]: tests
+                        - code [ref=e507]: /phpunit/tests/db
+                        - code [ref=e508]: .php:1332
+            - paragraph [ref=e509]:
+              - text: By default, the
+              - strong [ref=e510]: AJAX tests
+              - text: (tests written for core’s use of
+              - code [ref=e511]: wp-admin/admin-ajax.php
+              - text: ") are not run. To run these:"
+            - table [ref=e515]:
+              - rowgroup [ref=e516]:
+                - row [ref=e517]:
+                  - cell "1" [ref=e518]
+                  - cell [ref=e520]:
+                    - code [ref=e523]: phpunit --group ajax
+            - paragraph [ref=e524]:
+              - text: To run the tests under
+              - strong [ref=e525]: multisite
+              - text: ", you must switch to the"
+              - code [ref=e526]: multisite.xml
+              - text: "configuration file:"
+            - table [ref=e530]:
+              - rowgroup [ref=e531]:
+                - row [ref=e532]:
+                  - cell "1" [ref=e533]
+                  - cell [ref=e535]:
+                    - generic [ref=e537]:
+                      - code [ref=e538]: phpunit -c tests
+                      - code [ref=e539]: /phpunit/multisite
+                      - code [ref=e540]: .xml
+            - heading [level=4] [ref=e541]:
+              - link "With Grunt" [ref=e542] [cursor=pointer]:
+                - /url: "#with-grunt"
+            - paragraph [ref=e543]:
+              - text: Additionally, you can
+              - code [ref=e544]: npm run grunt phpunit
+              - text: and run PHPUnit tests, including the ajax and multisite tests.
+            - heading [level=4] [ref=e545]:
+              - link "Running Continuously" [ref=e546] [cursor=pointer]:
+                - /url: "#running-continuously"
+            - paragraph [ref=e547]: Rather than having to switch to a terminal and manually run a test group repeatedly while working on a patch, you can keep it running continuously. Whenever you save any file, the group will run again automatically. This lets you instantly know when a change you’ve made breaks a test, or causes it to pass.
+            - paragraph [ref=e548]:
+              - text: To run PHPUnit tests
+              - emphasis [ref=e549]: and
+              - text: "all other watch tasks, use:"
+            - table [ref=e553]:
+              - rowgroup [ref=e554]:
+                - row [ref=e555]:
+                  - cell "1" [ref=e556]
+                  - cell [ref=e558]:
+                    - generic [ref=e560]:
+                      - code [ref=e561]: npm run grunt
+                      - code [ref=e562]: watch
+                      - code [ref=e563]: "-- --phpunit --group={testgroup}"
+            - paragraph [ref=e564]:
+              - text: To run
+              - emphasis [ref=e565]: only
+              - text: "the PHPUnit watch task, use:"
+            - table [ref=e569]:
+              - rowgroup [ref=e570]:
+                - row [ref=e571]:
+                  - cell "1" [ref=e572]
+                  - cell [ref=e574]:
+                    - generic [ref=e576]:
+                      - code [ref=e577]: npm run grunt
+                      - code [ref=e578]: watch
+                      - code [ref=e579]: ":phpunit -- --group={testgroup}"
+            - paragraph [ref=e580]: "Run multiple groups by comma-separating them:"
+            - table [ref=e584]:
+              - rowgroup [ref=e585]:
+                - row [ref=e586]:
+                  - cell "1" [ref=e587]
+                  - cell [ref=e589]:
+                    - generic [ref=e591]:
+                      - code [ref=e592]: npm run grunt
+                      - code [ref=e593]: watch
+                      - code [ref=e594]: :phpunit -- --group=community-events,privacy
+            - heading [level=4] [ref=e595]:
+              - link "Optimizing" [ref=e596] [cursor=pointer]:
+                - /url: "#optimizing"
+            - paragraph [ref=e597]:
+              - text: You can speed up the suite in some cases by defining the
+              - code [ref=e598]: WP_TESTS_SKIP_INSTALL
+              - text: environment variable to
+              - code [ref=e599]: "1"
+              - text: ", so that the suite will skip the install step. While this shouldn’t be used for full test runs, it’s useful for saving time when running small groups of tests."
+            - table [ref=e603]:
+              - rowgroup [ref=e604]:
+                - row [ref=e605]:
+                  - cell "1" [ref=e606]
+                  - cell [ref=e608]:
+                    - code [ref=e611]: WP_TESTS_SKIP_INSTALL=1 phpunit --group=privacy
+            - heading [level=2] [ref=e612]:
+              - link "Writing Tests" [ref=e613] [cursor=pointer]:
+                - /url: "#writing-tests"
+            - paragraph [ref=e614]:
+              - text: We’ve written
+              - link "a guide" [ref=e615] [cursor=pointer]:
+                - /url: https://make.wordpress.org/core/handbook/testing/automated-testing/writing-phpunit-tests/
+              - text: for getting started writing PHPUnit tests for WordPress.
+            - heading [level=2] [ref=e616]:
+              - link "Contributing Tests to WordPress" [ref=e617] [cursor=pointer]:
+                - /url: "#contributing-tests-to-wordpress"
+            - paragraph [ref=e618]: "There are three primary ways to contribute:"
+            - paragraph [ref=e619]:
+              - strong [ref=e620]: Write tests for a reported bug.
+              - text: A great way to contribute is to write tests that demonstrate an existing bug report. The core developers are reluctant to consider patches for many sensitive areas in core without test coverage. Well-written tests can help confirm that a patch fixes a problem without side effects, and can prevent any regressions from occurring in the future. When tests are particularly needed or desired for a ticket to proceed, they receive the
+              - link "needs-unit-tests" [ref=e621] [cursor=pointer]:
+                - /url: https://core.trac.wordpress.org/query?keywords=~needs-unit-tests
+              - text: workflow keyword. You can submit tests for existing tickets directly on the WordPress core Trac. Bonus points for submitting a bug report with a test case included.
+            - paragraph [ref=e622]:
+              - strong [ref=e623]: Write new tests to improve our code coverage.
+              - text: Many areas of WordPress do not have adequate test coverage. Pick a function, class, or component and write tests for it. You can submit these tests on
+              - link "the WordPress Trac" [ref=e624] [cursor=pointer]:
+                - /url: https://core.trac.wordpress.org/
+              - text: .
+            - paragraph [ref=e625]:
+              - strong [ref=e626]: Fix or improve our existing test cases.
+              - text: There are many opportunities for improvement in the existing tests. Some of them are ancient and others are slow or fragile. Some do not tests well in multisite or under certain conditions. Some individual tests try to test too much, and
+              - link "could be improved by using" [ref=e627] [cursor=pointer]:
+                - /url: https://docs.phpunit.de/en/9.6/writing-tests-for-phpunit.html
+              - text: data providers, dependencies, and more narrow assertions.
+            - heading [level=2] [ref=e628]:
+              - link "JavaScript Unit Tests" [ref=e629] [cursor=pointer]:
+                - /url: "#javascript-unit-tests"
+            - paragraph [ref=e630]:
+              - text: Unit tests for JavaScript code are currently much more limited in WordPress Core in comparison to PHP unit tests. For more information on JS unit tests, see the
+              - link "Make/Core post" [ref=e631] [cursor=pointer]:
+                - /url: https://make.wordpress.org/core/2013/09/13/javascript-unit-tests-for-core/
+              - text: or the
+              - link "QUnit section of this Handbook" [ref=e632] [cursor=pointer]:
+                - /url: https://make.wordpress.org/core/handbook/testing/automated-testing/qunit/
+              - text: .
+            - heading [level=2] [ref=e633]:
+              - link "Further Reading" [ref=e634] [cursor=pointer]:
+                - /url: "#further-reading"
+            - list [ref=e635]:
+              - listitem [ref=e636]:
+                - link "PHPUnit Manual" [ref=e637] [cursor=pointer]:
+                  - /url: https://docs.phpunit.de/
+              - listitem [ref=e638]:
+                - link "PHPUnit on Github" [ref=e639] [cursor=pointer]:
+                  - /url: https://github.com/sebastianbergmann/phpunit
+          - generic [ref=e640]:
+            - generic [ref=e641]:
+              - paragraph [ref=e642]: First published
+              - time [ref=e644]: July 23, 2012
+            - generic [ref=e645]:
+              - paragraph [ref=e646]: Last updated
+              - time [ref=e648]: April 20, 2023
+          - generic [ref=e649]:
+            - 'heading "One response to “PHP: PHPUnit”" [level=2] [ref=e650]'
+            - list [ref=e651]:
+              - listitem [ref=e652]:
+                - generic [ref=e653]:
+                  - img "Eric Andrew Lewis Avatar" [ref=e656]
+                  - generic [ref=e657]:
+                    - link "Eric Andrew Lewis" [ref=e659] [cursor=pointer]:
+                      - /url: https://profiles.wordpress.org/ericlewis/
+                    - time [ref=e662]:
+                      - link "September 17, 2013" [ref=e663] [cursor=pointer]:
+                        - /url: https://make.wordpress.org/core/handbook/testing/automated-testing/phpunit/#comment-10396
+                    - generic [ref=e664]:
+                      - paragraph [ref=e665]: With the new develop SVN setup, to execute a specific test class, you need to prepend the class name with “tests_phpunit_”
+                      - paragraph [ref=e666]: E.g. for the example shown, it should be
+                      - paragraph [ref=e667]:
+                        - code [ref=e668]: phpunit tests_phpunit_Tests_Dependencies_Styles
+          - generic [ref=e669]:
+            - 'link "Previous: PHPCS" [ref=e671] [cursor=pointer]':
+              - /url: https://make.wordpress.org/core/handbook/testing/automated-testing/phpcs/
+              - generic [aria-hidden] [ref=e672]: Previous
+              - generic [aria-hidden] [ref=e673]: PHPCS
+            - 'link "Next: Writing PHP Tests" [ref=e676] [cursor=pointer]':
+              - /url: https://make.wordpress.org/core/handbook/testing/automated-testing/writing-phpunit-tests/
+              - generic [aria-hidden] [ref=e677]: Next
+              - generic [aria-hidden] [ref=e678]: Writing PHP Tests
+      - complementary [ref=e681]:
+        - navigation [ref=e682]:
+          - heading "Chapters" [level=2] [ref=e684]
+          - list [ref=e685]:
+            - listitem [ref=e686]:
+              - link "Core Contributor Handbook" [ref=e687] [cursor=pointer]:
+                - /url: https://make.wordpress.org/core/handbook/
+            - listitem [ref=e688]:
+              - generic [ref=e689]:
+                - button "Open About submenu" [ref=e690] [cursor=pointer]
+                - link "About" [ref=e691] [cursor=pointer]:
+                  - /url: https://make.wordpress.org/core/handbook/about/
+            - listitem [ref=e692]:
+              - generic [ref=e693]:
+                - button "Close Contribute with Testing submenu" [expanded] [ref=e694] [cursor=pointer]
+                - link "Contribute with Testing" [ref=e695] [cursor=pointer]:
+                  - /url: https://make.wordpress.org/core/handbook/testing/
+              - list [ref=e696]:
+                - listitem [ref=e697]:
+                  - generic [ref=e698]:
+                    - button "Close Automated Testing submenu" [expanded] [ref=e699] [cursor=pointer]
+                    - link "Automated Testing" [ref=e700] [cursor=pointer]:
+                      - /url: https://make.wordpress.org/core/handbook/testing/automated-testing/
+                  - list [ref=e701]:
+                    - listitem [ref=e702]:
+                      - 'link "JavaScript: QUnit" [ref=e703] [cursor=pointer]':
+                        - /url: https://make.wordpress.org/core/handbook/testing/automated-testing/qunit/
+                    - listitem [ref=e704]:
+                      - link "PHPCS" [ref=e705] [cursor=pointer]:
+                        - /url: https://make.wordpress.org/core/handbook/testing/automated-testing/phpcs/
+                    - listitem [ref=e706]:
+                      - 'link "PHP: PHPUnit" [ref=e707] [cursor=pointer]':
+                        - /url: https://make.wordpress.org/core/handbook/testing/automated-testing/phpunit/
+                    - listitem [ref=e708]:
+                      - link "Writing PHP Tests" [ref=e709] [cursor=pointer]:
+                        - /url: https://make.wordpress.org/core/handbook/testing/automated-testing/writing-phpunit-tests/
+                - listitem [ref=e710]:
+                  - link "Beta Testing" [ref=e711] [cursor=pointer]:
+                    - /url: https://make.wordpress.org/core/handbook/testing/beta-testing/
+                - listitem [ref=e712]:
+                  - generic [ref=e713]:
+                    - button "Open User Testing submenu" [ref=e714] [cursor=pointer]
+                    - link "User Testing" [ref=e715] [cursor=pointer]:
+                      - /url: https://make.wordpress.org/core/handbook/testing/user-testing/
+                - listitem [ref=e716]:
+                  - link "Reporting Bugs" [ref=e717] [cursor=pointer]:
+                    - /url: https://make.wordpress.org/core/handbook/testing/reporting-bugs/
+                - listitem [ref=e718]:
+                  - link "Reporting Security Vulnerabilities" [ref=e719] [cursor=pointer]:
+                    - /url: https://make.wordpress.org/core/handbook/testing/reporting-security-vulnerabilities/
+                - listitem [ref=e720]:
+                  - link "Bug Gardening" [ref=e721] [cursor=pointer]:
+                    - /url: https://make.wordpress.org/core/handbook/testing/bug-gardening/
+                - listitem [ref=e722]:
+                  - link "Testing a Patch" [ref=e723] [cursor=pointer]:
+                    - /url: https://make.wordpress.org/core/handbook/testing/patch/
+                - listitem [ref=e724]:
+                  - link "Write a Call for Testing" [ref=e725] [cursor=pointer]:
+                    - /url: https://make.wordpress.org/core/handbook/testing/write-a-call-for-testing/
+            - listitem [ref=e726]:
+              - generic [ref=e727]:
+                - button "Open Contribute with Code submenu" [ref=e728] [cursor=pointer]
+                - link "Contribute with Code" [ref=e729] [cursor=pointer]:
+                  - /url: https://make.wordpress.org/core/handbook/contribute/
+            - listitem [ref=e730]:
+              - generic [ref=e731]:
+                - button "Open Contribute with Docs submenu" [ref=e732] [cursor=pointer]
+                - link "Contribute with Docs" [ref=e733] [cursor=pointer]:
+                  - /url: https://make.wordpress.org/core/handbook/docs/
+            - listitem [ref=e734]:
+              - generic [ref=e735]:
+                - button "Open Best Practices submenu" [ref=e736] [cursor=pointer]
+                - link "Best Practices" [ref=e737] [cursor=pointer]:
+                  - /url: https://make.wordpress.org/core/handbook/best-practices/
+            - listitem [ref=e738]:
+              - generic [ref=e739]:
+                - button "Open Tutorials & Guides submenu" [ref=e740] [cursor=pointer]
+                - link "Tutorials & Guides" [ref=e741] [cursor=pointer]:
+                  - /url: https://make.wordpress.org/core/handbook/tutorials/
+            - listitem [ref=e742]:
+              - generic [ref=e743]:
+                - button "Open References submenu" [ref=e744] [cursor=pointer]
+                - link "References" [ref=e745] [cursor=pointer]:
+                  - /url: https://make.wordpress.org/core/handbook/references/
+            - listitem [ref=e746]:
+              - link "Credits" [ref=e747] [cursor=pointer]:
+                - /url: https://make.wordpress.org/core/handbook/credits/
+            - listitem [ref=e748]:
+              - link "Glossary" [ref=e749] [cursor=pointer]:
+                - /url: https://make.wordpress.org/core/handbook/glossary/
+    - generic [ref=e751]:
+      - navigation "Footer" [ref=e752]:
+        - list [ref=e753]:
+          - listitem [ref=e754]:
+            - link "About" [ref=e755] [cursor=pointer]:
+              - /url: https://wordpress.org/about/
+          - listitem [ref=e756]:
+            - link "News" [ref=e757] [cursor=pointer]:
+              - /url: https://wordpress.org/news/
+          - listitem [ref=e758]:
+            - link "Hosting" [ref=e759] [cursor=pointer]:
+              - /url: https://wordpress.org/hosting/
+          - listitem [ref=e760]:
+            - link "Privacy" [ref=e761] [cursor=pointer]:
+              - /url: https://wordpress.org/about/privacy/
+        - list [ref=e762]:
+          - listitem [ref=e763]:
+            - link "Showcase" [ref=e764] [cursor=pointer]:
+              - /url: https://wordpress.org/showcase/
+          - listitem [ref=e765]:
+            - link "Themes" [ref=e766] [cursor=pointer]:
+              - /url: https://wordpress.org/themes/
+          - listitem [ref=e767]:
+            - link "Plugins" [ref=e768] [cursor=pointer]:
+              - /url: https://wordpress.org/plugins/
+          - listitem [ref=e769]:
+            - link "Patterns" [ref=e770] [cursor=pointer]:
+              - /url: https://wordpress.org/patterns/
+        - list [ref=e771]:
+          - listitem [ref=e772]:
+            - link "Learn" [ref=e773] [cursor=pointer]:
+              - /url: https://learn.wordpress.org/
+          - listitem [ref=e774]:
+            - link "Documentation" [ref=e775] [cursor=pointer]:
+              - /url: https://wordpress.org/documentation/
+          - listitem [ref=e776]:
+            - link "Developers" [ref=e777] [cursor=pointer]:
+              - /url: https://developer.wordpress.org/
+          - listitem [ref=e778]:
+            - link "WordPress.tv" [ref=e779] [cursor=pointer]:
+              - /url: https://wordpress.tv/
+              - text: WordPress.tv ↗
+        - list [ref=e780]:
+          - listitem [ref=e781]:
+            - link "Get Involved" [ref=e782] [cursor=pointer]:
+              - /url: https://make.wordpress.org/
+          - listitem [ref=e783]:
+            - link "Events" [ref=e784] [cursor=pointer]:
+              - /url: https://events.wordpress.org/
+          - listitem [ref=e785]:
+            - link "Donate" [ref=e786] [cursor=pointer]:
+              - /url: https://wordpressfoundation.org/donate/
+              - text: Donate ↗
+          - listitem [ref=e787]:
+            - link "Merch" [ref=e788] [cursor=pointer]:
+              - /url: https://mercantile.wordpress.org/?utm_source=wordpress.org&utm_medium=footer&utm_campaign=global-nav
+              - text: Merch ↗
+        - list [ref=e789]:
+          - listitem [ref=e790]:
+            - link "WordPress.com" [ref=e791] [cursor=pointer]:
+              - /url: https://wordpress.com/?ref=wporg-footer
+              - text: WordPress.com ↗
+          - listitem [ref=e792]:
+            - link "Matt" [ref=e793] [cursor=pointer]:
+              - /url: https://ma.tt/
+              - text: Matt ↗
+          - listitem [ref=e794]:
+            - link "bbPress" [ref=e795] [cursor=pointer]:
+              - /url: https://bbpress.org/
+              - text: bbPress ↗
+          - listitem [ref=e796]:
+            - link "BuddyPress" [ref=e797] [cursor=pointer]:
+              - /url: https://buddypress.org/
+              - text: BuddyPress ↗
+      - generic [ref=e798]:
+        - generic [ref=e799]:
+          - figure [ref=e801]:
+            - link "WordPress.org" [ref=e802] [cursor=pointer]:
+              - /url: https://wordpress.org/
+              - img "WordPress.org" [ref=e803]
+          - paragraph [ref=e807]: The WordPress® trademark is the intellectual property of the WordPress Foundation.
+        - list [ref=e808]:
+          - listitem [ref=e809]:
+            - link "Visit our X (formerly Twitter) account" [ref=e810] [cursor=pointer]:
+              - /url: https://www.x.com/WordPress
+          - listitem [ref=e814]:
+            - link "Visit our Bluesky account" [ref=e815] [cursor=pointer]:
+              - /url: https://bsky.app/profile/wordpress.org
+          - listitem [ref=e819]:
+            - link "Visit our Mastodon account" [ref=e820] [cursor=pointer]:
+              - /url: https://mastodon.world/@WordPress
+          - listitem [ref=e824]:
+            - link "Visit our Threads account" [ref=e825] [cursor=pointer]:
+              - /url: https://www.threads.net/@wordpress
+          - listitem [ref=e829]:
+            - link "Visit our Facebook page" [ref=e830] [cursor=pointer]:
+              - /url: https://www.facebook.com/WordPress/
+          - listitem [ref=e834]:
+            - link "Visit our Instagram account" [ref=e835] [cursor=pointer]:
+              - /url: https://www.instagram.com/wordpress/
+          - listitem [ref=e839]:
+            - link "Visit our LinkedIn account" [ref=e840] [cursor=pointer]:
+              - /url: https://www.linkedin.com/company/wordpress
+          - listitem [ref=e844]:
+            - link "Visit our TikTok account" [ref=e845] [cursor=pointer]:
+              - /url: https://www.tiktok.com/@wordpress
+          - listitem [ref=e849]:
+            - link "Visit our YouTube channel" [ref=e850] [cursor=pointer]:
+              - /url: https://www.youtube.com/wordpress
+          - listitem [ref=e854]:
+            - link "Visit our Tumblr account" [ref=e855] [cursor=pointer]:
+              - /url: https://wordpress.tumblr.com/
+      - img "Code is Poetry" [ref=e860]

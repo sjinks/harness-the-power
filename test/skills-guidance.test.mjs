@@ -1,0 +1,344 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Agent } from '@mastra/core/agent';
+import { Mastra } from '@mastra/core/mastra';
+import { createSkill, resolveAgentSkills } from '@mastra/core/skills';
+import { LocalFilesystem, Workspace, createSkillTools } from '@mastra/core/workspace';
+import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
+import { LibSQLStore } from '@mastra/libsql';
+import { Memory } from '@mastra/memory';
+import { SkillsGuidanceProcessor, skillsGuidance } from '../dist/runtime/skills-guidance.js';
+
+const instructions = 'Use independent expectations. Test the observable result.';
+const reference = 'First boundary\nSecond boundary\nFailure boundary';
+const skillInput = () =>
+    createSkill({
+        name: 'test-guide',
+        description: 'Guidance for test selection.',
+        instructions,
+        references: { 'boundaries.md': reference },
+    });
+
+function fixture(inputs = [skillInput()]) {
+    let registry = resolveAgentSkills(inputs);
+    const processor = new SkillsGuidanceProcessor(async () => registry);
+    const state = {};
+    const compute = (options = {}) =>
+        processor.computeStateSignal({
+            messages: [],
+            state,
+            stepNumber: 0,
+            contextWindow: { hasSnapshot: false },
+            ...options,
+        });
+    const call = async (toolName, args) => {
+        const tools = createSkillTools(registry);
+        const result = await tools[toolName].execute(args, {});
+        await processor.processToolResult({ toolName, args, result, state });
+        return result;
+    };
+    return {
+        processor,
+        state,
+        compute,
+        call,
+        replace(inputs) {
+            registry = resolveAgentSkills(inputs);
+        },
+    };
+}
+
+test('skill guidance directs reuse and preserves the catalog and unrelated instructions', () => {
+    const catalog = { role: 'system', content: '# Available Skills\n\n- test-guide' };
+    const unrelated = { role: 'system', content: 'Keep the requested scope.' };
+    const prompt = [
+        catalog,
+        { role: 'system', content: 'IMPORTANT: Skills are NOT tools. Do not call skill names directly as tool names.' },
+        unrelated,
+    ];
+    const result = skillsGuidance.processLLMRequest({ prompt });
+    assert.equal(result.prompt[0], catalog);
+    assert.equal(result.prompt[2], unrelated);
+    assert.match(result.prompt[1].content, /Reuse unchanged loaded instructions/);
+    assert.match(result.prompt[1].content, /it does not mean loading the skill again/);
+    assert.match(result.prompt[1].content, /user explicitly requests a fresh read/);
+    assert.match(result.prompt[1].content, /perform the next task action/);
+    assert.match(prompt[1].content, /^IMPORTANT:/);
+    assert.equal(skillsGuidance.processLLMRequest({ prompt: [unrelated] }), undefined);
+});
+
+test('unchanged skill and reference loads produce one reusable, deduplicated snapshot', async () => {
+    const f = fixture();
+    await f.call('skill', { name: 'test-guide' });
+    await f.call('skill_read', { skillName: 'test-guide', path: 'references/boundaries.md' });
+    const snapshot = await f.compute();
+    assert.equal(snapshot.mode, 'snapshot');
+    assert.ok(snapshot.contents.includes(instructions));
+    assert.ok(snapshot.contents.includes(reference));
+    assert.equal(snapshot.metadata.loadedSkills.entries.length, 2);
+
+    await f.call('skill', { name: snapshot.metadata.loadedSkills.entries[0].name });
+    const unchanged = await f.compute({
+        lastSnapshot: snapshot,
+        contextWindow: { hasSnapshot: true },
+        tracking: { currentCacheKey: snapshot.cacheKey },
+    });
+    assert.equal(unchanged, undefined, 'An unchanged reread must not create another snapshot.');
+    // A fresh request has no per-request pending reads; only the durable snapshot remains.
+    const restored = await f.compute({ state: {}, lastSnapshot: snapshot });
+    assert.equal(restored.cacheKey, snapshot.cacheKey);
+    assert.equal(restored.contents, snapshot.contents);
+});
+
+test('changed source text refreshes retained guidance and unavailable skills are removed', async () => {
+    const f = fixture();
+    await f.call('skill', { name: 'test-guide' });
+    await f.call('skill_read', { skillName: 'test-guide', path: 'references/boundaries.md' });
+    const before = await f.compute();
+    const changed = createSkill({
+        name: 'test-guide',
+        description: 'Guidance for test selection.',
+        instructions: 'Use the revised contract.',
+        references: { 'boundaries.md': 'Revised boundary' },
+    });
+    f.replace([changed]);
+    const after = await f.compute({ lastSnapshot: before });
+    assert.notEqual(after.cacheKey, before.cacheKey);
+    assert.match(after.contents, /Use the revised contract\./);
+    assert.match(after.contents, /Revised boundary/);
+    assert.ok(!after.contents.includes(instructions));
+    assert.ok(!after.contents.includes(reference));
+
+    f.replace([]);
+    const removed = await f.compute({ lastSnapshot: after });
+    assert.deepEqual(removed.metadata.loadedSkills.entries, []);
+    assert.ok(!removed.contents.includes('Use the revised contract.'));
+});
+
+test('failed reads, missing skills, media, and unrelated results do not become loaded guidance', async () => {
+    const f = fixture();
+    await f.call('skill', { name: 'missing' });
+    await f.call('skill_read', { skillName: 'test-guide', path: 'references/missing.md' });
+    await f.call('skill_read', { skillName: 'test-guide', path: 'references/boundaries.md', startLine: 100 });
+    for (const [toolName, args, result] of [
+        ['view', { path: 'SKILL.md' }, instructions],
+        ['skill', { name: 'test-guide' }, { isError: true }],
+        ['skill', { name: 'test-guide' }, 'Denied by a preToolUse hook.'],
+        ['skill_read', { skillName: 'test-guide', path: 'assets/picture.png' }, { __workspaceMedia: true }],
+    ]) {
+        await f.processor.processToolResult({ toolName, args, result, state: f.state });
+    }
+    assert.equal(await f.compute(), undefined);
+    await f.call('skill', { name: 'test-guide' });
+    assert.ok((await f.compute()).contents.includes(instructions), 'A failed attempt must not prevent retry.');
+});
+
+test('reference ranges stay distinct and an unloaded thread gets no other thread guidance', async () => {
+    const f = fixture();
+    await f.call('skill_read', {
+        skillName: 'test-guide',
+        path: 'references/boundaries.md',
+        startLine: 1,
+        endLine: 1,
+    });
+    await f.call('skill_read', {
+        skillName: 'test-guide',
+        path: 'references/boundaries.md',
+        startLine: 2,
+        endLine: 2,
+    });
+    const snapshot = await f.compute();
+    assert.ok(snapshot.contents.includes('First boundary'));
+    assert.ok(snapshot.contents.includes('Second boundary'));
+    assert.ok(!snapshot.contents.includes('Failure boundary'));
+    assert.equal(snapshot.metadata.loadedSkills.entries.length, 2);
+    assert.equal(await f.compute({ state: {} }), undefined);
+});
+
+test('existing tool history seeds loaded guidance and newly required skills can still be loaded', async () => {
+    const f = fixture([
+        skillInput(),
+        createSkill({
+            name: 'other-guide',
+            description: 'Another workflow.',
+            instructions: 'Check the other contract.',
+        }),
+    ]);
+    const result = await f.call('skill', { name: 'test-guide' });
+    const snapshot = await f.compute({
+        state: {},
+        messages: [
+            {
+                role: 'assistant',
+                content: {
+                    parts: [
+                        {
+                            type: 'tool-invocation',
+                            toolInvocation: {
+                                state: 'result',
+                                toolName: 'skill',
+                                args: { name: 'test-guide' },
+                                result,
+                            },
+                        },
+                        {
+                            type: 'tool-invocation',
+                            toolInvocation: {
+                                state: 'result',
+                                toolName: 'skill',
+                                args: { name: 'other-guide' },
+                                result: 'Denied by a preToolUse hook.',
+                            },
+                        },
+                    ],
+                },
+            },
+        ],
+    });
+    assert.ok(snapshot.contents.includes(instructions));
+    assert.ok(!snapshot.contents.includes('Check the other contract.'));
+    await f.call('skill', { name: 'other-guide' });
+    const extended = await f.compute({ lastSnapshot: snapshot });
+    assert.ok(extended.contents.includes(instructions));
+    assert.ok(extended.contents.includes('Check the other contract.'));
+});
+
+test('same-name filesystem skills remain distinct and file edits update the retained text', async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'htp-loaded-skills-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    for (const root of ['first', 'second']) {
+        const skillPath = join(directory, root, 'test-guide');
+        await mkdir(join(skillPath, 'references'), { recursive: true });
+        await writeFile(
+            join(skillPath, 'SKILL.md'),
+            `---\nname: test-guide\ndescription: Test guidance.\n---\n${root} instructions`,
+        );
+        await writeFile(join(skillPath, 'references', 'guide.md'), `${root} reference`);
+    }
+    const workspace = new Workspace({
+        filesystem: new LocalFilesystem({ basePath: directory }),
+        skills: ['first', 'second'],
+        checkSkillFileMtime: true,
+    });
+    const registry = workspace.skills;
+    const processor = new SkillsGuidanceProcessor(async () => registry);
+    const state = {};
+    const tools = createSkillTools(registry);
+    for (const root of ['first', 'second']) {
+        const args = { name: `${root}/test-guide/SKILL.md` };
+        const result = await tools.skill.execute(args, {});
+        await processor.processToolResult({ toolName: 'skill', args, result, state });
+    }
+    const args = { skillName: 'first/test-guide/SKILL.md', path: 'references/guide.md' };
+    await processor.processToolResult({
+        toolName: 'skill_read',
+        args,
+        result: await tools.skill_read.execute(args, {}),
+        state,
+    });
+    const compute = (lastSnapshot) =>
+        processor.computeStateSignal({
+            messages: [],
+            stepNumber: 1,
+            state,
+            lastSnapshot,
+            contextWindow: { hasSnapshot: false },
+        });
+    const snapshot = await compute();
+    assert.match(snapshot.contents, /first instructions/);
+    assert.match(snapshot.contents, /second instructions/);
+    assert.match(snapshot.contents, /first reference/);
+    assert.equal(snapshot.metadata.loadedSkills.entries.length, 3);
+
+    const file = join(directory, 'first/test-guide/SKILL.md');
+    await writeFile(file, '---\nname: test-guide\ndescription: Test guidance.\n---\nRevised file instructions');
+    await writeFile(join(directory, 'first/test-guide/references/guide.md'), 'Revised file reference');
+    const revised = await compute(snapshot);
+    assert.match(revised.contents, /Revised file instructions/);
+    assert.match(revised.contents, /Revised file reference/);
+    assert.match(revised.contents, /second instructions/);
+    assert.ok(!revised.contents.includes('first instructions'));
+    assert.ok(!revised.contents.includes('first reference'));
+
+    await rm(file);
+    const deleted = await compute(revised);
+    assert.match(deleted.contents, /second instructions/);
+    assert.ok(!deleted.contents.includes('Revised file instructions'));
+    assert.ok(!deleted.contents.includes('Revised file reference'));
+});
+
+test('retention is bounded and never presents a truncated skill as complete guidance', async () => {
+    const inputs = Array.from({ length: 34 }, (_, index) =>
+        createSkill({ name: `guide-${index}`, description: 'Test guidance.', instructions: `Rule ${index}.` }),
+    );
+    inputs.push(createSkill({ name: 'large-guide', description: 'Large guidance.', instructions: 'x'.repeat(64_001) }));
+    const f = fixture(inputs);
+    for (const input of inputs) {
+        await f.call('skill', { name: input.name });
+    }
+    const snapshot = await f.compute();
+    assert.ok(snapshot.metadata.loadedSkills.entries.length <= 32);
+    assert.match(snapshot.contents, /Rule 33\./);
+    assert.ok(!snapshot.contents.includes('Rule 0.'));
+    assert.ok(!snapshot.contents.includes('xxxx'));
+    assert.ok(!snapshot.metadata.loadedSkills.entries.some((entry) => entry.name.includes('large-guide')));
+});
+
+test('native state signals restore guidance after tool history is trimmed and the agent is recreated', async (t) => {
+    const storage = new LibSQLStore({ id: 'loaded-skills-fixture', url: 'file::memory:' });
+    t.after(() => storage.close());
+    const memory = new Memory({ storage, options: { lastMessages: 1, semanticRecall: false } });
+    let calls = 0;
+    const prompts = [];
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async ({ prompt }) => {
+            prompts.push(prompt);
+            const first = calls++ === 0;
+            return {
+                content: first
+                    ? [
+                          {
+                              type: 'tool-call',
+                              toolCallId: 'load-guide',
+                              toolName: 'skill',
+                              input: '{"name":"test-guide"}',
+                          },
+                      ]
+                    : [{ type: 'text', text: 'Continuing implementation.' }],
+                finishReason: first ? 'tool-calls' : 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                warnings: [],
+            };
+        },
+    });
+    const makeAgent = () => {
+        const registry = resolveAgentSkills([skillInput()]);
+        const processor = new SkillsGuidanceProcessor(async () => registry);
+        const agent = new Agent({
+            id: 'loaded-skills-agent',
+            name: 'Loaded skills fixture',
+            instructions: 'Use the relevant skill and continue the task.',
+            model,
+            skills: [skillInput()],
+            memory,
+            inputProcessors: [processor],
+            outputProcessors: [processor],
+        });
+        const mastra = new Mastra({ storage, agents: { agent } });
+        return mastra.getAgent('agent');
+    };
+    const options = { memory: { thread: 'loaded-skills-thread', resource: 'skills-workspace' }, maxSteps: 4 };
+    await makeAgent().generate('Implement the change.', options);
+    await makeAgent().generate('Continue the same task.', options);
+    assert.equal(prompts.length, 3);
+    const resumed = JSON.stringify(prompts[2]);
+    assert.ok(
+        resumed.includes(instructions),
+        'Full skill instructions must survive a fresh processor and trimmed history.',
+    );
+    assert.ok(resumed.includes('already loaded'));
+    assert.ok(!resumed.includes('"tool-result"'), 'The original tool result must not be needed for restoration.');
+});

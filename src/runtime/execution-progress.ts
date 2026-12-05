@@ -1,0 +1,283 @@
+import { createHash } from 'node:crypto';
+import { stripVTControlCharacters } from 'node:util';
+import type {
+    ProcessInputStepArgs,
+    ProcessOutputStepArgs,
+    ProcessToolResultArgs,
+    Processor,
+} from '@mastra/core/processors';
+import { DEFAULT_EXECUTION_SETTINGS } from '../shared/execution-limits.js';
+import { GOAL_RECOVERY_CONTEXT } from './goal-progress.js';
+import { scopeOf } from './hook-events.js';
+import { FORKED_SUBAGENT } from './subagent-depth.js';
+import { TOOL } from './tools.js';
+
+export const GOAL_MAX_RUNS = DEFAULT_EXECUTION_SETTINGS.goalMaxRuns;
+
+export interface ExecutionLimits {
+    maxSteps: number;
+    maxTokens: number;
+    stagnantSteps: number;
+    maxGoalRuns: number;
+}
+
+const DEFAULT_LIMITS: ExecutionLimits = {
+    maxSteps: DEFAULT_EXECUTION_SETTINGS.executionMaxSteps,
+    maxTokens: DEFAULT_EXECUTION_SETTINGS.executionMaxTokens,
+    stagnantSteps: DEFAULT_EXECUTION_SETTINGS.executionStagnantSteps,
+    maxGoalRuns: DEFAULT_EXECUTION_SETTINGS.goalMaxRuns,
+};
+
+function resolveLimits(limits: Partial<ExecutionLimits>): ExecutionLimits {
+    const result = { ...DEFAULT_LIMITS, ...limits };
+    for (const value of Object.values(result)) {
+        if (!Number.isSafeInteger(value) || value < 1) {
+            throw new Error('Execution limits must be positive integers.');
+        }
+    }
+    return result;
+}
+const MUTATIONS = new Set<string>([
+    TOOL.writeFile,
+    TOOL.editFile,
+    TOOL.astEdit,
+    TOOL.applyPatch,
+    TOOL.deletePath,
+    TOOL.mkdir,
+    TOOL.writeExternalFile,
+    TOOL.editExternalFile,
+]);
+const PLANNING = new Set<string>([TOOL.writePlan, TOOL.taskCheck, TOOL.taskCheckpoint]);
+
+interface ProgressState {
+    limits: ExecutionLimits;
+    goalBudgetInitialized?: boolean;
+    seen: string[];
+    invalidations: string[];
+    stagnant: number;
+    steps: number;
+    tokens: number;
+    userMessage?: string;
+    toolEvidence: boolean;
+    pending?: { calls: number; results: number; novel: boolean; polling: boolean; text: string };
+}
+
+function progressState(state: Record<string, unknown>, getLimits: () => ExecutionLimits): ProgressState {
+    return (state.progress ??= {
+        limits: getLimits(),
+        seen: [],
+        invalidations: [],
+        stagnant: 0,
+        steps: 0,
+        tokens: 0,
+        toolEvidence: false,
+    }) as ProgressState;
+}
+
+function canonical(value: unknown): string {
+    return (
+        JSON.stringify(value, (_key, entry: unknown) => {
+            if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+                return Object.fromEntries(Object.entries(entry).sort(([a], [b]) => a.localeCompare(b)));
+            }
+            return entry;
+        }) ?? 'undefined'
+    );
+}
+
+function fingerprint(value: unknown): string {
+    return createHash('sha256').update(canonical(value)).digest('hex');
+}
+
+function toolFingerprint(toolName: string, args: unknown, result: unknown): string {
+    if (toolName === TOOL.executeCommand) {
+        if (args && typeof args === 'object') {
+            const { description: _description, ...inputs } = args as Record<string, unknown>;
+            args = inputs;
+        }
+        if (typeof result === 'string') {
+            // Node's test reporter adds elapsed times even when the assertions and results are unchanged.
+            result = stripVTControlCharacters(result)
+                .replace(/^([ \t]*[✔✖].*?)\(\d+(?:\.\d+)?ms\)([ \t]*)$/gm, '$1(elapsed)$2')
+                .split('\n')
+                .map((line) =>
+                    /^(?:[#ℹ] )?duration_ms:? \d+(?:\.\d+)?$/.test(line.trim()) ? 'duration_ms <elapsed>' : line,
+                )
+                .join('\n');
+        }
+    }
+    return fingerprint([toolName, args, result]);
+}
+
+function remember(keys: string[], key: string): boolean {
+    if (keys.includes(key)) {
+        return false;
+    }
+    keys.push(key);
+    // Retain digests, not command output, and bound memory even on long runs.
+    if (keys.length > 256) {
+        keys.shift();
+    }
+    return true;
+}
+
+function successful(result: unknown): boolean {
+    if (!result || typeof result !== 'object') {
+        return true;
+    }
+    const value = result as Record<string, unknown>;
+    return value.isError !== true && value.success !== false && !value.error;
+}
+
+/** Observes evidence, not claimed completion. Repeated calls are allowed; only sustained repetition pauses execution. */
+export class ExecutionProgressProcessor implements Processor {
+    readonly id = 'htp-execution-progress';
+    readonly #getLimits: () => ExecutionLimits;
+
+    constructor(limits: Partial<ExecutionLimits> | (() => Partial<ExecutionLimits>) = {}) {
+        if (typeof limits === 'function') {
+            this.#getLimits = () => resolveLimits(limits());
+        } else {
+            const snapshot = resolveLimits(limits);
+            this.#getLimits = () => ({ ...snapshot });
+        }
+    }
+
+    async processInputStep(args: ProcessInputStepArgs) {
+        const state = progressState(args.state, this.#getLimits);
+        const { limits } = state;
+        if (!state.goalBudgetInitialized) {
+            state.goalBudgetInitialized = true;
+            const { sessionId, agent: subagent } = scopeOf(args.requestContext);
+            if (sessionId && args.agent && !subagent && !args.requestContext?.get(FORKED_SUBAGENT)) {
+                const goal = await args.agent.getObjective({ threadId: sessionId });
+                if (goal?.status === 'active') {
+                    const maxRuns = (goal.runsUsed ?? 0) + limits.maxGoalRuns;
+                    if (goal.maxRuns !== maxRuns) {
+                        await args.agent.updateObjectiveOptions({ threadId: sessionId, maxRuns });
+                    }
+                }
+            }
+        }
+        const user = args.messages.findLast(
+            (message) =>
+                message.role === 'user' ||
+                (message.role === 'signal' &&
+                    (message.content.metadata?.signal as { type?: string } | undefined)?.type === 'user'),
+        );
+        if (user) {
+            const key = fingerprint([user.id, user.content]);
+            if (state.userMessage && state.userMessage !== key) {
+                state.seen = [];
+                state.invalidations = [];
+                state.stagnant = 0;
+                state.toolEvidence = false;
+                state.pending = undefined;
+            }
+            state.userMessage = key;
+        }
+        const previous = state.pending;
+        if (previous) {
+            // Unfinished tool calls include approval and background work, not evidence of stagnation.
+            if (previous.polling || previous.results < previous.calls) {
+                state.stagnant = 0;
+            } else if (previous.calls > 0) {
+                state.stagnant = previous.novel ? 0 : state.stagnant + 1;
+            } else if (previous.text.trim()) {
+                const novel = remember(state.seen, fingerprint(['answer', previous.text.trim()]));
+                // New wording is not new tool evidence. Preserve repetition across interleaved status reports.
+                if (!novel) {
+                    state.stagnant += 1;
+                } else if (!state.toolEvidence) {
+                    state.stagnant = 0;
+                }
+            }
+            state.pending = undefined;
+        }
+        args.messageList.clearSystemMessages(this.id);
+        let reason: string | undefined;
+        if (state.steps >= limits.maxSteps) {
+            reason = `Execution paused: the ${limits.maxSteps}-step budget was exhausted.`;
+        } else if (state.tokens >= limits.maxTokens) {
+            reason = `Execution paused: the ${limits.maxTokens}-token budget was exhausted.`;
+        } else if (state.stagnant >= limits.stagnantSteps) {
+            reason = `Execution stalled: ${state.stagnant} evidence steps repeated work without new evidence.`;
+        }
+        if (reason) {
+            const { sessionId, agent: subagent } = scopeOf(args.requestContext);
+            // Forked subagents share the parent's thread but must never pause its objective.
+            if (sessionId && args.agent && !subagent && !args.requestContext?.get(FORKED_SUBAGENT)) {
+                const goal = await args.agent.getObjective({ threadId: sessionId });
+                if (goal?.status === 'active') {
+                    await args.agent.updateObjectiveOptions({
+                        threadId: sessionId,
+                        status: 'paused',
+                        pausedReason: reason,
+                    });
+                }
+            }
+            args.abort(`${reason} Review the outstanding work before explicitly resuming.`, {
+                metadata: { code: 'execution-paused', reason },
+            });
+        }
+        if (state.stagnant > 0) {
+            args.messageList.addSystem(
+                [
+                    `Execution progress warning (${state.stagnant}/${limits.stagnantSteps}).`,
+                    'Recent steps repeated the same evidence. Reuse established verification results unless relevant inputs changed.',
+                    'Address the first actionable outstanding requirement or resolve a specific new uncertainty.',
+                    state.stagnant > 1 && 'Change approach now; do not repeat the same checks or status report.',
+                    'Do not invent additional delivery prerequisites. If a mandatory requirement is genuinely blocked, identify the missing prerequisite and stop.',
+                    'This warning does not grant permissions or authorize delivery actions.',
+                    args.requestContext?.get<typeof GOAL_RECOVERY_CONTEXT, string | undefined>(GOAL_RECOVERY_CONTEXT),
+                ]
+                    .filter(Boolean)
+                    .join(' '),
+                this.id,
+            );
+        }
+        state.steps += 1;
+        return args.messageList;
+    }
+
+    processOutputStep(args: ProcessOutputStepArgs) {
+        const state = progressState(args.state, this.#getLimits);
+        state.tokens += args.usage.totalTokens ?? (args.usage.inputTokens ?? 0) + (args.usage.outputTokens ?? 0);
+        state.pending = {
+            calls: args.toolCalls?.length ?? 0,
+            results: 0,
+            novel: false,
+            polling: false,
+            text: args.text ?? '',
+        };
+        return args.messageList;
+    }
+
+    processToolResult(args: ProcessToolResultArgs) {
+        const state = progressState(args.state, this.#getLimits);
+        const pending = state.pending;
+        if (!pending) {
+            return args.messageList;
+        }
+        pending.results += 1;
+        state.toolEvidence = true;
+        if (args.toolName === TOOL.getProcessOutput) {
+            // Polling is bounded by the execution budgets, not the repetition heuristic.
+            pending.polling = true;
+        } else if (!PLANNING.has(args.toolName)) {
+            const key = toolFingerprint(args.toolName, args.args, args.result);
+            const novel = remember(state.seen, key);
+            pending.novel ||= novel;
+            if (
+                novel &&
+                (MUTATIONS.has(args.toolName) || args.toolName === TOOL.executeCommand) &&
+                successful(args.result) &&
+                remember(state.invalidations, key)
+            ) {
+                // Invalidate once per distinct operation, so alternating old commands cannot continually erase evidence.
+                state.seen = [key];
+            }
+        }
+        return args.messageList;
+    }
+}

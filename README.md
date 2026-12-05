@@ -491,7 +491,74 @@ ORDER BY startedAt;
 
 Use `/goal <objective>` to start work toward a goal that stays attached to the conversation. The selected model also
 evaluates progress. Use `/goal` to view the goal, `/goal edit` to revise it, and `/goal pause`, `/goal resume`, or
-`/goal clear` to manage it.
+`/goal clear` to manage it. Automatic pursuit defaults to 12 goal evaluations per execution. A new execution pursuing
+an active goal receives the configured allowance; an exhausted or stalled goal stays paused until explicitly resumed.
+The displayed evaluation count and ceiling include earlier executions of that goal. A finished model response alone
+does not complete a goal: the existing goal judge still decides whether the objective has been satisfied or requires
+user input.
+
+The runtime also watches execution for repeated tool arguments and results, repeated identical answers, and
+planning-only steps. It warns with recovery guidance, then stops at the configured stagnation threshold (three
+evidence steps by default). New tool evidence resets the counter; rephrasing a status report after tool use does not
+erase repeated-work evidence.
+Successful distinct file edits and new shell operations conservatively invalidate earlier verification evidence,
+once per equivalent operation so alternating old commands cannot continually reset the guard. Live user updates
+reset repetition evidence without replenishing execution budgets. Process-output polling and unfinished tool calls
+are exempt from the repetition heuristic. Calls are not cached or silently skipped; this is a conservative repetition
+detector, not semantic proof of progress or a filesystem fingerprint cache. A repeated opaque command that changes
+files but produces identical output may still look stagnant; obtain fresh evidence of those changes rather than
+repeating it invisibly.
+Configure these limits in **Settings → Agent → Execution limits**. They are persisted in the settings file and are
+also available through `GET` / `PUT /htp/settings`:
+
+| Setting key              | Default | Allowed whole-number range |
+| ------------------------ | ------- | -------------------------- |
+| `executionMaxSteps`      | 120     | 1–10,000                   |
+| `executionMaxTokens`     | 500,000 | 1–100,000,000              |
+| `executionStagnantSteps` | 3       | 1–1,000                    |
+| `goalMaxRuns`            | 12      | 1–1,000                    |
+
+Each execution snapshots its limits when it starts. Changing settings does not shorten, extend, or resume work already
+running or paused. New executions use the new values; a live user update does not replenish the current execution's
+budgets. Steps and reported worker input/output tokens are checked between model calls, not while a tool is running.
+The token setting is not an aggregate cost cap for goal judges or subagents. These limits do not automatically approve
+anything. If an active goal stalls or exhausts an execution budget, its paused reason is saved; inspect the outstanding
+work before using `/goal resume`. Progress guidance also applies when the system prompt is overridden.
+
+#### Durable goal checkpoints
+
+An active goal reuses Mastra's native `task_write`, `task_update`, `task_complete`, and `task_check` list for its criteria.
+The harness does not maintain a second list of descriptions or statuses. Goal-scoped checkpoint metadata adds optional
+flags, blocker/progress claims, and references to observed tool results. Native tasks are required by default; an agent's
+optional flag cannot waive a requirement in the actual user request.
+
+The `task_checkpoint` tool annotates an existing task by `taskId`. Its optional fields are `required`, `blocker`, `note`,
+and `evidenceIds`. Use `null` to clear a blocker or note; an evidence array replaces that task's references. Runtime
+checkpoint context supplies evidence IDs. Invented IDs, IDs from another goal, and subagent writes to the parent
+checkpoint are rejected. Task-list and checkpoint tools themselves do not count as verification evidence.
+
+Observed references contain the tool-call ID, run ID when available, tool name, result digest, and outcome—not copied
+command arguments or output. `returned` means only that a result was observed, not that a test passed or that the result
+supports a particular task. Later observed edit/shell results set `laterMutationAttempt`; this is conservative and does
+not prove that a file changed. Its absence does not establish unchanged inputs. External changes are not tracked.
+Recheck relevance before reusing verification results.
+
+A compact checkpoint is restored from thread state before each model step, independent of conversation compaction or
+runtime restart. Stagnation warnings name the next unblocked required task and include relevant blocker/completion
+claims. This is a planning aid, not dependency inference or permission to deliver incomplete mandatory work.
+`/goal status` shows the next required task and blocker claims, and the existing goal API includes a `checkpoint` projection.
+Pause and resume retain it. Starting, editing, or clearing a goal resets its checkpoint and the conversation's native
+task list so stale criteria cannot become the new goal's work. Conversation history and workspace files are not deleted.
+Changing a task's description invalidates that task's previous metadata and evidence associations.
+
+Retention is bounded: 64 observed references, 64 task metadata entries, and eight references per task. Linked references
+are retained ahead of unlinked ones; when all slots are linked, unlink old references before recording more. The API
+projects up to 32 criteria; model context includes up to 12 concise criteria and eight recent observations. Notes and
+blocker claims are limited to 600 characters each.
+
+Task statuses, notes, blockers, and required flags remain agent claims. Even an entirely completed task list does not
+complete the goal. The existing goal judge still evaluates the actual objective and available evidence; the checkpoint
+never bypasses approvals, resumes a paused goal, or declares success itself.
 
 Use `/daybreak` with a compatible OpenAI model such as GPT-6 Sol to toggle Daybreak Blue for that model in the current
 conversation. The composer shows when it is on. OpenAI checks access for your signed-in account or API project.

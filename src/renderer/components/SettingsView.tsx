@@ -6,6 +6,7 @@ import {
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../../shared/compaction';
 import { DEFAULT_SYSTEM_PROMPT } from '../../shared/default-system-prompt';
+import { DEFAULT_EXECUTION_SETTINGS, EXECUTION_SETTING_RANGES } from '../../shared/execution-limits';
 import {
     type AppSettings,
     DEFAULT_GIT_CO_AUTHOR,
@@ -127,6 +128,29 @@ function NumberSetting({
         />
     );
 }
+
+const EXECUTION_FIELDS = [
+    {
+        key: 'executionMaxSteps',
+        label: 'Model steps per execution',
+        hint: 'Worker model calls allowed before the execution pauses.',
+    },
+    {
+        key: 'executionMaxTokens',
+        label: 'Reported tokens per execution',
+        hint: 'Reported worker input and output tokens, checked between steps. This is not a total cost cap.',
+    },
+    {
+        key: 'executionStagnantSteps',
+        label: 'Stagnation threshold',
+        hint: 'Repeated evidence steps before the runtime pauses for your review.',
+    },
+    {
+        key: 'goalMaxRuns',
+        label: 'Goal evaluations per execution',
+        hint: 'Completion checks allowed in each new execution pursuing an active goal.',
+    },
+] as const;
 
 const SHORTCUTS: [string, string][] = [
     ['Ctrl+N', 'New session'],
@@ -485,6 +509,27 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             <span className="cyber-switch__label">{settings?.codeMode ? 'On' : 'Off'}</span>
                         </label>
                     </Row>
+                </Section>
+                <Section title="Execution limits">
+                    <p className="htp-text-muted">
+                        Changes apply to new executions, not work already running. Paused goals still require an
+                        explicit resume. Enter whole numbers within each field's range.
+                    </p>
+                    {EXECUTION_FIELDS.map(({ key, label, hint }) => (
+                        <Row
+                            key={key}
+                            label={label}
+                            hint={`${hint} Range: ${EXECUTION_SETTING_RANGES[key].min.toLocaleString()}–${EXECUTION_SETTING_RANGES[key].max.toLocaleString()}.`}
+                        >
+                            <NumberSetting
+                                label={label}
+                                value={settings?.[key] ?? DEFAULT_EXECUTION_SETTINGS[key]}
+                                min={EXECUTION_SETTING_RANGES[key].min}
+                                max={EXECUTION_SETTING_RANGES[key].max}
+                                onSave={(value) => save({ [key]: value })}
+                            />
+                        </Row>
+                    ))}
                 </Section>
                 <Section title="Context compaction">
                     <Row

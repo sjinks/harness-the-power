@@ -3,6 +3,9 @@
  * and the renderer (`src/renderer`). Everything here is plain data so it survives JSON and IPC.
  */
 
+import type { ExecutionSettings } from './execution-limits.js';
+import type { GoalCheckpoint } from './goal-progress.js';
+
 /** Handed from the Electron shell to the renderer before it talks to the runtime. */
 export interface BootstrapInfo {
     serverUrl: string;
@@ -268,6 +271,7 @@ export interface ConversationGoal {
     maxRuns: number;
     pausedReason?: string;
     waitingForUser?: boolean;
+    checkpoint?: GoalCheckpoint;
 }
 
 export type GoalAction = { action: 'set' | 'edit'; objective: string } | { action: 'pause' | 'resume' | 'clear' };
@@ -462,7 +466,7 @@ export interface RecordedSystemMessage {
     createdAt: string;
 }
 
-export interface AppSettings {
+export interface AppSettings extends ExecutionSettings {
     recentWorkspaces: string[];
     /** Workspaces whose own `.mcp.json` / `.vscode/mcp.json` servers may start without asking again. */
     trustedWorkspaces: string[];

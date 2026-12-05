@@ -149,7 +149,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
         assert.match(prompt, /^# Available Skills$/m);
         assert.match(prompt, /^- \*\*trace-skill\*\* .*: Skill catalog fixture$/m);
         assert.doesNotMatch(prompt, /<available_skills>/);
-        assert.match(prompt, /When a skill matches the task, load it with `skill` by name\./);
+        assert.match(prompt, /Reuse unchanged loaded instructions while continuing a task/);
         assert.doesNotMatch(prompt, /IMPORTANT: Skills are NOT tools|load Agent Skills listed in your context/);
         assert.equal(prompt.split('Working directory:').length - 1, 1);
         assert.ok(prompt.includes(`Local command execution. Working directory: "${workspace.path}".`));
