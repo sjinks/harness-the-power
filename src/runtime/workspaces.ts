@@ -928,6 +928,23 @@ export class WorkspaceManager {
         }
     }
 
+    /** A deferred rebuild must not start another run with outdated customizations. */
+    static #requireCurrentController(workspace: OpenWorkspace, activeThreadId?: string): void {
+        if (!workspace.stale) {
+            return;
+        }
+        if (
+            activeThreadId !== undefined &&
+            workspace.built.controller.listActiveThreadRuns().some((run) => run.threadId === activeThreadId)
+        ) {
+            return;
+        }
+        throw new RouteError(
+            'Workspace customizations have changed. Wait for active sessions to finish and try again.',
+            409,
+        );
+    }
+
     async #refresh(workspace: OpenWorkspace, options: { force?: boolean }): Promise<boolean> {
         if (!workspace.built || this.#open.get(workspace.controllerId) !== workspace) {
             return false;
@@ -1153,11 +1170,13 @@ export class WorkspaceManager {
             throw new Error('Open the workspace before starting a session in it');
         }
         await this.refresh(workspace);
+        WorkspaceManager.#requireCurrentController(workspace);
         // Without a named model there is nothing to choose from until the catalog has loaded at least once.
         const models = await this.models({ timeoutMs: request.modelId ? CATALOG_WAIT_MS : 0 });
         if (models.length === 0 && !request.modelId && this.#catalogLoad) {
             await this.models();
         }
+        WorkspaceManager.#requireCurrentController(workspace);
         // A custom agent runs on the model its file names unless the session is started on one of its own.
         const disabledAgent = workspace.customizations.agents.some(
             (agent) => agent.id === request.modeId && agent.disabledByUser,
@@ -1441,6 +1460,7 @@ export class WorkspaceManager {
             throw new RouteError('Session not found', 404);
         }
         await this.refresh(workspace);
+        WorkspaceManager.#requireCurrentController(workspace, threadId);
         const session = await WorkspaceManager.resume(workspace, threadId);
         if (!session) {
             throw new RouteError('Session not found', 404);

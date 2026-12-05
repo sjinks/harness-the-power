@@ -1022,4 +1022,70 @@ describe('agent runtime', () => {
             await runtime.call('POST', '/htp/workspaces/refresh', {});
         }
     });
+
+    it('rejects new sessions and idle turns until a deleted agent definition is refreshed', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'htp-agent-refresh-'));
+        const local = join(root, '.github', 'agents', 'refresh-fixture.agent.md');
+        const global = join(runtime.dataDir, 'agents', 'refresh-fixture.agent.md');
+        const agent = (instructions) =>
+            `---\nname: refresh-fixture\ndescription: Refresh fixture\n---\n${instructions}\n`;
+        const request = { workspacePath: root, modeId: 'agent:refresh-fixture', modelId: SCRIPTED };
+        const create = () => runtime.call('POST', '/htp/sessions', request, { raw: true });
+        const send = (id, content) =>
+            runtime.call('POST', `/htp/sessions/${id}/messages`, { workspacePath: root, content }, { raw: true });
+        const prompt = '[mock:prompt-count] "Local fixture instructions" "Global fixture instructions"';
+        const conflict = {
+            status: 409,
+            body: { error: 'Workspace customizations have changed. Wait for active sessions to finish and try again.' },
+        };
+        let observed;
+        try {
+            mkdirSync(join(root, '.github', 'agents'), { recursive: true });
+            mkdirSync(join(runtime.dataDir, 'agents'), { recursive: true });
+            writeFileSync(local, agent('Local fixture instructions'));
+            writeFileSync(global, agent('Global fixture instructions'));
+            const { controllerId: fixtureController } = await runtime.call('POST', '/htp/workspaces/open', {
+                path: root,
+            });
+            const client = (id) => runtime.client.getAgentController(fixtureController).session(id);
+            const answer = async (id) => {
+                const stream = observe(runtime.client, fixtureController, id);
+                try {
+                    assert.equal((await send(id, prompt)).status, 200);
+                    const end = await stream.waitFor((event) => event.type === 'agent_end');
+                    assert.equal(end.reason, 'complete');
+                    return assistantText(id, client(id));
+                } finally {
+                    stream.close();
+                }
+            };
+            const first = await create();
+            assert.equal(first.status, 200);
+            assert.match(await answer(first.body.id), /"Local fixture instructions": 1\b/);
+            const idle = await create();
+            assert.equal(idle.status, 200);
+
+            observed = observe(runtime.client, fixtureController, first.body.id);
+            assert.equal((await send(first.body.id, '[mock:slow]')).status, 200);
+            await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta');
+            rmSync(local);
+            assert.deepEqual(await create(), conflict);
+            assert.deepEqual(await send(idle.body.id, prompt), conflict);
+            const sessions = await runtime.call('GET', `/htp/sessions?workspace=${encode(root)}`);
+            assert.deepEqual(sessions.map(({ id }) => id).sort(), [first.body.id, idle.body.id].sort());
+            assert.equal((await observed.waitFor((event) => event.type === 'agent_end')).reason, 'complete');
+
+            const refreshed = await create();
+            assert.equal(refreshed.status, 200);
+            assert.equal(refreshed.body.modeId, 'agent:refresh-fixture');
+            const text = await answer(refreshed.body.id);
+            assert.match(text, /"Global fixture instructions": 1\b/);
+            assert.match(text, /"Local fixture instructions": 0\b/);
+        } finally {
+            observed?.close();
+            await runtime.call('POST', '/htp/workspaces/close', { path: root });
+            rmSync(root, { recursive: true, force: true });
+            rmSync(global, { force: true });
+        }
+    });
 });
