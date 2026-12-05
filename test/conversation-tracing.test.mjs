@@ -141,7 +141,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
     assert.doesNotMatch(sharedPrefix, /^Working directory:/m);
     assert.ok(buildPrompt.startsWith(sharedPrefix));
     assert.match(customPrompt, /Trace fixture custom instructions\./);
-    assert.ok(customPrompt.includes('Co-Authored-By: sahaayaka[bot] <sahaayaka@users.noreply.github.com>'));
+    assert.ok(customPrompt.includes('Co-Authored-By: Sahaayaka <172057367+sahaayaka[bot]@users.noreply.github.com>'));
     assert.ok(buildPrompt.includes(`Co-Authored-By: ${configuredCoAuthor}`));
     for (const prompt of [buildPrompt, customPrompt]) {
         assert.doesNotMatch(prompt, /^(?:Workspace|Date|Mode|Git branch):/m);

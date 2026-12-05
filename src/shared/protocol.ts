@@ -454,7 +454,7 @@ export interface ExternalFolderGrant {
     access: 'read' | 'write';
 }
 
-export const DEFAULT_GIT_CO_AUTHOR = 'sahaayaka[bot] <sahaayaka@users.noreply.github.com>';
+export const DEFAULT_GIT_CO_AUTHOR = 'Sahaayaka <172057367+sahaayaka[bot]@users.noreply.github.com>';
 
 export interface RecordedSystemMessage {
     role: 'system';
