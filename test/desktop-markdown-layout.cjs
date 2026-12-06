@@ -5,6 +5,7 @@ const console = require('node:console');
 const { mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const { clearTimeout, setTimeout } = require('node:timers');
 const { app, BrowserWindow } = require('electron');
 
 const profile = mkdtempSync(join(tmpdir(), 'htp-markdown-layout-'));
@@ -54,8 +55,17 @@ async function run() {
     try {
         await server.listen();
         await window.loadURL(`${server.resolvedUrls.local[0]}__markdown_layout`);
-        const results = await window.webContents.executeJavaScript(`(async () => {
-            await window.fixtureReady;
+        let readinessTimer;
+        // Bound the wait in the main process: a failed renderer import never resolves fixtureReady.
+        await Promise.race([
+            window.webContents.executeJavaScript('window.fixtureReady'),
+            new Promise((_, reject) => {
+                readinessTimer = setTimeout(() => {
+                    reject(new Error('Markdown fixture did not become ready within 10 seconds'));
+                }, 10_000);
+            }),
+        ]).finally(() => clearTimeout(readinessTimer));
+        const results = await window.webContents.executeJavaScript(`(() => {
             return [...document.querySelectorAll('section')].map((section) => {
                 const md = section.querySelector('.htp-md');
                 const quotes = [...md.querySelectorAll('blockquote')];
