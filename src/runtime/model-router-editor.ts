@@ -1,4 +1,14 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+    closeSync,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    openSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    writeFileSync,
+} from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { dump, load } from 'js-yaml';
@@ -28,6 +38,23 @@ function canonical(document: ModelRouterDocument): string {
     });
 }
 
+/** Trust the configured home itself, but never follow redirected destination directories beneath it. */
+function validatePersonalDirectory(directory: string, home: string): void {
+    const trustedHome = resolve(home);
+    for (let current = directory; current !== trustedHome; current = dirname(current)) {
+        const status = lstatSync(current, { throwIfNoEntry: false });
+        if (status && !status.isDirectory()) {
+            throw new RouteError(
+                'Personal model-router directories must be real directories, not symbolic links.',
+                403,
+            );
+        }
+        if (current === dirname(current)) {
+            break;
+        }
+    }
+}
+
 /** Save only personal router definitions, never a workspace-selected destination. */
 export function saveModelRouter(paths: Pick<RuntimePaths, 'home' | 'copilotHome'>, input: unknown): string {
     const parsed = requestSchema.safeParse(input);
@@ -50,6 +77,7 @@ export function saveModelRouter(paths: Pick<RuntimePaths, 'home' | 'copilotHome'
     ) {
         throw new RouteError('Router files must be directly inside a supported personal model-routers directory.', 403);
     }
+    validatePersonalDirectory(dirname(file), paths.home);
     if (path) {
         if (!existsSync(file) || !lstatSync(file).isFile()) {
             throw new RouteError('The router file is missing or is not a regular file. Reload before editing.', 409);
@@ -70,9 +98,21 @@ export function saveModelRouter(paths: Pick<RuntimePaths, 'home' | 'copilotHome'
         }
     }
     mkdirSync(dirname(file), { recursive: true });
+    validatePersonalDirectory(dirname(file), paths.home);
     const content = dump(document, { noRefs: true, lineWidth: 100 });
     if (!path) {
-        writeFileSync(file, content, { flag: 'wx', mode: 0o600 });
+        // Cleanup belongs only to this exclusive open; an open failure must never remove another writer's file.
+        const descriptor = openSync(file, 'wx', 0o600);
+        try {
+            try {
+                writeFileSync(descriptor, content);
+            } finally {
+                closeSync(descriptor);
+            }
+        } catch (error) {
+            rmSync(file, { force: true });
+            throw error;
+        }
     } else {
         const temporary = `${file}.${randomUUID()}.tmp`;
         try {

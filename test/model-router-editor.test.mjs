@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -106,6 +107,122 @@ test('validation rejects invalid routes and destinations before changing files',
     await symlink(outside, linked);
     assert.throws(() => saveModelRouter(paths, { path: linked, expected: document, document }), { status: 409 });
     assert.deepEqual(load(await readFile(outside, 'utf8')), document);
+});
+
+for (const redirected of ['.agents', '.agents/model-routers', '.copilot', '.copilot/model-routers']) {
+    test(`personal saves reject the redirected ${redirected} directory`, async (t) => {
+        const paths = await fixture(t);
+        const workspace = join(paths.home, 'workspace');
+        const directory = join(paths.home, redirected);
+        const root = redirected.endsWith('model-routers') ? workspace : join(workspace, 'model-routers');
+        await mkdir(root, { recursive: true });
+        await mkdir(join(directory, '..'), { recursive: true });
+        await symlink(workspace, directory);
+        const original = join(root, 'existing.model-router.yaml');
+        await writeFile(original, dump(document));
+        const before = (await readdir(workspace, { recursive: true })).sort();
+        if (redirected.startsWith('.agents')) {
+            assert.throws(() => saveModelRouter(paths, { name: 'new-router', document }), { status: 403 });
+            assert.equal(existsSync(join(root, 'new-router.model-router.yaml')), false);
+        }
+        const edited = { ...document, 'display-name': 'Must not replace the workspace router' };
+        assert.throws(
+            () =>
+                saveModelRouter(paths, {
+                    path: join(
+                        paths.home,
+                        redirected.startsWith('.agents') ? '.agents' : '.copilot',
+                        'model-routers',
+                        'existing.model-router.yaml',
+                    ),
+                    expected: document,
+                    document: edited,
+                }),
+            { status: 403 },
+        );
+        assert.deepEqual(load(await readFile(original, 'utf8')), document);
+        assert.deepEqual((await readdir(workspace, { recursive: true })).sort(), before);
+    });
+}
+
+function failRouterWrites(t, code) {
+    const original = fs.writeFileSync;
+    const error = Object.assign(new Error(`Injected partial write: ${code}`), { code });
+    let descriptor;
+    // Simulate the OS accepting a prefix before failing; keep actual open/write/cleanup and discovery code.
+    const write = t.mock.method(fs, 'writeFileSync', (destination, content, options) => {
+        descriptor = destination;
+        original(destination, String(content).slice(0, 20), options);
+        throw error;
+    });
+    syncBuiltinESMExports();
+    const restore = () => {
+        write.mock.restore();
+        syncBuiltinESMExports();
+    };
+    t.after(restore);
+    return { error, restore, descriptor: () => descriptor };
+}
+
+for (const code of ['ENOSPC', 'EFBIG']) {
+    test(`a partial ${code} create closes and removes only its new file so retry succeeds`, async (t) => {
+        const paths = await fixture(t);
+        const file = join(paths.home, '.agents/model-routers/retry.model-router.yaml');
+        const failure = failRouterWrites(t, code);
+        assert.throws(() => saveModelRouter(paths, { name: 'retry', document }), failure.error);
+        assert.equal(existsSync(file), false);
+        assert.throws(() => fs.fstatSync(failure.descriptor()), { code: 'EBADF' });
+        failure.restore();
+        assert.equal(saveModelRouter(paths, { name: 'retry', document }), file);
+        assert.deepEqual(load(await readFile(file, 'utf8')), document);
+        assert.deepEqual(
+            discoverModelRouters(paths).routers.map((router) => router.id),
+            ['router:retry'],
+        );
+    });
+}
+
+test('a failed replacement write preserves the original and removes its temporary file', async (t) => {
+    const paths = await fixture(t);
+    const file = saveModelRouter(paths, { name: 'original', document });
+    const before = await readFile(file, 'utf8');
+    const failure = failRouterWrites(t, 'ENOSPC');
+    assert.throws(
+        () =>
+            saveModelRouter(paths, {
+                path: file,
+                expected: document,
+                document: { ...document, 'display-name': 'Replacement' },
+            }),
+        failure.error,
+    );
+    failure.restore();
+    assert.equal(await readFile(file, 'utf8'), before);
+    assert.deepEqual(await readdir(join(paths.home, '.agents/model-routers')), ['original.model-router.yaml']);
+});
+
+test('an exclusive-open collision never removes the file created by the competing writer', async (t) => {
+    const paths = await fixture(t);
+    const file = join(paths.home, '.agents/model-routers/race.model-router.yaml');
+    const original = fs.openSync;
+    const open = t.mock.method(fs, 'openSync', (destination, flags, mode) => {
+        if (destination === file && flags === 'wx') {
+            const descriptor = original(file, 'wx', 0o600);
+            try {
+                fs.writeSync(descriptor, 'competing writer contents');
+            } finally {
+                fs.closeSync(descriptor);
+            }
+        }
+        return original(destination, flags, mode);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+        open.mock.restore();
+        syncBuiltinESMExports();
+    });
+    assert.throws(() => saveModelRouter(paths, { name: 'race', document }), { code: 'EEXIST' });
+    assert.equal(await readFile(file, 'utf8'), 'competing writer contents');
 });
 
 test('management API creates and updates discoverable routers while reporting catalog diagnostics', async (t) => {
