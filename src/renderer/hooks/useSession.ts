@@ -8,6 +8,7 @@ import {
 import type { ConversationGoal, PermissionPolicyView, PermissionRulesView } from '../../shared/protocol';
 import type { ModelSelection } from '../../shared/model-router';
 import type { ContextWindowUsage } from '../../shared/context-window';
+import { goalMaxRunsFromNative } from '../../shared/execution-limits';
 import type { Api, SessionRouting } from '../api/client';
 import { errorMessage } from '../lib/format';
 import { isUserMessage, pendingUserMessage, userMessageTextParts } from '../lib/messages';
@@ -366,7 +367,14 @@ export class SessionConnection {
                 const { objective, status, iteration, maxRuns, pausedReason, waitingForUser, pending } = event.payload;
                 if (!pending) {
                     this.view.set({
-                        goal: { objective, status, runsUsed: iteration, maxRuns, pausedReason, waitingForUser },
+                        goal: {
+                            objective,
+                            status,
+                            runsUsed: iteration,
+                            maxRuns: goalMaxRunsFromNative(maxRuns),
+                            pausedReason,
+                            waitingForUser,
+                        },
                     });
                 }
                 break;

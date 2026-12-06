@@ -519,7 +519,7 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                         <Row
                             key={key}
                             label={label}
-                            hint={`${hint} Range: ${EXECUTION_SETTING_RANGES[key].min.toLocaleString()}–${EXECUTION_SETTING_RANGES[key].max.toLocaleString()}.`}
+                            hint={`${hint} 0 = disabled. Range: ${EXECUTION_SETTING_RANGES[key].min.toLocaleString()}–${EXECUTION_SETTING_RANGES[key].max.toLocaleString()}.`}
                         >
                             <NumberSetting
                                 label={label}

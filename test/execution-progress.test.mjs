@@ -582,6 +582,56 @@ test('planning-only steps and repeated final answers cannot keep a run alive', a
     await assert.rejects(answer.input(), /Execution stalled/);
 });
 
+test('disabled step and token limits leave the other finite budget active', async () => {
+    for (const { limits, reason } of [
+        { limits: { maxSteps: 0, maxTokens: 10, stagnantSteps: 0 }, reason: /10-token budget/ },
+        { limits: { maxSteps: 2, maxTokens: 0, stagnantSteps: 0 }, reason: /2-step budget/ },
+    ]) {
+        const f = fixture(limits);
+        await f.input();
+        f.output(0, 'Still working', 5);
+        await f.input();
+        f.output(0, 'Still working', 5);
+        await assert.rejects(f.input(), reason);
+    }
+});
+
+test('disabling stagnation allows repeated evidence but preserves the finite step budget', async () => {
+    const f = fixture({ maxSteps: 6, maxTokens: 0, stagnantSteps: 0 });
+    for (let index = 0; index < 6; index += 1) {
+        await f.tool();
+    }
+    assert.equal(f.warnings.length, 0, 'a disabled threshold must not emit misleading /0 warnings');
+    await assert.rejects(f.input(), /6-step budget/);
+});
+
+test('finite stagnation still pauses when step and token budgets are disabled', async () => {
+    const f = fixture({ maxSteps: 0, maxTokens: 0, stagnantSteps: 1 });
+    await f.tool();
+    await f.tool();
+    await assert.rejects(f.input(), /Execution stalled: 1 evidence steps/);
+});
+
+test('all disabled processor limits continue beyond default budgets without warnings', async () => {
+    const f = fixture({ maxSteps: 0, maxTokens: 0, stagnantSteps: 0, maxGoalRuns: 0 });
+    for (let index = 0; index < 121; index += 1) {
+        assert.strictEqual(await f.input(), f.context.messageList);
+        f.output(0, 'Still working', 500_001);
+    }
+    assert.equal(f.warnings.length, 0);
+});
+
+test('disabling a limit applies only to new executions, not the active snapshot', async () => {
+    const limits = { maxSteps: 1 };
+    const active = fixture(() => limits);
+    await active.input();
+    limits.maxSteps = 0;
+    await assert.rejects(active.input(), /1-step budget/);
+    const next = fixture(() => limits);
+    await next.input();
+    assert.strictEqual(await next.input(), next.context.messageList);
+});
+
 test('polling and pending approvals are exempt from stagnation but not execution budgets', async () => {
     const poll = fixture({ maxSteps: 6 });
     for (let index = 0; index < 6; index += 1) {
@@ -933,12 +983,13 @@ async function agentFixture(t, { model, tools, scorer, limits, maxSteps = 30 }) 
     const requestContext = new RequestContext([['controller', { sessionId: 'progress-thread' }]]);
     return {
         agent,
-        async run() {
+        async run(abortSignal) {
             const runId = randomUUID();
             runs.push(runId);
             return agent.generate('Implement the missing requirement', {
                 runId,
                 maxSteps,
+                abortSignal,
                 requestContext,
                 memory: { thread: 'progress-thread', resource: 'progress-resource' },
             });
@@ -1020,7 +1071,7 @@ test('native Mastra steps count reported input and output tokens once each', asy
     assert.match(result.tripwire?.reason ?? '', /10-token budget was exhausted \(12 reported input\/output tokens/);
 });
 
-test('Mastra runs the guard across real tool-loop steps and persists a paused goal', async (t) => {
+test('native tool-loop stagnation still pauses a goal with its evaluation limit disabled', async (t) => {
     let executions = 0;
     const model = new MastraLanguageModelV2Mock({
         doGenerate: async () => ({
@@ -1032,6 +1083,7 @@ test('Mastra runs the guard across real tool-loop steps and persists a paused go
     });
     const { agent, run } = await agentFixture(t, {
         model,
+        limits: { maxGoalRuns: 0 },
         tools: {
             verify: {
                 description: 'Verify',
@@ -1091,6 +1143,104 @@ test('the native loop pauses rewritten Code Mode batches instead of rereading fo
     assert.equal(executions, 4);
     assert.match(result.tripwire?.reason ?? '', /Execution stalled/);
     assert.equal((await agent.getObjective({ threadId: 'progress-thread' })).status, 'paused');
+});
+
+test('zero goal budget survives native evaluation beyond both native defaults and still completes', async (t) => {
+    let evaluations = 0;
+    // Only the external model and judge are deterministic; native goal storage and evaluation run unchanged.
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async () => ({
+            content: [{ type: 'text', text: 'Still working on the requirement.' }],
+            finishReason: 'stop',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            warnings: [],
+        }),
+    });
+    const scorer = createScorer({ id: 'unlimited-budget-fixture', description: 'Complete after 51 evaluations.' })
+        .generateScore(() => {
+            evaluations += 1;
+            return evaluations === 51 ? 1 : 0;
+        })
+        .generateReason(() => 'Continue the remaining work.');
+    const { agent, run } = await agentFixture(t, {
+        model,
+        scorer,
+        limits: { maxSteps: 0, maxTokens: 0, stagnantSteps: 0, maxGoalRuns: 0 },
+        maxSteps: NATIVE_EXECUTION_MAX_STEPS,
+    });
+    const result = await run();
+    assert.equal(result.tripwire, undefined);
+    const goal = await agent.getObjective({ threadId: 'progress-thread' });
+    assert.equal(goal.status, 'done');
+    assert.equal(goal.runsUsed, 51);
+    assert.equal(evaluations, 51);
+});
+
+test('manual cancellation still stops native execution with all limits disabled', { timeout: 15000 }, async (t) => {
+    const stop = new AbortController();
+    let evaluations = 0;
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async () => ({
+            content: [{ type: 'text', text: 'Still working.' }],
+            finishReason: 'stop',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            warnings: [],
+        }),
+    });
+    const scorer = createScorer({ id: 'cancel-disabled-fixture', description: 'Await user cancellation.' })
+        .generateScore(() => {
+            evaluations += 1;
+            if (evaluations === 3) {
+                stop.abort();
+            }
+            // Bound a broken cancellation path without relying on a timeout to prove it stopped.
+            return evaluations >= 4 ? 1 : 0;
+        })
+        .generateReason(() => 'Continue working.');
+    const { agent, run } = await agentFixture(t, {
+        model,
+        scorer,
+        limits: { maxSteps: 0, maxTokens: 0, stagnantSteps: 0, maxGoalRuns: 0 },
+    });
+    await run(stop.signal);
+    assert.equal(evaluations, 3);
+    assert.equal((await agent.getObjective({ threadId: 'progress-thread' })).status, 'active');
+});
+
+test('disabled goal budgets require explicit resume and can later be replaced by a finite budget', async (t) => {
+    const limits = { maxGoalRuns: 1, maxSteps: 0, maxTokens: 0, stagnantSteps: 0 };
+    let evaluations = 0;
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async () => ({
+            content: [{ type: 'text', text: 'Continue the requirement.' }],
+            finishReason: 'stop',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            warnings: [],
+        }),
+    });
+    const scorer = createScorer({ id: 'resume-disabled-fixture', description: 'Continue until the fixture pauses.' })
+        .generateScore(() => {
+            evaluations += 1;
+            if (evaluations === 2) {
+                limits.maxGoalRuns = 2;
+            }
+            return 0;
+        })
+        .generateReason(() => 'Continue working.');
+    const { agent, run } = await agentFixture(t, { model, scorer, limits: () => limits, maxSteps: 4 });
+    await run();
+    limits.maxGoalRuns = 0;
+    assert.equal((await agent.getObjective({ threadId: 'progress-thread' })).status, 'paused');
+    await agent.updateObjectiveOptions({ threadId: 'progress-thread', status: 'active' });
+    await run();
+    const unlimited = await agent.getObjective({ threadId: 'progress-thread' });
+    assert.equal(unlimited.status, 'active', 'changing to a finite limit must not alter the active snapshot');
+    assert.equal(unlimited.runsUsed, 5);
+    await run();
+    const finite = await agent.getObjective({ threadId: 'progress-thread' });
+    assert.equal(finite.status, 'paused');
+    assert.equal(finite.runsUsed, 7);
+    assert.equal(finite.maxRuns, 7, 'renewed finite budgets start from the already consumed evaluations');
 });
 
 test('goal budgets stay fixed while running and use new settings only after explicit resume', async (t) => {
