@@ -207,7 +207,43 @@ async function saveTranscript(filename: string, content: string, format: 'md' | 
     return true;
 }
 
+const pendingCommands = new WeakMap<AppController, Set<string>>();
+
+function clearCommandProgress(app: AppController, threadId: string): void {
+    app.set((state) => {
+        const commandProgress = new Map(state.commandProgress);
+        commandProgress.delete(threadId);
+        return { commandProgress };
+    });
+}
+
+/** Shared by slash commands and direct controls, including duplicate suppression while a result dialog is open. */
 export async function runSessionCommand(
+    app: AppController,
+    session: SessionConnection,
+    name: (typeof SESSION_COMMANDS)[number]['id'],
+    args: string,
+): Promise<void> {
+    let pending = pendingCommands.get(app);
+    if (!pending) {
+        pending = new Set();
+        pendingCommands.set(app, pending);
+    }
+    if (pending.has(session.threadId)) {
+        return;
+    }
+    pending.add(session.threadId);
+    const progress = SESSION_COMMANDS.find((command) => command.id === name)!.progress;
+    app.set((state) => ({ commandProgress: new Map(state.commandProgress).set(session.threadId, progress) }));
+    try {
+        await executeSessionCommand(app, session, name, args);
+    } finally {
+        pending.delete(session.threadId);
+        clearCommandProgress(app, session.threadId);
+    }
+}
+
+async function executeSessionCommand(
     app: AppController,
     session: SessionConnection,
     name: (typeof SESSION_COMMANDS)[number]['id'],
@@ -221,6 +257,7 @@ export async function runSessionCommand(
             return;
         }
         const snapshot = await app.api.contextSnapshot(threadId, workspacePath);
+        clearCommandProgress(app, threadId);
         void session.refreshContextWindow();
         const json = `${JSON.stringify(snapshot, null, 2)}\n`;
         if (action === 'save') {
