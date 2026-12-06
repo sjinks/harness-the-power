@@ -1023,6 +1023,85 @@ describe('agent runtime', () => {
         }
     });
 
+    it('refreshes idle workspaces and Quick Chat while another workspace waits for approval', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'htp-independent-refresh-'));
+        const busyRoot = mkdtempSync(join(tmpdir(), 'htp-busy-workspace-'));
+        const instructions = join(root, 'AGENTS.md');
+        const create = () =>
+            runtime.call('POST', '/htp/sessions', { workspacePath: root, modelId: SCRIPTED }, { raw: true });
+        let observed;
+        let busyClient;
+        let approval;
+        try {
+            writeFileSync(instructions, 'Original workspace guidance.\n');
+            const target = await runtime.call('POST', '/htp/workspaces/open', { path: root });
+            const busy = await runtime.call('POST', '/htp/workspaces/open', { path: busyRoot });
+            const idle = await create();
+            assert.equal(idle.status, 200);
+            const session = await runtime.call('POST', '/htp/sessions', {
+                workspacePath: busyRoot,
+                modelId: SCRIPTED,
+                permissions: 'manual',
+            });
+            busyClient = runtime.client.getAgentController(busy.controllerId).session(session.id);
+            observed = observe(runtime.client, busy.controllerId, session.id);
+            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
+                workspacePath: busyRoot,
+                content: 'Wait for approval [mock:command]',
+            });
+            approval = await observed.waitFor((event) => event.type === 'tool_approval_required');
+
+            writeFileSync(instructions, 'Updated workspace guidance.\n');
+            const created = await create();
+            assert.equal(created.status, 200, JSON.stringify(created.body));
+            const prompt = '[mock:prompt-count] "Original workspace guidance." "Updated workspace guidance."';
+            for (const id of [created.body.id, idle.body.id]) {
+                const stream = observe(runtime.client, target.controllerId, id);
+                try {
+                    const sent = await runtime.call(
+                        'POST',
+                        `/htp/sessions/${id}/messages`,
+                        { workspacePath: root, content: prompt },
+                        { raw: true },
+                    );
+                    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+                    assert.equal((await stream.waitFor((event) => event.type === 'agent_end')).reason, 'complete');
+                    const text = await assistantText(
+                        id,
+                        runtime.client.getAgentController(target.controllerId).session(id),
+                    );
+                    assert.match(text, /"Updated workspace guidance\.": 1\b/);
+                    assert.match(text, /"Original workspace guidance\.": 0\b/);
+                } finally {
+                    stream.close();
+                }
+            }
+            const quick = await runtime.call('POST', '/htp/workspaces/refresh', { force: true }, { raw: true });
+            assert.equal(quick.status, 200, JSON.stringify(quick.body));
+            assert.equal(quick.body.rebuilt, true);
+            const quickSession = await runtime.call('POST', '/htp/sessions', { modelId: SCRIPTED }, { raw: true });
+            assert.equal(quickSession.status, 200, JSON.stringify(quickSession.body));
+            assert.equal(quickSession.body.workspacePath, undefined);
+            assert.equal(
+                observed.events.some((event) => event.type === 'agent_end'),
+                false,
+            );
+            assert.equal((await busyClient.approveTool(approval.toolCallId, false)).ok, true);
+            approval = undefined;
+            assert.equal((await observed.waitFor((event) => event.type === 'agent_end')).reason, 'complete');
+        } finally {
+            if (approval) {
+                await busyClient.approveTool(approval.toolCallId, false);
+                await observed.waitFor((event) => event.type === 'agent_end');
+            }
+            observed?.close();
+            for (const path of [root, busyRoot]) {
+                await runtime.call('POST', '/htp/workspaces/close', { path });
+                rmSync(path, { recursive: true, force: true });
+            }
+        }
+    });
+
     it('rejects new sessions and idle turns until a deleted agent definition is refreshed', async () => {
         const root = mkdtempSync(join(tmpdir(), 'htp-agent-refresh-'));
         const local = join(root, '.github', 'agents', 'refresh-fixture.agent.md');

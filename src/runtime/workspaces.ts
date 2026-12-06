@@ -935,7 +935,9 @@ export class WorkspaceManager {
         }
         if (
             activeThreadId !== undefined &&
-            workspace.built.controller.listActiveThreadRuns().some((run) => run.threadId === activeThreadId)
+            workspace.built.controller
+                .listActiveThreadRuns()
+                .some((run) => run.resourceId === workspace.resourceId && run.threadId === activeThreadId)
         ) {
             return;
         }
@@ -961,7 +963,9 @@ export class WorkspaceManager {
         if (!options.force && !workspace.stale && before === workspace.fingerprint) {
             return false;
         }
-        if (workspace.built.controller.listActiveThreadRuns().length > 0) {
+        // Mastra's run registry is shared by controllers using the same pubsub. Only this
+        // workspace's resource can prevent replacing its controller.
+        if (workspace.built.controller.listActiveThreadRuns().some((run) => run.resourceId === workspace.resourceId)) {
             // Never interrupt a running agent; the next send or periodic refresh picks the change up.
             workspace.stale = true;
             return false;
