@@ -8,15 +8,33 @@ export interface FileTarget {
 
 export type FileCommand = 'new-file' | 'new-folder' | 'rename' | 'delete' | 'copy-full-path' | 'copy-relative-path';
 
-export function treePath(parent: string, name: string): string {
-    return `${parent.endsWith('/') ? parent.slice(0, -1) : parent}/${name}`;
+function normalizedPath(path: string): string {
+    // A backslash is a filename character on POSIX, but a separator in drive/UNC paths.
+    const forward = path.startsWith('/') ? path : path.replaceAll('\\', '/');
+    if (/^(?:[a-z]:)?\/$/i.test(forward)) {
+        return forward;
+    }
+    let end = forward.length;
+    while (end > 0 && forward[end - 1] === '/') {
+        end -= 1;
+    }
+    return forward.slice(0, end);
 }
 
-function relativePath(root: string, path: string): string {
+export function treePath(parent: string, name: string): string {
+    const root = normalizedPath(parent);
+    return `${root.endsWith('/') ? root.slice(0, -1) : root}/${name}`;
+}
+
+export function relativeFilePath(root: string, path: string): string {
+    root = normalizedPath(root);
+    path = normalizedPath(path);
     return path === root ? '.' : path.slice(root.endsWith('/') ? root.length : root.length + 1);
 }
 
 function containsPath(root: string, path: string): boolean {
+    root = normalizedPath(root);
+    path = normalizedPath(path);
     return path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`);
 }
 
@@ -38,12 +56,14 @@ function validName(value: string): string {
 
 /** File tree actions share prompts and preserve editor identity when paths change. */
 export async function runFileCommand(app: AppController, target: FileTarget, command: FileCommand): Promise<void> {
-    const { path, workspacePath, type } = target;
+    const path = normalizedPath(target.path);
+    const workspacePath = normalizedPath(target.workspacePath);
+    const { type } = target;
     if (!containsPath(workspacePath, path)) {
         throw new Error('The selected entry is outside this workspace.');
     }
     if (command === 'copy-full-path' || command === 'copy-relative-path') {
-        const text = command === 'copy-full-path' ? path : relativePath(workspacePath, path);
+        const text = command === 'copy-full-path' ? path : relativeFilePath(workspacePath, path);
         await (window.htp ? window.htp.copyText(text) : navigator.clipboard.writeText(text));
         app.toast('success', 'Path copied', text);
         return;
@@ -88,11 +108,11 @@ export async function runFileCommand(app: AppController, target: FileTarget, com
                 if (!tab.path || !containsPath(path, tab.path)) {
                     return tab;
                 }
-                const next = destination + tab.path.slice(path.length);
+                const next = destination + normalizedPath(tab.path).slice(path.length);
                 return {
                     ...tab,
                     path: next,
-                    relativePath: relativePath(workspacePath, next),
+                    relativePath: relativeFilePath(tab.workspacePath ?? workspacePath, next),
                     title: tab.kind === 'file' ? next.slice(next.lastIndexOf('/') + 1) : tab.title,
                 };
             }),

@@ -21,7 +21,10 @@ const entries = new Map([
     [root, [{name: 'Top α.txt', type: 'file'}, {name: 'src folder', type: 'directory'}]],
     [folder, [{name: 'β notes.md', type: 'file'}]],
 ]);
-const fixture = window.fixture = { app, requests: [], copied: [] };
+const fixture = window.fixture = {
+    app, requests: [], copied: [],
+    emptyRoot: () => { entries.set(root, []); app.filesChanged(); },
+};
 const parent = (path) => path.slice(0, path.lastIndexOf('/'));
 const name = (path) => path.slice(path.lastIndexOf('/') + 1);
 // Only HTTP and clipboard are faked. Real prompts, commands, tree/store and menu focus behavior run unchanged.
@@ -108,7 +111,15 @@ async function run() {
             button('Files').click();
             await wait(() => row('Top α.txt'));
             const tree = document.querySelector('[role="tree"]');
-            context(tree);
+            const backgroundMenu = () => {
+                const body = document.querySelector('.htp-secondary__body').getBoundingClientRect();
+                const x = body.left + body.width / 2;
+                const y = body.bottom - 12;
+                const hit = document.elementFromPoint(x, y);
+                check(hit && hit.closest('[role="tree"]') === tree, 'blank sidebar space is not covered by the Files tree');
+                hit.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: x, clientY: y}));
+            };
+            backgroundMenu();
             await wait(() => document.querySelector('[role="menu"]'));
             check(!button('Rename') && !button('Delete'), 'workspace root mutation must not be offered');
             const bounds = document.querySelector('[role="menu"]').getBoundingClientRect();
@@ -185,6 +196,16 @@ async function run() {
             await wait(() => document.querySelector('[role="menu"]'));
             document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
             await wait(() => !document.querySelector('[role="menu"]'));
+            window.fixture.emptyRoot();
+            await wait(() => !row('Top α.txt'));
+            backgroundMenu();
+            await wait(() => document.querySelector('[role="menu"]'));
+            check(!button('Rename') && !button('Delete'), 'empty-tree background must target the workspace root');
+            button('New File').click();
+            await wait(() => window.fixture.app.state.dialogs.length === 1);
+            window.fixture.app.answerDialog(undefined);
+            await wait(() => window.fixture.app.state.dialogs.length === 0);
+            check(window.fixture.requests.length === 4, 'cancelled empty-root creation mutated files');
             context(tree);
             await wait(() => document.querySelector('[role="menu"]'));
             window.fixture.app.set({draft: {...window.fixture.app.state.draft, workspacePath: '/other workspace'}});

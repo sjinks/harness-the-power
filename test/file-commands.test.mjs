@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +10,7 @@ import { createEntry, deleteEntry, renameEntry } from '../dist/runtime/files.js'
 
 const server = await createServer({ configFile: false, server: { middlewareMode: true }, appType: 'custom' });
 after(() => server.close());
-const { runFileCommand } = await server.ssrLoadModule('/src/renderer/lib/file-commands.ts');
+const { relativeFilePath, runFileCommand, treePath } = await server.ssrLoadModule('/src/renderer/lib/file-commands.ts');
 const { AppController } = await server.ssrLoadModule('/src/renderer/state/controller.ts');
 
 async function fixture(t) {
@@ -147,6 +149,150 @@ test('collisions reject create and rename without overwriting files or changing 
     renameEntry(f.file, f.file);
     assert.equal(await readFile(f.file, 'utf8'), 'original');
     assert.equal(f.app.state.fileRevision, 0);
+});
+
+test('nested-workspace renames retain each tab workspace and its relative language-server path', async (t) => {
+    const f = await fixture(t);
+    const source = join(f.folder, 'src');
+    await mkdir(source);
+    for (const name of ['a.ts', 'b.ts', 'c.ts']) {
+        await writeFile(join(source, name), name);
+    }
+    await f.app.openFile(join(source, 'a.ts'), f.root, 'каталог/src/a.ts');
+    await f.app.openFile(join(source, 'b.ts'), f.folder, 'src/b.ts');
+    await f.app.openFile(join(source, 'c.ts'));
+    const pending = runFileCommand(f.app, { path: source, workspacePath: f.folder, type: 'directory' }, 'rename');
+    f.app.answerDialog('lib');
+    await pending;
+    assert.deepEqual(
+        f.app.state.tabs.map(({ workspacePath, relativePath }) => ({ workspacePath, relativePath })),
+        [
+            { workspacePath: f.root, relativePath: 'каталог/lib/a.ts' },
+            { workspacePath: f.folder, relativePath: 'lib/b.ts' },
+            { workspacePath: undefined, relativePath: 'lib/c.ts' },
+        ],
+    );
+});
+
+test('tree path construction and relative paths agree for Windows and POSIX roots and trailing separators', () => {
+    for (const [root, full] of [
+        ['C:\\repo\\', 'C:/repo/a.ts'],
+        ['C:\\', 'C:/a.ts'],
+        ['/', '/a.ts'],
+        ['/repo/', '/repo/a.ts'],
+    ]) {
+        assert.equal(treePath(root, 'a.ts'), full);
+        assert.equal(relativeFilePath(root, full), 'a.ts');
+        assert.equal(relativeFilePath(root, root), '.');
+    }
+});
+
+test(
+    'POSIX backslashes remain filename characters and never alias another subtree',
+    {
+        skip: process.platform === 'win32',
+    },
+    async (t) => {
+        const f = await fixture(t);
+        const literal = join(f.root, 'literal\\folder');
+        const separated = join(f.root, 'literal', 'folder');
+        await mkdir(literal);
+        await mkdir(separated, { recursive: true });
+        await writeFile(join(literal, 'a.ts'), 'LITERAL');
+        await writeFile(join(separated, 'a.ts'), 'KEEP_OTHER_SUBTREE');
+        await f.app.openFile(join(literal, 'a.ts'), f.root);
+        await f.app.openFile(join(separated, 'a.ts'), f.root);
+        const pending = runFileCommand(f.app, { path: literal, workspacePath: f.root, type: 'directory' }, 'delete');
+        f.app.answerDialog(true);
+        await pending;
+        await assert.rejects(stat(literal), { code: 'ENOENT' });
+        assert.equal(await readFile(join(separated, 'a.ts'), 'utf8'), 'KEEP_OTHER_SUBTREE');
+        assert.deepEqual(
+            f.app.state.tabs.map((tab) => tab.path),
+            [join(separated, 'a.ts')],
+        );
+    },
+);
+
+test('mixed Windows separators remap link-opened tabs on rename and close only the deleted subtree', async (t) => {
+    const f = await fixture(t);
+    const calls = [];
+    // Windows paths cannot be materialized on this Linux fixture; replace only
+    // filesystem transport, keeping the real dialogs, controller and tab matching.
+    f.app.api.renameEntry = async (from, to) => calls.push({ from, to });
+    f.app.api.deleteEntry = async (path) => calls.push({ delete: path });
+    await f.app.openFile('C:/repo/pkg/a.ts', 'C:\\repo', 'pkg/a.ts');
+    await f.app.openFile('C:\\repo\\pkg\\b.ts', 'C:/repo', 'pkg/b.ts');
+    await f.app.openFile('C:/repo/pkg-keep/c.ts', 'C:/repo', 'pkg-keep/c.ts');
+    const target = { path: 'C:\\repo/pkg', workspacePath: 'C:\\repo\\', type: 'directory' };
+    const pending = runFileCommand(f.app, target, 'rename');
+    f.app.answerDialog('lib');
+    await pending;
+    assert.deepEqual(
+        f.app.state.tabs.map((tab) => tab.path),
+        ['C:/repo/lib/a.ts', 'C:/repo/lib/b.ts', 'C:/repo/pkg-keep/c.ts'],
+    );
+    assert.deepEqual(
+        f.app.state.tabs.map((tab) => tab.relativePath),
+        ['lib/a.ts', 'lib/b.ts', 'pkg-keep/c.ts'],
+    );
+    const deletion = runFileCommand(f.app, { ...target, path: 'C:\\repo\\lib' }, 'delete');
+    f.app.answerDialog(true);
+    await deletion;
+    assert.deepEqual(
+        f.app.state.tabs.map((tab) => tab.path),
+        ['C:/repo/pkg-keep/c.ts'],
+    );
+    assert.deepEqual(calls, [{ from: 'C:/repo/pkg', to: 'C:/repo/lib' }, { delete: 'C:/repo/lib' }]);
+});
+
+for (const type of ['file', 'directory', 'symlink']) {
+    test(`a concurrent ${type} destination is never replaced by rename`, async (t) => {
+        const f = await fixture(t);
+        const source = type === 'directory' ? f.folder : f.file;
+        const destination = join(f.root, 'raced destination');
+        const mkdirSync = fs.mkdirSync;
+        let raced = false;
+        // Place a real competing entry after the preliminary absence check,
+        // immediately before the production move reaches the native syscall.
+        const mocked = t.mock.method(fs, 'mkdirSync', (path, ...args) => {
+            const result = mkdirSync(path, ...args);
+            if (!raced && path === f.root) {
+                raced = true;
+                if (type === 'directory') {
+                    mkdirSync(destination);
+                } else if (type === 'symlink') {
+                    fs.symlinkSync(join(f.root, 'missing target'), destination);
+                } else {
+                    fs.writeFileSync(destination, 'KEEP_CONCURRENT_DESTINATION');
+                }
+            }
+            return result;
+        });
+        syncBuiltinESMExports();
+        t.after(() => {
+            mocked.mock.restore();
+            syncBuiltinESMExports();
+        });
+        assert.throws(() => renameEntry(source, destination), { status: 409 });
+        assert.equal(raced, true);
+        assert.equal(await readFile(f.file, 'utf8'), 'original');
+        if (type === 'directory') {
+            assert.deepEqual(await readdir(destination), []);
+        } else if (type === 'symlink') {
+            assert.equal(fs.readlinkSync(destination), join(f.root, 'missing target'));
+        } else {
+            assert.equal(await readFile(destination, 'utf8'), 'KEEP_CONCURRENT_DESTINATION');
+        }
+    });
+}
+
+test('native rename rejects null bytes instead of truncating a source path at the FFI boundary', async (t) => {
+    const f = await fixture(t);
+    const destination = join(f.root, 'destination');
+    assert.throws(() => renameEntry(f.file + '\0suffix', destination), { status: 400 });
+    assert.equal(await readFile(f.file, 'utf8'), 'original');
+    await assert.rejects(stat(destination), { code: 'ENOENT' });
 });
 
 test('invalid names, workspace-root mutation and outside entries are rejected without filesystem effects', async (t) => {

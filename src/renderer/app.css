@@ -2129,6 +2129,11 @@ button {
     user-select: none;
 }
 
+.htp-panel--files {
+    min-height: 100%;
+    box-sizing: border-box;
+}
+
 .htp-panel__head {
     display: flex;
     align-items: center;
