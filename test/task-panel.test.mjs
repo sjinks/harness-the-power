@@ -14,7 +14,14 @@ const initialTasks = [1, 2, 3, 4].map((id) => ({
 }));
 const completedTasks = initialTasks.map((task) => ({ ...task, status: 'completed' }));
 
-async function fixture(t) {
+function displayEvent(tasks, isRunning = false) {
+    return {
+        type: 'display_state_changed',
+        displayState: { tasks: structuredClone(tasks), isRunning, omProgress: { status: 'idle' } },
+    };
+}
+
+async function fixture(t, { initialDisplayTasks } = {}) {
     let subscription;
     let readState = async () => ({ tasks: initialTasks });
     // Fake only the transport: exercise the real connection's event and snapshot handling.
@@ -24,6 +31,9 @@ async function fixture(t) {
         getPermissions: async () => ({}),
         subscribe: async (options) => {
             subscription = options;
+            if (initialDisplayTasks !== undefined) {
+                options.onEvent(displayEvent(initialDisplayTasks));
+            }
             return { unsubscribe() {} };
         },
     };
@@ -90,9 +100,25 @@ test('successive task events advance the panel from 2/4 to 4/4 during a run', { 
     );
 });
 
+test('initial unhydrated display frames preserve restored tasks and still update run state', async (t) => {
+    const { connection, event } = await fixture(t, { initialDisplayTasks: [] });
+    assert.deepEqual(connection.view.state.tasks, initialTasks);
+    event(displayEvent([], true));
+    assert.deepEqual(connection.view.state.tasks, initialTasks);
+    assert.equal(connection.view.state.running, true);
+});
+
+test('explicit task clearing survives a stale nonempty display frame', async (t) => {
+    const { connection, event } = await fixture(t, { initialDisplayTasks: initialTasks });
+    event({ type: 'task_updated', tasks: [] });
+    assert.deepEqual(connection.view.state.tasks, []);
+    event(displayEvent(initialTasks));
+    assert.deepEqual(connection.view.state.tasks, []);
+});
+
 for (const trigger of ['agent_end', 'reconnect']) {
     test(`${trigger} restores authoritative tasks after missed updates`, { timeout: 10000 }, async (t) => {
-        const fixtureState = await fixture(t);
+        const fixtureState = await fixture(t, { initialDisplayTasks: initialTasks });
         fixtureState.state(async () => ({ tasks: completedTasks }));
         const restored = waitForTasks(fixtureState.connection, completedTasks);
         if (trigger === 'reconnect') {
@@ -100,7 +126,13 @@ for (const trigger of ['agent_end', 'reconnect']) {
         } else {
             fixtureState.event({ type: trigger });
         }
+        // Mastra emits a synthetic display frame immediately after agent_end, even
+        // when the task mirror has not changed. Frames are deserialized copies.
+        fixtureState.event(displayEvent(initialTasks));
         await restored;
+        assert.deepEqual(fixtureState.connection.view.state.tasks, completedTasks);
+        // Later display-only updates must not resurrect the stale mirror either.
+        fixtureState.event(displayEvent(initialTasks));
         assert.deepEqual(fixtureState.connection.view.state.tasks, completedTasks);
     });
 }
