@@ -450,7 +450,9 @@ test('real tool-loop recovery restores native outstanding work and does not acce
         memory: { thread: THREAD, resource: 'checkpoint-resource' },
     });
     assert.match(result.tripwire?.reason ?? '', /Execution stalled/);
-    assert.equal(checks, 4);
+    // Checkpoint/task-completion bookkeeping is not new execution evidence. With the default
+    // three-step stagnation window, the second identical check must stop this loop.
+    assert.equal(checks, 2);
     assert.ok(
         prompts.some((prompt) =>
             prompt.includes('Address this outstanding required task, not another repetition of completed checks.'),
