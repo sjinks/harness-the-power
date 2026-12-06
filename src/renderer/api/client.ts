@@ -1,5 +1,6 @@
 import { MastraClient } from '@mastra/client-js';
 import type { TelegramSettingsUpdate, TelegramSettingsView } from '../../shared/telegram';
+import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../../shared/model-router';
 import type {
     AppSettings,
     ConversationGoal,
@@ -38,6 +39,18 @@ export interface ModelsResponse {
     defaultModelId?: string;
     modes: ModeInfo[];
     generation: number;
+}
+
+export interface ClassifierModelInfo {
+    id: string;
+    displayName: string;
+    configured: boolean;
+}
+
+export interface SessionRouting {
+    selection?: ModelSelection;
+    decision?: ModelRouterDecision;
+    turns: { messageId: string; decision: ModelRouterDecision }[];
 }
 
 export interface RuntimeConnection {
@@ -121,6 +134,41 @@ export class Api {
 
     models(workspacePath?: string): Promise<ModelsResponse> {
         return this.#request('GET', `/htp/models${query({ workspace: workspacePath })}`);
+    }
+
+    modelRouters(): Promise<{ routers: ModelRouterDefinition[]; issues: Customizations['modelRouterIssues'] }> {
+        return this.#request('GET', '/htp/model-routers');
+    }
+
+    classifierModels(): Promise<{ models: ClassifierModelInfo[] }> {
+        return this.#request('GET', '/htp/classifier-models');
+    }
+
+    sessionRouting(threadId: string, workspacePath?: string): Promise<SessionRouting> {
+        return this.#request(
+            'GET',
+            `/htp/sessions/${encodeURIComponent(threadId)}/routing${query({ workspace: workspacePath })}`,
+        );
+    }
+
+    setSelection(
+        threadId: string,
+        selection: ModelSelection,
+        workspacePath?: string,
+        implicit?: boolean,
+    ): Promise<{ ok: true }> {
+        return this.#request(
+            'PUT',
+            `/htp/sessions/${encodeURIComponent(threadId)}/selection${query({ workspace: workspacePath })}`,
+            { selection, workspacePath, implicit },
+        );
+    }
+
+    abortSession(threadId: string, workspacePath?: string): Promise<void> {
+        return this.#request(
+            'POST',
+            `/htp/sessions/${encodeURIComponent(threadId)}/abort${query({ workspace: workspacePath })}`,
+        );
     }
 
     openWorkspace(path: string, options: { trusted?: boolean; backgroundMcp?: boolean } = {}): Promise<WorkspaceInfo> {
@@ -219,11 +267,18 @@ export class Api {
         await this.mastra.getAgentController(controllerId).session(threadId).renameThread(threadId, title);
     }
 
-    sendMessage(threadId: string, workspacePath: string | undefined, content: string, steer?: boolean): Promise<void> {
+    sendMessage(
+        threadId: string,
+        workspacePath: string | undefined,
+        content: string,
+        steer?: boolean,
+        queue?: boolean,
+    ): Promise<void> {
         return this.#request('POST', `/htp/sessions/${encodeURIComponent(threadId)}/messages`, {
             workspacePath,
             content,
             steer,
+            queue,
         });
     }
 

@@ -707,6 +707,10 @@ try {
     console.log('✓ session created, tool call rendered, reply streamed');
 
     // In a session the prompt box is at the bottom of the window, with no room under the picker: its menu opens over it.
+    // The text can finish streaming before the run has ended; selecting a model is deliberately locked until idle.
+    await waitFor('the session model picker to become enabled after the first run', () =>
+        evaluate("Boolean(document.querySelector('.htp-model-picker .cyber-dropdown__trigger:enabled'))"),
+    );
     const sessionPicker = await openMenu('.htp-model-picker .cyber-dropdown__trigger');
     const over = sessionPicker.menu;
     if (!(
@@ -849,15 +853,21 @@ try {
     await press('Enter', 'Enter', 13);
     await waitFor('the agent to work on a slow reply', agentWorks, 20000);
     await shot('03c-agent-working');
-    await escapeKeepsAgent('the menu of the agent picker', async () => {
-        await click('.htp-composer__context .cyber-dropdown__trigger', 'Agent');
-        await waitFor('the menu of the agent picker', () =>
-            evaluate("!!document.querySelector('.htp-menu--floating')"),
-        );
-    });
-    await escapeKeepsAgent('the menu of the model picker', async () => {
-        await click('.htp-model-picker .cyber-dropdown__trigger');
-        await waitFor('the menu of the model picker', () =>
+    // A running turn locks the current model and mode. Permissions remain available, so their menu exercises the
+    // same dropdown Escape handling and must not stop the run.
+    if (
+        !(await evaluate(`(() => {
+        const mode = [...document.querySelectorAll('.htp-composer__context .cyber-dropdown__trigger')]
+            .find((button) => button.innerText.includes('Agent'));
+        const model = document.querySelector('.htp-model-picker .cyber-dropdown__trigger');
+        return Boolean(mode?.disabled && model?.disabled);
+    })()`))
+    ) {
+        throw new Error('The agent and model selectors must remain disabled during an active run');
+    }
+    await escapeKeepsAgent('the menu of the permission picker', async () => {
+        await click('.htp-composer__context .cyber-dropdown__trigger', 'Manual permissions');
+        await waitFor('the menu of the permission picker', () =>
             evaluate("!!document.querySelector('.htp-menu--floating')"),
         );
     });

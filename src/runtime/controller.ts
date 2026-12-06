@@ -789,8 +789,17 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             }
             return providerOptions ? { maxSteps, providerOptions } : { maxSteps };
         },
-        instructions: ({ requestContext }) => {
+        instructions: async ({ requestContext }) => {
             const session = sessionOf(requestContext);
+            const decision = await controllerOf(requestContext)?.getThreadSetting?.('htpRouterDecision');
+            const routeGuidance =
+                !requestContext?.get(FORKED_SUBAGENT) &&
+                decision &&
+                typeof decision === 'object' &&
+                'guidance' in decision &&
+                typeof decision.guidance === 'string'
+                    ? decision.guidance
+                    : undefined;
             const modeId = session?.modeId ?? 'build';
             const mode = modes.find((candidate) => candidate.id === modeId);
             const canDelegate = mode && (mode.availableTools?.includes(TOOL.subagent) ?? true);
@@ -832,6 +841,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 instructions: renderInstructionContext(customizations.instructions),
                 toolGuidance: guidance,
                 gitCoAuthor: inputs.gitCoAuthor(),
+                routeGuidance,
                 systemPrompt: inputs.systemPrompt(),
             });
         },

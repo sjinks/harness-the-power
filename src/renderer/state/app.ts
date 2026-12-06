@@ -13,6 +13,8 @@ import type {
 } from '../../shared/protocol';
 import { CONTROLLER_KEY_QUICK } from '../../shared/constants';
 import type { FilePosition } from '../../shared/file-links';
+import type { ModelRouterDefinition, ModelRouterDiagnostic, ModelSelection } from '../../shared/model-router';
+import type { ClassifierModelInfo } from '../api/client';
 
 export type TabKind = 'file' | 'diff' | 'customizations' | 'automations' | 'settings' | 'plan' | 'terminal';
 
@@ -79,6 +81,7 @@ export interface SessionDraft {
     workspacePath?: string;
     modeId?: string;
     modelId?: string;
+    selection?: ModelSelection;
     reasoning?: SessionSummary['reasoning'];
     permissions?: PermissionPreset;
 }
@@ -93,6 +96,9 @@ export interface AppState {
     activeSessionId?: string;
     draft: SessionDraft;
     models: ModelInfo[];
+    modelRouters: ModelRouterDefinition[];
+    modelRouterIssues?: ModelRouterDiagnostic[];
+    classifierModels: ClassifierModelInfo[];
     modes: ModeInfo[];
     defaultModelId?: string;
     customizations: Customizations | null;
@@ -179,15 +185,17 @@ export function saveTheme(theme: string): void {
 
 export function initialState(): AppState {
     const layout = readJson<Pick<AppState, 'sidebarOpen' | 'secondaryOpen'>>(LAYOUT_KEY);
-    const { workspacePath, modeId, modelId, reasoning } = readJson<SessionDraft>(DRAFT_KEY);
+    const { workspacePath, modeId, modelId, selection, reasoning } = readJson<SessionDraft>(DRAFT_KEY);
     return {
         phase: 'waiting-runtime',
         runtime: null,
         settings: null,
         workspaces: [],
         sessions: [],
-        draft: { workspacePath, modeId, modelId, reasoning },
+        draft: { workspacePath, modeId, modelId, selection, reasoning },
         models: [],
+        modelRouters: [],
+        classifierModels: [],
         modes: [],
         customizations: null,
         automations: [],
@@ -213,8 +221,8 @@ export function persistLayout(state: AppState): void {
     );
 }
 
-export function persistDraft({ workspacePath, modeId, modelId, reasoning }: SessionDraft): void {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify({ workspacePath, modeId, modelId, reasoning }));
+export function persistDraft({ workspacePath, modeId, modelId, selection, reasoning }: SessionDraft): void {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ workspacePath, modeId, modelId, selection, reasoning }));
 }
 
 /** The Mastra controller key that serves a session's workspace. */

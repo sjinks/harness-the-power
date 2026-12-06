@@ -580,6 +580,33 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                 </Section>
             </SettingsPanel>
             <SettingsPanel id={`${tabsId}-models`} active={activeTab === 'models'}>
+                <Section title="Model router classification">
+                    <Row
+                        label="Classifier model"
+                        hint="Used on the first request when multiple routes are eligible. Only verified choice-capable decision models are listed; classification sends the current request to the selected provider and may add cost and latency."
+                    >
+                        <select
+                            className="cyber-select cyber-select--sm"
+                            aria-label="Classifier model"
+                            disabled={!settings}
+                            value={settings?.classifierModelId ?? ''}
+                            onChange={(event) => save({ classifierModelId: event.currentTarget.value || null })}
+                        >
+                            <option value="">Not configured</option>
+                            {settings?.classifierModelId &&
+                                !state.classifierModels.some((model) => model.id === settings.classifierModelId) && (
+                                    <option value={settings.classifierModelId} disabled>
+                                        {settings.classifierModelId} (unavailable)
+                                    </option>
+                                )}
+                            {state.classifierModels.map((model) => (
+                                <option key={model.id} value={model.id} disabled={!model.configured}>
+                                    {model.displayName} ({model.id}){model.configured ? '' : ' — API key required'}
+                                </option>
+                            ))}
+                        </select>
+                    </Row>
+                </Section>
                 <Section title="Providers">
                     <Row label="ChatGPT" hint="Use your ChatGPT plan for eligible AI requests.">
                         <ChatGptSettings app={app} />

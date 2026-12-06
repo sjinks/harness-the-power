@@ -7,6 +7,7 @@ export type { InstructionSet, LoadedInstruction } from './instructions.js';
 import { type HookConfig, type HookSet, allHooks, applyHookPreferences, discoverHooks } from './hooks.js';
 import { discoverSkills, skillRoots } from './skills.js';
 import { customizationToggle } from './preferences.js';
+import { discoverModelRouters } from './model-routers.js';
 
 export interface CustomizationSources {
     workspaceRoot?: string;
@@ -20,6 +21,8 @@ export interface CustomizationSnapshot {
     instructions: InstructionSet;
     skills: Customizations['skills'];
     agents: Customizations['agents'];
+    modelRouters: Customizations['modelRouters'];
+    modelRouterIssues: Customizations['modelRouterIssues'];
     /** Hooks of the Copilot hook files and of the settings files' `hooks` blocks. */
     hooks: HookSet;
     /** Hooks the custom agents declare in their front matter, by agent id. */
@@ -68,6 +71,7 @@ export function discoverCustomizations(sources: CustomizationSources): Customiza
         Object.assign(agent, customizationToggle(disabled, 'agent', agent.path));
     }
     const hooks = discoverHooks({ workspaceRoot, copilotHome, dataDir });
+    const routers = discoverModelRouters({ home, copilotHome });
     applyHookPreferences(allHooks(hooks, [...agentHooks.values()].flat()), disabled);
     // A rejected map of an agent's hooks is a problem of a file; a dropped entry is reported as such.
     hooks.errors.push(...hookIssues.filter((issue) => issue.event === undefined));
@@ -78,6 +82,8 @@ export function discoverCustomizations(sources: CustomizationSources): Customiza
         ...agents.map((agent) => agent.path),
         ...hooks.files,
         ...hooks.dirs,
+        ...routers.files,
+        ...routers.dirs,
     ]);
     const preferences = [
         ...instructions.files,
@@ -87,7 +93,16 @@ export function discoverCustomizations(sources: CustomizationSources): Customiza
     ]
         .filter((item) => item.disabledByUser)
         .map((item) => item.toggleId);
-    return { instructions, skills, agents, hooks, agentHooks, fingerprint: JSON.stringify([fingerprint, preferences]) };
+    return {
+        instructions,
+        skills,
+        agents,
+        hooks,
+        agentHooks,
+        modelRouters: routers.routers,
+        modelRouterIssues: routers.diagnostics,
+        fingerprint: JSON.stringify([fingerprint, preferences]),
+    };
 }
 
 export { renderInstructionContext };

@@ -17,13 +17,14 @@ import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
 import { Dropdown, DropdownItem, Icon, IconButton } from './ui';
 
-type Section = 'instructions' | 'skills' | 'agents' | 'mcp' | 'lsp' | 'hooks' | 'tools';
+type Section = 'instructions' | 'skills' | 'agents' | 'routers' | 'mcp' | 'lsp' | 'hooks' | 'tools';
 type Scope = 'user' | 'workspace' | 'builtin';
 
 const SECTIONS: { id: Section; label: string; count: (view: Customizations) => number }[] = [
     { id: 'instructions', label: 'Instructions', count: (view) => view.instructions.length },
     { id: 'skills', label: 'Skills', count: (view) => view.skills.length },
     { id: 'agents', label: 'Agents', count: (view) => view.agents.length },
+    { id: 'routers', label: 'Model Routers', count: (view) => view.modelRouters.length },
     { id: 'mcp', label: 'MCP servers', count: (view) => view.mcpServers.length },
     {
         id: 'lsp',
@@ -161,6 +162,58 @@ interface ViewProps {
     readonly view: Customizations;
     readonly home: string | undefined;
     readonly open: (path: string) => void;
+}
+
+function ModelRoutersTable({ view, home, open }: ViewProps): React.ReactNode {
+    return (
+        <>
+            <p className="htp-text-muted">
+                Personal fixed-route profiles from <code>~/.agents/model-routers/</code> and the Copilot home's
+                <code> model-routers/</code> folder. Editing a file affects new selections, not an existing fixed
+                session.
+            </p>
+            {view.modelRouters.length === 0 && <p className="htp-text-muted">No valid model routers discovered.</p>}
+            {view.modelRouters.length > 0 && (
+                <Table head={['Router', 'Routes', 'Path']}>
+                    {view.modelRouters.map((router) => (
+                        <tr key={router.id}>
+                            <td>
+                                <NameCell name={router.displayName} detail={router.description ?? router.id} />
+                            </td>
+                            <td>
+                                {router.routes.map((route) => (
+                                    <div key={route.name} title={route.when}>
+                                        <strong>{route.name}</strong> · {route.models.join(' → ')} ·{' '}
+                                        {route.effort ?? 'Default effort'}
+                                    </div>
+                                ))}
+                            </td>
+                            <td>
+                                <FileLink path={router.path} home={home} onOpen={open} />
+                            </td>
+                        </tr>
+                    ))}
+                </Table>
+            )}
+            {view.modelRouterIssues.length > 0 && (
+                <>
+                    <h3>Model router diagnostics</h3>
+                    <Table head={['Path', 'Diagnostic']}>
+                        {view.modelRouterIssues.map((issue, index) => (
+                            <tr key={`${issue.path}:${index}`}>
+                                <td>
+                                    <FileLink path={issue.path} home={home} onOpen={open} />
+                                </td>
+                                <td className="cyber-text-yellow">
+                                    {[issue.routeName, issue.modelId, issue.message].filter(Boolean).join(' · ')}
+                                </td>
+                            </tr>
+                        ))}
+                    </Table>
+                </>
+            )}
+        </>
+    );
 }
 
 function EnabledCell({
@@ -811,7 +864,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
     const reload = (): void => {
         void app.api
             .refreshWorkspace(workspacePath)
-            .then(() => app.loadCustomizations(workspacePath))
+            .then(() => Promise.all([app.loadCustomizations(workspacePath), app.loadModelRouters()]))
             .then(() => app.toast('success', 'Customizations reloaded'))
             .catch((error: unknown) => app.fail(error, 'Reloading customizations'));
     };
@@ -892,6 +945,11 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                     <SkillsTable {...props} />
                 ) : section === 'agents' ? (
                     <AgentsTable {...props} />
+                ) : section === 'routers' ? (
+                    <ModelRoutersTable
+                        {...props}
+                        view={{ ...view, modelRouterIssues: state.modelRouterIssues ?? view.modelRouterIssues }}
+                    />
                 ) : section === 'mcp' ? (
                     <McpTable {...props} />
                 ) : section === 'hooks' ? (
@@ -912,6 +970,8 @@ function emptyView(): Customizations {
         instructions: [],
         skills: [],
         agents: [],
+        modelRouters: [],
+        modelRouterIssues: [],
         mcpServers: [],
         lspServers: [],
         hooks: [],

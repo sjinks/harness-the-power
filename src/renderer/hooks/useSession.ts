@@ -6,7 +6,8 @@ import {
     isKnownAgentControllerEvent,
 } from '@mastra/client-js';
 import type { ConversationGoal, PermissionPolicyView, PermissionRulesView } from '../../shared/protocol';
-import type { Api } from '../api/client';
+import type { ModelSelection } from '../../shared/model-router';
+import type { Api, SessionRouting } from '../api/client';
 import { errorMessage } from '../lib/format';
 import { isUserMessage, pendingUserMessage, userMessageTextParts } from '../lib/messages';
 import { Store } from '../state/store';
@@ -38,11 +39,13 @@ export interface SessionViewState {
     /** Follow-ups submitted from this view that have yet to reach the transcript. */
     queuedMessages: { id: number; text: string }[];
     running: boolean;
+    submitting: boolean;
     /** Last failure the agent reported for this run. */
     runError?: string;
     display: DisplayState | null;
     modeId?: string;
     modelId?: string;
+    routing: SessionRouting;
     permissions: PermissionRulesView;
     goal?: ConversationGoal | null;
 }
@@ -77,6 +80,7 @@ export function applyMessageUpdate(message: MastraDBMessage, update: MessageUpda
 interface Snapshot {
     modeId?: string;
     modelId?: string;
+    routing: SessionRouting;
     messages: MastraDBMessage[];
     permissions: PermissionRulesView;
     goal: ConversationGoal | null;
@@ -91,7 +95,9 @@ const IDLE_VIEW: SessionViewState = {
     liveMessages: [],
     queuedMessages: [],
     running: false,
+    submitting: false,
     display: null,
+    routing: { turns: [] },
     permissions: {},
 };
 
@@ -124,6 +130,7 @@ export class SessionConnection {
     #openId: symbol | undefined;
     #reloading = false;
     #reloadAgain = false;
+    #routingLoad = 0;
     #pendingMessageId = 0;
     /** Ids of the file-changing tool calls that started and have not finished. */
     readonly #fileChangingCalls = new Set<string>();
@@ -214,11 +221,12 @@ export class SessionConnection {
     }
 
     async #snapshot(): Promise<Snapshot> {
-        const [state, history, permissions, goal] = await Promise.all([
+        const [state, history, permissions, goal, routing] = await Promise.all([
             this.#session.state(),
             this.history(),
             this.#session.getPermissions(),
             this.api.goal(this.threadId, this.workspacePath),
+            this.api.sessionRouting(this.threadId, this.workspacePath),
         ]);
         return {
             modeId: state.modeId,
@@ -226,7 +234,17 @@ export class SessionConnection {
             messages: history,
             permissions: permissions ?? {},
             goal,
+            routing,
         };
+    }
+
+    async refreshRouting(): Promise<void> {
+        const id = this.#openId;
+        const load = ++this.#routingLoad;
+        const routing = await this.api.sessionRouting(this.threadId, this.workspacePath);
+        if (id !== undefined && this.#openId === id && load === this.#routingLoad) {
+            this.view.set({ routing });
+        }
     }
 
     async #reload(): Promise<void> {
@@ -239,6 +257,7 @@ export class SessionConnection {
             return;
         }
         this.#reloading = true;
+        const routingLoad = this.#routingLoad;
         const finished = new Set(
             this.view.state.running
                 ? []
@@ -252,6 +271,7 @@ export class SessionConnection {
                 // A steer or queued follow-up may already be streaming while history catches up.
                 this.view.set((current) => ({
                     ...snapshot,
+                    routing: routingLoad === this.#routingLoad ? snapshot.routing : current.routing,
                     goal:
                         snapshot.goal?.status === 'active' &&
                         snapshot.goal.objective === current.goal?.objective &&
@@ -301,6 +321,7 @@ export class SessionConnection {
                     runError: undefined,
                     goal: current.goal?.waitingForUser ? { ...current.goal, waitingForUser: false } : current.goal,
                 }));
+                void this.refreshRouting().catch(() => undefined);
                 break;
             case 'message_start': {
                 const incoming = structuredClone<MastraDBMessage>(event.message);
@@ -329,6 +350,9 @@ export class SessionConnection {
                                 : current.queuedMessages.filter((_, index) => index !== queuedIndex),
                     };
                 });
+                if (incoming.role === 'assistant') {
+                    void this.refreshRouting().catch(() => undefined);
+                }
                 break;
             }
             case 'message_update':
@@ -365,6 +389,7 @@ export class SessionConnection {
                 break;
             case 'model_changed':
                 this.view.set({ modelId: event.modelId });
+                void this.refreshRouting().catch(() => undefined);
                 this.#listener.onChanged();
                 break;
             case 'error':
@@ -382,7 +407,7 @@ export class SessionConnection {
         steer?: boolean,
     ): Promise<void> {
         // Show the message at once; the stored copy replaces it when the stream echoes it.
-        this.view.set((current) => ({ liveMessages: [...current.liveMessages, optimistic] }));
+        this.view.set((current) => ({ liveMessages: [...current.liveMessages, optimistic], submitting: true }));
         try {
             await this.api.sendMessage(this.threadId, this.workspacePath, content, steer);
         } catch (error) {
@@ -390,6 +415,8 @@ export class SessionConnection {
                 liveMessages: current.liveMessages.filter((message) => message.id !== optimistic.id),
             }));
             throw error;
+        } finally {
+            this.view.set({ submitting: false });
         }
     }
 
@@ -398,7 +425,7 @@ export class SessionConnection {
         const id = ++this.#pendingMessageId;
         this.view.set((current) => ({ queuedMessages: [...current.queuedMessages, { id, text: content }] }));
         try {
-            await this.#session.followUp(content);
+            await this.api.sendMessage(this.threadId, this.workspacePath, content, undefined, true);
         } catch (error) {
             this.view.set((current) => ({
                 queuedMessages: current.queuedMessages.filter((message) => message.id !== id),
@@ -413,7 +440,7 @@ export class SessionConnection {
     }
 
     abort(): Promise<void> {
-        return this.#session.abort();
+        return this.api.abortSession(this.threadId, this.workspacePath);
     }
 
     async approve(toolCallId: string, options: { alwaysAllowCategory?: boolean } = {}): Promise<void> {
@@ -428,17 +455,18 @@ export class SessionConnection {
         await this.#session.respondToToolSuspension(toolCallId, resumeData);
     }
 
-    /** Switches the agent. Mastra keeps the session's model across agents, so a model the agent names is switched to here. */
+    /** Switches the agent, adopting its named model only when the user did not explicitly select a model or router. */
     async switchMode(modeId: string, modelId?: string): Promise<void> {
         await this.#session.switchMode(modeId);
         this.#listener.onChanged();
-        if (modelId) {
-            await this.switchModel(modelId);
+        if (modelId && !this.view.state.routing.selection) {
+            await this.setSelection({ kind: 'model', modelId }, true);
         }
     }
 
-    async switchModel(modelId: string): Promise<void> {
-        await this.#session.switchModel(modelId);
+    async setSelection(selection: ModelSelection, implicit?: boolean): Promise<void> {
+        await this.api.setSelection(this.threadId, selection, this.workspacePath, implicit);
+        await this.refreshRouting();
         this.#listener.onChanged();
     }
 

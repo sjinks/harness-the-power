@@ -414,6 +414,18 @@ button {
     font-size: var(--text-xs);
 }
 
+.htp-chip--readonly {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+}
+
+.htp-chip--readonly:hover {
+    color: var(--color-text-secondary);
+    border-color: var(--htp-line);
+    background: transparent;
+}
+
 /* ---------- Application shell ---------- */
 .htp-root {
     display: flex;
@@ -1063,6 +1075,12 @@ button {
 
 .htp-msg--assistant:hover .htp-msg__meta {
     opacity: 1;
+}
+
+.htp-msg__meta--routed {
+    align-self: flex-start;
+    opacity: 1;
+    overflow-wrap: anywhere;
 }
 
 .htp-msg--signal {

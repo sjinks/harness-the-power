@@ -16,6 +16,7 @@ export interface RuntimeServices {
     mcp: McpManager;
     ollama: OllamaGateway;
     log: Logger;
+    providerApiKey?: (provider: string) => string | undefined;
     /** Set once the Mastra instance exists; the controller registry lives on it. */
     workspaces: WorkspaceManager;
     automations: AutomationService;

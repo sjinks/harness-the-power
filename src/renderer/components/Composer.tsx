@@ -2,12 +2,13 @@ import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { CHATGPT_USAGE_URL } from '../../shared/chatgpt';
 import { supportsDaybreakBlue } from '../../shared/daybreak';
 import type { PermissionPreset, SkillInfo } from '../../shared/protocol';
+import type { ModelSelection } from '../../shared/model-router';
 import type { SessionConnection, SessionViewState } from '../hooks/useSession';
 import { SESSION_COMMANDS, runGoalCommand, runSessionCommand } from '../lib/session-commands';
 import { type AppState, workspaceHome, workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
-import { ModePicker, ModelPicker, PermissionPicker, ReasoningPicker, modeIcon } from './pickers';
+import { ModePicker, ModelPicker, PermissionPicker, ReasoningPicker, effortLabel, modeIcon } from './pickers';
 import { Dropdown, DropdownDivider, DropdownHeader, DropdownItem, Icon, Spinner } from './ui';
 
 interface ComposerProps {
@@ -102,13 +103,19 @@ const MAX_HEIGHT = 360;
 export function Composer({ app, session, placeholder, autoFocus }: ComposerProps): React.ReactNode {
     const state = useStore(app.store);
     const draft = state.draft;
-    const modelId = session ? session.view.modelId : (draft.modelId ?? state.defaultModelId);
+    const selection = session ? session.view.routing.selection : draft.selection;
+    const routerId = selection?.kind === 'router' ? selection.routerId : undefined;
+    const routingDecision = session?.view.routing.decision;
+    const modelId = session
+        ? session.view.modelId
+        : (draft.modelId ?? state.modes.find((mode) => mode.id === draft.modeId)?.modelId ?? state.defaultModelId);
     const [text, setText] = useState('');
     const [highlight, setHighlight] = useState(0);
     const [dismissed, setDismissed] = useState(false);
     const [savingReasoning, setSavingReasoning] = useState(false);
+    const [savingSelection, setSavingSelection] = useState(false);
     const textarea = useRef<HTMLTextAreaElement>(null);
-    const running = Boolean(session?.view.running);
+    const running = session?.view.running === true || session?.view.submitting === true;
 
     useEffect(() => {
         const element = textarea.current;
@@ -130,32 +137,32 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const query = slash?.[1].toLowerCase() ?? '';
 
     const selectMode = (modeId: string): void => {
+        if (running || savingSelection || savingReasoning) {
+            return;
+        }
         if (session) {
             const modelId = state.modes.find((mode) => mode.id === modeId)?.modelId;
             session.connection
                 .switchMode(modeId, modelId)
                 .catch((error: unknown) => app.fail(error, 'Switching the agent'));
         } else {
-            // A custom agent runs on the model its file names, so picking it picks that model too.
-            const modelId = state.modes.find((mode) => mode.id === modeId)?.modelId;
-            const previous = state.modes.find((mode) => mode.id === draft.modeId)?.modelId;
-            app.updateDraft(modelId || previous ? { modeId, modelId } : { modeId });
+            app.updateDraft({ modeId });
         }
     };
     const commands = useMemo(
         () => buildCommands(state, skills, selectMode),
         // `selectMode` closes over the session; the command list is rebuilt when it changes.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [state.modes, skills, session],
+        [state.modes, skills, session, running, savingSelection, savingReasoning],
     );
-    const actionCommands = SESSION_COMMANDS.filter(({ id }) => id !== '/daybreak' || supportsDaybreakBlue(modelId)).map(
-        (command) => ({
-            ...command,
-            label: command.id,
-            detail: session || command.id === '/goal' ? command.detail : 'Open a conversation first',
-            apply: () => command.id,
-        }),
-    );
+    const actionCommands = SESSION_COMMANDS.filter(
+        ({ id }) => id !== '/daybreak' || (!routerId && supportsDaybreakBlue(modelId)),
+    ).map((command) => ({
+        ...command,
+        label: command.id,
+        detail: session || command.id === '/goal' ? command.detail : 'Open a conversation first',
+        apply: () => command.id,
+    }));
     const matches = slash
         ? [...actionCommands, ...commands.filter(({ id }) => !SESSION_COMMANDS.some((command) => command.id === id))]
               .filter((command) => command.id.toLowerCase().includes(query))
@@ -178,6 +185,8 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         if (
             !raw ||
             savingReasoning ||
+            savingSelection ||
+            session?.view.submitting ||
             (threadId && app.state.commandProgress.has(threadId)) ||
             session?.view.status === 'connecting' ||
             (steer && session?.view.status !== 'live')
@@ -187,6 +196,10 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         const [name] = raw.split(/\s/, 1);
         const command = SESSION_COMMANDS.find(({ id }) => id === name.toLowerCase());
         if (command) {
+            if (routerId && command.id === '/daybreak') {
+                app.toast('info', 'Select a concrete model before changing Daybreak Blue.');
+                return;
+            }
             const args = raw.slice(name.length).trim();
             if (!session && command.id === '/goal') {
                 setText('');
@@ -303,7 +316,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const efforts = state.models.find((model) => model.id === modelId && model.hasApiKey)?.reasoningEfforts;
     const summary = session && state.sessions.find(({ id }) => id === session.connection.threadId);
     const reasoning = session ? summary?.reasoning : draft.reasoning;
-    const daybreakEnabled = Boolean(modelId && summary?.daybreakModelId === modelId);
+    const daybreakEnabled = Boolean(!routerId && modelId && summary?.daybreakModelId === modelId);
     const goal = session?.view.goal;
     const effort =
         reasoning && reasoning.modelId === modelId && efforts?.includes(reasoning.effort) ? reasoning.effort : null;
@@ -324,8 +337,27 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             setSavingReasoning(false);
         }
     };
+    const selectModel = async (next: ModelSelection): Promise<void> => {
+        if (!session) {
+            app.updateDraft({
+                selection: next,
+                modelId: next.kind === 'model' ? next.modelId : undefined,
+            });
+            return;
+        }
+        setSavingSelection(true);
+        try {
+            await session.connection.setSelection(next);
+        } catch (error) {
+            app.fail(error, 'Switching the model');
+        } finally {
+            setSavingSelection(false);
+        }
+    };
     const usingChatGptPlan =
-        modelId?.startsWith('chatgpt/') && state.models.some((model) => model.id === modelId && model.hasApiKey);
+        (!routerId || Boolean(routingDecision)) &&
+        modelId?.startsWith('chatgpt/') &&
+        state.models.some((model) => model.id === modelId && model.hasApiKey);
     const defaultPermissions = state.settings?.permissionPreset ?? 'manual';
     const permissions = session ? presetOf(session.view) : (draft.permissions ?? defaultPermissions);
     const workspacePath = session ? session.connection.workspacePath : draft.workspacePath;
@@ -415,7 +447,12 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         <div className={`htp-composer ${session ? '' : 'htp-composer--welcome'}`}>
             <div className="htp-composer__context">
                 {workspaceMenu}
-                <ModePicker modes={state.modes} value={modeId} onSelect={selectMode} disabled={savingReasoning} />
+                <ModePicker
+                    modes={state.modes}
+                    value={modeId}
+                    onSelect={selectMode}
+                    disabled={savingReasoning || savingSelection || running}
+                />
                 <PermissionPicker
                     value={permissions}
                     onSelect={(preset) => {
@@ -495,6 +532,10 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                             </>
                         ) : session?.view.status === 'error' ? (
                             'Reconnecting…'
+                        ) : session?.view.submitting ? (
+                            <>
+                                <Spinner /> Preparing the request…
+                            </>
                         ) : running ? (
                             <>
                                 <Spinner /> Enter queues · Ctrl/⌘+Enter steers
@@ -520,22 +561,41 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                         models={state.models}
                         value={modelId}
                         defaultModelId={state.defaultModelId}
-                        disabled={savingReasoning}
-                        onSelect={(id) =>
-                            session
-                                ? session.connection
-                                      .switchModel(id)
-                                      .catch((error: unknown) => app.fail(error, 'Switching the model'))
-                                : app.updateDraft({ modelId: id })
+                        routers={state.modelRouters}
+                        routerId={routerId}
+                        routerName={routingDecision?.routerName}
+                        disabled={
+                            savingReasoning || savingSelection || running || session?.view.status === 'connecting'
                         }
+                        onSelect={(id) => selectModel({ kind: 'model', modelId: id })}
+                        onSelectRouter={(id) => selectModel({ kind: 'router', routerId: id })}
                     />
-                    {efforts && efforts.length > 0 && (
-                        <ReasoningPicker
-                            efforts={efforts}
-                            value={effort}
-                            onSelect={(selected) => void selectReasoning(selected)}
-                            disabled={savingReasoning || session?.view.status === 'connecting'}
-                        />
+                    {routerId ? (
+                        <span
+                            className="htp-chip htp-chip--readonly"
+                            title={
+                                routingDecision
+                                    ? `${routingDecision.routeName} · ${routingDecision.modelId}`
+                                    : 'The router chooses reasoning effort on the first request'
+                            }
+                        >
+                            Reasoning · {routingDecision ? effortLabel(routingDecision.effort ?? null) : 'By router'}
+                        </span>
+                    ) : (
+                        efforts &&
+                        efforts.length > 0 && (
+                            <ReasoningPicker
+                                efforts={efforts}
+                                value={effort}
+                                onSelect={(selected) => void selectReasoning(selected)}
+                                disabled={
+                                    savingReasoning ||
+                                    savingSelection ||
+                                    running ||
+                                    session?.view.status === 'connecting'
+                                }
+                            />
+                        )
                     )}
                     {running && session ? (
                         <>
@@ -543,7 +603,13 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                 type="button"
                                 className="cyber-btn cyber-btn--sm cyber-btn--filled htp-send"
                                 title="Interrupt the current turn and send this direction (Ctrl/⌘+Enter)"
-                                disabled={!text.trim() || savingReasoning || session.view.status !== 'live'}
+                                disabled={
+                                    !text.trim() ||
+                                    savingReasoning ||
+                                    savingSelection ||
+                                    session.view.submitting ||
+                                    session.view.status !== 'live'
+                                }
                                 onClick={() => void submit(true)}
                             >
                                 <Icon name="arrow-up" size={14} /> Steer
@@ -570,6 +636,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                 !!commandProgress ||
                                 !text.trim() ||
                                 savingReasoning ||
+                                savingSelection ||
                                 session?.view.status === 'connecting'
                             }
                             onClick={() => void submit()}

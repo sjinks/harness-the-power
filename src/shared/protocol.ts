@@ -5,6 +5,12 @@
 
 import type { ExecutionSettings } from './execution-limits.js';
 import type { GoalCheckpoint } from './goal-progress.js';
+import type {
+    ModelRouterDecision,
+    ModelRouterDefinition,
+    ModelRouterDiagnostic,
+    ModelSelection,
+} from './model-router.js';
 
 /** Handed from the Electron shell to the renderer before it talks to the runtime. */
 export interface BootstrapInfo {
@@ -204,6 +210,8 @@ export interface Customizations {
     instructions: InstructionFileInfo[];
     skills: SkillInfo[];
     agents: AgentInfo[];
+    modelRouters: ModelRouterDefinition[];
+    modelRouterIssues: ModelRouterDiagnostic[];
     mcpServers: McpServerInfo[];
     lspServers: LspServerInfo[];
     hooks: HookInfo[];
@@ -284,6 +292,8 @@ export interface SessionSummary {
     status: SessionStatus;
     modeId?: string;
     modelId?: string;
+    selection?: ModelSelection;
+    routingDecision?: ModelRouterDecision;
     reasoning?: ReasoningSelection;
     daybreakModelId?: string;
     createdAt: string;
@@ -295,6 +305,7 @@ export interface CreateSessionRequest {
     workspacePath?: string;
     modeId?: string;
     modelId?: string;
+    selection?: ModelSelection;
     reasoning?: ReasoningSelection;
     permissions?: PermissionPreset;
 }
@@ -473,6 +484,8 @@ export interface AppSettings extends ExecutionSettings {
     disabledCustomizations?: string[];
     externalFolderGrants?: ExternalFolderGrant[];
     defaultModelId?: string;
+    /** Verified provider-qualified choice decision model; absent disables classification. */
+    classifierModelId?: string | null;
     permissionPreset: PermissionPreset;
     /** Name and email for the Co-Authored-By trailer. Empty disables the prompt instruction. */
     gitCoAuthor: string;

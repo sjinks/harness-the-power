@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { ModeInfo, ModelInfo, PermissionPreset } from '../../shared/protocol';
+import type { ModelRouterDefinition } from '../../shared/model-router';
 import { formatTokens, nonEmpty, providerOf, shortModelName } from '../lib/format';
 import { Dropdown, DropdownDivider, DropdownHeader, DropdownItem, Icon } from './ui';
 
@@ -79,7 +80,7 @@ export function ModePicker({ modes, value, onSelect, disabled }: ModePickerProps
     );
 }
 
-function effortLabel(effort: string | null): string {
+export function effortLabel(effort: string | null): string {
     if (effort === 'enabled' || effort === 'disabled') {
         return effort === 'enabled' ? 'On' : 'Off';
     }
@@ -137,6 +138,11 @@ interface ModelPickerProps {
     readonly onSelect: (modelId: string) => Promise<void> | void;
     readonly disabled?: boolean;
     readonly emptyLabel?: string;
+    /** Chat-only profile choices; omitted in concrete model settings. */
+    readonly routers?: ModelRouterDefinition[];
+    readonly routerId?: string;
+    readonly routerName?: string;
+    readonly onSelectRouter?: (routerId: string) => Promise<void> | void;
 }
 
 /** Model picker with search. Only models whose provider has credentials, or that need none, are offered. */
@@ -147,10 +153,24 @@ export function ModelPicker({
     onSelect,
     disabled,
     emptyLabel = 'Default model',
+    routers,
+    routerId,
+    routerName,
+    onSelectRouter,
 }: ModelPickerProps): React.ReactNode {
     const [query, setQuery] = useState('');
     const available = useMemo(() => models.filter((model) => model.hasApiKey), [models]);
-    const active = available.find((model) => model.id === value);
+    const active = routerId ? undefined : available.find((model) => model.id === value);
+    const activeRouterName = routerId
+        ? (routerName ?? routers?.find((router) => router.id === routerId)?.displayName ?? routerId)
+        : undefined;
+    const shownRouters = (routers ?? []).filter((router) => {
+        const needle = query.trim().toLowerCase();
+        return (
+            !needle ||
+            [router.id, router.displayName, router.description].some((text) => text?.toLowerCase().includes(needle))
+        );
+    });
     const shown = useMemo(() => {
         const needle = query.trim().toLowerCase();
         const matching = needle
@@ -180,12 +200,18 @@ export function ModelPicker({
             align="end"
             className="htp-model-picker"
             triggerClass="htp-chip"
-            triggerTitle={active ? `${active.id} at ${providerOf(active.id)}` : 'Choose a model'}
+            triggerTitle={
+                activeRouterName
+                    ? `Model router: ${activeRouterName}`
+                    : active
+                      ? `${active.id} at ${providerOf(active.id)}`
+                      : 'Choose a model'
+            }
             label={
                 <>
-                    <Icon name="chip" size={15} />
+                    <Icon name={routerId ? 'sliders' : 'chip'} size={15} />
                     <span className="htp-truncate">
-                        {active ? (active.displayName ?? shortModelName(active.id)) : emptyLabel}
+                        {activeRouterName ?? (active ? (active.displayName ?? shortModelName(active.id)) : emptyLabel)}
                     </span>
                 </>
             }
@@ -196,13 +222,33 @@ export function ModelPicker({
                     <input
                         className="cyber-input cyber-input--sm"
                         type="search"
-                        placeholder={`Search ${available.length} models`}
+                        placeholder={`Search ${available.length} models${routers ? ' and routers' : ''}`}
                         value={query}
                         onChange={(event) => setQuery(event.target.value)}
                         onClick={(event) => event.stopPropagation()}
                         autoFocus
                     />
                 </li>,
+                ...(shownRouters.length && onSelectRouter
+                    ? [
+                          <DropdownHeader key="routers">Model Routers</DropdownHeader>,
+                          ...shownRouters.map((router) => (
+                              <DropdownItem
+                                  key={`router-${router.id}`}
+                                  icon="sliders"
+                                  active={routerId === router.id}
+                                  detail={router.description ?? `${router.routes.length} routes · fixed`}
+                                  onSelect={() => {
+                                      close();
+                                      void onSelectRouter(router.id);
+                                  }}
+                              >
+                                  {router.displayName}
+                              </DropdownItem>
+                          )),
+                          <DropdownDivider key="routers-divider" />,
+                      ]
+                    : []),
                 available.length === 0 ? (
                     <DropdownHeader key="none">
                         No model has credentials. Add an API key to the environment or start Ollama.

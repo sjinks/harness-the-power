@@ -47,6 +47,15 @@ const configHome = join(sandbox, 'config');
 const copilotHome = join(sandbox, 'copilot-home');
 mkdirSync(configHome);
 mkdirSync(copilotHome);
+mkdirSync(join(copilotHome, 'model-routers'));
+writeFileSync(
+    join(copilotHome, 'model-routers', 'htp-startup-fixture.model-router.yaml'),
+    'version: 1\ndisplay-name: Startup Routing Fixture\nroutes:\n  - name: scripted-route\n    model: mock/scripted\n',
+);
+writeFileSync(
+    join(copilotHome, 'model-routers', 'htp-startup-invalid.model-router.yaml'),
+    'version: 2\ndisplay-name: Invalid Startup Router\nroutes:\n  - name: scripted-route\n    model: mock/scripted\n',
+);
 const mcpScript = join(sandbox, 'mcp-startup.cjs');
 const readyMarker = (name) => join(sandbox, `${name}-ready`);
 writeFileSync(
@@ -121,7 +130,7 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 /** What the test knows so far, for the report when something fails. */
 const facts = { configHome };
 /** Set once the window can be asked; the page text belongs in the report of a failure. */
-let pageText = () => '';
+let pageText = () => Promise.resolve('');
 const finish = (error) => {
     child.kill('SIGTERM');
     if (error) {
@@ -401,6 +410,12 @@ try {
         throw new Error('The scripted model should not show a reasoning effort picker.');
     }
     console.log('✓ the reasoning picker shows the selected model’s supported levels');
+
+    const invalidRouter = await searchModels('.htp-composer', 'Invalid Startup Router');
+    if (invalidRouter.rows.length > 0) {
+        throw new Error(`Invalid routers must not be selectable: ${JSON.stringify(invalidRouter.rows)}`);
+    }
+    await closeMenu();
 
     await click('.htp-composer .cyber-dropdown__trigger', 'Agent');
     const modes = await waitFor('the modes of the agent picker', async () => {
@@ -702,6 +717,43 @@ try {
     );
     console.log('✓ a live chat can set and reset reasoning effort');
 
+    // A single-route router must not need a classifier or make a provider request. Exercise the real chat picker,
+    // execution, and historical badge; the scripted model is the same deterministic test provider used above.
+    await searchModels('.htp-composer', 'Startup Routing Fixture', { choose: 'Startup Routing Fixture' });
+    await waitFor('the selected router to appear in the live model picker', () =>
+        centerOf('.htp-composer .htp-model-picker .cyber-dropdown__trigger', 'Startup Routing Fixture'),
+    );
+    await waitFor('router-controlled effort before the first routed request', () =>
+        centerOf('.htp-composer span.htp-chip', 'Reasoning · By router'),
+    );
+    if (await centerOf(reasoningPicker)) {
+        throw new Error('Router-controlled reasoning must not be editable.');
+    }
+    const routedPrompt = 'confirm the startup routing fixture';
+    const routedReplyHasBadge = () =>
+        evaluate(`Array.from(document.querySelectorAll('.htp-msg--assistant')).some((reply) =>
+        reply.innerText.toLowerCase().includes(${JSON.stringify(`you said: ${routedPrompt}`)}) &&
+        reply.querySelector('.htp-msg__meta')?.innerText.includes('Startup Routing Fixture · scripted-route · mock/scripted · Reasoning: Default'))`);
+    await click('.htp-composer__input');
+    await type(routedPrompt);
+    await press('Enter', 'Enter', 13);
+    await waitFor('the completed routed response with its chosen route and effective model', routedReplyHasBadge);
+    await waitFor('read-only provider-default reasoning on a resolved router', () =>
+        centerOf('.htp-composer span.htp-chip', 'Reasoning · Default'),
+    );
+    await waitFor('the routed turn to finish', () => centerOf('.htp-composer .htp-send', 'Send'));
+    await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    await waitFor('a concrete model to restore the editable reasoning picker', () =>
+        centerOf(reasoningPicker, 'Default'),
+    );
+    if (!(await routedReplyHasBadge())) {
+        throw new Error('A manual model change erased the earlier routed response badge.');
+    }
+    await searchModels('.htp-composer', 'scripted', { choose: true });
+    console.log(
+        '✓ a chat router resolves, displays its historical decision and restores ordinary model controls on manual selection',
+    );
+
     const chatTitle = await evaluate("document.querySelector('.htp-session--active .htp-session__title').textContent");
     const sessionList = await fetch(`${connection.serverUrl}/htp/sessions`, {
         headers: { Authorization: `Bearer ${connection.token}` },
@@ -767,6 +819,10 @@ try {
     await click('.htp-new-session', 'New session');
     await click('.htp-session', chatTitle);
     await waitFor('the full history plus the saved follow-up turn after reopening', historyIncludesTurn);
+    await waitFor(
+        'the saved routed response to retain its original historical badge on reopening',
+        routedReplyHasBadge,
+    );
     await waitFor('the reopened transcript to show its end', atTranscriptEnd);
     console.log('✓ a chat with over 100 messages keeps its old history and its new turn after reopening');
     const savedTimes = await evaluate(`['.htp-msg--user', '.htp-msg--assistant'].map((role) =>
@@ -851,6 +907,16 @@ try {
     unauthorized.unref();
     try {
         await click('.htp-destination', 'Customizations');
+        await click('.htp-sections [role=tab]', 'Model Routers');
+        await waitFor('the valid model router and concrete route to appear in Customizations', () =>
+            centerOf('.htp-view__body tr', 'scripted-route · mock/scripted'),
+        );
+        await waitFor('the unsupported router version to be reported beside its source file', () =>
+            evaluate(
+                "Array.from(document.querySelectorAll('.htp-view__body tr')).some((row) => row.textContent.includes('htp-startup-invalid.model-router.yaml') && row.textContent.includes('version'))",
+            ),
+        );
+        console.log('✓ invalid model routers are diagnosed without being offered for selection');
         await click('.htp-sections [role=tab]', 'MCP servers');
         writeFileSync(
             join(runtime.dataDir, 'mcp-config.json'),
@@ -905,10 +971,24 @@ try {
     await press('Enter', 'Enter', 13);
     const agentFile = join(runtime.dataDir, 'agents', 'save-shortcut.agent.md');
     await waitFor('the new agent file', () => existsSync(agentFile));
-    await waitFor('the new agent in Monaco', () => centerOf('.htp-file .monaco-editor .view-lines', 'Describe'));
-    const menuPoint = await waitFor('the agent description in the editor', () =>
-        centerOf('.htp-file .monaco-editor .view-line span span', 'Describe'),
+    // Monaco may render its token spans before the tab finishes laying out. Wait until the actual description
+    // line is visible and can receive the pointer, rather than right-clicking an offscreen or zero-size token.
+    const menuPoint = await waitFor('the agent description in the visible editor to receive the pointer', () =>
+        evaluate(`(() => {
+            const tokens = document.querySelectorAll('.htp-main__pane:not([hidden]) .htp-file .monaco-editor .view-line span span');
+            for (const token of tokens) {
+                if (!token.textContent.includes('Describe')) continue;
+                const rect = token.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) continue;
+                const point = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+                if (document.elementFromPoint(point.x, point.y)?.closest('.view-line') === token.closest('.view-line')) {
+                    return point;
+                }
+            }
+            return null;
+        })()`),
     );
+    await command('Input.dispatchMouseEvent', { ...menuPoint, type: 'mouseMoved' });
     for (const type of ['mousePressed', 'mouseReleased']) {
         await command('Input.dispatchMouseEvent', { ...menuPoint, type, button: 'right', clickCount: 1 });
     }
@@ -1011,6 +1091,35 @@ try {
     await click(telegramAllowlist);
     await type('123 ,  456');
     await click(settingsTabs, 'Models');
+    const classifierSetting = 'select[aria-label="Classifier model"]';
+    const configuredClassifier = 'openai/gpt-6-luna';
+    await waitFor('the configured OpenAI decision model in settings', () =>
+        evaluate(
+            `Boolean(document.querySelector('${classifierSetting} option[value="${configuredClassifier}"]:enabled'))`,
+        ),
+    );
+    const setClassifier = (id) =>
+        evaluate(`(() => {
+        const select = document.querySelector('${classifierSetting}');
+        select.value = ${JSON.stringify(id)};
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    const readClassifier = async () =>
+        (
+            await (
+                await fetch(`${connection.serverUrl}/htp/settings`, {
+                    headers: { Authorization: `Bearer ${connection.token}` },
+                })
+            ).json()
+        ).classifierModelId;
+    await setClassifier(configuredClassifier);
+    await waitFor(
+        'the selected classifier model to be saved',
+        async () => (await readClassifier()) === configuredClassifier,
+    );
+    await setClassifier('');
+    await waitFor('the classifier model setting to clear', async () => (await readClassifier()) === null);
+    console.log('✓ Settings selects and clears a verified classifier model without using it');
     const keyStatus = await evaluate("window.htp.providerKeys({ type: 'status' })");
     if (typeof keyStatus.available !== 'boolean' || keyStatus.savedProviders.length !== 0) {
         throw new Error('Expected the isolated profile to report secure API key availability and no saved keys.');
@@ -1199,7 +1308,7 @@ try {
     await submitPrompt('/goal Complete the fixture [mock:goal-continue]');
     await waitFor('the goal to complete after automatic continuation', () => centerOf('.htp-goal', 'Goal completed'));
     await submitPrompt('/goal');
-    await waitFor('two goal evaluations', () => centerOf('.htp-dialog__message', '2 of 50 evaluations'));
+    await waitFor('two goal evaluations', () => centerOf('.htp-dialog__message', '2 of 12 evaluations'));
     await click('.htp-dialog button', 'Close');
 
     await submitPrompt('/goal Wait for input [mock:goal-wait]');

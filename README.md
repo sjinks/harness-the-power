@@ -77,7 +77,10 @@ The model picker lists what the harness can use. It needs one of these:
     runtime log also shows every prompt the scripted model receives.
 
 A new session starts on the model you picked last, else the one you used most, else a local Ollama model. A custom
-agent whose file names a model runs on that model.
+agent whose file names a model runs on that model unless you explicitly select a model or router.
+
+Chat also supports user-defined **Model Routers**: YAML profiles that select a concrete model and optional reasoning
+effort for a session. See [Model routers](docs/model-routers.md) for configuration, classifier setup and fixed-route behavior.
 
 The **Reasoning** picker next to the model shows published effort levels for supported OpenAI, ChatGPT, Anthropic,
 Gemini, GLM, DeepSeek, and OpenRouter models. For GLM, DeepSeek, and OpenRouter models with a published toggle,

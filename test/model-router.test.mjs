@@ -1,0 +1,429 @@
+import { strict as assert } from 'node:assert';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { discoverModelRouters } from '../dist/runtime/customizations/model-routers.js';
+import {
+    createRouterClassifier,
+    eligibleModelRoutes,
+    resolveFixedModelRouter,
+    resolveModelRouter,
+} from '../dist/runtime/model-router.js';
+
+const { Headers, Response } = globalThis;
+
+const validYaml = `version: 1
+display-name: Daily Driver
+description: Everyday requests
+guidance: Prefer the route suited to the actual task.
+routes:
+  - name: implementation
+    model: [openai/gpt-5.2, openai/gpt-5]
+    effort: high
+    when: Multi-step implementations.
+    examples: [Refactor a module.]
+    guidance: Verify edits.
+  - name: quick
+    model: openai/gpt-4o
+    when: Simple questions.
+`;
+
+async function fixture(context) {
+    const home = await mkdtemp(join(tmpdir(), 'htp-model-router-'));
+    const copilotHome = join(home, '.copilot');
+    const agentsDir = join(home, '.agents', 'model-routers');
+    const copilotDir = join(copilotHome, 'model-routers');
+    await mkdir(agentsDir, { recursive: true });
+    await mkdir(copilotDir, { recursive: true });
+    context.after(() => rm(home, { recursive: true, force: true }));
+    return { home, copilotHome, agentsDir, copilotDir };
+}
+
+test('discovery reads actual YAML, derives ID from filename, normalizes models and defaults to fixed switching', async (context) => {
+    const sources = await fixture(context);
+    const path = join(sources.agentsDir, 'daily.model-router.yaml');
+    await writeFile(path, validYaml);
+    await writeFile(join(sources.agentsDir, 'ignored.yaml'), validYaml);
+    const discovered = discoverModelRouters(sources);
+    assert.deepEqual(discovered.diagnostics, []);
+    assert.deepEqual(discovered.files, [path]);
+    assert.equal(discovered.routers.length, 1);
+    assert.deepEqual(discovered.routers[0], {
+        id: 'router:daily',
+        displayName: 'Daily Driver',
+        description: 'Everyday requests',
+        guidance: 'Prefer the route suited to the actual task.',
+        path,
+        relativePath: '~/.agents/model-routers/daily.model-router.yaml',
+        switching: 'fixed',
+        routes: [
+            {
+                name: 'implementation',
+                models: ['openai/gpt-5.2', 'openai/gpt-5'],
+                effort: 'high',
+                when: 'Multi-step implementations.',
+                examples: ['Refactor a module.'],
+                guidance: 'Verify edits.',
+            },
+            { name: 'quick', models: ['openai/gpt-4o'], when: 'Simple questions.' },
+        ],
+    });
+});
+
+test('invalid files are excluded and diagnosed individually, while valid unavailable IDs remain selectable', async (context) => {
+    const sources = await fixture(context);
+    const malformed = [
+        ['bad-yaml', 'routes: [', /Cannot read model router/],
+        ['version', validYaml.replace('version: 1', 'version: 2'), /version:/],
+        ['switching', validYaml.replace('version: 1', 'version: 1\nswitching: automatic'), /switching:/],
+        ['empty-models', validYaml.replace('[openai/gpt-5.2, openai/gpt-5]', '[]'), /routes\.0\.model/],
+        ['duplicate-names', validYaml.replace('name: quick', 'name: implementation'), /Duplicate route name/],
+        ['missing-when', validYaml.replace('    when: Simple questions.\n', ''), /Required for multiple routes/],
+        ['blank-when', validYaml.replace('when: Simple questions.', 'when: " "'), /Required for multiple routes/],
+        ['nested', validYaml.replace('openai/gpt-4o', 'router:daily'), /routes\.1\.model/],
+        ['empty-name', validYaml.replace('display-name: Daily Driver', 'display-name: " "'), /display-name:/],
+        ['empty-routes', 'version: 1\ndisplay-name: Empty\nroutes: []', /routes:/],
+        [
+            'too-many',
+            `version: 1\ndisplay-name: Big\nroutes:\n${Array.from({ length: 11 }, (_, i) => `  - name: route-${i}\n    model: openai/gpt-5\n    when: Example ${i}`).join('\n')}`,
+            /routes:/,
+        ],
+    ];
+    for (const [name, contents] of malformed) {
+        await writeFile(join(sources.agentsDir, `${name}.model-router.yaml`), contents);
+    }
+    await writeFile(
+        join(sources.copilotDir, 'offline.model-router.yaml'),
+        'version: 1\ndisplay-name: Offline\nroutes:\n  - name: local\n    model: ollama/missing:5b\n',
+    );
+    const discovered = discoverModelRouters(sources);
+    assert.deepEqual(
+        discovered.routers.map((router) => router.id),
+        ['router:offline'],
+    );
+    for (const [name, , expected] of malformed) {
+        const path = join(sources.agentsDir, `${name}.model-router.yaml`);
+        assert.ok(discovered.files.includes(path), 'invalid files participate in refresh fingerprints');
+        assert.match(
+            discovered.diagnostics
+                .filter((diagnostic) => diagnostic.path === path)
+                .map((diagnostic) => diagnostic.message)
+                .join('\n'),
+            expected,
+        );
+    }
+});
+
+test('discovery accepts exactly ten routes and empty optional text in a single-route router', async (context) => {
+    const sources = await fixture(context);
+    const tenRoutes = Array.from(
+        { length: 10 },
+        (_, i) => `  - name: route-${i}\n    model: openai/gpt-5\n    when: Example ${i}`,
+    ).join('\n');
+    await writeFile(
+        join(sources.agentsDir, 'ten.model-router.yaml'),
+        `version: 1\ndisplay-name: Ten\nroutes:\n${tenRoutes}`,
+    );
+    await writeFile(
+        join(sources.agentsDir, 'single.model-router.yaml'),
+        'version: 1\ndisplay-name: Single\ndescription: ""\nroutes:\n  - name: only\n    model: openai/gpt-5\n    when: ""\n    guidance: ""\n',
+    );
+    const result = discoverModelRouters(sources);
+    assert.deepEqual(result.diagnostics, []);
+    assert.deepEqual(
+        result.routers.map(({ id, routes }) => [id, routes.length]),
+        [
+            ['router:single', 1],
+            ['router:ten', 10],
+        ],
+    );
+});
+
+test('Agents wins duplicate filename identity regardless of display name and shadowed files are reported', async (context) => {
+    const sources = await fixture(context);
+    const winner = join(sources.agentsDir, 'daily.model-router.yaml');
+    const shadowed = join(sources.copilotDir, 'daily.model-router.yaml');
+    await writeFile(winner, validYaml);
+    await writeFile(shadowed, validYaml.replace('Daily Driver', 'Copilot Driver'));
+    const discovered = discoverModelRouters(sources);
+    assert.deepEqual(
+        discovered.routers.map(({ displayName, path }) => [displayName, path]),
+        [['Daily Driver', winner]],
+    );
+    assert.deepEqual(discovered.diagnostics, [
+        { path: shadowed, routerId: 'router:daily', message: `Shadowed by ${winner}` },
+    ]);
+    await writeFile(winner, 'invalid: [');
+    const invalid = discoverModelRouters(sources);
+    assert.deepEqual(
+        invalid.routers,
+        [],
+        'a broken higher-priority definition must not silently switch to another file',
+    );
+});
+
+const router = {
+    id: 'router:daily',
+    displayName: 'Daily',
+    path: '/synthetic/router.model-router.yaml',
+    switching: 'fixed',
+    guidance: 'Prefer quick for simple tasks.',
+    routes: [
+        {
+            name: 'implementation',
+            models: ['openai/gpt-5.2', 'openai/gpt-5'],
+            effort: 'high',
+            when: 'Multi-step tasks.',
+            examples: ['Refactor.'],
+            guidance: 'Run tests.',
+        },
+        { name: 'quick', models: ['openai/gpt-4o'], when: 'Small tasks.', guidance: 'Be brief.' },
+    ],
+};
+const allModels = ['openai/gpt-5.2', 'openai/gpt-5', 'openai/gpt-4o'].map((id) => ({ id, hasApiKey: true }));
+
+test('catalog eligibility respects model preference order and skips unavailable, uncredentialed and incompatible candidates', () => {
+    const varied = {
+        ...router,
+        routes: [
+            { ...router.routes[0], models: ['ollama/missing', 'openai/gpt-4o', 'openai/gpt-5.2', 'openai/gpt-5'] },
+        ],
+    };
+    const catalog = [...allModels].map((model) =>
+        model.id === 'openai/gpt-5.2' ? { ...model, hasApiKey: false } : model,
+    );
+    const { eligible, diagnostics } = eligibleModelRoutes(varied, catalog);
+    assert.deepEqual(
+        eligible.map(({ modelId, availableModelIds }) => [modelId, availableModelIds]),
+        [['openai/gpt-5', ['openai/gpt-5']]],
+    );
+    assert.deepEqual(
+        diagnostics.map(({ modelId, message }) => [modelId, message]),
+        [
+            ['ollama/missing', 'Model ollama/missing is unavailable in the catalog'],
+            ['openai/gpt-4o', 'openai/gpt-4o does not support reasoning effort high'],
+            ['openai/gpt-5.2', 'No credentials are configured for openai/gpt-5.2'],
+        ],
+    );
+});
+
+test('one eligible route needs no classifier, resolves its concrete model, and does not invent an absent effort', async () => {
+    const result = await resolveModelRouter({
+        router,
+        models: [allModels[2]],
+        message: 'A task',
+        classifier: () => assert.fail('Unexpected classifier'),
+    });
+    assert.equal(result.routeName, 'quick');
+    assert.equal(result.modelId, 'openai/gpt-4o');
+    assert.equal(result.effort, undefined);
+    assert.equal(result.guidance, 'Be brief.');
+    assert.equal(result.classification, undefined);
+});
+
+test('no-match selects the first eligible route, and a user route named like the escape choice remains selectable', async () => {
+    const varied = {
+        ...router,
+        routes: [
+            { name: 'offline', models: ['ollama/missing'], when: 'Offline task' },
+            router.routes[0],
+            { ...router.routes[1], name: '__no_match__' },
+        ],
+    };
+    const decide = (choice) =>
+        resolveModelRouter({
+            router: varied,
+            models: allModels,
+            message: 'Task',
+            classifier: classifier(async ({ criteria }) => {
+                assert.deepEqual(Object.keys(criteria), ['implementation', '__no_match__', '__no_match___']);
+                return { answer: { type: 'choice', choice } };
+            }),
+        });
+    const matched = await decide('__no_match__');
+    assert.equal(matched.routeName, '__no_match__');
+    assert.equal(matched.modelId, 'openai/gpt-4o');
+    assert.equal(matched.fallbackReason, undefined);
+    const fallback = await decide('__no_match___');
+    assert.equal(fallback.routeName, 'implementation');
+    assert.equal(fallback.modelId, 'openai/gpt-5.2');
+    assert.equal(fallback.fallbackReason, 'no-match');
+});
+
+test('no eligible model and missing multi-route classifier report actionable configuration errors', async () => {
+    await assert.rejects(
+        resolveModelRouter({
+            router,
+            models: [],
+            message: 'Task',
+            classifier: () => assert.fail('Unexpected classifier'),
+        }),
+        /No eligible model.*Daily/,
+    );
+    await assert.rejects(
+        resolveModelRouter({ router, models: allModels, message: 'Task' }),
+        /decision model in Settings/,
+    );
+});
+
+function classifier(decide) {
+    return () => ({ modelId: 'openai/gpt-6-luna', decide });
+}
+
+test('selection sends the current bounded message and criteria, excludes execution guidance, and applies the matching route', async () => {
+    const message = 'x'.repeat(18000);
+    const result = await resolveModelRouter({
+        router,
+        models: allModels,
+        message,
+        classifier: classifier(async (request) => {
+            assert.equal(request.message, 'x'.repeat(16000));
+            assert.deepEqual(request.criteria, {
+                implementation: 'Multi-step tasks.\nExample: Refactor.',
+                quick: 'Small tasks.',
+                __no_match__: 'No eligible route fits the current request.',
+            });
+            assert.match(request.instructions, /Prefer quick for simple tasks/);
+            assert.doesNotMatch(request.instructions, /Run tests|Be brief/);
+            return {
+                answer: { type: 'choice', choice: 'implementation' },
+                usage: { inputTokens: 42, outputTokens: 3, totalTokens: 45 },
+            };
+        }),
+    });
+    assert.equal(result.routeName, 'implementation');
+    assert.equal(result.modelId, 'openai/gpt-5.2');
+    assert.equal(result.effort, 'high');
+    assert.equal(result.guidance, 'Run tests.');
+    assert.equal(result.fallbackReason, undefined);
+    assert.deepEqual(result.classification.usage, { inputTokens: 42, outputTokens: 3, totalTokens: 45 });
+    assert.ok(result.classification.durationMs >= 0);
+});
+
+for (const [description, decide, reason] of [
+    ['no match', async () => ({ answer: { type: 'choice', choice: '__no_match__' } }), 'no-match'],
+    ['refusal', async () => ({ answer: { type: 'refusal' } }), 'refusal'],
+    ['unknown choice', async () => ({ answer: { type: 'choice', choice: 'other' } }), 'invalid-response'],
+    ['malformed response', async () => ({ answer: { type: 'unexpected' } }), 'invalid-response'],
+    [
+        'provider failure',
+        async () => {
+            throw new Error('Service offline');
+        },
+        'provider-error',
+    ],
+    ['timeout', async () => new Promise(() => {}), 'timeout'],
+]) {
+    test(`${description} selects first eligible fallback with a distinct reason`, async () => {
+        const result = await resolveModelRouter({
+            router,
+            models: allModels,
+            message: 'Task',
+            classifier: classifier(decide),
+            timeoutMs: 50,
+        });
+        assert.equal(result.routeName, 'implementation');
+        assert.equal(result.modelId, 'openai/gpt-5.2');
+        assert.equal(result.fallbackReason, reason);
+    });
+}
+
+test('cancellation rejects a classification in progress rather than resolving a fallback', async () => {
+    const controller = new AbortController();
+    const reason = new Error('User cancelled');
+    let started;
+    const ready = new Promise((resolve) => {
+        started = resolve;
+    });
+    const pending = resolveModelRouter({
+        router,
+        models: allModels,
+        message: 'Task',
+        signal: controller.signal,
+        classifier: classifier(async () => {
+            started();
+            return new Promise(() => {});
+        }),
+    });
+    await ready;
+    controller.abort(reason);
+    await assert.rejects(pending, (error) => error === reason);
+});
+
+test('a fixed route keeps its previous model when eligible, switches only within the route on outage, and refuses cross-route fallback', async () => {
+    const initial = await resolveModelRouter({ router, models: [allModels[1]], message: 'Task' });
+    assert.equal(initial.modelId, 'openai/gpt-5');
+    const retained = resolveFixedModelRouter({ router, models: allModels, decision: initial });
+    assert.equal(retained.modelId, 'openai/gpt-5');
+    const switched = resolveFixedModelRouter({ router, models: [allModels[0], allModels[2]], decision: retained });
+    assert.equal(switched.routeName, 'implementation');
+    assert.equal(switched.modelId, 'openai/gpt-5.2');
+    assert.equal(switched.fallbackReason, 'model-unavailable');
+    assert.throws(
+        () => resolveFixedModelRouter({ router, models: [allModels[2]], decision: switched }),
+        /No eligible model remains for fixed route.*implementation/,
+    );
+});
+
+test('decision factory checks supported IDs and credentials without contacting any provider', (context) => {
+    const original = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    context.after(() => {
+        if (original !== undefined) process.env.OPENAI_API_KEY = original;
+    });
+    context.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected provider request'));
+    assert.equal(createRouterClassifier(undefined), undefined);
+    assert.throws(() => createRouterClassifier('chatgpt/gpt-6-luna'), /supported model router decision model/);
+    assert.throws(() => createRouterClassifier('openai/gpt-6-luna'), /Configure an OpenAI API key/);
+});
+
+test('native Mastra classifier uses OpenAI Decisions with saved credentials, validates responses and handles refusals', async (context) => {
+    const requests = [];
+    let answer = {
+        type: 'choice',
+        name: 'route',
+        choice: 'quick',
+        probabilities: [
+            { value: 'quick', probability: 0.9 },
+            { value: 'implementation', probability: 0.05 },
+            { value: '__no_match__', probability: 0.05 },
+        ],
+    };
+    // Only the external HTTP boundary is mocked: the OpenAI decision model and Mastra validation run unchanged.
+    context.mock.method(globalThis, 'fetch', async (url, init) => {
+        requests.push({
+            url: String(url),
+            authorization: new Headers(init.headers).get('authorization'),
+            body: JSON.parse(init.body),
+        });
+        return Response.json({ model: 'gpt-6-luna', answers: [answer], usage: { input_tokens: 20, output_tokens: 3 } });
+    });
+    const resolve = () =>
+        resolveModelRouter({
+            router,
+            models: allModels,
+            message: 'Explain a word',
+            classifier: () => createRouterClassifier('openai/gpt-6-luna', () => 'fixture-saved-key'),
+        });
+    const result = await resolve();
+    assert.equal(result.routeName, 'quick');
+    assert.equal(result.modelId, 'openai/gpt-4o');
+    assert.equal(result.classification.usage.totalTokens, 23);
+    assert.equal(requests[0].url, 'https://api.openai.com/v1/decisions');
+    assert.equal(requests[0].authorization, 'Bearer fixture-saved-key');
+    assert.equal(requests[0].body.model, 'gpt-6-luna');
+    assert.deepEqual(requests[0].body.input, [
+        { role: 'user', content: [{ type: 'input_json', data: { message: 'Explain a word' } }] },
+    ]);
+    assert.deepEqual(
+        requests[0].body.questions[0].choices.map(({ value }) => value),
+        ['implementation', 'quick', '__no_match__'],
+    );
+    assert.equal(requests[0].body.questions[0].type, 'choice');
+    // Actual Mastra response validation rejects even well-formed payloads with choices outside the declared set.
+    answer = { ...answer, choice: 'unknown' };
+    assert.equal((await resolve()).fallbackReason, 'invalid-response');
+    answer = { type: 'refusal', name: 'route' };
+    assert.equal((await resolve()).fallbackReason, 'refusal');
+});

@@ -183,7 +183,7 @@ function SessionPane({
             if (
                 event.key !== 'Escape' ||
                 event.defaultPrevented ||
-                !connection.view.state.running ||
+                !(connection.view.state.running || connection.view.state.submitting) ||
                 !pane.current?.checkVisibility() ||
                 document.activeElement instanceof HTMLInputElement
             ) {

@@ -287,12 +287,14 @@ function AssistantMessage({
     suspended,
     subagents,
     streaming,
+    routingDecision,
 }: {
     readonly app: AppController;
     readonly message: MastraDBMessage;
     readonly suspended: Set<string>;
     readonly subagents?: ActiveSubagents;
     readonly streaming: boolean;
+    readonly routingDecision?: import('../../shared/model-router').ModelRouterDecision;
 }): React.ReactNode {
     const canCopy = !streaming && message.content.parts.some((part) => part.type === 'text' && part.text.trim());
     async function copyResponse(): Promise<void> {
@@ -386,8 +388,20 @@ function AssistantMessage({
                     )}
                     <MessageTimestamp createdAt={message.createdAt} />
                 </div>
+                {routingDecision && (
+                    <div
+                        className="htp-msg__meta htp-msg__meta--routed"
+                        title={routingDecision.fallbackReason ?? routingDecision.modelId}
+                    >
+                        {routingDecision.routerName} · {routingDecision.routeName} · {routingDecision.modelId} ·
+                        Reasoning: {routingDecision.effort ?? 'Default'}
+                        {routingDecision.fallbackReason && (
+                            <span className="cyber-text-yellow"> · Fallback: {routingDecision.fallbackReason}</span>
+                        )}
+                    </div>
+                )}
             </div>
-            {typeof message.content.metadata?.modelId === 'string' && (
+            {!routingDecision && typeof message.content.metadata?.modelId === 'string' && (
                 <div className="htp-msg__meta" title={message.content.metadata.modelId}>
                     {message.content.metadata.modelId}
                 </div>
@@ -769,6 +783,10 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
     const lastFollowedTop = useRef(0);
     const display: DisplayState | null = view.display;
     const liveIds = useMemo(() => new Set(view.liveMessages.map((message) => message.id)), [view.liveMessages]);
+    const routedMessages = useMemo(
+        () => new Map(view.routing.turns.map(({ messageId, decision }) => [messageId, decision])),
+        [view.routing.turns],
+    );
     const messages = useMemo(() => {
         // A message being streamed is not stored yet; once the run ends the reloaded history replaces it.
         return [...view.messages.filter((message) => !liveIds.has(message.id)), ...view.liveMessages];
@@ -795,6 +813,15 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
     const follow = useCallback((): void => {
         const viewport = transcript.current;
         if (viewport && followsLatest.current) {
+            // A reader can scroll before the browser delivers its scroll event. A streaming commit or resize
+            // observer must not erase that scroll by racing the event. A layout change can reduce the scroll
+            // range and clamp the previous position, so compare against the currently reachable position.
+            const previousTop = Math.min(lastFollowedTop.current, viewport.scrollHeight - viewport.clientHeight);
+            if (viewport.clientHeight > 0 && viewport.scrollTop < previousTop - 2) {
+                followsLatest.current = false;
+                viewport.dataset.followingLatest = 'false';
+                return;
+            }
             viewport.scrollTop = viewport.scrollHeight;
             lastFollowedTop.current = viewport.scrollTop;
         }
@@ -887,6 +914,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                 suspended={suspendedIds}
                                 subagents={liveIds.has(message.id) ? display?.activeSubagents : undefined}
                                 streaming={view.running && liveIds.has(message.id)}
+                                routingDecision={routedMessages.get(message.id)}
                             />
                         );
                     }

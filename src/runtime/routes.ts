@@ -26,7 +26,9 @@ import { isLspServerAvailable } from './lsp-config.js';
 import { runtimeEvents } from './events.js';
 import { type RuntimeServices, editableRoots } from './services.js';
 import { type OpenWorkspace, WorkspaceManager } from './workspaces.js';
-import { RouteError, isAllowedPath, isInside } from './util.js';
+import { RouteError, firstNonEmpty, isAllowedPath, isInside } from './util.js';
+import type { ModelSelection } from '../shared/model-router.js';
+import { ROUTER_CLASSIFIER_MODELS, eligibleModelRoutes } from './model-router.js';
 
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
@@ -129,6 +131,8 @@ function customizationView(
         instructions: workspace.customizations.instructions.files.map(({ content: _content, ...info }) => info),
         skills: workspace.customizations.skills,
         agents: workspace.customizations.agents,
+        modelRouters: workspace.customizations.modelRouters,
+        modelRouterIssues: workspace.customizations.modelRouterIssues,
         mcpServers: workspace.mcpServers.map((server) => {
             const config = workspace.mcpConfig.find((item) => item.name === server.name);
             return config?.disabledByUser ? { ...server, enabled: false, disabledByUser: true } : server;
@@ -437,10 +441,11 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ ok: true });
         }),
         route('/htp/sessions/:threadId/messages', 'POST', async (c) => {
-            const { workspacePath, content, steer } = await body<{
+            const { workspacePath, content, steer, queue } = await body<{
                 workspacePath?: string;
                 content: string;
                 steer?: boolean;
+                queue?: boolean;
             }>(c);
             if (typeof content !== 'string' || !content.trim()) {
                 throw new RouteError('The message is empty', 400);
@@ -448,12 +453,71 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             if (steer !== undefined && typeof steer !== 'boolean') {
                 throw new RouteError('Expected a boolean steering option', 400);
             }
-            await services.workspaces.sendMessage(workspacePath, c.req.param('threadId'), content, undefined, steer);
+            if (queue !== undefined && typeof queue !== 'boolean') {
+                throw new RouteError('Expected a boolean queue option', 400);
+            }
+            if (queue && steer) {
+                throw new RouteError('A message cannot be both queued and steered', 400);
+            }
+            await services.workspaces.sendMessage(
+                workspacePath,
+                c.req.param('threadId'),
+                content,
+                undefined,
+                steer,
+                true,
+                queue,
+            );
             return c.json({ ok: true });
         }),
         route('/htp/sessions/:threadId/reasoning', 'PUT', async (c) => {
             const { modelId, effort } = await body<{ modelId: string; effort: string | null }>(c);
-            await WorkspaceManager.setReasoning(workspaceOf(services, c), c.req.param('threadId'), modelId, effort);
+            await services.workspaces.setReasoning(workspaceOf(services, c), c.req.param('threadId'), modelId, effort);
+            return c.json({ ok: true });
+        }),
+        route('/htp/model-routers', 'GET', async (c) => {
+            const workspace = workspaceOf(services, c);
+            await services.workspaces.refresh(workspace);
+            const models = await services.workspaces.models();
+            return c.json({
+                routers: workspace.customizations.modelRouters,
+                issues: [
+                    ...workspace.customizations.modelRouterIssues,
+                    ...workspace.customizations.modelRouters.flatMap(
+                        (router) => eligibleModelRoutes(router, models).diagnostics,
+                    ),
+                ],
+            });
+        }),
+        route('/htp/classifier-models', 'GET', async (c) =>
+            c.json({
+                models: ROUTER_CLASSIFIER_MODELS.map((model) => ({
+                    ...model,
+                    configured: Boolean(firstNonEmpty(services.providerApiKey?.('openai'), process.env.OPENAI_API_KEY)),
+                })),
+            }),
+        ),
+        route('/htp/sessions/:threadId/selection', 'PUT', async (c) => {
+            const { selection, implicit } = await body<{ selection: ModelSelection; implicit?: boolean }>(c);
+            if (implicit !== undefined && typeof implicit !== 'boolean') {
+                throw new RouteError('Expected a boolean implicit option', 400);
+            }
+            await services.workspaces.selectModel(workspaceOf(services, c), c.req.param('threadId'), selection, {
+                implicit,
+            });
+            return c.json({ ok: true });
+        }),
+        route('/htp/sessions/:threadId/routing', 'GET', async (c) =>
+            c.json(await services.workspaces.routing(workspaceOf(services, c), c.req.param('threadId'))),
+        ),
+        route('/htp/sessions/:threadId/abort', 'POST', async (c) => {
+            const threadId = c.req.param('threadId');
+            services.workspaces.abortRouting(threadId);
+            const session = await WorkspaceManager.resume(workspaceOf(services, c), threadId);
+            if (!session) {
+                throw new RouteError('Session not found', 404);
+            }
+            session.abort();
             return c.json({ ok: true });
         }),
         route('/htp/sessions/:threadId/goal', 'GET', async (c) =>

@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Hono } from 'hono';
+import { z } from 'zod';
 import { cors } from 'hono/cors';
 import { type ServerType, serve } from '@hono/node-server';
 import { type HonoBindings, type HonoVariables, MastraServer } from '@mastra/hono';
@@ -30,6 +31,7 @@ import { ChatGptGateway } from './gateways/chatgpt.js';
 import { ProviderApiKeyGateway } from './gateways/provider-api-keys.js';
 import type { ChatGptAccess } from '../shared/chatgpt.js';
 import { TelegramService } from './telegram.js';
+import { RouteError } from './util.js';
 
 export interface RuntimeOptions {
     /** Shared secret every request must present as a bearer token. */
@@ -97,6 +99,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         settings,
         ollama,
         log,
+        providerApiKey: options.providerApiKey,
     } as unknown as RuntimeServices;
 
     const mastra = new Mastra({
@@ -137,6 +140,83 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
             maxAge: 3600,
         }),
     );
+    // Keep SDK model switches on the same serialized path as the chat picker.
+    // This middleware precedes Mastra's routes, so authenticate it explicitly.
+    app.use('/api/agent-controller/:controllerId/sessions/:sessionId/*', async (c, next) => {
+        const action = c.req.path.split('/').at(-1);
+        if (
+            c.req.method !== 'POST' ||
+            !['model', 'abort', 'mode', 'messages', 'steer', 'follow-up'].includes(action ?? '')
+        ) {
+            return next();
+        }
+        if (c.req.header('Authorization') !== `Bearer ${options.token}`) {
+            return c.json({ error: 'Unauthorized' }, 401);
+        }
+        try {
+            const controllerId = c.req.param('controllerId');
+            const info = services.workspaces.list().find((item) => item.controllerId === controllerId);
+            const workspace = info ? services.workspaces.find(info.path) : services.workspaces.quick();
+            if (workspace?.controllerId !== controllerId) {
+                throw new RouteError('Workspace not found', 404);
+            }
+            const sessionId = c.req.param('sessionId');
+            const active = await workspace.built.controller.getSession(sessionId);
+            const threadId = active?.thread.getId() ?? sessionId;
+            if (action === 'abort') {
+                services.workspaces.abortRouting(threadId);
+                await next();
+                return c.res;
+            }
+            if (action === 'mode') {
+                if (services.workspaces.isRouting(threadId)) {
+                    return c.json({ error: 'Wait for model routing to finish.' }, 409);
+                }
+                await next();
+                return c.res;
+            }
+            if (action !== 'model') {
+                if (services.workspaces.isRouting(threadId)) {
+                    return c.json(
+                        { error: 'Wait for the current model selection or message dispatch to finish.' },
+                        409,
+                    );
+                }
+                const routing = await services.workspaces.routing(workspace, threadId);
+                if (routing.selection?.kind === 'router') {
+                    return c.json(
+                        { error: 'Send routed chat messages through /htp/sessions/:threadId/messages.' },
+                        409,
+                    );
+                }
+                await next();
+                return c.res;
+            }
+            const data = await c.req.json<{ modelId?: unknown; thinkingLevel?: unknown }>();
+            if (typeof data.modelId !== 'string') {
+                throw new RouteError('Expected a concrete model ID', 400);
+            }
+            const thinking = z
+                .enum(['off', 'low', 'medium', 'high', 'xhigh', 'max'])
+                .optional()
+                .safeParse(data.thinkingLevel);
+            if (!thinking.success) {
+                throw new RouteError('Invalid thinking level', 400);
+            }
+            await services.workspaces.selectModel(
+                workspace,
+                threadId,
+                { kind: 'model', modelId: data.modelId },
+                { thinkingLevel: thinking.data },
+            );
+            return c.json({ ok: true });
+        } catch (error) {
+            return c.json(
+                { error: error instanceof Error ? error.message : String(error) },
+                error instanceof RouteError ? (error.status as 400 | 404 | 409) : 500,
+            );
+        }
+    });
     const server = new MastraServer({ app, mastra });
     await server.init();
     const http: ServerType = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: options.port ?? 0 });
@@ -194,6 +274,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         ollama,
         gateways,
         modelDisplayName: chatGpt && ((modelId) => chatGpt.displayName(modelId)),
+        providerApiKey: options.providerApiKey,
         settings,
         modelUsage: new ModelUsageStore(join(paths.dataDir, 'model-usage.json')),
         appRoot: paths.appRoot,

@@ -11,6 +11,12 @@ import {
 import { type AppSettings, DEFAULT_GIT_CO_AUTHOR, type ExternalFolderGrant } from '../shared/protocol.js';
 import { DEFAULT_EXECUTION_SETTINGS, EXECUTION_SETTING_RANGES } from '../shared/execution-limits.js';
 import { RouteError } from './util.js';
+import { ROUTER_CLASSIFIER_MODELS } from '../shared/model-router.js';
+
+const classifierModelId = z
+    .string()
+    .refine((id) => ROUTER_CLASSIFIER_MODELS.some((model) => model.id === id))
+    .nullable();
 
 const contextTokens = z.number().int().min(MIN_COMPACTION_CONTEXT_TOKENS).max(MAX_COMPACTION_CONTEXT_TOKENS);
 const thresholdPercent = z.number().int().min(1).max(100);
@@ -156,6 +162,7 @@ export class SettingsStore {
                 .catch(DEFAULTS.compactionThresholdPercent)
                 .parse(saved.compactionThresholdPercent),
             compactionModelId: modelId.optional().catch(undefined).parse(saved.compactionModelId),
+            classifierModelId: classifierModelId.optional().catch(undefined).parse(saved.classifierModelId),
             codeMode: z.boolean().catch(false).parse(saved.codeMode),
             conversationTracing: z.boolean().catch(false).parse(saved.conversationTracing),
             disabledCustomizations: disabledCustomizations.catch([]).parse(saved.disabledCustomizations),
@@ -183,6 +190,10 @@ export class SettingsStore {
     }
 
     update(patch: Partial<AppSettings>): AppSettings {
+        const classifier = classifierModelId.optional().safeParse(patch.classifierModelId);
+        if (!classifier.success) {
+            throw new RouteError('Choose a supported decision model from the classifier settings.', 400);
+        }
         const execution = executionPatch.safeParse(patch);
         if (!execution.success) {
             throw new RouteError('Invalid execution limits. Enter whole numbers within the displayed ranges.', 400);

@@ -49,6 +49,8 @@ export class AppController {
     #workspaceRefresh = 0;
     #workspaceSelection = 0;
     #modelLoad = 0;
+    #modelRouterLoad = 0;
+    #classifierLoad = 0;
     #sessionLoad = 0;
     #customizationLoad = 0;
     readonly #openingPrompts = new Map<string, string>();
@@ -196,6 +198,8 @@ export class AppController {
             if (!folder || this.state.workspaces.some((workspace) => workspace.path === folder)) {
                 void this.loadModels(folder);
             }
+            void this.loadModelRouters();
+            void this.loadClassifierModels();
             if (!this.state.draft.workspacePath && runtime.workspaces[0]) {
                 this.set((state) => ({ draft: { ...state.draft, workspacePath: runtime.workspaces[0].path } }));
             }
@@ -250,9 +254,12 @@ export class AppController {
                 break;
             case 'customizations-changed':
                 void this.loadCustomizations();
+                void this.loadModelRouters();
                 break;
             case 'models-changed':
                 void this.loadModels(this.state.draft.workspacePath);
+                void this.loadModelRouters();
+                void this.loadClassifierModels();
                 break;
             case 'git-changed':
                 this.scheduleGitRefresh(event.workspacePath);
@@ -346,6 +353,34 @@ export class AppController {
         } catch (error) {
             if (load === this.#modelLoad && this.#isWorkspaceAvailable(workspacePath)) {
                 this.fail(error, 'Loading models');
+            }
+        }
+    }
+
+    async loadModelRouters(): Promise<void> {
+        const load = ++this.#modelRouterLoad;
+        try {
+            const { routers, issues } = await this.api.modelRouters();
+            if (load === this.#modelRouterLoad) {
+                this.set({ modelRouters: routers, modelRouterIssues: issues });
+            }
+        } catch (error) {
+            if (load === this.#modelRouterLoad) {
+                this.fail(error, 'Loading model routers');
+            }
+        }
+    }
+
+    async loadClassifierModels(): Promise<void> {
+        const load = ++this.#classifierLoad;
+        try {
+            const { models } = await this.api.classifierModels();
+            if (load === this.#classifierLoad) {
+                this.set({ classifierModels: models });
+            }
+        } catch (error) {
+            if (load === this.#classifierLoad) {
+                this.fail(error, 'Loading classifier models');
             }
         }
     }
@@ -534,13 +569,19 @@ export class AppController {
     ): Promise<SessionSummary | undefined> {
         const currentDraft = this.state.draft;
         const draft = { ...currentDraft, ...draftOverride };
-        const modelId = draft.modelId ?? this.state.defaultModelId;
+        const modelId = draft.selection?.kind === 'model' ? draft.selection.modelId : draft.modelId;
+        const effectiveDefault =
+            this.state.modes.find((mode) => mode.id === draft.modeId)?.modelId ?? this.state.defaultModelId;
         try {
             const session = await this.api.createSession({
                 workspacePath: draft.workspacePath,
                 modeId: draft.modeId,
                 modelId,
-                reasoning: draft.reasoning?.modelId === modelId ? draft.reasoning : undefined,
+                selection: draft.selection,
+                reasoning:
+                    draft.selection?.kind !== 'router' && draft.reasoning?.modelId === (modelId ?? effectiveDefault)
+                        ? draft.reasoning
+                        : undefined,
                 permissions: draft.permissions,
             });
             if (openingPrompt) {
