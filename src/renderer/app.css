@@ -710,12 +710,28 @@ button {
     text-align: start;
 }
 
+.htp-group__toggle > .htp-truncate {
+    flex: 1 1 0;
+    min-width: 0;
+}
+
+.htp-group__toggle > .htp-icon,
+.htp-group__header > .htp-icon-button,
+.htp-group__menu {
+    flex-shrink: 0;
+}
+
 .htp-group__name {
     font-weight: 600;
     font-size: var(--text-sm);
 }
 
 .htp-group__branch {
+    flex: 0 1 auto;
+    max-width: 45%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-family: var(--font-mono);
     font-size: var(--text-2xs);
     color: var(--cyber-yellow-400);
