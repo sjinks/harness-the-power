@@ -6,6 +6,12 @@ import { isUserMessage, userMessageTextParts } from './messages';
 
 export const SESSION_COMMANDS = [
     {
+        id: '/context',
+        detail: 'Inspect retained context; /context copy or /context save exports JSON',
+        icon: 'file',
+        progress: 'Reading context…',
+    },
+    {
         id: '/compact',
         detail: 'Compact the context used for future turns',
         icon: 'zap',
@@ -182,11 +188,16 @@ async function copyResponse(app: AppController, response: string): Promise<void>
     }
 }
 
-async function saveTranscript(filename: string, content: string, format: 'md' | 'jsonl'): Promise<boolean> {
+async function saveTranscript(filename: string, content: string, format: 'md' | 'jsonl' | 'json'): Promise<boolean> {
     if (window.htp) {
         return window.htp.saveTranscript(filename, content);
     }
-    const type = format === 'jsonl' ? 'application/jsonl;charset=utf-8' : 'text/markdown;charset=utf-8';
+    const type =
+        format === 'json'
+            ? 'application/json;charset=utf-8'
+            : format === 'jsonl'
+              ? 'application/jsonl;charset=utf-8'
+              : 'text/markdown;charset=utf-8';
     const url = URL.createObjectURL(new Blob([content], { type }));
     const link = document.createElement('a');
     link.href = url;
@@ -203,6 +214,38 @@ export async function runSessionCommand(
     args: string,
 ): Promise<void> {
     const { threadId, workspacePath } = session;
+    if (name === '/context') {
+        const action = args.toLowerCase();
+        if (action && action !== 'copy' && action !== 'save') {
+            app.toast('info', 'Use /context, /context copy, or /context save.');
+            return;
+        }
+        const snapshot = await app.api.contextSnapshot(threadId, workspacePath);
+        void session.refreshContextWindow();
+        const json = `${JSON.stringify(snapshot, null, 2)}\n`;
+        if (action === 'save') {
+            if (await saveTranscript(`context-${threadId}.json`, json, 'json')) {
+                app.toast('success', 'Context exported');
+            }
+            return;
+        }
+        if (
+            action === 'copy' ||
+            (await app.confirm({
+                title: 'Retained context',
+                description:
+                    'Current stored messages and compaction summaries. Estimates exclude agent instructions, tool definitions and in-flight changes. A last recorded model request is included only when conversation tracing already captured one.',
+                message: json,
+                monospace: true,
+                confirmLabel: 'Copy JSON',
+                cancelLabel: 'Close',
+            }))
+        ) {
+            await copyText(json);
+            app.toast('success', 'Context copied as JSON');
+        }
+        return;
+    }
     if (name === '/goal') {
         await runGoalCommand(app, session, args);
         return;
@@ -219,6 +262,7 @@ export async function runSessionCommand(
     }
     if (name === '/compact') {
         const { compacted } = await app.api.compactConversation(threadId, workspacePath);
+        await session.refreshContextWindow();
         app.toast('success', compacted ? 'Conversation compacted' : 'No new context to compact');
         return;
     }

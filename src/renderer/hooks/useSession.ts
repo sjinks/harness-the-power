@@ -7,10 +7,12 @@ import {
 } from '@mastra/client-js';
 import type { ConversationGoal, PermissionPolicyView, PermissionRulesView } from '../../shared/protocol';
 import type { ModelSelection } from '../../shared/model-router';
+import type { ContextWindowUsage } from '../../shared/context-window';
 import type { Api, SessionRouting } from '../api/client';
 import { errorMessage } from '../lib/format';
 import { isUserMessage, pendingUserMessage, userMessageTextParts } from '../lib/messages';
 import { Store } from '../state/store';
+import { type CompactionFeedback, compactionFeedback } from '../../shared/context-feedback';
 
 type SessionClient = ReturnType<ReturnType<MastraClient['getAgentController']>['session']>;
 
@@ -46,6 +48,8 @@ export interface SessionViewState {
     modeId?: string;
     modelId?: string;
     routing: SessionRouting;
+    contextWindow: ContextWindowUsage | null;
+    compaction?: CompactionFeedback;
     permissions: PermissionRulesView;
     goal?: ConversationGoal | null;
 }
@@ -81,6 +85,7 @@ interface Snapshot {
     modeId?: string;
     modelId?: string;
     routing: SessionRouting;
+    contextWindow: ContextWindowUsage | null;
     messages: MastraDBMessage[];
     permissions: PermissionRulesView;
     goal: ConversationGoal | null;
@@ -98,6 +103,7 @@ const IDLE_VIEW: SessionViewState = {
     submitting: false,
     display: null,
     routing: { turns: [] },
+    contextWindow: null,
     permissions: {},
 };
 
@@ -131,6 +137,9 @@ export class SessionConnection {
     #reloading = false;
     #reloadAgain = false;
     #routingLoad = 0;
+    #contextLoad = 0;
+    #contextTimer: ReturnType<typeof setTimeout> | undefined;
+    #compactionTimer: ReturnType<typeof setTimeout> | undefined;
     #pendingMessageId = 0;
     /** Ids of the file-changing tool calls that started and have not finished. */
     readonly #fileChangingCalls = new Set<string>();
@@ -187,6 +196,7 @@ export class SessionConnection {
                 },
                 onReconnect: () => {
                     if (isOpen()) {
+                        this.view.set({ compaction: undefined });
                         void this.#reload();
                     }
                 },
@@ -208,8 +218,13 @@ export class SessionConnection {
 
     close(): void {
         this.#openId = undefined;
+        clearTimeout(this.#contextTimer);
+        this.#contextTimer = undefined;
+        clearTimeout(this.#compactionTimer);
+        this.#compactionTimer = undefined;
         this.#subscription?.unsubscribe();
         this.#subscription = undefined;
+        this.view.set({ compaction: undefined });
     }
 
     async history(): Promise<MastraDBMessage[]> {
@@ -221,12 +236,13 @@ export class SessionConnection {
     }
 
     async #snapshot(): Promise<Snapshot> {
-        const [state, history, permissions, goal, routing] = await Promise.all([
+        const [state, history, permissions, goal, routing, contextWindow] = await Promise.all([
             this.#session.state(),
             this.history(),
             this.#session.getPermissions(),
             this.api.goal(this.threadId, this.workspacePath),
             this.api.sessionRouting(this.threadId, this.workspacePath),
+            this.api.contextWindow(this.threadId, this.workspacePath).catch(() => null),
         ]);
         return {
             modeId: state.modeId,
@@ -235,7 +251,41 @@ export class SessionConnection {
             permissions: permissions ?? {},
             goal,
             routing,
+            contextWindow,
         };
+    }
+
+    async refreshContextWindow(): Promise<void> {
+        const id = this.#openId;
+        const load = ++this.#contextLoad;
+        const contextWindow = await this.api.contextWindow(this.threadId, this.workspacePath).catch(() => null);
+        if (id !== undefined && this.#openId === id && load === this.#contextLoad) {
+            this.view.set({ contextWindow });
+        }
+    }
+
+    #scheduleContextRefresh(): void {
+        if (this.#contextTimer !== undefined) {
+            return;
+        }
+        this.#contextTimer = setTimeout(() => {
+            this.#contextTimer = undefined;
+            void this.refreshContextWindow();
+        }, 500);
+    }
+
+    #compactionEvent(event: { type: string; cycleId: string; error?: string }): void {
+        const feedback = compactionFeedback(this.view.state.compaction, event);
+        this.view.set({ compaction: feedback });
+        clearTimeout(this.#compactionTimer);
+        if (feedback?.phase === 'complete') {
+            this.#compactionTimer = setTimeout(() => {
+                if (this.view.state.compaction === feedback) {
+                    this.view.set({ compaction: undefined });
+                }
+            }, 10_000);
+        }
+        this.#scheduleContextRefresh();
     }
 
     async refreshRouting(): Promise<void> {
@@ -258,6 +308,7 @@ export class SessionConnection {
         }
         this.#reloading = true;
         const routingLoad = this.#routingLoad;
+        const contextLoad = this.#contextLoad;
         const finished = new Set(
             this.view.state.running
                 ? []
@@ -272,6 +323,7 @@ export class SessionConnection {
                 this.view.set((current) => ({
                     ...snapshot,
                     routing: routingLoad === this.#routingLoad ? snapshot.routing : current.routing,
+                    contextWindow: contextLoad === this.#contextLoad ? snapshot.contextWindow : current.contextWindow,
                     goal:
                         snapshot.goal?.status === 'active' &&
                         snapshot.goal.objective === current.goal?.objective &&
@@ -311,9 +363,31 @@ export class SessionConnection {
                 }
                 break;
             }
-            case 'display_state_changed':
+            case 'display_state_changed': {
                 // Opening or reconnecting mid-run can miss agent_start, but the snapshot includes its state.
-                this.view.set({ display: event.displayState, running: event.displayState.isRunning });
+                const progress = event.displayState.omProgress;
+                this.view.set((current) => ({
+                    display: event.displayState,
+                    running: event.displayState.isRunning,
+                    compaction:
+                        current.compaction ??
+                        (progress.status !== 'idle'
+                            ? { phase: progress.status, cycleId: progress.cycleId ?? 'restored' }
+                            : undefined),
+                }));
+                break;
+            }
+            case 'om_observation_start':
+            case 'om_observation_end':
+            case 'om_observation_failed':
+            case 'om_reflection_start':
+            case 'om_reflection_end':
+            case 'om_reflection_failed':
+            case 'om_activation':
+                this.#compactionEvent(event);
+                break;
+            case 'om_status':
+                this.#scheduleContextRefresh();
                 break;
             case 'agent_start':
                 this.view.set((current) => ({
@@ -390,6 +464,7 @@ export class SessionConnection {
             case 'model_changed':
                 this.view.set({ modelId: event.modelId });
                 void this.refreshRouting().catch(() => undefined);
+                void this.refreshContextWindow();
                 this.#listener.onChanged();
                 break;
             case 'error':

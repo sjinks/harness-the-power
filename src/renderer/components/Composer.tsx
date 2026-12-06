@@ -215,8 +215,8 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             if (
                 !session ||
                 !threadId ||
-                (running && command.id !== '/goal') ||
-                (args && command.id !== '/export' && command.id !== '/goal')
+                (running && command.id !== '/goal' && command.id !== '/context') ||
+                (args && command.id !== '/export' && command.id !== '/goal' && command.id !== '/context')
             ) {
                 const detail =
                     !session || !threadId

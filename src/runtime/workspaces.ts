@@ -14,6 +14,7 @@ import type { Mastra } from '@mastra/core/mastra';
 import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import { SpanType } from '@mastra/core/observability';
 import type { MastraCompositeStore } from '@mastra/core/storage';
+import type { ContextWindowSnapshot, ContextWindowUsage } from '../shared/context-window.js';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../shared/model-router.js';
 import type {
     ConversationGoal,
@@ -59,6 +60,7 @@ import { REASONING_SETTING, reasoningEfforts, reasoningSelection, validateEffort
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
 import { DAYBREAK_SETTING } from './daybreak.js';
 import { providerApiKeyName } from './gateways/provider-api-keys.js';
+import { readLatestRecordedContext } from './recorded-context.js';
 import type { SettingsStore } from './settings.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
 import { listTools } from './tool-listing.js';
@@ -1832,6 +1834,37 @@ export class WorkspaceManager {
         }
     }
 
+    /** The selected model and stored context always belong to the requested workspace's thread. */
+    static async #contextModel(workspace: OpenWorkspace, threadId: string): Promise<string | undefined> {
+        const { controller } = workspace.built;
+        const thread = await controller.queryThreadById({ threadId });
+        if (thread?.resourceId !== workspace.resourceId) {
+            throw new RouteError('Session not found', 404);
+        }
+        // Inspect saved selection without recreating live sessions or restoring disabled modes.
+        const live = await controller.getSession(threadId);
+        if (live?.thread.getId() === threadId && live.identity.getResourceId() === workspace.resourceId) {
+            return live.model.get() || undefined;
+        }
+        const stored = thread.metadata?.currentModelId;
+        return typeof stored === 'string' && stored ? stored : undefined;
+    }
+
+    async contextWindow(workspace: OpenWorkspace, threadId: string): Promise<ContextWindowUsage> {
+        const modelId = await WorkspaceManager.#contextModel(workspace, threadId);
+        return this.#options.memory.contextWindow(threadId, workspace.resourceId, modelId);
+    }
+
+    async contextSnapshot(workspace: OpenWorkspace, threadId: string): Promise<ContextWindowSnapshot> {
+        const modelId = await WorkspaceManager.#contextModel(workspace, threadId);
+        const snapshot = await this.#options.memory.context(threadId, workspace.resourceId, modelId);
+        const lastModelRequest = await readLatestRecordedContext(this.#options.mastra, this.#options.storage, {
+            threadId,
+            resourceId: workspace.resourceId,
+        }).catch(() => undefined);
+        return { ...snapshot, lastModelRequest };
+    }
+
     async summarizeConversation(workspace: OpenWorkspace, threadId: string, command: 'compact' | 'recap') {
         const thread = await workspace.built.controller.queryThreadById({ threadId });
         const session =
@@ -1848,14 +1881,26 @@ export class WorkspaceManager {
         }
         this.#conversationCommands.add(threadId);
         try {
-            const modelId = session.model.get();
-            if (!modelId) {
-                throw new RouteError('Choose a model for this conversation first.', 409);
-            }
-            if (command === 'compact') {
-                return { compacted: await this.#options.memory.compact(threadId, workspace.resourceId, modelId) };
-            }
-            return { summary: await this.#options.memory.recap(threadId, workspace.resourceId, modelId) };
+            return await this.#withWorkspaceMutation(workspace, async () => {
+                const modelId = session.model.get();
+                if (!modelId) {
+                    throw new RouteError('Choose a model for this conversation first.', 409);
+                }
+                if (command === 'compact') {
+                    try {
+                        const compacted = await this.#options.memory.compact(
+                            threadId,
+                            workspace.resourceId,
+                            modelId,
+                            (event) => session.emit(event),
+                        );
+                        return { compacted };
+                    } finally {
+                        await workspace.built.controller.loadOMProgress(session);
+                    }
+                }
+                return { summary: await this.#options.memory.recap(threadId, workspace.resourceId, modelId) };
+            });
         } finally {
             this.#conversationCommands.delete(threadId);
         }

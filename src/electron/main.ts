@@ -443,11 +443,13 @@ function registerIpc(chatGpt: ChatGptAccounts, providerKeys: ProviderKeys, rende
             throw new TypeError('Expected a filename and transcript text.');
         }
         const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-            title: 'Export conversation',
+            title: /\.json$/i.test(filename) ? 'Export context' : 'Export conversation',
             defaultPath: join(app.getPath('downloads'), basename(filename)),
             filters: /\.jsonl$/i.test(filename)
                 ? [{ name: 'JSON Lines', extensions: ['jsonl'] }]
-                : [{ name: 'Markdown', extensions: ['md'] }],
+                : /\.json$/i.test(filename)
+                  ? [{ name: 'JSON', extensions: ['json'] }]
+                  : [{ name: 'Markdown', extensions: ['md'] }],
         });
         if (canceled || !filePath) {
             return false;

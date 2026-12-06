@@ -124,6 +124,15 @@ conversation budget. The runtime uses provider-specific limits from [models.dev]
 and accounts for a smaller window allocated by Ollama. The conversation budget leaves room for instructions, tools,
 earlier summaries, and replies.
 
+The chat shows compaction progress, completion, and failures. The **Retained context** indicator near the composer estimates
+retained messages and summaries against the model's context window; its tooltip identifies a configured fallback
+when the model's limit is unknown. This estimate excludes agent instructions, tool definitions, and in-flight changes.
+
+Use **`/context`** (or click the indicator) to inspect retained context and copy its JSON. **`/context copy`** copies it
+directly; **`/context save`** saves it as a JSON file. The snapshot contains current stored messages and compaction summaries.
+When conversation tracing previously captured a model call, it also includes the last recorded request and tool definitions,
+with a separate timestamp. That previous request is not a reconstruction of the next call; inspecting context never enables tracing.
+
 ## Configuration it reads
 
 On Linux, the app profile is `~/.config/harness-the-power/`, or `$XDG_CONFIG_HOME/harness-the-power/` when set.
