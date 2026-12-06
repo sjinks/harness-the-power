@@ -2,6 +2,7 @@ import { MastraClient } from '@mastra/client-js';
 import type { AgentMemoryView, MemoryOwner } from '../../shared/agent-memory';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../../shared/context-window';
 import type { TelegramSettingsUpdate, TelegramSettingsView } from '../../shared/telegram';
+import type { SaveModelRouterRequest } from '../../shared/model-router-schema';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../../shared/model-router';
 import type {
     AppSettings,
@@ -156,6 +157,10 @@ export class Api {
 
     modelRouters(): Promise<{ routers: ModelRouterDefinition[]; issues: Customizations['modelRouterIssues'] }> {
         return this.#request('GET', '/htp/model-routers');
+    }
+
+    saveModelRouter(request: SaveModelRouterRequest): Promise<{ path: string }> {
+        return this.#request('POST', '/htp/model-routers', request);
     }
 
     classifierModels(): Promise<{ models: ClassifierModelInfo[] }> {

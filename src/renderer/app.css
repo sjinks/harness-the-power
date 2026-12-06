@@ -212,6 +212,18 @@ button {
     min-width: 0;
 }
 
+.htp-router-editor,
+.htp-router-editor .htp-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+    min-width: 0;
+}
+
+.htp-router-editor {
+    max-width: 60rem;
+}
+
 .htp-row--wrap {
     flex-wrap: wrap;
     row-gap: var(--space-2xs);

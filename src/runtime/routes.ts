@@ -28,6 +28,7 @@ import { type RuntimeServices, editableRoots } from './services.js';
 import { type OpenWorkspace, WorkspaceManager } from './workspaces.js';
 import { RouteError, firstNonEmpty, isAllowedPath, isInside } from './util.js';
 import type { ModelSelection } from '../shared/model-router.js';
+import { saveModelRouter } from './model-router-editor.js';
 import { ROUTER_CLASSIFIER_MODELS, eligibleModelRoutes } from './model-router.js';
 
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -473,6 +474,10 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             const { modelId, effort } = await body<{ modelId: string; effort: string | null }>(c);
             await services.workspaces.setReasoning(workspaceOf(services, c), c.req.param('threadId'), modelId, effort);
             return c.json({ ok: true });
+        }),
+        route('/htp/model-routers', 'POST', async (c) => {
+            const path = saveModelRouter(services.paths, await body(c));
+            return c.json({ path });
         }),
         route('/htp/model-routers', 'GET', async (c) => {
             const workspace = workspaceOf(services, c);

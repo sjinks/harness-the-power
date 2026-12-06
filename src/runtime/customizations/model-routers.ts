@@ -1,50 +1,11 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { load } from 'js-yaml';
-import { z } from 'zod';
+import { modelRouterDocumentSchema as schema } from '../../shared/model-router-schema.js';
 import type { ModelRouterDefinition, ModelRouterDiagnostic } from '../../shared/model-router.js';
 import { displayPath } from './skills.js';
 
 const SUFFIX = '.model-router.yaml';
-const nonempty = z.string().trim().min(1);
-const optionalText = z.string().trim().optional();
-const modelId = nonempty
-    .regex(/^[^/\s]+\/[^/\s]\S*$/u, 'Use an exact provider/model ID')
-    .refine((id) => !/^(?:router|model-router)(?:[:/])/i.test(id), 'Model routers cannot reference other routers');
-const route = z.strictObject({
-    name: nonempty,
-    model: z.union([modelId, z.array(modelId).min(1)]),
-    effort: nonempty.optional(),
-    when: optionalText,
-    examples: z.array(z.string().trim()).optional(),
-    guidance: optionalText,
-});
-
-const schema = z
-    .strictObject({
-        version: z.literal(1),
-        'display-name': nonempty,
-        description: optionalText,
-        switching: z.literal('fixed').default('fixed'),
-        guidance: optionalText,
-        routes: z.array(route).min(1).max(10),
-    })
-    .superRefine(({ routes }, context) => {
-        const names = new Set<string>();
-        routes.forEach((candidate, index) => {
-            if (names.has(candidate.name)) {
-                context.addIssue({ code: 'custom', path: ['routes', index, 'name'], message: 'Duplicate route name' });
-            }
-            names.add(candidate.name);
-            if (routes.length > 1 && !candidate.when) {
-                context.addIssue({
-                    code: 'custom',
-                    path: ['routes', index, 'when'],
-                    message: 'Required for multiple routes',
-                });
-            }
-        });
-    });
 
 export interface ModelRouterDiscovery {
     routers: ModelRouterDefinition[];
