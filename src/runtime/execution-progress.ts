@@ -381,7 +381,7 @@ export class ExecutionProgressProcessor implements Processor {
         if (user) {
             // Hooks and context compaction may rewrite content; only a new message renews the budget.
             const key = fingerprint(user.id);
-            if (state.userMessage && state.userMessage !== key) {
+            if (state.userMessage !== key) {
                 state.steps = 0;
                 state.tokens = 0;
                 state.seen = [];
