@@ -337,7 +337,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                 await app.selectDraftModel(next);
             } else {
                 await session.connection.setSelection(next);
-                await app.loadModels(session.connection.workspacePath);
+                await app.loadModels();
             }
         } catch (error) {
             app.fail(error, 'Switching the model');
