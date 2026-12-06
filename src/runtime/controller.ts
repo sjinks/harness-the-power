@@ -21,16 +21,12 @@ import type { InputProcessor, OutputProcessor } from '@mastra/core/processors';
 import type { AgentInfo, ExternalFolderGrant } from '../shared/protocol.js';
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
 import { EXTERNAL_FILE_TOOLS } from '../shared/external-file-tools.js';
-import {
-    DEFAULT_EXECUTION_SETTINGS,
-    EXECUTION_SETTING_RANGES,
-    type ExecutionSettings,
-} from '../shared/execution-limits.js';
+import { DEFAULT_EXECUTION_SETTINGS, type ExecutionSettings } from '../shared/execution-limits.js';
 import { DAYBREAK_SETTING } from './daybreak.js';
 import { createExternalFileTools } from './external-file-tools.js';
 import type { AgentMemory } from './agent-memory.js';
 import { buildAgentPrompt } from './agent-prompt.js';
-import { ExecutionProgressProcessor, GOAL_MAX_RUNS } from './execution-progress.js';
+import { ExecutionProgressProcessor, GOAL_MAX_RUNS, NATIVE_EXECUTION_MAX_STEPS } from './execution-progress.js';
 import { GoalProgress, GoalProgressProcessor } from './goal-progress.js';
 import { CompletionEvidence } from './completion-evidence.js';
 import type { CompactionMemory } from './compaction.js';
@@ -782,8 +778,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const providerOptions = reasoningProviderOptions(modelId, selected);
             const daybreak =
                 supportsDaybreakBlue(modelId) && (await controller?.getThreadSetting?.(DAYBREAK_SETTING)) === modelId;
-            // Let the guard stop first so it can persist a pause reason at any supported step limit.
-            const maxSteps = EXECUTION_SETTING_RANGES.executionMaxSteps.max + 1;
+            const maxSteps = NATIVE_EXECUTION_MAX_STEPS;
             if (daybreak) {
                 return { maxSteps, providerOptions: { ...providerOptions, htp: { daybreakBlue: true } } };
             }
@@ -927,6 +922,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const controller = new AgentController<HarnessState>({
         id: inputs.controllerId,
         agent,
+        // The controller passes its own ceiling to initial and resumed runs, overriding agent defaults.
+        maxSteps: NATIVE_EXECUTION_MAX_STEPS,
         storage: inputs.storage,
         memory: ({ requestContext }) =>
             inputs.memory.forModel(firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel)),

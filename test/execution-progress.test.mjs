@@ -16,7 +16,11 @@ import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { RequestContext } from '@mastra/core/request-context';
 import { z } from 'zod';
 import { createCodeModeTools } from '../dist/runtime/code-mode.js';
-import { ExecutionProgressProcessor, recordNestedRead } from '../dist/runtime/execution-progress.js';
+import {
+    ExecutionProgressProcessor,
+    NATIVE_EXECUTION_MAX_STEPS,
+    recordNestedRead,
+} from '../dist/runtime/execution-progress.js';
 import { buildAgentPrompt } from '../dist/runtime/agent-prompt.js';
 
 function fixture(limits = {}) {
@@ -807,7 +811,7 @@ test('progress guidance survives system prompt overrides without duplication in 
     assert.equal(prompt(null).match(/## Goals, progress, and termination/g).length, 1);
 });
 
-async function agentFixture(t, { model, tools, scorer, limits }) {
+async function agentFixture(t, { model, tools, scorer, limits, maxSteps = 30 }) {
     const storage = new LibSQLStore({ id: 'progress-storage', url: 'file::memory:' });
     await storage.init();
     const memory = new Memory({ storage });
@@ -849,13 +853,58 @@ async function agentFixture(t, { model, tools, scorer, limits }) {
             runs.push(runId);
             return agent.generate('Implement the missing requirement', {
                 runId,
-                maxSteps: 30,
+                maxSteps,
                 requestContext,
                 memory: { thread: 'progress-thread', resource: 'progress-resource' },
             });
         },
     };
 }
+
+test('a native live user message renews the step budget and the guard persists the eventual pause', async (t) => {
+    let calls = 0;
+    let executions = 0;
+    let agent;
+    // Only model output is scripted; user delivery, loop accounting, and goal persistence are native.
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async () => ({
+            content: [{ type: 'tool-call', toolCallId: `renew-${++calls}`, toolName: 'inspect', input: '{}' }],
+            finishReason: 'tool-calls',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            warnings: [],
+        }),
+    });
+    const fixture = await agentFixture(t, {
+        model,
+        limits: { maxSteps: 3, stagnantSteps: 10 },
+        maxSteps: NATIVE_EXECUTION_MAX_STEPS,
+        tools: {
+            inspect: {
+                description: 'Inspect another file',
+                inputSchema: { jsonSchema: { type: 'object', properties: {} } },
+                execute: async () => {
+                    executions += 1;
+                    if (executions === 2) {
+                        const sent = agent.sendMessage('Continue with the updated requirements.', {
+                            threadId: 'progress-thread',
+                            resourceId: 'progress-resource',
+                        });
+                        assert.equal((await sent.accepted).action, 'deliver');
+                    }
+                    return `New evidence ${executions}`;
+                },
+            },
+        },
+    });
+    agent = fixture.agent;
+    const result = await fixture.run();
+    assert.equal(calls, 5, 'two calls before the update plus the full renewed three-call allowance');
+    assert.equal(executions, 5);
+    assert.match(result.tripwire?.reason ?? '', /3-step budget was exhausted/);
+    const goal = await agent.getObjective({ threadId: 'progress-thread' });
+    assert.equal(goal.status, 'paused');
+    assert.match(goal.pausedReason, /3-step budget was exhausted/);
+});
 
 test('native Mastra steps count reported input and output tokens once each', async (t) => {
     let calls = 0;
