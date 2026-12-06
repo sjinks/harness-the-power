@@ -175,9 +175,31 @@ export class SkillsGuidanceProcessor implements Processor {
             .update(JSON.stringify([value, contents]))
             .digest('hex');
         if (args.contextWindow.hasSnapshot && args.tracking?.currentCacheKey === cacheKey) {
+            if (args.lastSnapshot) {
+                this.#pruneSnapshots(args, args.lastSnapshot.id);
+            }
             return undefined;
         }
+        this.#pruneSnapshots(args);
         return { mode: 'snapshot' as const, cacheKey, contents, metadata: { loadedSkills: value } };
+    }
+
+    /** Keep the complete replacement in the live window without deleting the stored audit trail. */
+    #pruneSnapshots(args: ComputeStateSignalArgs, keepId?: string): void {
+        const superseded = (args.activeStateSignals ?? [])
+            .filter((signal) => {
+                const state = signal.metadata?.state;
+                return (
+                    signal.id !== keepId &&
+                    state?.id === this.id &&
+                    state.threadId === args.threadId &&
+                    state.mode === 'snapshot'
+                );
+            })
+            .map((signal) => signal.id);
+        if (superseded.length) {
+            args.messageList.removeByIds(superseded, { pruned: true });
+        }
     }
 
     processLLMRequest: NonNullable<InputProcessor['processLLMRequest']> = (args) => {

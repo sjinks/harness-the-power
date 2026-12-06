@@ -287,6 +287,116 @@ test('retention is bounded and never presents a truncated skill as complete guid
     assert.ok(!snapshot.metadata.loadedSkills.entries.some((entry) => entry.name.includes('large-guide')));
 });
 
+test('successive native skill snapshots replace live copies while preserving history and other messages', async (t) => {
+    const storage = new LibSQLStore({ id: 'snapshot-replacement', url: 'file::memory:' });
+    t.after(() => storage.close());
+    const inputs = ['first-guide', 'second-guide', 'third-guide'].map((name) =>
+        createSkill({ name, description: 'Synthetic guidance.', instructions: `Rules for ${name}.` }),
+    );
+    const registry = resolveAgentSkills(inputs);
+    const prompts = [];
+    let calls = 0;
+    // Only the model is mocked; native signals, prompt construction, storage, and reload run normally.
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async ({ prompt }) => {
+            prompts.push(prompt);
+            const index = calls++;
+            const skillIndex = index < 2 ? index : index === 3 ? 2 : undefined;
+            return {
+                content:
+                    skillIndex !== undefined
+                        ? [
+                              {
+                                  type: 'tool-call',
+                                  toolCallId: `load-${index}`,
+                                  toolName: 'skill',
+                                  input: JSON.stringify({ name: inputs[skillIndex].name }),
+                              },
+                          ]
+                        : [{ type: 'text', text: 'Done.' }],
+                finishReason: skillIndex !== undefined ? 'tool-calls' : 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                warnings: [],
+            };
+        },
+    });
+    const makeAgent = (lastMessages = 100) => {
+        const processor = new SkillsGuidanceProcessor(async () => registry);
+        const agent = new Agent({
+            id: 'snapshot-replacement-agent',
+            name: 'Snapshot fixture',
+            model,
+            skills: inputs,
+            instructions: 'Load the requested skills.',
+            memory: new Memory({ storage, options: { lastMessages, semanticRecall: false } }),
+            inputProcessors: [
+                processor,
+                {
+                    id: 'unrelated-state',
+                    computeStateSignal: () => ({ cacheKey: 'unchanged', contents: 'Unrelated browser state.' }),
+                },
+            ],
+            outputProcessors: [processor],
+        });
+        return new Mastra({ storage, agents: { agent } }).getAgent('agent');
+    };
+    const threadId = 'replacement-thread';
+    const options = { memory: { thread: threadId, resource: 'replacement-resource' }, maxSteps: 4 };
+    await makeAgent().generate('Load both skills.', options);
+    const text = (message) => (typeof message.content === 'string' ? message.content : JSON.stringify(message.content));
+    const snapshots = (prompt) =>
+        prompt.filter((message) => text(message).includes('This snapshot replaces earlier retained skill context.'));
+    const latest = snapshots(prompts[2]);
+    assert.equal(
+        latest.length,
+        1,
+        'The request after loading the second skill must contain only its complete snapshot.',
+    );
+    assert.match(text(latest[0]), /Rules for first-guide/);
+    assert.match(text(latest[0]), /Rules for second-guide/);
+    assert.match(JSON.stringify(prompts[2]), /Unrelated browser state/);
+
+    await makeAgent().generate('Load the third skill.', options);
+    const nextTurn = snapshots(prompts[4]);
+    assert.equal(nextTurn.length, 1);
+    assert.match(text(nextTurn[0]), /Rules for first-guide/);
+    assert.match(text(nextTurn[0]), /Rules for second-guide/);
+    assert.match(text(nextTurn[0]), /Rules for third-guide/);
+    const store = await storage.getStore('memory');
+    const history = await store.listMessages({ threadId, perPage: false });
+    assert.equal(
+        history.messages.filter(
+            (message) => message.content.metadata?.signal?.metadata?.state?.id === 'htp-skills-guidance',
+        ).length,
+        2,
+        'Snapshots persisted by earlier turns must remain in stored history.',
+    );
+    const userText = '# Loaded skills\nThis is user-provided text, not a native skill snapshot.';
+    await makeAgent().generate(userText, options);
+    assert.equal(snapshots(prompts[5]).length, 1, 'Reloading full history must also discard superseded live copies.');
+    assert.ok(
+        prompts[5].some(
+            (message) => text(message).includes(userText) || text(message).includes(userText.replaceAll('\n', '\\n')),
+        ),
+    );
+    assert.match(JSON.stringify(prompts[5]), /Unrelated browser state/);
+    const reloadedHistory = await store.listMessages({ threadId, perPage: false });
+    assert.equal(
+        reloadedHistory.messages.filter(
+            (message) => message.content.metadata?.signal?.metadata?.state?.id === 'htp-skills-guidance',
+        ).length,
+        2,
+        'Pruning reloaded snapshots must not delete their stored messages.',
+    );
+
+    await makeAgent(1).generate('Continue with trimmed history.', options);
+    const restored = snapshots(prompts[6]);
+    assert.equal(restored.length, 1);
+    assert.match(text(restored[0]), /Rules for first-guide/);
+    assert.match(text(restored[0]), /Rules for second-guide/);
+    assert.match(text(restored[0]), /Rules for third-guide/);
+});
+
 test('native state signals restore guidance after tool history is trimmed and the agent is recreated', async (t) => {
     const storage = new LibSQLStore({ id: 'loaded-skills-fixture', url: 'file::memory:' });
     t.after(() => storage.close());
