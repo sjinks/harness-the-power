@@ -13,6 +13,8 @@ import { FORKED_SUBAGENT } from './subagent-depth.js';
 import { CODE_MODE_TOOLS, TOOL } from './tools.js';
 
 export const GOAL_MAX_RUNS = DEFAULT_EXECUTION_SETTINGS.goalMaxRuns;
+// User messages renew the guard's budgets within a run. A run-wide cap must not preempt its pause handling.
+export const NATIVE_EXECUTION_MAX_STEPS = Number.MAX_SAFE_INTEGER;
 
 export interface ExecutionLimits {
     maxSteps: number;
