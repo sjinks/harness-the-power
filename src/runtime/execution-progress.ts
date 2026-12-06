@@ -10,7 +10,7 @@ import { DEFAULT_EXECUTION_SETTINGS } from '../shared/execution-limits.js';
 import { GOAL_RECOVERY_CONTEXT } from './goal-progress.js';
 import { scopeOf } from './hook-events.js';
 import { FORKED_SUBAGENT } from './subagent-depth.js';
-import { TOOL } from './tools.js';
+import { CODE_MODE_TOOLS, TOOL } from './tools.js';
 
 export const GOAL_MAX_RUNS = DEFAULT_EXECUTION_SETTINGS.goalMaxRuns;
 
@@ -63,9 +63,16 @@ interface ReadLine {
 interface SurfacedEvidence {
     paths: Set<string>;
     lines: Map<string, Set<string>>;
+    fragments: Map<string, ReadFragment[]>;
 }
 
-const nestedReads = new WeakMap<object, (keys: string[], lines: ReadLine[]) => void>();
+interface ReadFragment {
+    signature: string;
+    source?: string;
+    key: string;
+}
+
+const nestedReads = new WeakMap<object, (keys: string[], lines: ReadLine[], fragments: ReadFragment[]) => void>();
 
 function rememberEvidence(state: ProgressState, keys: string[], surfaced = false): boolean {
     const reads = surfaced ? state.surfacedReads : state.reads;
@@ -81,10 +88,42 @@ function rememberEvidence(state: ProgressState, keys: string[], surfaced = false
     return novel;
 }
 
+function jsonContainer(text: string): object | undefined {
+    const first = text.trimStart()[0];
+    if (first !== '{' && first !== '[') {
+        return undefined;
+    }
+    try {
+        const value: unknown = JSON.parse(text);
+        return value && typeof value === 'object' ? value : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 function surfacedKeys(value: unknown, candidates: SurfacedEvidence, source?: string): string[] {
+    if (value && typeof value === 'object' && 'path' in value && typeof value.path === 'string') {
+        source = value.path;
+    }
+    const matches = candidates.fragments.get(fingerprint(value)) ?? [];
+    const keys = matches
+        .filter((match) => !source || !match.source || match.source === source)
+        .map((match) => match.key);
     if (typeof value === 'string') {
-        const keys: string[] = [];
+        const parsed = jsonContainer(value);
+        if (parsed) {
+            keys.push(...surfacedKeys(parsed, candidates, source));
+        }
         for (const text of value.split('\n')) {
+            const entry = text === value ? undefined : jsonContainer(text);
+            if (entry) {
+                keys.push(...surfacedKeys(entry, candidates, source));
+            }
+            for (const fragment of candidates.fragments.get(fingerprint(text)) ?? []) {
+                if (!source || !fragment.source || fragment.source === source) {
+                    keys.push(fragment.key);
+                }
+            }
             const header = [...candidates.paths].find(
                 (path) => text.trim() === path || text.trim().startsWith(`${path} (`),
             );
@@ -105,14 +144,65 @@ function surfacedKeys(value: unknown, candidates: SurfacedEvidence, source?: str
         return keys;
     }
     if (Array.isArray(value)) {
-        return value.flatMap((entry) => surfacedKeys(entry, candidates, source));
+        return [...keys, ...value.flatMap((entry) => surfacedKeys(entry, candidates, source))];
     }
     if (value && typeof value === 'object') {
-        return Object.entries(value).flatMap(([key, entry]) =>
-            surfacedKeys(entry, candidates, candidates.paths.has(key) ? key : source),
-        );
+        return [
+            ...keys,
+            ...Object.entries(value).flatMap(([key, entry]) =>
+                surfacedKeys(entry, candidates, candidates.paths.has(key) ? key : source),
+            ),
+        ];
     }
-    return [];
+    return keys;
+}
+
+/** Only fragments present in a supported tool's post-hook result can become surfaced evidence. */
+function readFragments(toolName: string, args: unknown, result: unknown): ReadFragment[] {
+    if (toolName === TOOL.view || !CODE_MODE_TOOLS.includes(toolName)) {
+        return [];
+    }
+    const origin = fingerprint([toolName, args]);
+    const fragments: ReadFragment[] = [];
+    const add = (value: unknown, source: string | undefined, location: string[]) => {
+        const signature = fingerprint(value);
+        fragments.push({ signature, source, key: fingerprint(['read-fragment', origin, source, location, signature]) });
+    };
+    const visit = (value: unknown, source: string | undefined, location: string[]): void => {
+        if (fragments.length >= 16384) {
+            return;
+        }
+        if (typeof value === 'string') {
+            for (const line of value.split('\n')) {
+                if (line.trim() && fragments.length < 16384) {
+                    add(line, source, location);
+                }
+            }
+            const parsed = jsonContainer(value);
+            if (parsed) {
+                visit(parsed, source, location);
+            }
+        } else if (Array.isArray(value)) {
+            for (const entry of value) {
+                visit(entry, source, location);
+            }
+        } else if (value && typeof value === 'object') {
+            if ('path' in value && typeof value.path === 'string') {
+                source = value.path;
+            }
+            add(value, source, location);
+            for (const [key, entry] of Object.entries(value)) {
+                visit(entry, source, [...location, key]);
+            }
+        }
+        // Bare numbers, flags and nulls do not identify read evidence.
+    };
+    const path =
+        (toolName === TOOL.fileInfo || toolName === TOOL.lspInspect) && args && typeof args === 'object'
+            ? (args as { path?: unknown }).path
+            : undefined;
+    visit(result, typeof path === 'string' ? path : undefined, []);
+    return fragments;
 }
 
 function readLines(toolName: string, args: unknown, result: unknown): ReadLine[] {
@@ -145,7 +235,11 @@ function evidenceKeys(toolName: string, args: unknown, result: unknown): string[
 /** Nested Code Mode reads do not pass through Mastra's tool-result processors. Keep only bounded digests. */
 export function recordNestedRead(context: unknown, toolName: string, args: unknown, result: unknown): void {
     if (context && typeof context === 'object') {
-        nestedReads.get(context)?.(evidenceKeys(toolName, args, result), readLines(toolName, args, result));
+        nestedReads.get(context)?.(
+            evidenceKeys(toolName, args, result),
+            readLines(toolName, args, result),
+            readFragments(toolName, args, result),
+        );
     }
 }
 
@@ -170,6 +264,7 @@ interface ProgressState {
         text: string;
         nested?: boolean;
         lines?: ReadLine[];
+        fragments?: ReadFragment[];
     };
 }
 
@@ -354,11 +449,12 @@ export class ExecutionProgressProcessor implements Processor {
             );
         }
         if (args.requestContext) {
-            nestedReads.set(args.requestContext, (keys, lines) => {
+            nestedReads.set(args.requestContext, (keys, lines, fragments) => {
                 if (state.pending) {
                     state.pending.nested = true;
                     state.pending.novel = rememberEvidence(state, keys) || state.pending.novel;
                     state.pending.lines = [...(state.pending.lines ?? []), ...lines].slice(-16384);
+                    state.pending.fragments = [...(state.pending.fragments ?? []), ...fragments].slice(-16384);
                 }
             });
         }
@@ -398,7 +494,15 @@ export class ExecutionProgressProcessor implements Processor {
             let novel = keys.length > 0 && rememberEvidence(state, keys);
             if (args.toolName === TOOL.codeMode && pending.nested && args.result && typeof args.result === 'object') {
                 const output = args.result as { result?: unknown; error?: unknown; logs?: unknown };
-                const candidates: SurfacedEvidence = { paths: new Set(), lines: new Map() };
+                const candidates: SurfacedEvidence = { paths: new Set(), lines: new Map(), fragments: new Map() };
+                for (const fragment of pending.fragments ?? []) {
+                    const matches = candidates.fragments.get(fragment.signature) ?? [];
+                    matches.push(fragment);
+                    candidates.fragments.set(fragment.signature, matches);
+                    if (fragment.source) {
+                        candidates.paths.add(fragment.source);
+                    }
+                }
                 for (const { path, signature } of pending.lines ?? []) {
                     candidates.paths.add(path);
                     const paths = candidates.lines.get(signature) ?? new Set<string>();

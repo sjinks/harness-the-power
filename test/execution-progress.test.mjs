@@ -142,6 +142,131 @@ test('fetched lines and surfaced subsets have separate bounded evidence historie
     assert.equal(f.context.state.progress.stagnant, 0, 'each newly surfaced subset is progress');
 });
 
+test('non-view tools count newly surfaced structured and text subsets before pausing repeats', async () => {
+    const files = Array.from({ length: 4 }, (_, index) => ({
+        path: `file-${index}.ts`,
+        diagnostics: [{ line: 1, character: 1, severity: 'error', message: 'same diagnostic' }],
+    }));
+    const cases = [
+        ['lsp_diagnostics', { files }, (part) => ({ files: [files[part]] })],
+        ['find_files', files.map(({ path }) => path).join('\n'), (part) => ({ path: files[part].path })],
+        [
+            'search_content',
+            files.map(({ path }) => `${path}:1:match`).join('\n'),
+            (part) => `${files[part].path}:1:match`,
+        ],
+        ['file_info', files.map(({ path }) => ({ path, size: 10 })), (part) => ({ path: files[part].path, size: 10 })],
+        [
+            'lsp_inspect',
+            { symbols: files.map(({ path }) => ({ path, name: 'same symbol', kind: 'function' })) },
+            (part) => ({ path: files[part].path, name: 'same symbol', kind: 'function' }),
+        ],
+    ];
+    for (const [name, fetched, subset] of cases) {
+        for (const log of [false, true]) {
+            const f = fixture();
+            f.context.requestContext = new RequestContext();
+            for (let pass = 0; pass < 7; pass += 1) {
+                await f.input();
+                f.output(1);
+                recordNestedRead(
+                    f.context.requestContext,
+                    name,
+                    { path: '.', paths: files.map(({ path }) => path) },
+                    fetched,
+                );
+                const value = subset(Math.min(pass, 3));
+                f.result(
+                    'execute_typescript',
+                    {},
+                    {
+                        success: true,
+                        result: log ? undefined : { batch: pass, evidence: value },
+                        logs: log
+                            ? [typeof value === 'string' ? value : JSON.stringify(value, null, 2)]
+                            : [`diagnostic ${pass}`],
+                    },
+                );
+            }
+            await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/, `${name}, log=${log}`);
+        }
+    }
+});
+
+test('non-view metadata and unfetched values cannot manufacture surfaced progress', async () => {
+    const f = fixture();
+    f.context.requestContext = new RequestContext();
+    const fetched = {
+        files: [
+            { path: 'a.ts', diagnostics: [{ line: 1, message: 'known failure' }] },
+            { path: 'b.ts', diagnostics: [{ line: 2, message: 'hidden failure' }] },
+        ],
+    };
+    for (let pass = 0; pass < 4; pass += 1) {
+        await f.input();
+        f.output(1);
+        recordNestedRead(f.context.requestContext, 'lsp_diagnostics', { paths: ['a.ts', 'b.ts'] }, fetched);
+        f.result(
+            'execute_typescript',
+            {},
+            {
+                success: true,
+                result: {
+                    batch: pass,
+                    label: `attempt ${pass}`,
+                    evidence: fetched.files[0],
+                    invented: { path: `unfetched-${pass}.ts`, diagnostics: [{ message: `invented ${pass}` }] },
+                },
+                logs: [`diagnostic ${pass}`],
+            },
+        );
+    }
+    await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+});
+
+for (const log of [false, true]) {
+    test(`real Code Mode diagnostics ${log ? 'logs' : 'projections'} keep progressing for newly exposed files`, async () => {
+        const f = fixture();
+        f.context.requestContext = new RequestContext();
+        const files = Array.from({ length: 4 }, (_, index) => ({
+            path: `file-${index}.ts`,
+            diagnostics: [{ line: 1, character: 1, severity: 'error', message: 'same diagnostic' }],
+        }));
+        const codeMode = createCodeModeTools({
+            plainTools: async () => ({
+                lsp_diagnostics: {
+                    inputSchema: z.object({ paths: z.array(z.string()) }),
+                    execute: async () => ({ files }),
+                },
+            }),
+            hooks: { nestedTools: (tools) => tools },
+        });
+        const tool = codeMode.toolFor();
+        assert.equal(await codeMode.prepare(), true);
+        for (let pass = 0; pass < 7; pass += 1) {
+            await f.input();
+            f.output(1);
+            const code = `const result = await external_lsp_diagnostics({paths:['a.ts']});
+            ${
+                log
+                    ? `console.log(JSON.stringify(result.files[${Math.min(pass, 3)}])); return {batch:${pass}};`
+                    : `return {batch:${pass}, evidence:result.files[${Math.min(pass, 3)}]};`
+            }`;
+            const value = await tool.execute(
+                { code },
+                {
+                    requestContext: f.context.requestContext,
+                    observe: { span: async (_name, execute) => execute(), log() {} },
+                },
+            );
+            assert.equal(value.success, true);
+            assert.deepEqual(log ? JSON.parse(value.logs[0]) : value.result.evidence, files[Math.min(pass, 3)]);
+            f.result('execute_typescript', { code }, value);
+        }
+        await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+    });
+}
+
 test('whole-read fingerprints stop repeated batches larger than the line cache', async () => {
     const f = fixture();
     f.context.requestContext = new RequestContext();
