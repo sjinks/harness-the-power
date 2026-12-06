@@ -181,10 +181,9 @@ async function attachmentAssets(
                     const file = await realpath(
                         source.startsWith('file:') ? fileURLToPath(source) : resolve(workspacePath, source),
                     );
-                    if (
-                        !isInside(await realpath(workspacePath), file) ||
-                        protection.roots.some((root) => isInside(root, file))
-                    ) {
+                    // WorkspaceManager.open() already canonicalized this boundary. Resolving it
+                    // again would trust a replacement symlink and admit outside attachments.
+                    if (!isInside(workspacePath, file) || protection.roots.some((root) => isInside(root, file))) {
                         throw new Error('Attachment outside workspace or inside application stores');
                     }
                     bytes = await readAttachment(file, protection);

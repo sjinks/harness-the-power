@@ -511,6 +511,59 @@ test(
     },
 );
 
+test(
+    'replacing the canonical workspace root with a symlink cannot export outside attachment bytes',
+    { skip: process.platform !== 'linux' },
+    async (t) => {
+        const f = await fixture(t);
+        const workspace = f.options.workspace.path;
+        const outside = join(f.directory, 'outside-workspace');
+        await mkdir(outside);
+        await writeFile(join(workspace, 'payload.bin'), 'SAFE_ATTACHMENT');
+        await writeFile(join(outside, 'payload.bin'), 'DO_NOT_EXPORT_OUTSIDE_BYTES');
+        const sources = [
+            './payload.bin',
+            join(workspace, 'payload.bin'),
+            pathToFileURL(join(workspace, 'payload.bin')).href,
+        ];
+        await f.memory.saveMessages({
+            messages: [
+                message(
+                    'workspace-root-file',
+                    12,
+                    'user',
+                    sources.map((url) => ({ type: 'file', url })),
+                ),
+            ],
+        });
+        const before = await exportSessionDiagnostics(f.options);
+        const safeAssets = before.assets.filter((asset) => asset.messageId === 'workspace-root-file');
+        assert.equal(safeAssets.length, sources.length);
+        for (const asset of safeAssets) {
+            assert.equal(asset.status, 'embedded');
+            assert.equal(Buffer.from(asset.data, 'base64').toString(), 'SAFE_ATTACHMENT');
+        }
+
+        await rename(workspace, join(f.directory, 'parked-workspace'));
+        await symlink(outside, workspace, 'dir');
+
+        const after = await exportSessionDiagnostics(f.options);
+        const rejectedAssets = after.assets.filter((asset) => asset.messageId === 'workspace-root-file');
+        assert.equal(rejectedAssets.length, sources.length);
+        assert.deepEqual(
+            rejectedAssets.map((asset) => asset.source),
+            sources,
+        );
+        for (const asset of rejectedAssets) {
+            assert.equal(asset.status, 'missing');
+            assert.equal(asset.data, undefined);
+        }
+        const inline = after.assets.find((asset) => asset.messageId === 'user' && asset.partIndex === 1);
+        assert.equal(inline.status, 'embedded');
+        assert.equal(inline.data, 'AP8P');
+    },
+);
+
 for (const destination of ['outside', 'protected']) {
     for (const phase of ['before-directory-open', 'after-directory-open']) {
         test(
