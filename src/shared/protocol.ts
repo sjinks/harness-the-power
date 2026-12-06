@@ -276,6 +276,7 @@ export interface ConversationGoal {
     objective: string;
     status: 'active' | 'paused' | 'done';
     runsUsed: number;
+    /** Cumulative evaluation ceiling; 0 means the evaluation limit is disabled. */
     maxRuns: number;
     pausedReason?: string;
     waitingForUser?: boolean;

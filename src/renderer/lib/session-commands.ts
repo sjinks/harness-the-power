@@ -53,7 +53,9 @@ export async function runGoalCommand(
                 title: `Goal ${current.status === 'done' ? 'completed' : current.status}`,
                 message: [
                     current.objective,
-                    `${current.runsUsed} of ${current.maxRuns} evaluations`,
+                    current.maxRuns === 0
+                        ? `${current.runsUsed} evaluations (limit disabled)`
+                        : `${current.runsUsed} of ${current.maxRuns} evaluations`,
                     current.pausedReason,
                     current.checkpoint?.nextTaskId &&
                         `Next required task: ${current.checkpoint.criteria.find((task) => task.id === current.checkpoint?.nextTaskId)?.content ?? current.checkpoint.nextTaskId}`,

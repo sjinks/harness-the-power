@@ -6,7 +6,7 @@ import type {
     ProcessToolResultArgs,
     Processor,
 } from '@mastra/core/processors';
-import { DEFAULT_EXECUTION_SETTINGS } from '../shared/execution-limits.js';
+import { DEFAULT_EXECUTION_SETTINGS, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import { GOAL_RECOVERY_CONTEXT } from './goal-progress.js';
 import { scopeOf } from './hook-events.js';
 import { FORKED_SUBAGENT } from './subagent-depth.js';
@@ -33,8 +33,8 @@ const DEFAULT_LIMITS: ExecutionLimits = {
 function resolveLimits(limits: Partial<ExecutionLimits>): ExecutionLimits {
     const result = { ...DEFAULT_LIMITS, ...limits };
     for (const value of Object.values(result)) {
-        if (!Number.isSafeInteger(value) || value < 1) {
-            throw new Error('Execution limits must be positive integers.');
+        if (!Number.isSafeInteger(value) || value < 0) {
+            throw new Error('Execution limits must be non-negative integers.');
         }
     }
     return result;
@@ -363,7 +363,7 @@ export class ExecutionProgressProcessor implements Processor {
             if (sessionId && args.agent && !subagent && !args.requestContext?.get(FORKED_SUBAGENT)) {
                 const goal = await args.agent.getObjective({ threadId: sessionId });
                 if (goal?.status === 'active') {
-                    const maxRuns = (goal.runsUsed ?? 0) + limits.maxGoalRuns;
+                    const maxRuns = nativeGoalMaxRuns(limits.maxGoalRuns, goal.runsUsed ?? 0);
                     if (goal.maxRuns !== maxRuns) {
                         await args.agent.updateObjectiveOptions({ threadId: sessionId, maxRuns });
                     }
@@ -415,11 +415,11 @@ export class ExecutionProgressProcessor implements Processor {
         }
         args.messageList.clearSystemMessages(this.id);
         let reason: string | undefined;
-        if (state.steps >= limits.maxSteps) {
+        if (limits.maxSteps > 0 && state.steps >= limits.maxSteps) {
             reason = `Execution paused: the ${limits.maxSteps}-step budget was exhausted.`;
-        } else if (state.tokens >= limits.maxTokens) {
+        } else if (limits.maxTokens > 0 && state.tokens >= limits.maxTokens) {
             reason = `Execution paused: the ${limits.maxTokens}-token budget was exhausted (${state.tokens} reported input/output tokens since the latest user message).`;
-        } else if (state.stagnant >= limits.stagnantSteps) {
+        } else if (limits.stagnantSteps > 0 && state.stagnant >= limits.stagnantSteps) {
             reason = `Execution stalled: ${state.stagnant} evidence steps repeated work without new evidence.`;
         }
         if (reason) {
@@ -439,7 +439,7 @@ export class ExecutionProgressProcessor implements Processor {
                 metadata: { code: 'execution-paused', reason },
             });
         }
-        if (state.stagnant > 0) {
+        if (limits.stagnantSteps > 0 && state.stagnant > 0) {
             args.messageList.addSystem(
                 [
                     `Execution progress warning (${state.stagnant}/${limits.stagnantSteps}).`,

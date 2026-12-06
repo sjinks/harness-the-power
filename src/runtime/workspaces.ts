@@ -15,6 +15,7 @@ import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import { SpanType } from '@mastra/core/observability';
 import type { MastraCompositeStore } from '@mastra/core/storage';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../shared/context-window.js';
+import { goalMaxRunsFromNative, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../shared/model-router.js';
 import type {
     ConversationGoal,
@@ -1752,7 +1753,7 @@ export class WorkspaceManager {
                         current = await agent.setObjective(change.objective, {
                             ...options,
                             resourceId: workspace.resourceId,
-                            maxRuns: goalMaxRuns,
+                            maxRuns: nativeGoalMaxRuns(goalMaxRuns),
                         });
                         if (current) {
                             await workspace.built.progress.reset(threadId);
@@ -1774,7 +1775,7 @@ export class WorkspaceManager {
                         current = await agent.updateObjectiveOptions({
                             ...options,
                             status: 'active',
-                            maxRuns: runsUsed + goalMaxRuns,
+                            maxRuns: nativeGoalMaxRuns(goalMaxRuns, runsUsed),
                         });
                         prompt = 'Continue working toward the current goal.';
                         break;
@@ -1807,7 +1808,7 @@ export class WorkspaceManager {
             objective,
             status,
             runsUsed,
-            maxRuns,
+            maxRuns: goalMaxRunsFromNative(maxRuns),
             pausedReason,
             checkpoint: await workspace.built.progress.read(threadId, current),
         };
