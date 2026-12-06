@@ -375,8 +375,11 @@ export class ExecutionProgressProcessor implements Processor {
                     (message.content.metadata?.signal as { type?: string } | undefined)?.type === 'user'),
         );
         if (user) {
-            const key = fingerprint([user.id, user.content]);
+            // Hooks and context compaction may rewrite content; only a new message renews the budget.
+            const key = fingerprint(user.id);
             if (state.userMessage && state.userMessage !== key) {
+                state.steps = 0;
+                state.tokens = 0;
                 state.seen = [];
                 state.reads = [];
                 state.surfaced = [];
@@ -411,7 +414,7 @@ export class ExecutionProgressProcessor implements Processor {
         if (state.steps >= limits.maxSteps) {
             reason = `Execution paused: the ${limits.maxSteps}-step budget was exhausted.`;
         } else if (state.tokens >= limits.maxTokens) {
-            reason = `Execution paused: the ${limits.maxTokens}-token budget was exhausted.`;
+            reason = `Execution paused: the ${limits.maxTokens}-token budget was exhausted (${state.tokens} reported input/output tokens since the latest user message).`;
         } else if (state.stagnant >= limits.stagnantSteps) {
             reason = `Execution stalled: ${state.stagnant} evidence steps repeated work without new evidence.`;
         }
@@ -464,6 +467,7 @@ export class ExecutionProgressProcessor implements Processor {
 
     processOutputStep(args: ProcessOutputStepArgs) {
         const state = progressState(args.state, this.#getLimits);
+        // Mastra reports this step's usage, including repeated/cached input, not a cumulative run total.
         state.tokens += args.usage.totalTokens ?? (args.usage.inputTokens ?? 0) + (args.usage.outputTokens ?? 0);
         state.pending = {
             calls: args.toolCalls?.length ?? 0,

@@ -663,7 +663,7 @@ test('long investigations and changing failures remain actionable progress', asy
     assert.equal(f.warnings.length, 0);
 });
 
-test('mid-run user updates reset repetition evidence, not execution budgets', async () => {
+test('mid-run user updates reset repetition evidence and renew the step budget', async () => {
     for (const role of ['user', 'signal']) {
         const f = fixture({ maxSteps: 6 });
         await f.tool();
@@ -686,7 +686,77 @@ test('mid-run user updates reset repetition evidence, not execution budgets', as
         f.result('view', { path: 'new-source.ts' }, 'new information');
         await f.input();
         f.output(0, 'Continuing');
+        for (let step = 3; step < 6; step += 1) {
+            await f.input();
+            f.output(0, `Continuing step ${step}`);
+        }
         await assert.rejects(f.input(), /6-step budget/);
+    }
+});
+
+test('new user messages renew an exhausted token budget, including identical text with a new ID', async () => {
+    for (const role of ['user', 'signal']) {
+        const f = fixture({ maxTokens: 10 });
+        await f.input();
+        f.output(0, 'Working', 10);
+        await assert.rejects(f.input(), /10-token budget/);
+        f.context.messages.push({
+            id: 'renew-budget',
+            role,
+            content: {
+                format: 2,
+                parts: [{ type: 'text', text: 'Implement the requirement.' }],
+                ...(role === 'signal' && { metadata: { signal: { type: 'user' } } }),
+            },
+        });
+        await f.input();
+        assert.equal(f.context.state.progress.tokens, 0);
+        f.output(0, 'Continuing', 9);
+        await f.input();
+        f.output(0, 'Finishing', 1);
+        await assert.rejects(f.input(), /10-token budget was exhausted \(10 reported input\/output tokens/);
+    }
+});
+
+test('rewritten messages and automated continuation signals do not renew execution budgets', async () => {
+    for (const change of ['rewrite', 'assistant', 'goal-signal']) {
+        const f = fixture({ maxTokens: 10 });
+        await f.input();
+        f.output(0, 'Working', 10);
+        if (change === 'rewrite') {
+            f.context.messages[0].content.parts[0].text = 'Normalized by a prompt hook';
+        } else {
+            f.context.messages.push({
+                id: 'automated-message',
+                role: change === 'assistant' ? 'assistant' : 'signal',
+                content: {
+                    format: 2,
+                    parts: [{ type: 'text', text: 'Continue' }],
+                    metadata: { signal: { type: 'goal' } },
+                },
+            });
+        }
+        await assert.rejects(f.input(), /10-token budget/, change);
+    }
+});
+
+test('token accounting adds each step once and falls back to input plus output only when total is absent', async () => {
+    for (const withTotal of [true, false]) {
+        const f = fixture({ maxTokens: 10 });
+        for (const [inputTokens, outputTokens] of [
+            [2, 1],
+            [5, 2],
+        ]) {
+            await f.input();
+            f.processor.processOutputStep({
+                ...f.context,
+                text: 'Working',
+                toolCalls: [],
+                usage: { inputTokens, outputTokens, ...(withTotal && { totalTokens: inputTokens + outputTokens }) },
+            });
+        }
+        assert.equal(f.context.state.progress.tokens, 10);
+        await assert.rejects(f.input(), /10-token budget/);
     }
 });
 
@@ -786,6 +856,35 @@ async function agentFixture(t, { model, tools, scorer, limits }) {
         },
     };
 }
+
+test('native Mastra steps count reported input and output tokens once each', async (t) => {
+    let calls = 0;
+    let executions = 0;
+    // Synthetic provider usage fixes the expected sum independently of processor internals.
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async () => ({
+            content: [{ type: 'tool-call', toolCallId: `usage-${++calls}`, toolName: 'inspect', input: '{}' }],
+            finishReason: 'tool-calls',
+            usage: { inputTokens: 3, outputTokens: 1, totalTokens: 4 },
+            warnings: [],
+        }),
+    });
+    const { run } = await agentFixture(t, {
+        model,
+        limits: { maxTokens: 10, stagnantSteps: 10 },
+        tools: {
+            inspect: {
+                description: 'Inspect another file',
+                inputSchema: { jsonSchema: { type: 'object', properties: {} } },
+                execute: async () => `New evidence ${++executions}`,
+            },
+        },
+    });
+    const result = await run();
+    assert.equal(calls, 3, 'three four-token steps cross the ten-token boundary');
+    assert.equal(executions, 3);
+    assert.match(result.tripwire?.reason ?? '', /10-token budget was exhausted \(12 reported input\/output tokens/);
+});
 
 test('Mastra runs the guard across real tool-loop steps and persists a paused goal', async (t) => {
     let executions = 0;
