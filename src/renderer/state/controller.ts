@@ -52,6 +52,10 @@ export class AppController {
     #modelLoad = 0;
     #draftModelSelection = 0;
     #pendingDraftModelSelection: Promise<void> | undefined;
+    readonly #draftModelSelectionWaiters = new Set<{
+        resolve: () => void;
+        reject: (error: unknown) => void;
+    }>();
     #modelRouterLoad = 0;
     #classifierLoad = 0;
     #sessionLoad = 0;
@@ -506,9 +510,22 @@ export class AppController {
         this.#pendingDraftModelSelection = pending;
         try {
             await pending;
+            if (generation === this.#draftModelSelection) {
+                for (const waiter of this.#draftModelSelectionWaiters) {
+                    waiter.resolve();
+                }
+            }
+        } catch (error) {
+            if (generation === this.#draftModelSelection) {
+                for (const waiter of this.#draftModelSelectionWaiters) {
+                    waiter.reject(error);
+                }
+            }
+            throw error;
         } finally {
-            if (this.#pendingDraftModelSelection === pending) {
+            if (generation === this.#draftModelSelection) {
                 this.#pendingDraftModelSelection = undefined;
+                this.#draftModelSelectionWaiters.clear();
             }
         }
     }
@@ -613,17 +630,11 @@ export class AppController {
         openingPrompt?: string,
     ): Promise<SessionSummary | undefined> {
         try {
-            // Every creation entry point must use the accepted choice, not the draft from before its request.
+            // Subscribe to the current generation, not an individual request that may be superseded.
             while (this.#pendingDraftModelSelection) {
-                const generation = this.#draftModelSelection;
-                try {
-                    await this.#pendingDraftModelSelection;
-                } catch (error) {
-                    // A superseded rejection must not cancel creation with a newer choice.
-                    if (generation === this.#draftModelSelection) {
-                        throw error;
-                    }
-                }
+                await new Promise<void>((resolve, reject) => {
+                    this.#draftModelSelectionWaiters.add({ resolve, reject });
+                });
             }
             const currentDraft = this.state.draft;
             const draft = { ...currentDraft, ...draftOverride };
