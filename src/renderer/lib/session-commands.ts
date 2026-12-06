@@ -26,7 +26,7 @@ export const SESSION_COMMANDS = [
     },
     {
         id: '/export',
-        detail: 'Export as Markdown or use /export jsonl',
+        detail: 'Export as Markdown, /export jsonl, or /export debug diagnostics',
         icon: 'file',
         progress: 'Preparing conversation export…',
     },
@@ -321,6 +321,29 @@ async function executeSessionCommand(
         ) {
             await copyText(summary);
             app.toast('success', 'Recap copied to clipboard');
+        }
+        return;
+    }
+    if (name === '/export' && /^debug$/i.test(args)) {
+        const consent = await app.confirm({
+            title: 'Export sensitive session diagnostics?',
+            message:
+                'This portable JSON bundle includes complete persisted messages, tool arguments/results, recorded model inputs and linked subagent data. Conversation content, attachments and tool output may contain credentials or other sensitive information. Application credential/settings stores and unrelated sessions are excluded. Review the bundle before sharing it.',
+            confirmLabel: 'Export diagnostics',
+            cancelLabel: 'Cancel',
+        });
+        if (!consent) {
+            return;
+        }
+        const bundle = await app.api.sessionDiagnostics(threadId, workspacePath);
+        const content = `${JSON.stringify(bundle, null, 2)}\n`;
+        const filename = `session-${threadId.replace(/[^a-z0-9_-]/gi, '-').slice(0, 80)}-debug.json`;
+        if (await saveTranscript(filename, content, 'json')) {
+            app.toast(
+                'success',
+                'Session diagnostics exported',
+                'The bundle includes a completeness report. Review sensitive content before sharing.',
+            );
         }
         return;
     }

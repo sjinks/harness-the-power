@@ -449,8 +449,14 @@ function registerIpc(chatGpt: ChatGptAccounts, providerKeys: ProviderKeys, rende
         if (typeof filename !== 'string' || typeof content !== 'string') {
             throw new TypeError('Expected a filename and transcript text.');
         }
+        let title = 'Export conversation';
+        if (/-debug\.json$/i.test(filename)) {
+            title = 'Export session diagnostics';
+        } else if (/\.json$/i.test(filename)) {
+            title = 'Export context';
+        }
         const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-            title: /\.json$/i.test(filename) ? 'Export context' : 'Export conversation',
+            title,
             defaultPath: join(app.getPath('downloads'), basename(filename)),
             filters: /\.jsonl$/i.test(filename)
                 ? [{ name: 'JSON Lines', extensions: ['jsonl'] }]

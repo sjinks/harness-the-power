@@ -1,6 +1,7 @@
 import { MastraClient } from '@mastra/client-js';
 import type { AgentMemoryView, MemoryOwner } from '../../shared/agent-memory';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../../shared/context-window';
+import type { SessionDiagnosticBundle } from '../../shared/session-diagnostics';
 import type { TelegramSettingsUpdate, TelegramSettingsView } from '../../shared/telegram';
 import type { SaveModelRouterRequest } from '../../shared/model-router-schema';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../../shared/model-router';
@@ -178,6 +179,13 @@ export class Api {
         return this.#request(
             'GET',
             `/htp/sessions/${encodeURIComponent(threadId)}/context-window${query({ workspace: workspacePath })}`,
+        );
+    }
+
+    sessionDiagnostics(threadId: string, workspacePath?: string): Promise<SessionDiagnosticBundle> {
+        return this.#request(
+            'GET',
+            `/htp/sessions/${encodeURIComponent(threadId)}/diagnostics${query({ workspace: workspacePath })}`,
         );
     }
 
