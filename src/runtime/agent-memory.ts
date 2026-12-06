@@ -1,16 +1,38 @@
+import { DatabaseSync } from 'node:sqlite';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
-import type { MastraCompositeStore } from '@mastra/core/storage';
+import { type MastraCompositeStore, type MemoryStorage, TABLE_RESOURCES } from '@mastra/core/storage';
 import { type ToolExecuteContext, createTool } from '@mastra/core/tools';
-import { Memory } from '@mastra/memory';
 import { z } from 'zod';
+import { MEMORY_KEY_PATTERN, MEMORY_NOTE_LIMIT, MEMORY_VALUE_LIMIT, type MemoryOwner } from '../shared/agent-memory.js';
+import { RouteError } from './util.js';
 import { scopeOf } from './hook-events.js';
 import { FORKED_SUBAGENT } from './subagent-depth.js';
 import { TOOL } from './tools.js';
 
-const MAX_NOTES = 24;
-const noteKey = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
-const noteValue = z.string().trim().min(1).max(500);
+const noteKey = z.string().regex(new RegExp(MEMORY_KEY_PATTERN));
+const noteValue = z.string().trim().min(1).max(MEMORY_VALUE_LIMIT);
 const notesSchema = z.record(noteKey, noteValue);
+export const memoryUpdateSchema = z.object({ key: noteKey, value: noteValue.nullable() });
+const ownerSchema = z.union([
+    z.tuple([z.literal('local')]),
+    z.tuple([z.literal('telegram'), z.string().regex(/^\d+$/), z.string().regex(/^\d+$/)]),
+]);
+const MEMORY_PREFIX = 'htp:agent-memory:';
+const LOCAL_OWNER = JSON.stringify(['local']);
+
+function ownerLabel(owner: z.infer<typeof ownerSchema>): string {
+    return owner[0] === 'local' ? 'Desktop' : `Telegram user ${owner[2]} (bot ${owner[1]})`;
+}
+
+function resourceFor(resourceId: string, ownerId: string): string {
+    let owner: z.infer<typeof ownerSchema>;
+    try {
+        owner = ownerSchema.parse(JSON.parse(ownerId));
+    } catch {
+        throw new RouteError('Invalid memory owner', 400);
+    }
+    return `${MEMORY_PREFIX}${JSON.stringify([resourceId, ...owner])}`;
+}
 
 interface MemoryScope {
     resourceId: string;
@@ -45,16 +67,114 @@ async function memoryScope(context?: ToolExecuteContext<unknown>): Promise<Memor
 
 /** Reuses Mastra's working-memory storage with a scope independent of the transcript. */
 export class AgentMemory {
-    readonly #memory: Memory;
     #writes: Promise<void> = Promise.resolve();
+    #ready?: Promise<MemoryStorage>;
 
-    constructor(storage: MastraCompositeStore) {
-        this.#memory = new Memory({ storage, options: { workingMemory: { enabled: true, scope: 'resource' } } });
+    #store(): Promise<MemoryStorage> {
+        this.#ready ??= this.storage.getStore('memory').then(async (store) => {
+            if (!store) {
+                throw new Error('Memory storage is unavailable');
+            }
+            await store.init();
+            return store;
+        });
+        return this.#ready;
+    }
+
+    constructor(
+        readonly storage: MastraCompositeStore,
+        readonly databasePath?: string,
+    ) {}
+
+    async owners(resourceId: string): Promise<MemoryOwner[]> {
+        const owners = new Map<string, string>([[LOCAL_OWNER, 'Desktop']]);
+        if (this.databasePath) {
+            await this.#store();
+            // Mastra has resource lookup but no resource enumeration API. Read IDs only,
+            // including memories whose original conversations have already been deleted.
+            const database = new DatabaseSync(this.databasePath, { readOnly: true });
+            try {
+                const rows = database
+                    .prepare(`SELECT id FROM ${TABLE_RESOURCES} WHERE id LIKE ?`)
+                    .all(`${MEMORY_PREFIX}%`);
+                for (const row of rows) {
+                    if (typeof row.id !== 'string') {
+                        continue;
+                    }
+                    try {
+                        const parts: unknown = JSON.parse(row.id.slice(MEMORY_PREFIX.length));
+                        if (!Array.isArray(parts) || parts[0] !== resourceId) {
+                            continue;
+                        }
+                        const owner = ownerSchema.parse(parts.slice(1));
+                        owners.set(JSON.stringify(owner), ownerLabel(owner));
+                    } catch {
+                        // Other or malformed resource identities are not editable agent memory.
+                    }
+                }
+            } finally {
+                database.close();
+            }
+        }
+        return Array.from(owners, ([id, label]) => ({ id, label }));
+    }
+
+    async read(resourceId: string, ownerId: string): Promise<Record<string, string>> {
+        return this.#read({ resourceId: resourceFor(resourceId, ownerId), threadId: '' });
+    }
+
+    async update(
+        resourceId: string,
+        ownerId: string,
+        key: string,
+        value: string | null,
+    ): Promise<Record<string, string>> {
+        const parsed = memoryUpdateSchema.safeParse({ key, value });
+        if (!parsed.success) {
+            throw new RouteError(
+                'Use a lowercase key (1–48 letters, digits or hyphens) and a nonempty note of up to 500 characters.',
+                400,
+            );
+        }
+        return this.#change(resourceFor(resourceId, ownerId), (notes) => {
+            if (parsed.data.value === null) {
+                notes.delete(parsed.data.key);
+            } else {
+                notes.set(parsed.data.key, parsed.data.value);
+            }
+        });
+    }
+
+    async clear(resourceId: string, ownerId: string): Promise<Record<string, string>> {
+        return this.#change(resourceFor(resourceId, ownerId), (notes) => notes.clear());
     }
 
     async #read(scope: MemoryScope): Promise<Record<string, string>> {
-        const stored = await this.#memory.getWorkingMemory(scope);
+        const store = await this.#store();
+        const stored = (await store.getResourceById({ resourceId: scope.resourceId }))?.workingMemory;
         return stored ? notesSchema.parse(JSON.parse(stored)) : {};
+    }
+
+    #change(resourceId: string, change: (notes: Map<string, string>) => void): Promise<Record<string, string>> {
+        const write = this.#writes.then(async () => {
+            const notes = new Map(Object.entries(await this.#read({ resourceId, threadId: '' })));
+            change(notes);
+            if (notes.size > MEMORY_NOTE_LIMIT) {
+                throw new RouteError(
+                    `Memory holds up to ${MEMORY_NOTE_LIMIT} notes. Update or remove an existing note first.`,
+                    400,
+                );
+            }
+            const result = Object.fromEntries(notes);
+            const store = await this.#store();
+            await store.updateResource({ resourceId, workingMemory: JSON.stringify(result) });
+            return result;
+        });
+        this.#writes = write.then(
+            () => undefined,
+            () => undefined,
+        );
+        return write;
     }
 
     tools() {
@@ -78,30 +198,14 @@ export class AgentMemory {
                 }),
                 execute: async ({ key, value }, context) => {
                     const scope = await memoryScope(context);
-                    // Serialize the read-modify-write across concurrent turns and controller rebuilds.
-                    const write = this.#writes.then(async () => {
-                        const notes = new Map(Object.entries(await this.#read(scope)));
+                    await this.#change(scope.resourceId, (notes) => {
                         if (value === null) {
                             notes.delete(key);
                         } else {
                             notes.set(key, value);
                         }
-                        if (notes.size > MAX_NOTES) {
-                            throw new Error(
-                                `Memory holds up to ${MAX_NOTES} notes. Update or remove an existing note first.`,
-                            );
-                        }
-                        await this.#memory.updateWorkingMemory({
-                            ...scope,
-                            workingMemory: JSON.stringify(Object.fromEntries(notes)),
-                        });
-                        return { key, value };
                     });
-                    this.#writes = write.then(
-                        () => undefined,
-                        () => undefined,
-                    );
-                    return write;
+                    return { key, value };
                 },
             }),
         };

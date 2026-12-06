@@ -16,7 +16,8 @@ import type { FilePosition } from '../../shared/file-links';
 import type { ModelRouterDefinition, ModelRouterDiagnostic, ModelSelection } from '../../shared/model-router';
 import type { ClassifierModelInfo } from '../api/client';
 
-export type TabKind = 'file' | 'diff' | 'customizations' | 'automations' | 'settings' | 'plan' | 'terminal';
+export type TabKind =
+    'file' | 'diff' | 'customizations' | 'automations' | 'memories' | 'settings' | 'plan' | 'terminal';
 
 export interface EditorTab {
     id: string;

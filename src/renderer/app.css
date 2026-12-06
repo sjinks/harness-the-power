@@ -3,6 +3,53 @@
  * (the framework puts its rules in cascade layers, so unlayered rules win without specificity games).
  */
 
+/* ---------- Memories ---------- */
+.htp-memories {
+    padding: var(--space-xl);
+    overflow: auto;
+    height: 100%;
+}
+
+.htp-memories label {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+}
+
+.htp-memories select {
+    max-width: 100%;
+}
+
+.htp-memories__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: var(--space-sm);
+    margin-block: var(--space-md);
+}
+
+.htp-memories__list {
+    list-style: none;
+    padding: 0;
+    display: grid;
+    gap: var(--space-md);
+}
+
+.htp-memories__note,
+.htp-memories__form {
+    padding: var(--space-lg);
+}
+
+.htp-memories__note p {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.htp-memories__form {
+    display: grid;
+    gap: var(--space-sm);
+}
+
 /* ---------- Tokens: IDE density instead of marketing-page scale ---------- */
 :root {
     --text-2xs: 10px;

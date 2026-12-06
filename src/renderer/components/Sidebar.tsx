@@ -288,6 +288,13 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                     <button
                         type="button"
                         className="htp-destination"
+                        onClick={() => void app.openTabKind('memories', 'Memories')}
+                    >
+                        <Icon name="file-text" size={16} /> Memories
+                    </button>
+                    <button
+                        type="button"
+                        className="htp-destination"
                         onClick={() => void app.openTabKind('automations', 'Automations')}
                     >
                         <Icon name="calendar" size={16} /> Automations

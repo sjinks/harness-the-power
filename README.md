@@ -104,6 +104,13 @@ available in new conversations in the same workspace. Quick Chat has its own not
 Telegram keeps a separate set of notes per user, bot and workspace. `/new` starts a fresh conversation and keeps
 those notes. A Telegram conversation continued from the desktop still uses its original Telegram memory.
 
+Open **Memories** in the sidebar to view, add, edit, or delete notes. Select an open workspace (or chats without a
+workspace), then choose **Desktop** or an existing Telegram user/bot owner. **Refresh owners** discovers newly created
+Telegram memories; owners remain available even after their original conversations are deleted. **Clear all** removes
+all notes for only the selected workspace and owner after confirmation. Each scope holds up to 24 notes, with up to
+500 characters per note. Keys start with a lowercase letter and contain up to 48 lowercase letters, digits, or hyphens.
+Changes are persistent and visible on the agent’s next memory read; they do not change chat history. Never store secrets.
+
 ### System prompt
 
 In **Settings → Agent → System prompt**, edit and save the base prompt used for new turns in desktop and Telegram

@@ -11,6 +11,7 @@ import { AutomationsView } from './AutomationsView';
 import { ChatView } from './ChatView';
 import { CustomizationsView } from './CustomizationsView';
 import { Markdown } from './Markdown';
+import { MemoriesView } from './MemoriesView';
 import { SettingsView } from './SettingsView';
 import { Alert, Icon, IconButton } from './ui';
 
@@ -45,6 +46,7 @@ const TAB_ICONS: Record<EditorTab['kind'], string> = {
     plan: 'file-text',
     customizations: 'sliders',
     automations: 'calendar',
+    memories: 'file-text',
     settings: 'settings',
     terminal: 'terminal',
 };
@@ -233,6 +235,9 @@ function TabContent({
     }
     if (tab.kind === 'automations') {
         return <AutomationsView app={app} />;
+    }
+    if (tab.kind === 'memories') {
+        return <MemoriesView app={app} />;
     }
     return <SettingsView app={app} />;
 }

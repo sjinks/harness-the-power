@@ -700,6 +700,36 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
         route('/htp/lsp/query', 'POST', async (c) => c.json(await runLspQuery(services, await body<LspQuery>(c)))),
 
+        route('/htp/memories/owners', 'GET', async (c) =>
+            c.json(await services.agentMemory.owners(workspaceOf(services, c).resourceId)),
+        ),
+        route('/htp/memories', 'GET', async (c) =>
+            c.json({
+                notes: await services.agentMemory.read(
+                    workspaceOf(services, c).resourceId,
+                    c.req.query('owner') ?? '["local"]',
+                ),
+            }),
+        ),
+        route('/htp/memories', 'PUT', async (c) => {
+            const input = await body<{ key: string; value: string | null }>(c);
+            return c.json({
+                notes: await services.agentMemory.update(
+                    workspaceOf(services, c).resourceId,
+                    c.req.query('owner') ?? '["local"]',
+                    input.key,
+                    input.value,
+                ),
+            });
+        }),
+        route('/htp/memories', 'DELETE', async (c) =>
+            c.json({
+                notes: await services.agentMemory.clear(
+                    workspaceOf(services, c).resourceId,
+                    c.req.query('owner') ?? '["local"]',
+                ),
+            }),
+        ),
         route('/htp/automations', 'GET', async (c) =>
             c.json((await services.automations.list()) satisfies ScheduleInfo[]),
         ),

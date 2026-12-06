@@ -100,6 +100,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         ollama,
         log,
         providerApiKey: options.providerApiKey,
+        agentMemory: new AgentMemory(storage, join(paths.dataDir, 'htp.db')),
     } as unknown as RuntimeServices;
 
     const mastra = new Mastra({
@@ -269,7 +270,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         mastra,
         storage,
         memory,
-        agentMemory: new AgentMemory(storage),
+        agentMemory: services.agentMemory,
         mcp: services.mcp,
         ollama,
         gateways,
