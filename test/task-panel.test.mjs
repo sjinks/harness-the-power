@@ -21,9 +21,12 @@ function displayEvent(tasks, isRunning = false) {
     };
 }
 
-async function fixture(t, { initialDisplayTasks } = {}) {
+async function fixture(
+    t,
+    { initialDisplayTasks, readInitialState = async () => ({ tasks: initialTasks }), onSubscribe = () => {} } = {},
+) {
     let subscription;
-    let readState = async () => ({ tasks: initialTasks });
+    let readState = readInitialState;
     // Fake only the transport: exercise the real connection's event and snapshot handling.
     const session = {
         state: () => readState(),
@@ -31,6 +34,7 @@ async function fixture(t, { initialDisplayTasks } = {}) {
         getPermissions: async () => ({}),
         subscribe: async (options) => {
             subscription = options;
+            onSubscribe(options);
             if (initialDisplayTasks !== undefined) {
                 options.onEvent(displayEvent(initialDisplayTasks));
             }
@@ -114,6 +118,45 @@ test('explicit task clearing survives a stale nonempty display frame', async (t)
     assert.deepEqual(connection.view.state.tasks, []);
     event(displayEvent(initialTasks));
     assert.deepEqual(connection.view.state.tasks, []);
+});
+
+for (const [change, tasks] of [
+    ['completed', completedTasks],
+    ['cleared', []],
+]) {
+    test(`opening recovers tasks ${change} between the initial read and subscription`, async (t) => {
+        let persistedTasks = initialTasks;
+        const { connection } = await fixture(t, {
+            initialDisplayTasks: [],
+            readInitialState: async () => {
+                const snapshotTasks = persistedTasks;
+                // Persistence changes after the first read, while neither task_updated
+                // nor agent_end can reach the not-yet-subscribed connection.
+                persistedTasks = tasks;
+                return { tasks: snapshotTasks };
+            },
+        });
+        assert.deepEqual(connection.view.state.tasks, tasks);
+        assert.equal(connection.view.state.status, 'live');
+    });
+}
+
+test('the post-subscription reload preserves newer streamed task updates', async (t) => {
+    let emit;
+    let readState = async () => {
+        readState = async () => {
+            emit({ type: 'task_updated', tasks: completedTasks });
+            return { tasks: initialTasks };
+        };
+        return { tasks: initialTasks };
+    };
+    const { connection } = await fixture(t, {
+        readInitialState: () => readState(),
+        onSubscribe: ({ onEvent }) => {
+            emit = onEvent;
+        },
+    });
+    assert.deepEqual(connection.view.state.tasks, completedTasks);
 });
 
 for (const trigger of ['agent_end', 'reconnect']) {
