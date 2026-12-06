@@ -55,7 +55,13 @@ The app uses the same user data folder as the development build.
 
 ### A model
 
-The model picker lists what the harness can use. It needs one of these:
+The model picker lists what the harness can use. Its **selections** counter records accepted explicit concrete-model
+choices, including draft choices and reselecting the active model. Session creation, default restoration, reasoning
+changes, router resolution, and other automatic switches do not add selections. Creating a chat therefore does not
+count its draft choice again. Existing saved totals are retained; older totals may include automatic switches and
+cannot be reconstructed retroactively. This is a selection-frequency ranking, not a count of turns or model calls.
+
+It needs one of these:
 
 - **ChatGPT plan usage** in the desktop app. Open **Settings → Models → ChatGPT** and choose **Continue with ChatGPT**.
   Complete sign-in and grant plan usage in your browser, then select a `chatgpt/` model. Eligible requests use the

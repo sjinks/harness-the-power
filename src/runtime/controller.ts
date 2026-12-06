@@ -960,8 +960,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             }
             return resolved;
         },
+        // Explicit picker actions are counted by WorkspaceManager, not automatic native model switches.
         modelUseCountProvider: () => ({ ...inputs.modelUseCount.counts }),
-        modelUseCountTracker: (modelId) => inputs.modelUseCount.track(modelId),
     });
     const built: BuiltController = {
         controller,

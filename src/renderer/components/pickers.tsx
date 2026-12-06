@@ -257,7 +257,7 @@ export function ModelPicker({
                     <DropdownHeader key="empty">No model matches "{query}"</DropdownHeader>
                 ) : (
                     <DropdownHeader key="count">
-                        {query ? `${shown.length} matches` : `${available.length} available · most used first`}
+                        {query ? `${shown.length} matches` : `${available.length} available · most selected first`}
                     </DropdownHeader>
                 ),
                 ...shown.map((model, index) => {
@@ -276,7 +276,9 @@ export function ModelPicker({
                             detail={
                                 <>
                                     {model.useCount > 0 && (
-                                        <span className="htp-menu__count">{formatTokens(model.useCount)} uses</span>
+                                        <span className="htp-menu__count">
+                                            {formatTokens(model.useCount)} selections
+                                        </span>
                                     )}
                                     {model.releaseDate && <span>{model.releaseDate}</span>}
                                 </>
