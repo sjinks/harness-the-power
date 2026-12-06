@@ -47,7 +47,38 @@ const MUTATIONS = new Set<string>([
     TOOL.writeExternalFile,
     TOOL.editExternalFile,
 ]);
-const PLANNING = new Set<string>([TOOL.writePlan, TOOL.taskCheck, TOOL.taskCheckpoint]);
+const PLANNING = new Set<string>([
+    TOOL.writePlan,
+    TOOL.taskWrite,
+    TOOL.taskUpdate,
+    TOOL.taskComplete,
+    TOOL.taskCheck,
+    TOOL.taskCheckpoint,
+]);
+const nestedReads = new WeakMap<object, (keys: string[]) => void>();
+
+function evidenceKeys(toolName: string, args: unknown, result: unknown): string[] {
+    if (toolName === TOOL.view && typeof result === 'string' && args && typeof args === 'object') {
+        const path = (args as { path?: unknown }).path;
+        if (typeof path === 'string') {
+            const lines = result
+                .split('\n')
+                .map((line) => /^(\d+)→(.*)$/.exec(line.trimStart()))
+                .filter((line) => line !== null);
+            if (lines.length > 0) {
+                return lines.map((line) => fingerprint(['file-line', path, Number(line[1]), line[2]]));
+            }
+        }
+    }
+    return [toolFingerprint(toolName, args, result)];
+}
+
+/** Nested Code Mode reads do not pass through Mastra's tool-result processors. Keep only bounded digests. */
+export function recordNestedRead(context: unknown, toolName: string, args: unknown, result: unknown): void {
+    if (context && typeof context === 'object') {
+        nestedReads.get(context)?.(evidenceKeys(toolName, args, result));
+    }
+}
 
 interface ProgressState {
     limits: ExecutionLimits;
@@ -59,7 +90,7 @@ interface ProgressState {
     tokens: number;
     userMessage?: string;
     toolEvidence: boolean;
-    pending?: { calls: number; results: number; novel: boolean; polling: boolean; text: string };
+    pending?: { calls: number; results: number; novel: boolean; polling: boolean; text: string; nested?: boolean };
 }
 
 function progressState(state: Record<string, unknown>, getLimits: () => ExecutionLimits): ProgressState {
@@ -115,7 +146,7 @@ function remember(keys: string[], key: string): boolean {
     }
     keys.push(key);
     // Retain digests, not command output, and bound memory even on long runs.
-    if (keys.length > 256) {
+    if (keys.length > 4096) {
         keys.shift();
     }
     return true;
@@ -236,6 +267,16 @@ export class ExecutionProgressProcessor implements Processor {
                 this.id,
             );
         }
+        if (args.requestContext) {
+            nestedReads.set(args.requestContext, (keys) => {
+                if (state.pending) {
+                    state.pending.nested = true;
+                    for (const key of keys) {
+                        state.pending.novel = remember(state.seen, key) || state.pending.novel;
+                    }
+                }
+            });
+        }
         state.steps += 1;
         return args.messageList;
     }
@@ -265,9 +306,16 @@ export class ExecutionProgressProcessor implements Processor {
             // Polling is bounded by the execution budgets, not the repetition heuristic.
             pending.polling = true;
         } else if (!PLANNING.has(args.toolName)) {
-            const key = toolFingerprint(args.toolName, args.args, args.result);
-            const novel = remember(state.seen, key);
+            const keys =
+                args.toolName === TOOL.codeMode && pending.nested
+                    ? []
+                    : evidenceKeys(args.toolName, args.args, args.result);
+            let novel = false;
+            for (const key of keys) {
+                novel = remember(state.seen, key) || novel;
+            }
             pending.novel ||= novel;
+            const key = toolFingerprint(args.toolName, args.args, args.result);
             if (
                 novel &&
                 (MUTATIONS.has(args.toolName) || args.toolName === TOOL.executeCommand) &&

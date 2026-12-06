@@ -70,6 +70,29 @@ test('compaction uses provider-specific limits, the configured fallback and Olla
     assert.equal(await threshold('first/fixture'), 5_100);
 });
 
+test('ChatGPT uses OpenAI catalog limits and respects a smaller summarizer window', async (context) => {
+    const { settings, storage } = await fixture(context);
+    context.mock.method(globalThis, 'fetch', async () =>
+        Response.json({
+            openai: {
+                models: {
+                    worker: { limit: { context: 500_000, output: 16_000 } },
+                    summary: { limit: { context: 128_000, output: 8_192 } },
+                },
+            },
+            unrelated: { models: { worker: { limit: { context: 4_096 } } } },
+        }),
+    );
+    const memory = new CompactionMemory(storage, settings, new OllamaGateway('http://ollama.test'), []);
+    const threshold = async (id) =>
+        (await memory.forModel(id)).getMergedThreadConfig().observationalMemory.observation.messageTokens;
+    assert.equal(await threshold('chatgpt/worker'), 321_628);
+    assert.equal(await threshold('openai/worker'), 321_628);
+    assert.equal(await threshold('unrelated/worker'), 1_671, 'other providers keep their own limits');
+    settings.update({ compactionModelId: 'chatgpt/summary' });
+    assert.equal(await threshold('chatgpt/worker'), 68_668, 'the observer must fit its own context window');
+});
+
 test('compaction settings persist and invalid settings leave the saved values intact', async (context) => {
     const { settings, settingsFile, storage } = await fixture(context);
     assert.throws(() => settings.update({ compactionThresholdPercent: 101 }), { status: 400 });
@@ -84,6 +107,12 @@ test('compaction settings persist and invalid settings leave the saved values in
     const memory = new CompactionMemory(storage, reopened, new OllamaGateway('http://ollama.test'), []);
     const config = (await memory.forModel('private/fixture')).getMergedThreadConfig().observationalMemory;
     assert.equal(config.observation.messageTokens, 1_020);
+    assert.equal(
+        (await memory.forModel('chatgpt/unknown')).getMergedThreadConfig().observationalMemory.observation
+            .messageTokens,
+        1_020,
+        'an unavailable catalog still uses the configured fallback without guessing model limits',
+    );
 });
 
 test('context endpoints return retained memory only for the requested workspace session', async (context) => {

@@ -14,6 +14,8 @@ const CATALOG_URL = 'https://models.dev/api.json';
 const CATALOG_TTL_MS = 5 * 60_000;
 const CATALOG_RETRY_MS = 30_000;
 const MAX_MEMORY_CONFIGURATIONS = 32;
+const CONTINUATION_GUIDANCE =
+    'Preserve confirmed findings, relevant file paths and line ranges, completed inspection, remaining concrete uncertainties, and the next actionable task step. Retain small exact code excerpts needed for an outstanding edit. Distinguish already-inspected code from code still needed. Do not turn a completed investigation into a generic instruction to continue inspecting; when a fix is established, preserve that fix as the next action. Do not invent findings or advance work that has not actually been done.';
 
 const tokens = z.number().int().positive();
 const modelLimits = z.object({
@@ -51,7 +53,9 @@ class ModelsDevLimits {
         if (!this.#limits) {
             await this.#refresh;
         }
-        return this.#limits?.get(modelId);
+        // ChatGPT is an authentication gateway for the OpenAI models, not a models.dev provider.
+        const catalogId = modelId.startsWith('chatgpt/') ? `openai/${modelId.slice('chatgpt/'.length)}` : modelId;
+        return this.#limits?.get(catalogId);
     }
 
     async #load(): Promise<void> {
@@ -379,8 +383,13 @@ export class CompactionMemory {
             options: {
                 observationalMemory: {
                     model: () => new ModelRouterLanguageModel(summaryModel, this.gateways),
-                    observation: { messageTokens, bufferTokens: false, failurePolicy: 'continue' },
-                    reflection: { observationTokens, failurePolicy: 'continue' },
+                    observation: {
+                        messageTokens,
+                        bufferTokens: false,
+                        failurePolicy: 'continue',
+                        instruction: CONTINUATION_GUIDANCE,
+                    },
+                    reflection: { observationTokens, failurePolicy: 'continue', instruction: CONTINUATION_GUIDANCE },
                 },
             },
         });
