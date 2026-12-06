@@ -70,16 +70,23 @@ function checked(name: string, tool: RawTool): RawTool {
     return {
         ...tool,
         execute: async (args, context) => {
-            const parsed = inputSchema.safeParse(args);
-            if (!parsed.success) {
-                const problems = parsed.error.issues
-                    .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
-                    .join('; ');
-                throw new Error(`Invalid input for tool "${name}": ${problems}`);
+            try {
+                const parsed = inputSchema.safeParse(args);
+                if (!parsed.success) {
+                    const problems = parsed.error.issues
+                        .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+                        .join('; ');
+                    throw new Error(`Invalid input for tool "${name}": ${problems}`);
+                }
+                const result = await execute.call(tool, parsed.data, context);
+                recordNestedRead(context.requestContext, name, parsed.data, result);
+                return result;
+            } catch (error) {
+                recordNestedRead(context.requestContext, name, args, {
+                    error: error instanceof Error ? { name: error.name, message: error.message } : String(error),
+                });
+                throw error;
             }
-            const result = await execute.call(tool, parsed.data, context);
-            recordNestedRead(context.requestContext, name, parsed.data, result);
-            return result;
         },
     };
 }
@@ -107,7 +114,7 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
         preparing ??= (async () => {
             const plain = await source.plainTools();
             for (const entry of tools.values()) {
-                const nested = source.hooks.nestedTools(nestedOf(plain, entry.allowed));
+                const nested = nestedOf(source.hooks.nestedTools(plain), entry.allowed);
                 const made = createCodeMode({ tools: nested }, (transport ??= new QuickJsCodeModeTransport()));
                 entry.tool.description = `${SUMMARY}\n\nRead focused file ranges (start with at most 100 lines). If a result is truncated, request only the missing lines in a smaller range; do not repeat the same oversized read. Reuse code already inspected unless it changed or a specific missing detail is needed.\n\n${createCodeModeInstructions({ tools: nested })}`;
                 entry.tool.outputSchema = made.tool.outputSchema as ZodType | undefined;

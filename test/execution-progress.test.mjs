@@ -16,7 +16,7 @@ import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { RequestContext } from '@mastra/core/request-context';
 import { z } from 'zod';
 import { createCodeModeTools } from '../dist/runtime/code-mode.js';
-import { ExecutionProgressProcessor } from '../dist/runtime/execution-progress.js';
+import { ExecutionProgressProcessor, recordNestedRead } from '../dist/runtime/execution-progress.js';
 import { buildAgentPrompt } from '../dist/runtime/agent-prompt.js';
 
 function fixture(limits = {}) {
@@ -122,6 +122,96 @@ test('Code Mode batch rewrites and concurrent reads cannot manufacture new evide
         ]);`);
     }
     await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+});
+
+test('fetched lines and surfaced subsets have separate bounded evidence histories', async () => {
+    const f = fixture();
+    f.context.requestContext = new RequestContext();
+    const lines = Array.from({ length: 100 }, (_, i) => `  ${i + 1}→content ${i}`);
+    for (let part = 0; part < 4; part += 1) {
+        await f.input();
+        f.output(1);
+        recordNestedRead(f.context.requestContext, 'view', { path: 'source.ts' }, lines.join('\n'));
+        f.result(
+            'execute_typescript',
+            { code: `subset ${part}` },
+            { success: true, result: lines.slice(part * 25, (part + 1) * 25).join('\n') },
+        );
+    }
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 0, 'each newly surfaced subset is progress');
+});
+
+test('whole-read fingerprints stop repeated batches larger than the line cache', async () => {
+    const f = fixture();
+    f.context.requestContext = new RequestContext();
+    for (let pass = 0; pass < 4; pass += 1) {
+        await f.input();
+        f.output(1);
+        const results = [];
+        for (let file = 0; file < 41; file += 1) {
+            const result = Array.from({ length: 100 }, (_, i) => `  ${i + 1}→file ${file} line ${i}`).join('\n');
+            recordNestedRead(f.context.requestContext, 'view', { path: `file-${file}.ts` }, result);
+            results.push(result);
+        }
+        f.result('execute_typescript', { code: `batch ${pass}` }, { success: true, result: results });
+    }
+    await assert.rejects(f.input(), /Execution stalled/);
+});
+
+test('Code Mode records failures and post-hook replacement evidence', async () => {
+    const f = fixture();
+    f.context.requestContext = new RequestContext();
+    let fail = false;
+    let replacement = '1→visible first';
+    const codeMode = createCodeModeTools({
+        plainTools: async () => ({
+            view: {
+                inputSchema: z.object({ path: z.string() }),
+                execute: async () => {
+                    if (fail) {
+                        throw new Error('missing file');
+                    }
+                    return '1→raw hidden';
+                },
+            },
+        }),
+        hooks: {
+            nestedTools: (tools) => ({
+                view: {
+                    ...tools.view,
+                    execute: async (args, ctx) => {
+                        await tools.view.execute(args, ctx);
+                        return replacement;
+                    },
+                },
+            }),
+        },
+    });
+    const tool = codeMode.toolFor();
+    assert.equal(await codeMode.prepare(), true);
+    const call = async (index) => {
+        await f.input();
+        f.output(1);
+        const code = `console.log(${index}); return await external_view({path:'source.ts'});`;
+        const result = await tool.execute(
+            { code },
+            { requestContext: f.context.requestContext, observe: { span: async (_name, run) => run(), log() {} } },
+        );
+        f.result('execute_typescript', { code }, result);
+        return result;
+    };
+    assert.equal((await call(0)).result, replacement);
+    replacement = '2→visible second';
+    await call(1);
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 0);
+    f.output(0);
+    fail = true;
+    for (let i = 0; i < 4; i += 1) {
+        assert.equal((await call(i + 2)).success, false);
+    }
+    await assert.rejects(f.input(), /Execution stalled/);
 });
 
 test('repeated verification warns, redirects, and pauses without suppressing tool results', async () => {

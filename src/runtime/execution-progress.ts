@@ -57,6 +57,39 @@ const PLANNING = new Set<string>([
 ]);
 const nestedReads = new WeakMap<object, (keys: string[]) => void>();
 
+function rememberEvidence(state: ProgressState, keys: string[], surfaced = false): boolean {
+    const reads = surfaced ? state.surfacedReads : state.reads;
+    const lines = surfaced ? state.surfaced : state.seen;
+    // Whole-read digests prevent a replay from churning the finer-grained line cache.
+    if (!remember(reads, fingerprint(keys))) {
+        return false;
+    }
+    let novel = false;
+    for (const key of keys) {
+        novel = remember(lines, key) || novel;
+    }
+    return novel;
+}
+
+function surfacedKeys(value: unknown): string[] {
+    if (typeof value === 'string') {
+        const lines = value
+            .split('\n')
+            .map((line) => /^(\d+)→(.*)$/.exec(line.trimStart()))
+            .filter((line) => line !== null);
+        return lines.length
+            ? lines.map((line) => fingerprint(['surfaced-line', line[1], line[2]]))
+            : [fingerprint(value)];
+    }
+    if (Array.isArray(value)) {
+        return value.flatMap(surfacedKeys);
+    }
+    if (value && typeof value === 'object') {
+        return Object.values(value).flatMap(surfacedKeys);
+    }
+    return [fingerprint(value)];
+}
+
 function evidenceKeys(toolName: string, args: unknown, result: unknown): string[] {
     if (toolName === TOOL.view && typeof result === 'string' && args && typeof args === 'object') {
         const path = (args as { path?: unknown }).path;
@@ -84,6 +117,9 @@ interface ProgressState {
     limits: ExecutionLimits;
     goalBudgetInitialized?: boolean;
     seen: string[];
+    reads: string[];
+    surfaced: string[];
+    surfacedReads: string[];
     invalidations: string[];
     stagnant: number;
     steps: number;
@@ -97,6 +133,9 @@ function progressState(state: Record<string, unknown>, getLimits: () => Executio
     return (state.progress ??= {
         limits: getLimits(),
         seen: [],
+        reads: [],
+        surfaced: [],
+        surfacedReads: [],
         invalidations: [],
         stagnant: 0,
         steps: 0,
@@ -200,6 +239,9 @@ export class ExecutionProgressProcessor implements Processor {
             const key = fingerprint([user.id, user.content]);
             if (state.userMessage && state.userMessage !== key) {
                 state.seen = [];
+                state.reads = [];
+                state.surfaced = [];
+                state.surfacedReads = [];
                 state.invalidations = [];
                 state.stagnant = 0;
                 state.toolEvidence = false;
@@ -271,9 +313,7 @@ export class ExecutionProgressProcessor implements Processor {
             nestedReads.set(args.requestContext, (keys) => {
                 if (state.pending) {
                     state.pending.nested = true;
-                    for (const key of keys) {
-                        state.pending.novel = remember(state.seen, key) || state.pending.novel;
-                    }
+                    state.pending.novel = rememberEvidence(state, keys) || state.pending.novel;
                 }
             });
         }
@@ -310,9 +350,10 @@ export class ExecutionProgressProcessor implements Processor {
                 args.toolName === TOOL.codeMode && pending.nested
                     ? []
                     : evidenceKeys(args.toolName, args.args, args.result);
-            let novel = false;
-            for (const key of keys) {
-                novel = remember(state.seen, key) || novel;
+            let novel = keys.length > 0 && rememberEvidence(state, keys);
+            if (args.toolName === TOOL.codeMode && pending.nested && args.result && typeof args.result === 'object') {
+                const output = args.result as { result?: unknown; error?: unknown };
+                novel = rememberEvidence(state, surfacedKeys(output.result ?? output.error), true) || novel;
             }
             pending.novel ||= novel;
             const key = toolFingerprint(args.toolName, args.args, args.result);
@@ -324,6 +365,9 @@ export class ExecutionProgressProcessor implements Processor {
             ) {
                 // Invalidate once per distinct operation, so alternating old commands cannot continually erase evidence.
                 state.seen = [key];
+                state.reads = [];
+                state.surfaced = [];
+                state.surfacedReads = [];
             }
         }
         return args.messageList;
