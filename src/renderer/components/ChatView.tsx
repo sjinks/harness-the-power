@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState } from '../state/app';
 import { workspaceName } from '../state/app';
+import { currentRunStop } from '../../shared/run-status';
 import type { SessionSummary } from '../../shared/protocol';
 import { pendingUserMessage } from '../lib/messages';
 import { SessionConnection } from '../hooks/useSession';
@@ -197,6 +198,9 @@ function SessionPane({
     }, [connection, app]);
 
     const workspace = state.workspaces.find((candidate) => candidate.path === session.workspacePath);
+    const stop = currentRunStop(view.runStatus);
+    const running =
+        view.running || view.submitting || view.continuing === true || (session.status === 'running' && !stop);
     async function copySessionId(): Promise<void> {
         try {
             await (window.htp ? window.htp.copyText(session.id) : navigator.clipboard.writeText(session.id));
@@ -208,7 +212,7 @@ function SessionPane({
     return (
         <div className="htp-chat" ref={pane}>
             <header className="htp-chat__header">
-                {session.status === 'running' ? (
+                {running ? (
                     <Spinner />
                 ) : (
                     <Icon
@@ -218,6 +222,11 @@ function SessionPane({
                     />
                 )}
                 <SessionTitle app={app} id={session.id} title={session.title} />
+                {!running && stop && (
+                    <span className="cyber-badge cyber-badge--sm" role="status" title={stop.reason}>
+                        {stop.kind}
+                    </span>
+                )}
                 <button
                     type="button"
                     className="htp-session-id"

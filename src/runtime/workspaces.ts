@@ -15,6 +15,8 @@ import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import { SpanType } from '@mastra/core/observability';
 import type { MastraCompositeStore } from '@mastra/core/storage';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../shared/context-window.js';
+import { CONTINUATION_PROMPT, type RunStatusSnapshot, currentRunStop } from '../shared/run-status.js';
+import { RunStatusJournal } from './run-status.js';
 import { goalMaxRunsFromNative, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../shared/model-router.js';
 import type {
@@ -248,6 +250,8 @@ export function pathsOfEdit(toolName: string, args: unknown): string[] {
  * MCP servers or LSP servers change, which is what picks up edits to AGENTS.md, skills or agent files.
  */
 export class WorkspaceManager {
+    readonly #runStatus: RunStatusJournal;
+    readonly #continuations = new Set<string>();
     readonly #conversationCommands = new Set<string>();
     readonly #sessionMutations = new Map<string, Promise<unknown>>();
     readonly #mutatingWorkspaces = new Map<OpenWorkspace, number>();
@@ -267,6 +271,9 @@ export class WorkspaceManager {
 
     constructor(options: WorkspaceManagerOptions) {
         this.#options = options;
+        this.#runStatus = new RunStatusJournal((error) =>
+            options.log.warn('Could not persist session stop status', { error: String(error) }),
+        );
         // A subagent is built with the Code Mode tool or without it, so switching Code Mode rebuilds the controllers.
         let codeMode = options.settings.get().codeMode === true;
         options.settings.onChange((settings) => {
@@ -422,6 +429,10 @@ export class WorkspaceManager {
     }
 
     async #dispose(workspace: OpenWorkspace, built: BuiltController | undefined = workspace.built): Promise<void> {
+        await this.#runStatus.interruptResource(
+            workspace.resourceId,
+            'The workspace controller was closed or rebuilt before the run finished.',
+        );
         for (const unsubscribe of workspace.unsubscribers.splice(0)) {
             unsubscribe();
         }
@@ -444,6 +455,7 @@ export class WorkspaceManager {
         controller.onSessionCreated((session) => {
             const toolNames = new Map<string, string>();
             session.subscribe((event) => {
+                this.#runStatus.event(session, event);
                 if (event.type === 'message_start' && event.message.role === 'assistant') {
                     this.#recordRoutedMessage(workspace, session, event.message.id);
                 }
@@ -650,6 +662,11 @@ export class WorkspaceManager {
         for (const threadId of this.#routingAborts.keys()) {
             this.abortRouting(threadId);
         }
+        await this.#runStatus.interruptResource(
+            undefined,
+            'The runtime shut down before the run finished. Review pending work before continuing.',
+        );
+        await this.#runStatus.flush();
         const open = [...this.#open.values()].filter((candidate) => candidate.built);
         const ends = open.flatMap((workspace) =>
             workspace.hookSessions.ids().map((sessionId) => workspace.hooks.sessionEnded(sessionId, 'user_exit')),
@@ -1762,6 +1779,13 @@ export class WorkspaceManager {
                         throw new RouteError('Pause the goal or wait for the current turn to finish.', 409);
                     }
                     if (current?.status === 'active') {
+                        await this.#runStatus.requestedStop(
+                            session,
+                            change.action === 'pause' ? 'paused' : 'cancelled',
+                            change.action === 'pause'
+                                ? 'The user paused the conversation goal.'
+                                : 'The user cleared the conversation goal.',
+                        );
                         session.abort();
                         await session.abortSettled({ untilIdle: true });
                         if (session.run.isRunning() || session.run.getRunId()) {
@@ -1986,11 +2010,75 @@ export class WorkspaceManager {
     }
 
     /** Sends a user message through the in-process session so the workspace is rescanned first. */
+    async runStatus(workspace: OpenWorkspace, threadId: string): Promise<RunStatusSnapshot> {
+        const session = await WorkspaceManager.resume(workspace, threadId);
+        if (!session) {
+            throw new RouteError('Session not found', 404);
+        }
+        return this.#runStatus.read(session);
+    }
+
+    async abortSession(workspace: OpenWorkspace, threadId: string): Promise<void> {
+        const preparing = this.#routingAborts.has(threadId);
+        this.abortRouting(threadId);
+        const session = await WorkspaceManager.resume(workspace, threadId);
+        if (!session) {
+            throw new RouteError('Session not found', 404);
+        }
+        if ((preparing || session.suspensions.hasPending() || session.approval.isArmed()) && !session.run.isRunning()) {
+            await this.#runStatus.begin(session);
+        }
+        await this.#runStatus.requestedStop(session, 'cancelled', 'The user cancelled the run.');
+        session.abort();
+    }
+
+    async continueSession(workspace: OpenWorkspace, threadId: string, stopId: string): Promise<void> {
+        if (this.#continuations.has(threadId)) {
+            throw new RouteError('Continuation is already starting.', 409);
+        }
+        this.#continuations.add(threadId);
+        try {
+            await this.sendMessage(workspace.path, threadId, CONTINUATION_PROMPT, async (session) => {
+                if (this.#hasActiveTurn(session, threadId)) {
+                    throw new RouteError(
+                        'Resolve pending approvals or questions and wait for the current run to stop before continuing.',
+                        409,
+                    );
+                }
+                const status = await this.#runStatus.read(session);
+                const stop = currentRunStop(status);
+                if (stop?.id !== stopId) {
+                    throw new RouteError(
+                        'This stop is no longer current. Reload the conversation before continuing.',
+                        409,
+                    );
+                }
+                if (!stop.recoverable) {
+                    throw new RouteError(
+                        'This stop cannot be continued directly. Resolve its cause and send a new message.',
+                        409,
+                    );
+                }
+                const options = { threadId };
+                const goal = await workspace.built.agent.getObjective(options);
+                if (goal?.status === 'paused') {
+                    await workspace.built.agent.updateObjectiveOptions({
+                        ...options,
+                        status: 'active',
+                        maxRuns: nativeGoalMaxRuns(this.#options.settings.get().goalMaxRuns, goal.runsUsed ?? 0),
+                    });
+                }
+            });
+        } finally {
+            this.#continuations.delete(threadId);
+        }
+    }
+
     async sendMessage(
         workspacePath: string | undefined,
         threadId: string,
         content: string,
-        beforeSend?: (session: Session) => void,
+        beforeSend?: (session: Session) => void | Promise<void>,
         steer = false,
         routeUserTurn = beforeSend === undefined,
         queue = false,
@@ -2031,8 +2119,17 @@ export class WorkspaceManager {
                         });
                         await session.thread.setSetting({ key: 'htpSnippet', value: true });
                     }
-                    beforeSend?.(session);
+                    await beforeSend?.(session);
                     await announcePrompt(workspace, session, content);
+                    abort.signal.throwIfAborted();
+                    if (steer && session.run.isRunning()) {
+                        await this.#runStatus.requestedStop(
+                            session,
+                            'cancelled',
+                            'The previous run was stopped to apply a steering message.',
+                        );
+                    }
+                    await this.#runStatus.begin(session);
                     abort.signal.throwIfAborted();
                     // Keep selection stable from handoff through run/queue setup, before Mastra reports a live run.
                     const count = (this.#dispatchedTurns.get(threadId)?.count ?? 0) + 1;

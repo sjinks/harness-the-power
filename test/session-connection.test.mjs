@@ -33,6 +33,7 @@ test(
         const api = {
             mastra: { getAgentController: () => ({ session: () => session }) },
             resumeSession: async () => undefined,
+            runStatus: async () => ({ version: 1, current: null, stops: [] }),
             goal: async () => null,
             sessionRouting: async () => ({ turns: [] }),
             contextWindow: () => {

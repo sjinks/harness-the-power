@@ -19,6 +19,8 @@ Claude Code and Codex: `AGENTS.md`, skills, custom agents, hooks, MCP servers an
   go-to-definition from the language servers.
 - **Integrated Browser tabs** for websites and local development previews, with navigation controls, retained page
   state, and isolated temporary browsing sessions. See [Browser tabs](docs/browser.md) for restrictions and shortcuts.
+- **Persistent run-stop reasons** with an explicit Continue action for recoverable stops, without discarding an
+  unsent prompt. See [Run stops and continuation](docs/run-stops.md).
 - **Automations**: a prompt that runs on a schedule, each run being a turn of the agent in a session of its own.
 - **Copilot-compatible configuration**, read from the folder and from your home directory (see below).
 - **Hooks**: commands or HTTP endpoints that run when the agent calls a tool, when a turn starts or ends, around

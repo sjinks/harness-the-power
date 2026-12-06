@@ -26,6 +26,8 @@ interface Scenario {
     reply: (output: unknown, context: string, userText: string) => string;
     /** Pause between the parts of the reply. The `slow` scenario streams for a while, so that a test finds the agent busy. */
     chunkDelayInMs?: number;
+    /** Bounded repeated tool calls for stagnation-guard integration fixtures. */
+    repeatSteps?: number;
 }
 
 /** Reports, for each double-quoted phrase in the user's message, whether the conversation given to the model contains it. */
@@ -190,6 +192,12 @@ const SCENARIOS: Record<string, Scenario> = {
                 '# Mock plan\n\n## Overview\nA plan written by the scripted mock model.\n\n## Steps\n1. Do nothing.\n',
         },
         reply: (output) => `The plan review answered: ${asText(output).trim()}`,
+    },
+    'repeat-read': {
+        tool: 'view',
+        args: { path: 'src/feature/feature.ts' },
+        repeatSteps: 8,
+        reply: () => 'Repeated fixture reads completed.',
     },
     error: {
         tool: 'file_info',
@@ -635,7 +643,7 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
             let chunks: Record<string, unknown>[];
             if (!scenario.tool) {
                 chunks = answer(undefined);
-            } else if (steps === 0) {
+            } else if (steps === 0 || steps < (scenario.repeatSteps ?? 0)) {
                 chunks = [
                     start,
                     { type: 'reasoning-start', id: 'reasoning-0' },
@@ -652,7 +660,7 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                           ]
                         : []),
                     ...toolCallParts(
-                        `call-${scenarioName}`,
+                        scenario.repeatSteps ? `call-${scenarioName}-${steps}` : `call-${scenarioName}`,
                         scenario.tool,
                         typeof scenario.args === 'function' ? scenario.args(userText) : (scenario.args ?? {}),
                     ),
