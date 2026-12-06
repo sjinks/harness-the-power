@@ -50,6 +50,7 @@ export class AppController {
     #workspaceRefresh = 0;
     #workspaceSelection = 0;
     #modelLoad = 0;
+    #draftModelSelection = 0;
     #modelRouterLoad = 0;
     #classifierLoad = 0;
     #sessionLoad = 0;
@@ -499,14 +500,18 @@ export class AppController {
     }
 
     async selectDraftModel(selection: ModelSelection): Promise<void> {
+        const generation = ++this.#draftModelSelection;
         if (selection.kind === 'model') {
             await this.api.recordModelSelection(selection.modelId);
+        }
+        if (generation !== this.#draftModelSelection) {
+            return;
         }
         this.updateDraft({
             selection,
             modelId: selection.kind === 'model' ? selection.modelId : undefined,
         });
-        await this.loadModels(this.state.draft.workspacePath);
+        await this.loadModels();
     }
 
     updateDraft(patch: Partial<SessionDraft>): void {
