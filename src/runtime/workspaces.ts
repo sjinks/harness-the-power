@@ -972,7 +972,22 @@ export class WorkspaceManager {
                   ])
                 : this.#catalogLoad);
         }
-        return this.#modelCatalog;
+        return this.#modelCatalog.map((model) => ({
+            ...model,
+            useCount: this.#options.modelUsage.counts[model.id] ?? 0,
+        }));
+    }
+
+    /** Record one accepted draft picker choice; session creation must not count it again. */
+    async recordModelSelection(modelId: string): Promise<void> {
+        await this.models({ timeoutMs: CATALOG_WAIT_MS });
+        const resolved = this.#sessionModel(modelId);
+        this.#trackModelSelection(resolved);
+    }
+
+    #trackModelSelection(modelId: string): void {
+        this.#options.modelUsage.track(modelId);
+        runtimeEvents.emit({ type: 'models-changed' });
     }
 
     /** The model a new session starts with: the one asked for, else the default. Fails with a reason when neither works. */
@@ -1541,6 +1556,9 @@ export class WorkspaceManager {
                         key: MODEL_SELECTION,
                         value: selection.kind === 'model' ? { kind: 'model', modelId } : selection,
                     });
+                    if (selection.kind === 'model') {
+                        this.#trackModelSelection(modelId);
+                    }
                 }
                 runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
             });

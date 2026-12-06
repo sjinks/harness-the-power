@@ -331,16 +331,14 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         }
     };
     const selectModel = async (next: ModelSelection): Promise<void> => {
-        if (!session) {
-            app.updateDraft({
-                selection: next,
-                modelId: next.kind === 'model' ? next.modelId : undefined,
-            });
-            return;
-        }
         setSavingSelection(true);
         try {
-            await session.connection.setSelection(next);
+            if (!session) {
+                await app.selectDraftModel(next);
+            } else {
+                await session.connection.setSelection(next);
+                await app.loadModels(session.connection.workspacePath);
+            }
         } catch (error) {
             app.fail(error, 'Switching the model');
         } finally {

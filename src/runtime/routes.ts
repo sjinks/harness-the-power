@@ -377,6 +377,14 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             });
         }),
 
+        route('/htp/models/selections', 'POST', async (c) => {
+            const { modelId } = await body<{ modelId?: unknown }>(c);
+            if (typeof modelId !== 'string' || !modelId.trim()) {
+                throw new RouteError('Expected a model ID.', 400);
+            }
+            await services.workspaces.recordModelSelection(modelId);
+            return c.json({ ok: true });
+        }),
         route('/htp/models', 'GET', async (c) => {
             const workspace = workspaceOf(services, c);
             const models = await services.workspaces.models({ refresh: c.req.query('refresh') === '1' });

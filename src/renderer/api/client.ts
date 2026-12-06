@@ -219,6 +219,10 @@ export class Api {
         return this.#request('POST', '/htp/workspaces/refresh', { path, force: options.force });
     }
 
+    recordModelSelection(modelId: string): Promise<void> {
+        return this.#request('POST', '/htp/models/selections', { modelId });
+    }
+
     customizations(workspacePath?: string): Promise<Customizations> {
         return this.#request('GET', `/htp/customizations${query({ workspace: workspacePath })}`);
     }

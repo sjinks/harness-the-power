@@ -1,4 +1,5 @@
 import { Api, ApiError } from '../api/client';
+import type { ModelSelection } from '../../shared/model-router';
 import type {
     CreateScheduleRequest,
     GitStatus,
@@ -495,6 +496,17 @@ export class AppController {
             await this.refreshSessions();
         }
         this.selectSession(automation.threadId);
+    }
+
+    async selectDraftModel(selection: ModelSelection): Promise<void> {
+        if (selection.kind === 'model') {
+            await this.api.recordModelSelection(selection.modelId);
+        }
+        this.updateDraft({
+            selection,
+            modelId: selection.kind === 'model' ? selection.modelId : undefined,
+        });
+        await this.loadModels(this.state.draft.workspacePath);
     }
 
     updateDraft(patch: Partial<SessionDraft>): void {
