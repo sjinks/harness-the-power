@@ -518,8 +518,10 @@ planning-only steps. It warns with recovery guidance, then stops at the configur
 evidence steps by default). New tool evidence resets the counter; rephrasing a status report after tool use does not
 erase repeated-work evidence. File reads compare returned, numbered lines, including actual reads inside Code Mode:
 reordering batches, changing overlapping ranges, or rewording task lists does not manufacture progress. New lines
-and changed file contents still count as fresh evidence. Code Mode recommends small ranges and fetching only
-missing lines after truncation.
+and changed file contents still count as fresh evidence. Fetched reads (including failures and post-hook replacements)
+and content surfaced by a Code Mode program have separate histories, so exposing a previously hidden subset remains
+progress. Bounded whole-read digests prevent repeated large batches from churning the line cache. Code Mode recommends
+small ranges and fetching only missing lines after truncation.
 Successful distinct file edits and new shell operations conservatively invalidate earlier verification evidence,
 once per equivalent operation so alternating old commands cannot continually reset the guard. Live user updates
 reset repetition evidence without replenishing execution budgets. Process-output polling and unfinished tool calls
