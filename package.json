@@ -25,7 +25,7 @@
         "dev:node": "tsc -p tsconfig.node.json --watch",
         "pretest": "npm run build:node",
         "test": "node --test --test-concurrency=1 test/*.test.mjs",
-        "test:desktop": "electron test/desktop-markdown-layout.cjs && electron test/desktop-sidebar-layout.cjs && electron test/desktop-browser.cjs && electron test/desktop-browser-ui.cjs && electron test/desktop-diagnostic-export.cjs && node test/desktop-startup.mjs && node test/desktop-smoke.mjs",
+        "test:desktop": "electron test/desktop-markdown-layout.cjs && electron test/desktop-sidebar-layout.cjs && electron test/desktop-browser.cjs && electron test/desktop-browser-ui.cjs && electron test/desktop-diagnostic-export.cjs && node test/desktop-diagnostic-export-exit.mjs && node test/desktop-startup.mjs && node test/desktop-smoke.mjs",
         "postinstall": "install-electron",
         "dev": "node scripts/dev.mjs"
     },
@@ -45,6 +45,7 @@
         "@fontsource/orbitron": "^5.3.0",
         "@fontsource/rajdhani": "^5.3.0",
         "@hono/node-server": "^2.1.11",
+        "@libsql/client": "^0.18.0",
         "@mastra/client-js": "^1.62.0",
         "@mastra/core": "^1.86.0",
         "@mastra/hono": "^1.7.28",

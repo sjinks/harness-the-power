@@ -129,13 +129,14 @@ async function run() {
     }
 }
 
-run()
-    .then(
-        () => app.quit(),
-        (error) => {
-            console.error(error);
-            app.exitCode = 1;
-            app.quit();
-        },
-    )
-    .finally(() => rmSync(profile, { recursive: true, force: true }));
+run().then(
+    () => {
+        rmSync(profile, { recursive: true, force: true });
+        app.quit();
+    },
+    (error) => {
+        console.error(error);
+        rmSync(profile, { recursive: true, force: true });
+        app.exit(1);
+    },
+);
