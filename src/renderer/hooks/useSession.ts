@@ -212,7 +212,8 @@ export class SessionConnection {
                 return;
             }
             this.#subscription = subscription;
-            this.view.set({ status: 'live' });
+            // Recover changes made after the initial snapshot but before the stream was attached.
+            await this.#reload();
         } catch (error) {
             if (isOpen()) {
                 this.view.set({ status: 'error', error: errorMessage(error) });
