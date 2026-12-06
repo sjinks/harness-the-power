@@ -7,3 +7,5 @@ skills-lock.json
 .htp/
 .sandbox/
 ui/
+.playwright-mcp/
+.ci-logs/

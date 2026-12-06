@@ -1,0 +1,139 @@
+name: CI
+
+on:
+    pull_request:
+    push:
+        branches: [master]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+    cancel-in-progress: true
+
+defaults:
+    run:
+        shell: bash
+
+jobs:
+    validation:
+        name: ${{ matrix.name }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - id: typecheck
+                      name: Typecheck
+                      command: npm run typecheck
+                    - id: lint
+                      name: Lint
+                      command: npm run lint
+                    - id: formatting
+                      name: Formatting
+                      command: npm run format:check
+                    - id: build
+                      name: Build
+                      command: npm run build
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: '24'
+                  cache: npm
+                  cache-dependency-path: package-lock.json
+            - name: Install dependencies
+              run: npm ci
+            - name: Build runtime imports for ESLint
+              if: matrix.id == 'lint'
+              run: npm run build:node
+            - name: Run check
+              run: |
+                  mkdir -p .ci-logs
+                  ${{ matrix.command }} 2>&1 | tee .ci-logs/${{ matrix.id }}.log
+            - name: Preserve failure output
+              if: failure()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: ${{ matrix.id }}-logs
+                  path: .ci-logs/
+                  include-hidden-files: true
+                  if-no-files-found: ignore
+                  retention-days: 7
+
+    unit:
+        name: Unit tests
+        runs-on: ubuntu-24.04
+        timeout-minutes: 45
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: '24'
+                  cache: npm
+                  cache-dependency-path: package-lock.json
+            - name: Install dependencies
+              run: npm ci
+            - name: Run unit and isolated runtime tests
+              run: |
+                  mkdir -p .ci-logs
+                  npm test 2>&1 | tee .ci-logs/unit-tests.log
+            - name: Preserve failure output
+              if: failure()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: unit-test-logs
+                  path: .ci-logs/
+                  include-hidden-files: true
+                  if-no-files-found: ignore
+                  retention-days: 7
+
+    desktop:
+        name: Desktop tests
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        env:
+            HTP_SMOKE_SHOTS: ${{ github.workspace }}/.ci-logs/screenshots
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: '24'
+                  cache: npm
+                  cache-dependency-path: package-lock.json
+            - name: Install Electron and display libraries
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install --no-install-recommends -y \
+                      xvfb xauth libasound2t64 libatk-bridge2.0-0t64 libgtk-3-0t64 \
+                      libgbm1 libnss3 libxss1 libdrm2 libxkbcommon0
+            - name: Install dependencies
+              run: npm ci
+            - name: Configure Electron sandbox
+              run: |
+                  sudo chown root:root node_modules/electron/dist/chrome-sandbox
+                  sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+            - name: Build desktop application
+              run: |
+                  mkdir -p .ci-logs
+                  npm run build 2>&1 | tee .ci-logs/desktop-build.log
+            - name: Run Electron layout, startup and smoke tests
+              run: xvfb-run -a npm run test:desktop 2>&1 | tee .ci-logs/desktop-tests.log
+            - name: Preserve failure output and screenshots
+              if: failure()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: desktop-test-diagnostics
+                  path: .ci-logs/
+                  include-hidden-files: true
+                  if-no-files-found: ignore
+                  retention-days: 7
