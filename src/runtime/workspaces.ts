@@ -61,6 +61,7 @@ import { REASONING_SETTING, reasoningEfforts, reasoningSelection, validateEffort
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
 import { DAYBREAK_SETTING } from './daybreak.js';
 import { providerApiKeyName } from './gateways/provider-api-keys.js';
+import { exportSessionDiagnostics } from './session-diagnostics.js';
 import { readLatestRecordedContext } from './recorded-context.js';
 import type { SettingsStore } from './settings.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
@@ -1906,6 +1907,30 @@ export class WorkspaceManager {
     async contextWindow(workspace: OpenWorkspace, threadId: string): Promise<ContextWindowUsage> {
         const modelId = await WorkspaceManager.#contextModel(workspace, threadId);
         return this.#options.memory.contextWindow(threadId, workspace.resourceId, modelId);
+    }
+
+    async sessionDiagnostics(workspace: OpenWorkspace, threadId: string, appVersion: string) {
+        await WorkspaceManager.#contextModel(workspace, threadId);
+        return exportSessionDiagnostics({
+            mastra: this.#options.mastra,
+            storage: this.#options.storage,
+            appVersion,
+            threadId,
+            workspace: { path: workspace.path, resourceId: workspace.resourceId, controllerId: workspace.controllerId },
+            tracingEnabled: this.#options.settings.get().conversationTracing === true,
+            excludedAttachmentRoots: [this.#options.dataDir],
+            isRunning: async () => {
+                const live = await workspace.built.controller.getSession(threadId);
+                return this.#routingAborts.has(threadId) || Boolean(live && this.#hasActiveTurn(live, threadId));
+            },
+            retainedContext: async (id, resourceId) => {
+                if (resourceId !== workspace.resourceId) {
+                    throw new Error('Linked session retained context belongs to a different resource.');
+                }
+                const modelId = await WorkspaceManager.#contextModel(workspace, id);
+                return this.#options.memory.context(id, resourceId, modelId);
+            },
+        });
     }
 
     async contextSnapshot(workspace: OpenWorkspace, threadId: string): Promise<ContextWindowSnapshot> {

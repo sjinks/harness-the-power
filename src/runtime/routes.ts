@@ -532,6 +532,15 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             session.abort();
             return c.json({ ok: true });
         }),
+        route('/htp/sessions/:threadId/diagnostics', 'GET', async (c) =>
+            c.json(
+                await services.workspaces.sessionDiagnostics(
+                    workspaceOf(services, c),
+                    c.req.param('threadId'),
+                    services.appVersion,
+                ),
+            ),
+        ),
         route('/htp/sessions/:threadId/goal', 'GET', async (c) =>
             c.json(await services.workspaces.conversationGoal(workspaceOf(services, c), c.req.param('threadId'))),
         ),

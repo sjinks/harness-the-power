@@ -624,12 +624,12 @@ returns its prepared snapshot without additional reads or writes; result excerpt
 Use `/daybreak` with a compatible OpenAI model such as GPT-6 Sol to toggle Daybreak Blue for that model in the current
 conversation. The composer shows when it is on. OpenAI checks access for your signed-in account or API project.
 
-| Command    | Action                                                                                                                         |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `/compact` | Summarize older context for future turns while preserving the transcript.                                                      |
-| `/recap`   | Show a summary of the conversation without compacting it.                                                                      |
-| `/copy`    | Copy the latest completed response, or select a code block or quote from it.                                                   |
-| `/export`  | Copy or save the conversation as Markdown. Use `/export jsonl` for JSON Lines, or `/export notes.jsonl` to suggest a filename. |
+| Command    | Action                                                                                                                                                                                                  |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/compact` | Summarize older context for future turns while preserving the transcript.                                                                                                                               |
+| `/recap`   | Show a summary of the conversation without compacting it.                                                                                                                                               |
+| `/copy`    | Copy the latest completed response, or select a code block or quote from it.                                                                                                                            |
+| `/export`  | Copy or save the conversation as Markdown. Use `/export jsonl` for JSON Lines, `/export notes.jsonl` to suggest a filename, or [`/export debug`](docs/session-diagnostics.md) for portable diagnostics. |
 
 JSON Lines exports contain one record per user or assistant text message, in conversation order. Each record contains
 `role`, `content`, and `createdAt`.
