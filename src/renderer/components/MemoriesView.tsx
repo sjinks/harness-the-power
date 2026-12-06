@@ -294,12 +294,10 @@ function WorkspaceMemories({
 
 export function MemoriesView({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
-    const [workspacePath, setWorkspacePath] = useState(
-        () =>
-            state.sessions.find((session) => session.id === state.activeSessionId)?.workspacePath ??
-            state.draft.workspacePath ??
-            '',
-    );
+    const [workspacePath, setWorkspacePath] = useState(() => {
+        const session = state.sessions.find((candidate) => candidate.id === state.activeSessionId);
+        return (session ? session.workspacePath : state.draft.workspacePath) ?? '';
+    });
     const selectedPath = state.workspaces.some((workspace) => workspace.path === workspacePath) ? workspacePath : '';
     return (
         <div className="htp-memories">
