@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { FileContent, FileEntryInfo } from '../shared/protocol.js';
+import { RouteError } from './util.js';
 
 const MAX_TEXT_BYTES = 3 * 1024 * 1024;
 const HIDDEN_ENTRIES = new Set(['.git', 'node_modules']);
@@ -66,12 +67,19 @@ export function writeFileContent(file: string, content: string, encoding: 'utf8'
     renameSync(temporary, file);
 }
 
+function requireAbsent(file: string): void {
+    if (lstatSync(file, { throwIfNoEntry: false })) {
+        throw new RouteError('An entry already exists at this path. Choose another name.', 409);
+    }
+}
+
 export function createEntry(file: string, type: 'file' | 'directory', content = ''): void {
+    requireAbsent(file);
+    mkdirSync(dirname(file), { recursive: true });
     if (type === 'directory') {
-        mkdirSync(file, { recursive: true });
+        mkdirSync(file);
         return;
     }
-    mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, content, { flag: 'wx' });
 }
 
@@ -80,6 +88,10 @@ export function deleteEntry(file: string): void {
 }
 
 export function renameEntry(from: string, to: string): void {
+    if (from === to) {
+        return;
+    }
+    requireAbsent(to);
     mkdirSync(dirname(to), { recursive: true });
     renameSync(from, to);
 }

@@ -298,6 +298,101 @@ export function Dropdown({
     );
 }
 
+export interface ContextMenuAnchor {
+    x: number;
+    y: number;
+    target: HTMLElement;
+}
+
+/** Pointer- or keyboard-opened menu using the same focus stops and viewport placement as dropdowns. */
+export function ContextMenu({
+    anchor,
+    label,
+    onClose,
+    children,
+}: {
+    readonly anchor: ContextMenuAnchor;
+    readonly label: string;
+    readonly onClose: () => void;
+    readonly children: ReactNode;
+}): React.ReactNode {
+    const menu = useRef<HTMLUListElement>(null);
+    useLayoutEffect(() => {
+        const list = menu.current;
+        if (!list) {
+            return undefined;
+        }
+        placeMenu(new DOMRect(anchor.x, anchor.y, 0, 0), list, {
+            cap: Number.parseFloat(getComputedStyle(list).maxHeight) || Number.POSITIVE_INFINITY,
+            prefer: 'below',
+            align: 'start',
+        });
+        menuStops(list)[0]?.focus();
+        let restore = true;
+        const pointer = (event: PointerEvent): void => {
+            if (event.target instanceof Node && !list.contains(event.target)) {
+                restore = false;
+                onClose();
+            }
+        };
+        const keyboard = (event: KeyboardEvent): void => {
+            if (event.key === 'Escape' || event.key === 'Tab') {
+                event.preventDefault();
+                event.stopPropagation();
+                onClose();
+            }
+        };
+        const scroll = (event: Event): void => {
+            if (!(event.target instanceof Node) || !list.contains(event.target)) {
+                onClose();
+            }
+        };
+        const blur = (): void => {
+            restore = false;
+            onClose();
+        };
+        document.addEventListener('pointerdown', pointer, true);
+        document.addEventListener('keydown', keyboard, true);
+        window.addEventListener('resize', onClose);
+        window.addEventListener('scroll', scroll, true);
+        window.addEventListener('blur', blur);
+        return (): void => {
+            document.removeEventListener('pointerdown', pointer, true);
+            document.removeEventListener('keydown', keyboard, true);
+            window.removeEventListener('resize', onClose);
+            window.removeEventListener('scroll', scroll, true);
+            window.removeEventListener('blur', blur);
+            if (
+                restore &&
+                anchor.target.isConnected &&
+                (list.contains(document.activeElement) || document.activeElement === document.body)
+            ) {
+                anchor.target.focus();
+            }
+        };
+    }, [anchor, onClose]);
+    return createPortal(
+        <ul
+            ref={menu}
+            className="cyber-dropdown__menu htp-menu htp-menu--floating"
+            role="menu"
+            aria-label={label}
+            onKeyDown={(event) => {
+                if (event.key === 'Home' || event.key === 'End') {
+                    event.preventDefault();
+                    const stops = menuStops(event.currentTarget);
+                    (event.key === 'Home' ? stops[0] : stops.at(-1))?.focus();
+                } else {
+                    onMenuKeyDown(event);
+                }
+            }}
+        >
+            {children}
+        </ul>,
+        document.body,
+    );
+}
+
 export function DropdownHeader({
     children,
     className,

@@ -783,7 +783,15 @@ export class AppController {
     }
 
     openTab(tab: Omit<EditorTab, 'id'>, options: { activate?: boolean; id?: string } = {}): string {
-        const id = options.id ?? (tab.kind === 'file' ? `file:${tab.path}` : `${tab.kind}:${tab.path ?? tab.title}`);
+        let id = options.id ?? (tab.kind === 'file' ? `file:${tab.path}` : `${tab.kind}:${tab.path ?? tab.title}`);
+        if (tab.kind === 'file') {
+            const existingFile = this.state.tabs.find((open) => open.kind === 'file' && open.path === tab.path);
+            if (existingFile) {
+                id = existingFile.id;
+            } else if (this.state.tabs.some((open) => open.id === id)) {
+                id = `file:${crypto.randomUUID()}`;
+            }
+        }
         this.set((state) => {
             const existing = state.tabs.find((open) => open.id === id);
             const next: EditorTab = { ...tab, id, ...(existing ? { title: existing.title } : {}) };

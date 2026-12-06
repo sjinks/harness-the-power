@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
-import type { FileEntryInfo, GitFileInfo } from '../../shared/protocol';
-import { errorMessage } from '../lib/format';
-import { type AppState, workspaceName } from '../state/app';
+import { useState } from 'react';
+import type { GitFileInfo } from '../../shared/protocol';
+import type { AppState } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
-import { Dropdown, DropdownItem, Icon, IconButton } from './ui';
+import { FilesView } from './FileTree';
+import { Icon, IconButton } from './ui';
 
 const STATUS_LETTERS: Record<GitFileInfo['status'], { letter: string; tone: string }> = {
     added: { letter: 'A', tone: 'green' },
@@ -107,202 +107,6 @@ function ChangesView({
     );
 }
 
-function entryIcon(entry: FileEntryInfo): string {
-    if (entry.type === 'directory') {
-        return 'folder';
-    }
-    return /\.(ts|tsx|js|jsx|mjs|json|css|scss|html|py|go|rs|sh|yml|yaml|toml|md)$/i.test(entry.name)
-        ? 'file-code'
-        : 'file';
-}
-
-function Directory({
-    app,
-    path,
-    workspacePath,
-    name,
-    depth,
-}: {
-    readonly app: AppController;
-    readonly path: string;
-    readonly workspacePath: string;
-    readonly name: string;
-    readonly depth: number;
-}): React.ReactNode {
-    const [open, setOpen] = useState(depth === 0);
-    const [entries, setEntries] = useState<FileEntryInfo[] | null>(null);
-    const [error, setError] = useState<string>();
-    const revision = useStore(app.store).fileRevision;
-    useEffect(() => {
-        if (!open) {
-            return undefined;
-        }
-        let cancelled = false;
-        void app.api
-            .listDirectory(path)
-            .then((loaded) => {
-                if (!cancelled) {
-                    setEntries(loaded);
-                    setError(undefined);
-                }
-            })
-            .catch((cause: unknown) => {
-                if (!cancelled) {
-                    setError(errorMessage(cause));
-                }
-            });
-        return (): void => {
-            cancelled = true;
-        };
-    }, [app, path, open, revision]);
-    const padding = { paddingInlineStart: 8 + depth * 12 };
-    return (
-        <div>
-            <div
-                role="treeitem"
-                aria-expanded={open}
-                tabIndex={0}
-                className="htp-filerow htp-filerow--entry"
-                style={padding}
-                onClick={() => setOpen((current) => !current)}
-                onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                        setOpen((current) => !current);
-                    }
-                }}
-            >
-                <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} className="htp-text-muted" />
-                <Icon name={open ? 'folder-open' : 'folder'} size={15} />
-                <span className="htp-filerow__name">{name}</span>
-                <span className="htp-filerow__spacer" />
-                <Dropdown
-                    align="end"
-                    className="htp-filerow__menu"
-                    label={<Icon name="plus" size={14} />}
-                    triggerClass="htp-icon-button"
-                    triggerTitle="New…"
-                >
-                    {(close) => [
-                        <DropdownItem
-                            key="file"
-                            icon="file-plus"
-                            onSelect={() => {
-                                close();
-                                void (async () => {
-                                    const file = await app.askText({
-                                        title: 'New file',
-                                        label: 'File name',
-                                        value: 'notes.md',
-                                        confirmLabel: 'Create',
-                                    });
-                                    if (!file) {
-                                        return;
-                                    }
-                                    try {
-                                        await app.api.createEntry(`${path}/${file}`, 'file');
-                                        app.filesChanged();
-                                    } catch (cause) {
-                                        app.fail(cause, 'Creating the file');
-                                    }
-                                })();
-                            }}
-                        >
-                            New file
-                        </DropdownItem>,
-                        <DropdownItem
-                            key="folder"
-                            icon="folder-plus"
-                            onSelect={() => {
-                                close();
-                                void (async () => {
-                                    const folder = await app.askText({
-                                        title: 'New folder',
-                                        label: 'Folder name',
-                                        confirmLabel: 'Create',
-                                    });
-                                    if (!folder) {
-                                        return;
-                                    }
-                                    try {
-                                        await app.api.createEntry(`${path}/${folder}`, 'directory');
-                                        app.filesChanged();
-                                    } catch (cause) {
-                                        app.fail(cause, 'Creating the folder');
-                                    }
-                                })();
-                            }}
-                        >
-                            New folder
-                        </DropdownItem>,
-                    ]}
-                </Dropdown>
-            </div>
-            {open && error && (
-                <div className="htp-panel__note" style={padding}>
-                    {error}
-                </div>
-            )}
-            {open &&
-                entries?.map((entry) =>
-                    entry.type === 'directory' ? (
-                        <Directory
-                            key={entry.name}
-                            app={app}
-                            path={`${path}/${entry.name}`}
-                            workspacePath={workspacePath}
-                            name={entry.name}
-                            depth={depth + 1}
-                        />
-                    ) : (
-                        <button
-                            key={entry.name}
-                            type="button"
-                            role="treeitem"
-                            className="htp-filerow htp-filerow--entry"
-                            style={{ paddingInlineStart: 22 + depth * 12 }}
-                            title={`${path}/${entry.name}`}
-                            onClick={() =>
-                                void app.openFile(
-                                    `${path}/${entry.name}`,
-                                    workspacePath,
-                                    `${path}/${entry.name}`.slice(workspacePath.length + 1),
-                                )
-                            }
-                        >
-                            <Icon name={entryIcon(entry)} size={15} />
-                            <span className="htp-filerow__name">{entry.name}</span>
-                        </button>
-                    ),
-                )}
-        </div>
-    );
-}
-
-function FilesView({
-    app,
-    workspacePath,
-}: {
-    readonly app: AppController;
-    readonly workspacePath?: string;
-}): React.ReactNode {
-    if (!workspacePath) {
-        return <p className="htp-panel__note">Open a workspace to browse its files.</p>;
-    }
-    return (
-        <div className="htp-panel">
-            <div className="htp-panel__list" role="tree" aria-label="Workspace files">
-                <Directory
-                    app={app}
-                    path={workspacePath}
-                    workspacePath={workspacePath}
-                    name={workspaceName(workspacePath)}
-                    depth={0}
-                />
-            </div>
-        </div>
-    );
-}
-
 /** Secondary sidebar: the workspace's changes and file tree. */
 export function SecondaryPanel({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
@@ -341,7 +145,7 @@ export function SecondaryPanel({ app }: { readonly app: AppController }): React.
                 {tab === 'changes' ? (
                     <ChangesView app={app} state={state} workspacePath={workspacePath} />
                 ) : (
-                    <FilesView app={app} workspacePath={workspacePath} />
+                    <FilesView key={workspacePath ?? 'quick'} app={app} workspacePath={workspacePath} />
                 )}
             </div>
         </aside>
