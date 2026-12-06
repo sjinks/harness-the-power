@@ -1233,28 +1233,55 @@ export class WorkspaceManager {
         return workspace;
     }
 
+    /** Discover saved history without opening folders or starting their execution machinery. */
+    async allSessions(): Promise<SessionSummary[]> {
+        const quick = this.quick();
+        if (!quick) {
+            return [];
+        }
+        const threads = await quick.built.controller.queryThreads({});
+        const summaries: SessionSummary[] = [];
+        for (const thread of threads) {
+            const path = thread.resourceId.startsWith('ws:') ? thread.resourceId.slice(3) : undefined;
+            if (thread.resourceId !== QUICK_CONTROLLER_ID && !path) {
+                continue;
+            }
+            const workspace = path ? this.find(path) : quick;
+            const live = await workspace?.built.controller.getSession(thread.id);
+            summaries.push(WorkspaceManager.#sessionSummary(thread, path, live));
+        }
+        return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    }
+
+    static #sessionSummary(
+        thread: Awaited<ReturnType<AgentController['queryThreads']>>[number],
+        workspacePath: string | undefined,
+        live: Session | undefined,
+    ): SessionSummary {
+        const metadata = thread.metadata ?? {};
+        return {
+            id: thread.id,
+            workspacePath,
+            title: firstNonEmpty(thread.title, 'New session'),
+            status: live ? sessionStatus(live) : 'idle',
+            modeId: typeof metadata.currentModeId === 'string' ? metadata.currentModeId : undefined,
+            modelId: typeof metadata.currentModelId === 'string' ? metadata.currentModelId : undefined,
+            selection: selectionValue(metadata[MODEL_SELECTION]),
+            routingDecision: routerDecision(metadata[ROUTER_DECISION]),
+            reasoning: reasoningSelection.safeParse(metadata[REASONING_SETTING]).data,
+            daybreakModelId: typeof metadata[DAYBREAK_SETTING] === 'string' ? metadata[DAYBREAK_SETTING] : undefined,
+            createdAt: thread.createdAt.toISOString(),
+            updatedAt: thread.updatedAt.toISOString(),
+            done: metadata.htpDone === true,
+        };
+    }
+
     static async sessions(workspace: OpenWorkspace): Promise<SessionSummary[]> {
         const { controller } = workspace.built;
         const summaries: SessionSummary[] = [];
         for (const thread of await controller.queryThreads({ resourceId: workspace.resourceId })) {
             const live = await controller.getSession(thread.id);
-            const metadata = thread.metadata ?? {};
-            summaries.push({
-                id: thread.id,
-                workspacePath: workspace.path,
-                title: firstNonEmpty(thread.title, 'New session'),
-                status: live ? sessionStatus(live as Session<HarnessStateLike>) : 'idle',
-                modeId: typeof metadata.currentModeId === 'string' ? metadata.currentModeId : undefined,
-                modelId: typeof metadata.currentModelId === 'string' ? metadata.currentModelId : undefined,
-                selection: selectionValue(metadata[MODEL_SELECTION]),
-                routingDecision: routerDecision(metadata[ROUTER_DECISION]),
-                reasoning: reasoningSelection.safeParse(metadata[REASONING_SETTING]).data,
-                daybreakModelId:
-                    typeof metadata[DAYBREAK_SETTING] === 'string' ? metadata[DAYBREAK_SETTING] : undefined,
-                createdAt: thread.createdAt.toISOString(),
-                updatedAt: thread.updatedAt.toISOString(),
-                done: metadata.htpDone === true,
-            });
+            summaries.push(WorkspaceManager.#sessionSummary(thread, workspace.path, live));
         }
         return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     }

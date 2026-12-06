@@ -415,12 +415,11 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         }),
 
         route('/htp/sessions', 'GET', async (c) => {
-            const workspaces =
+            const sessions =
                 c.req.query('all') === '1'
-                    ? [services.workspaces.quick()!, ...services.workspaces.list()].filter(Boolean)
-                    : [workspaceOf(services, c)];
-            const sessions = await Promise.all(workspaces.map((workspace) => WorkspaceManager.sessions(workspace)));
-            return c.json(sessions.flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+                    ? await services.workspaces.allSessions()
+                    : await WorkspaceManager.sessions(workspaceOf(services, c));
+            return c.json(sessions);
         }),
         route('/htp/sessions', 'POST', async (c) =>
             c.json(await services.workspaces.createSession(await body<CreateSessionRequest>(c))),
