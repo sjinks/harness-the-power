@@ -1,5 +1,5 @@
-import { constants } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
+import { type BigIntStats, constants } from 'node:fs';
+import { type FileHandle, open, realpath } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Mastra } from '@mastra/core/mastra';
@@ -31,8 +31,30 @@ function decodePercentBytes(value: string): Buffer {
     );
 }
 
-/** Walk a canonical absolute path without ever re-resolving an opened ancestor. */
-async function readAttachment(file: string): Promise<Buffer> {
+interface AttachmentProtection {
+    roots: string[];
+    directoryIds: Set<string>;
+    handles: FileHandle[];
+    available: boolean;
+}
+
+function directoryId(stats: BigIntStats): string {
+    return `${stats.dev}:${stats.ino}`;
+}
+
+async function rejectProtectedDirectory(handle: FileHandle, directoryIds: ReadonlySet<string>): Promise<void> {
+    const stats = await handle.stat({ bigint: true });
+    if (stats.isDirectory() && directoryIds.has(directoryId(stats))) {
+        throw new Error('Attachment traverses a protected application directory');
+    }
+}
+
+/** Return a pinned final descriptor without ever re-resolving an opened ancestor. */
+async function openCanonicalPath(
+    path: string,
+    directory: boolean,
+    directoryIds: ReadonlySet<string> = new Set(),
+): Promise<FileHandle> {
     // Node does not expose openat/openat2. Linux procfs gives each subsequent open
     // a stable directory descriptor; do not fall back to a racy pathname read.
     if (process.platform !== 'linux') {
@@ -41,38 +63,61 @@ async function readAttachment(file: string): Promise<Buffer> {
     const flags = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;
     const handles = [await open('/', flags | constants.O_DIRECTORY)];
     try {
-        const components = file.split('/').filter(Boolean);
+        await rejectProtectedDirectory(handles[0], directoryIds);
+        const components = path.split('/').filter(Boolean);
         for (const [index, component] of components.entries()) {
-            const directory = handles[handles.length - 1];
-            const directoryFlag = index < components.length - 1 ? constants.O_DIRECTORY : 0;
-            handles.push(await open(`/proc/self/fd/${directory.fd}/${component}`, flags | directoryFlag));
+            const parent = handles[handles.length - 1];
+            const directoryFlag = directory || index < components.length - 1 ? constants.O_DIRECTORY : 0;
+            const handle = await open(`/proc/self/fd/${parent.fd}/${component}`, flags | directoryFlag);
+            handles.push(handle);
+            await rejectProtectedDirectory(handle, directoryIds);
         }
-        const handle = handles[handles.length - 1];
-        if (!(await handle.stat()).isFile()) {
-            throw new Error('Attachment is not a regular file');
+        // Transfer ownership of the final handle to the caller; close every ancestor.
+        return handles.pop()!;
+    } finally {
+        await Promise.all(handles.map((handle) => handle.close()));
+    }
+}
+
+async function pinAttachmentProtection(roots: string[]): Promise<AttachmentProtection> {
+    const protection: AttachmentProtection = { roots: [], directoryIds: new Set(), handles: [], available: true };
+    try {
+        for (const root of roots) {
+            const path = await realpath(root);
+            const handle = await openCanonicalPath(path, true);
+            protection.handles.push(handle);
+            const stats = await handle.stat({ bigint: true });
+            protection.roots.push(path);
+            protection.directoryIds.add(directoryId(stats));
+        }
+    } catch {
+        // If a protected root cannot be pinned, inline bytes are still usable,
+        // but no local file can be safely classified for this capture.
+        protection.available = false;
+    }
+    return protection;
+}
+
+async function readAttachment(file: string, protection: AttachmentProtection): Promise<Buffer> {
+    const handle = await openCanonicalPath(file, false, protection.directoryIds);
+    try {
+        const stats = await handle.stat({ bigint: true });
+        if (!stats.isFile() || stats.nlink !== 1n) {
+            throw new Error('Attachment is not a singly linked regular file');
         }
         return await handle.readFile();
     } finally {
-        await Promise.all(handles.map((handle) => handle.close()));
+        await handle.close();
     }
 }
 
 async function attachmentAssets(
     threadId: string,
     messages: unknown[],
+    protection: AttachmentProtection,
     workspacePath?: string,
-    excludedRoots: string[] = [],
 ): Promise<DiagnosticAsset[]> {
     const assets: DiagnosticAsset[] = [];
-    const protectedRoots = await Promise.all(
-        excludedRoots.map(async (root) => {
-            try {
-                return await realpath(root);
-            } catch {
-                return resolve(root);
-            }
-        }),
-    );
     for (const value of messages) {
         const message = record(value);
         const parts = record(message.content).parts;
@@ -130,16 +175,19 @@ async function attachmentAssets(
                     workspacePath &&
                     (source.startsWith('file:') || isAbsolute(source) || source.startsWith('./'))
                 ) {
+                    if (!protection.available) {
+                        throw new Error('Protected application directories could not be pinned');
+                    }
                     const file = await realpath(
                         source.startsWith('file:') ? fileURLToPath(source) : resolve(workspacePath, source),
                     );
                     if (
                         !isInside(await realpath(workspacePath), file) ||
-                        protectedRoots.some((root) => isInside(root, file))
+                        protection.roots.some((root) => isInside(root, file))
                     ) {
                         throw new Error('Attachment outside workspace or inside application stores');
                     }
-                    bytes = await readAttachment(file);
+                    bytes = await readAttachment(file, protection);
                 } else if (
                     typeof part.data === 'string' &&
                     asset.mediaType &&
@@ -157,7 +205,7 @@ async function attachmentAssets(
                 asset.data = bytes.toString('base64');
             } catch {
                 asset.reason =
-                    'Attachment bytes are unavailable, invalid, outside the associated workspace, or inside protected application stores. The original reference is retained.';
+                    'Attachment bytes are unavailable, invalid, non-regular, multiply linked, outside the associated workspace, or inside protected application stores. The original reference is retained.';
             }
             assets.push(asset);
         }
@@ -177,8 +225,21 @@ export interface DiagnosticExportOptions {
     retainedContext: (threadId: string, resourceId: string) => Promise<ContextWindowSnapshot>;
 }
 
-/** Read native storage directly. Never export a rendered text projection or substitute retained memory for history. */
+/** Hold protected identities across the entire family capture, including failures. */
 export async function exportSessionDiagnostics(options: DiagnosticExportOptions): Promise<SessionDiagnosticBundle> {
+    const protection = await pinAttachmentProtection(options.excludedAttachmentRoots ?? []);
+    try {
+        return await captureSessionDiagnostics(options, protection);
+    } finally {
+        await Promise.all(protection.handles.map((handle) => handle.close()));
+    }
+}
+
+/** Read native storage directly. Never export a rendered text projection or substitute retained memory for history. */
+async function captureSessionDiagnostics(
+    options: DiagnosticExportOptions,
+    protection: AttachmentProtection,
+): Promise<SessionDiagnosticBundle> {
     const { storage, mastra, threadId, workspace } = options;
     const memory = await storage.getStore('memory');
     const root = await memory?.getThreadById({ threadId, resourceId: workspace.resourceId });
@@ -309,9 +370,7 @@ export async function exportSessionDiagnostics(options: DiagnosticExportOptions)
         // A traced descendant can use another resource. Without a verified workspace
         // association, retain its local references rather than copying the root's files.
         const attachmentWorkspace = resourceId === workspace.resourceId ? workspace.path : undefined;
-        bundle.assets.push(
-            ...(await attachmentAssets(thread.id, messages, attachmentWorkspace, options.excludedAttachmentRoots)),
-        );
+        bundle.assets.push(...(await attachmentAssets(thread.id, messages, protection, attachmentWorkspace)));
         const children = await optional(
             'Linked forked sessions',
             () =>
