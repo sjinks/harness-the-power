@@ -51,7 +51,7 @@ async function run() {
                 },
                 configureServer(server) {
                     server.middlewares.use((req, res, next) => {
-                        if (req.url === '/preview') {
+                        if (req.url === '/preview' || req.url === '/preview?next') {
                             res.setHeader('Content-Type', 'text/html');
                             res.end(
                                 '<title>Local UI preview</title><h1>Preview</h1><div style="height:4000px">Body</div>',
@@ -125,12 +125,104 @@ async function run() {
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(url)});
             input.dispatchEvent(new Event('input',{bubbles:true}));
         }`);
-        await evaluate('document.querySelector(".htp-browser__toolbar").requestSubmit()');
+        await evaluate(`{
+            const submit = document.querySelector('.htp-browser__toolbar [type="submit"]');
+            submit.focus();
+            submit.click();
+        }`);
         await waitFor(() => guest.getURL() === url && !guest.isLoading(), 'preview navigation');
         await waitFor(() => view.getVisible(), 'native surface visibility');
+        assert.ok(
+            await evaluate(`{
+                const browser = document.querySelector('.htp-browser');
+                const pane = browser.parentElement;
+                Math.abs(browser.getBoundingClientRect().width - pane.getBoundingClientRect().width) <= 2;
+            }`),
+            'loaded browser must fill the editor pane width',
+        );
+        // A denied page link must leave the real page and its unsaved state accessible.
+        await guest.executeJavaScript(`{
+            window.unsaved = 'keep this draft';
+            const link = document.createElement('a');
+            link.href = 'mailto:fixture@example.test';
+            document.body.append(link);
+            link.click();
+        }`);
+        await waitFor(
+            () =>
+                evaluate('document.querySelector(".htp-browser__notice")?.textContent.includes("Navigation blocked")'),
+            'blocked navigation notice',
+        );
+        assert.equal(await evaluate('Boolean(document.querySelector(".htp-browser [role=alert]"))'), false);
+        assert.equal(view.getVisible(), true);
+        assert.equal(await guest.executeJavaScript('window.unsaved'), 'keep this draft');
+        assert.equal(guest.getURL(), url);
+
+        await guest.loadURL(url + '?next');
+        await waitFor(
+            () => evaluate('!document.querySelector("[aria-label=\\"Browser back\\"]").disabled'),
+            'preview history',
+        );
+        owner.show();
+        owner.focus();
+        // Keep a focused draft during page updates, then resume URL sync after blur.
+        await evaluate(`{
+            const input = document.querySelector('[aria-label="Browser address"]');
+            input.focus();
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'abandoned draft');
+            input.dispatchEvent(new Event('input', {bubbles: true}));
+        }`);
+        await guest.executeJavaScript('document.title = "Updated preview title"');
+        await waitFor(
+            () =>
+                evaluate(
+                    'document.querySelector(".htp-browser__status").textContent.includes("Updated preview title")',
+                ),
+            'page update while editing',
+        );
+        assert.equal(await evaluate('document.querySelector(".htp-browser__address").value'), 'abandoned draft');
+        await evaluate(`{
+            const back = document.querySelector('[aria-label="Browser back"]');
+            back.focus();
+            back.click();
+        }`);
+        await waitFor(
+            () => evaluate(`document.querySelector('.htp-browser__address').value === ${JSON.stringify(url)}`),
+            'address synchronization after blur and Back',
+        );
+        await evaluate('document.querySelector("[aria-label=\\"Browser forward\\"]").click()');
+        await waitFor(
+            () =>
+                evaluate(`document.querySelector('.htp-browser__address').value === ${JSON.stringify(url + '?next')}`),
+            'address synchronization on Forward',
+        );
+        await evaluate('document.querySelector("[aria-label=\\"Browser back\\"]").click()');
+        await waitFor(() => guest.getURL() === url, 'history restoration');
+
+        // Instrument geometry at the DOM boundary to detect both frame and mutation work.
+        await evaluate(`{
+            const surface = document.querySelector('.htp-browser__surface');
+            const measure = surface.getBoundingClientRect.bind(surface);
+            window.geometryReads = 0;
+            surface.getBoundingClientRect = () => {
+                window.geometryReads += 1;
+                return measure();
+            };
+            undefined;
+        }`);
+        await waitFor(() => evaluate('window.geometryReads > 0'), 'active browser geometry tracking');
         await guest.executeJavaScript('window.retained="kept across tabs";window.scrollTo(0,120);');
         await evaluate('document.querySelector("[role=tablist] > button[role=tab]").click()');
         await waitFor(() => !view.getVisible(), 'chat tab surface hiding');
+        assert.equal(
+            await evaluate(`new Promise((resolve) => {
+                window.geometryReads = 0;
+                document.body.classList.toggle('fixture-mutation');
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.geometryReads)));
+            })`),
+            0,
+            'inactive browser must not measure geometry on frames or DOM mutations',
+        );
         await evaluate('window.fixture.openTab({kind:"file",path:"/fixture.txt",title:"Fixture file"})');
         await waitFor(
             () =>
@@ -151,12 +243,64 @@ async function run() {
         await waitFor(() => evaluate('Boolean(document.querySelector(".htp-browser--expanded"))'), 'browser expansion');
         await evaluate('document.querySelector("[aria-label=\\"Restore browser size\\"]").click()');
         await waitFor(() => evaluate('!document.querySelector(".htp-browser--expanded")'), 'browser size restoration');
-        await evaluate(
-            'const overlay=document.createElement("div"); overlay.id="fixture-modal";overlay.setAttribute("aria-modal","true");document.body.append(overlay)',
+        for (const overlay of [
+            '<div aria-modal="true"></div>',
+            '<dialog open></dialog>',
+            '<div class="htp-menu--floating"></div>',
+            '<div class="cyber-dropdown--open"></div>',
+        ]) {
+            await evaluate(`{
+                document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(overlay)});
+                const overlay = document.body.lastElementChild;
+                overlay.id = 'fixture-overlay';
+                overlay.tabIndex = -1;
+                overlay.textContent = 'Overlay controls';
+                overlay.focus();
+            }`);
+            await waitFor(() => !view.getVisible(), 'application overlay surface hiding');
+            for (const modifier of ['ctrlKey', 'metaKey']) {
+                assert.deepEqual(
+                    await evaluate(`{
+                        const event = new KeyboardEvent('keydown', {key: 'l', ${modifier}: true, bubbles: true, cancelable: true});
+                        document.activeElement.dispatchEvent(event);
+                        ({focused: document.activeElement.id, prevented: event.defaultPrevented});
+                    }`),
+                    { focused: 'fixture-overlay', prevented: false },
+                    'address shortcut must leave focus and keyboard handling with the overlay',
+                );
+            }
+            await evaluate('document.getElementById("fixture-overlay").remove()');
+            await waitFor(() => view.getVisible(), 'surface restoration after overlay');
+        }
+        assert.equal(
+            await evaluate(`{
+                const button = document.querySelector('[aria-label="Expand browser"]');
+                button.focus();
+                const event = new KeyboardEvent('keydown', {key: 'l', ctrlKey: true, bubbles: true, cancelable: true});
+                event.preventDefault();
+                button.dispatchEvent(event);
+                document.activeElement === button;
+            }`),
+            true,
+            'an already-handled shortcut must not move focus',
         );
-        await waitFor(() => !view.getVisible(), 'application modal surface hiding');
-        await evaluate('document.getElementById("fixture-modal").remove()');
-        await waitFor(() => view.getVisible(), 'surface restoration after modal');
+        for (const modifier of ['ctrlKey', 'metaKey']) {
+            assert.equal(
+                await evaluate(`{
+                    const overlay = document.createElement('div');
+                    overlay.setAttribute('aria-modal', 'true');
+                    overlay.hidden = true;
+                    document.body.append(overlay);
+                    const button = document.querySelector('[aria-label="Expand browser"]');
+                    button.focus();
+                    button.dispatchEvent(new KeyboardEvent('keydown', {key: 'l', ${modifier}: true, bubbles: true, cancelable: true}));
+                    overlay.remove();
+                    document.activeElement === document.querySelector('.htp-browser__address');
+                }`),
+                true,
+                'a hidden overlay must not disable the address shortcut',
+            );
+        }
         guest.focus();
         guest.sendInputEvent({ type: 'keyDown', keyCode: 'L', modifiers: ['control'] });
         await waitFor(

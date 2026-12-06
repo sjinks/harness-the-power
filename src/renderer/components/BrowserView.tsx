@@ -3,6 +3,13 @@ import type { BrowserRequest, BrowserState } from '../../shared/browser';
 import { errorMessage } from '../lib/format';
 import { IconButton, Spinner } from './ui';
 
+function hasVisibleOverlay(): boolean {
+    const overlays = document.querySelectorAll(
+        '[aria-modal="true"], dialog[open], .htp-menu--floating, .cyber-dropdown--open',
+    );
+    return [...overlays].some((element) => element.getClientRects().length > 0);
+}
+
 export function BrowserView({ id, active }: { readonly id: string; readonly active: boolean }): React.ReactNode {
     const [state, setState] = useState<BrowserState>({
         id,
@@ -80,7 +87,7 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
     }, [id, apply]);
     useEffect(() => {
         const bridge = window.htp;
-        if (!bridge || !ready) {
+        if (!bridge || !ready || !active) {
             return undefined;
         }
         let previous = '';
@@ -90,11 +97,7 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
                 return;
             }
             // Native child views sit above DOM overlays: hide the surface while an application menu/modal is open.
-            const overlays = document.querySelectorAll(
-                '[aria-modal="true"], dialog[open], .htp-menu--floating, .cyber-dropdown--open',
-            );
-            const overlay = [...overlays].some((element) => element.getClientRects().length > 0);
-            const visible = active && Boolean(state.url) && !state.error && !overlay;
+            const visible = Boolean(state.url) && !state.error && !hasVisibleOverlay();
             const payload: BrowserRequest = {
                 id,
                 type: 'bounds',
@@ -135,6 +138,9 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
             return undefined;
         }
         const keyboard = (event: KeyboardEvent): void => {
+            if (event.defaultPrevented || hasVisibleOverlay()) {
+                return;
+            }
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
                 event.preventDefault();
                 input.current?.focus();
@@ -194,6 +200,12 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
                     value={address}
                     disabled={!ready}
                     spellCheck={false}
+                    onFocus={() => {
+                        editing.current = true;
+                    }}
+                    onBlur={() => {
+                        editing.current = false;
+                    }}
                     onChange={(event) => {
                         editing.current = true;
                         setAddress(event.target.value);
