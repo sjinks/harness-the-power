@@ -1,4 +1,5 @@
-import { readFileSync, realpathSync } from 'node:fs';
+import { constants } from 'node:fs';
+import { open, realpath } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Mastra } from '@mastra/core/mastra';
@@ -14,20 +15,37 @@ function record(value: unknown): Record<string, unknown> {
     return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
-function attachmentAssets(
+function decodePercentBytes(value: string): Buffer {
+    if (/%(?![0-9a-f]{2})/i.test(value)) {
+        throw new Error('Invalid percent escape');
+    }
+    return Buffer.concat(
+        value
+            .split(/(%[0-9a-f]{2})/i)
+            .map((part) =>
+                /^%[0-9a-f]{2}$/i.test(part)
+                    ? Buffer.from([Number.parseInt(part.slice(1), 16)])
+                    : Buffer.from(part, 'utf8'),
+            ),
+    );
+}
+
+async function attachmentAssets(
     threadId: string,
     messages: unknown[],
     workspacePath?: string,
     excludedRoots: string[] = [],
-): DiagnosticAsset[] {
+): Promise<DiagnosticAsset[]> {
     const assets: DiagnosticAsset[] = [];
-    const protectedRoots = excludedRoots.map((root) => {
-        try {
-            return realpathSync(root);
-        } catch {
-            return resolve(root);
-        }
-    });
+    const protectedRoots = await Promise.all(
+        excludedRoots.map(async (root) => {
+            try {
+                return await realpath(root);
+            } catch {
+                return resolve(root);
+            }
+        }),
+    );
     for (const value of messages) {
         const message = record(value);
         const parts = record(message.content).parts;
@@ -58,19 +76,22 @@ function attachmentAssets(
             try {
                 let bytes: Buffer;
                 if (source?.startsWith('data:')) {
-                    const match = /^data:([^;,]*)(;base64)?,([\s\S]*)$/.exec(source);
+                    const match = /^data:([^,]*),([\s\S]*)$/.exec(source);
                     if (!match) {
                         throw new Error('Invalid data URI');
                     }
-                    asset.mediaType ??= match[1] || undefined;
-                    if (match[2]) {
-                        const encoded = match[3].replace(/\s/g, '');
+                    const base64 = /;base64$/i.test(match[1]);
+                    const mediaType = match[1].replace(/;base64$/i, '');
+                    asset.mediaType ??= mediaType || undefined;
+                    const payload = decodePercentBytes(match[2]);
+                    if (base64) {
+                        const encoded = payload.toString('utf8').replace(/\s/g, '');
                         bytes = Buffer.from(encoded, 'base64');
                         if (bytes.toString('base64').replace(/={1,2}$/, '') !== encoded.replace(/={1,2}$/, '')) {
                             throw new Error('Invalid base64 attachment');
                         }
                     } else {
-                        bytes = Buffer.from(decodeURIComponent(match[3]), 'utf8');
+                        bytes = payload;
                     }
                 } else if (source && /^(?:https?:|blob:)/i.test(source)) {
                     asset.status = 'external';
@@ -82,16 +103,26 @@ function attachmentAssets(
                     workspacePath &&
                     (source.startsWith('file:') || isAbsolute(source) || source.startsWith('./'))
                 ) {
-                    const file = realpathSync(
+                    const file = await realpath(
                         source.startsWith('file:') ? fileURLToPath(source) : resolve(workspacePath, source),
                     );
                     if (
-                        !isInside(realpathSync(workspacePath), file) ||
+                        !isInside(await realpath(workspacePath), file) ||
                         protectedRoots.some((root) => isInside(root, file))
                     ) {
                         throw new Error('Attachment outside workspace or inside application stores');
                     }
-                    bytes = readFileSync(file);
+                    // Nonblocking open prevents a FIFO replacement from waiting for a writer.
+                    // Check the opened descriptor, so only regular files can reach readFile.
+                    const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+                    try {
+                        if (!(await handle.stat()).isFile()) {
+                            throw new Error('Attachment is not a regular file');
+                        }
+                        bytes = await handle.readFile();
+                    } finally {
+                        await handle.close();
+                    }
                 } else if (
                     typeof part.data === 'string' &&
                     asset.mediaType &&
@@ -258,7 +289,12 @@ export async function exportSessionDiagnostics(options: DiagnosticExportOptions)
                 thread.id,
             ),
         });
-        bundle.assets.push(...attachmentAssets(thread.id, messages, workspace.path, options.excludedAttachmentRoots));
+        // A traced descendant can use another resource. Without a verified workspace
+        // association, retain its local references rather than copying the root's files.
+        const attachmentWorkspace = resourceId === workspace.resourceId ? workspace.path : undefined;
+        bundle.assets.push(
+            ...(await attachmentAssets(thread.id, messages, attachmentWorkspace, options.excludedAttachmentRoots)),
+        );
         const children = await optional(
             'Linked forked sessions',
             () =>
@@ -306,6 +342,7 @@ export async function exportSessionDiagnostics(options: DiagnosticExportOptions)
                 }
                 const spans = traceSpans.get(rootSpan.traceId) ?? new Map<string, unknown>();
                 traceSpans.set(rootSpan.traceId, spans);
+                const branchSpans = new Map(trace.spans.map((span) => [span.spanId, span]));
                 for (const span of trace.spans) {
                     spans.set(span.spanId, span);
                     if (span.threadId) {
@@ -352,10 +389,25 @@ export async function exportSessionDiagnostics(options: DiagnosticExportOptions)
                             resourceId: span.resourceId,
                         });
                         if (child?.resourceId === span.resourceId) {
+                            let ancestorId = span.parentSpanId;
+                            let parentThreadId: string | undefined;
+                            const ancestry = new Set([span.spanId]);
+                            while (ancestorId && !ancestry.has(ancestorId)) {
+                                ancestry.add(ancestorId);
+                                const ancestor = branchSpans.get(ancestorId);
+                                if (!ancestor) {
+                                    break;
+                                }
+                                if (ancestor.threadId && ancestor.threadId !== child.id) {
+                                    parentThreadId = ancestor.threadId;
+                                    break;
+                                }
+                                ancestorId = ancestor.parentSpanId;
+                            }
                             queued.add(child.id);
                             pending.push({
                                 thread: child,
-                                parentThreadId: thread.id,
+                                parentThreadId,
                                 relationship: 'trace-descendant',
                             });
                         }
@@ -368,6 +420,20 @@ export async function exportSessionDiagnostics(options: DiagnosticExportOptions)
         }
         if (!found) {
             warn('no-recorded-traces', 'No recorded trace payloads were found for this session.', thread.id);
+        }
+    }
+    // Fork metadata is authoritative even when a trace queued the descendant first.
+    for (const session of bundle.sessions) {
+        const metadataParent = record(record(session.thread).metadata).parentThreadId;
+        const parent = bundle.sessions.find((candidate) => candidate.threadId === metadataParent);
+        if (
+            session.threadId !== threadId &&
+            parent &&
+            parent.threadId !== session.threadId &&
+            record(parent.thread).resourceId === record(session.thread).resourceId
+        ) {
+            session.parentThreadId = parent.threadId;
+            session.relationship = 'fork';
         }
     }
     bundle.traces = [...traceSpans].map(([traceId, spans]) => ({ traceId, spans: [...spans.values()] }));
