@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { FileContent, FileEntryInfo } from '../shared/protocol.js';
+import { renameNoReplace } from './rename-no-replace.js';
 import { RouteError } from './util.js';
 
 const MAX_TEXT_BYTES = 3 * 1024 * 1024;
@@ -93,5 +94,5 @@ export function renameEntry(from: string, to: string): void {
     }
     requireAbsent(to);
     mkdirSync(dirname(to), { recursive: true });
-    renameSync(from, to);
+    renameNoReplace(from, to);
 }

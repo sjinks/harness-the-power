@@ -1,4 +1,4 @@
-import { type ForwardedRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { type ForwardedRef, useEffect, useId, useImperativeHandle, useRef, useState } from 'react';
 import type * as Monaco from 'monaco-editor';
 import type { FilePosition } from '../../shared/file-links';
 import type { LspQueryKind, LspQueryResult } from '../../shared/protocol';
@@ -125,7 +125,26 @@ function typescriptDefaults(
     return contribution?.[name];
 }
 
-/** Monaco text editor for one file. Its model is keyed by the file's path, so each file has exactly one model. */
+function configureModelLanguage(
+    monaco: typeof Monaco,
+    model: Monaco.editor.ITextModel,
+    path: string,
+    hasLsp: boolean,
+): void {
+    const language = languageForPath(path);
+    monaco.editor.setModelLanguage(model, language);
+    if (language === 'typescript' || language === 'javascript') {
+        // The workspace server reports these diagnostics; avoid duplicate checkers.
+        const defaults = typescriptDefaults(
+            monaco,
+            language === 'typescript' ? 'typescriptDefaults' : 'javascriptDefaults',
+        );
+        defaults?.setDiagnosticsOptions({ noSemanticValidation: hasLsp, noSyntaxValidation: hasLsp });
+    }
+    registerLanguageFeatures(monaco, language);
+}
+
+/** One persistent model per editor; file paths are mutable metadata, not model identity. */
 export function MonacoEditor({
     ref,
     value,
@@ -137,14 +156,20 @@ export function MonacoEditor({
     onOpenFile,
 }: MonacoEditorProps & { ref?: ForwardedRef<EditorHandle> }): React.ReactNode {
     const container = useRef<HTMLDivElement>(null);
+    const identity = useId();
+    const api = useRef<typeof Monaco | null>(null);
     const editor = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
     const [error, setError] = useState<string>();
     const [editorReady, setEditorReady] = useState(false);
+    const hasLsp = Boolean(lsp);
     const latest = useRef({ value, path, onChange, readOnly, lsp, onOpenFile });
     // Published after each render instead of during it. Providers and handlers read it in between renders only.
     useEffect(() => {
         latest.current = { value, path, onChange, readOnly, lsp, onOpenFile };
-        editorsByUri.set(`file://${path}`, latest.current);
+        const model = editor.current?.getModel();
+        if (model) {
+            editorsByUri.set(model.uri.toString(), latest.current);
+        }
     });
     /** The last text this editor reported upwards, so its own echoes are not pushed back in. */
     const emitted = useRef<string | null>(null);
@@ -167,19 +192,11 @@ export function MonacoEditor({
                 }
                 const initial = latest.current;
                 const language = languageForPath(initial.path);
-                const uri = monaco.Uri.file(initial.path);
+                // The query prevents a reopened old path from colliding with a
+                // renamed editor that still owns its original model/undo stack.
+                const uri = monaco.Uri.file(initial.path).with({ query: `htp-editor=${encodeURIComponent(identity)}` });
                 const model = monaco.editor.createModel(initial.value, language, uri);
-                if (language === 'typescript' || language === 'javascript') {
-                    // A TypeScript language server reports the same problems; Monaco's built-in checker would double them.
-                    const defaults =
-                        language === 'typescript'
-                            ? typescriptDefaults(monaco, 'typescriptDefaults')
-                            : typescriptDefaults(monaco, 'javascriptDefaults');
-                    defaults?.setDiagnosticsOptions({
-                        noSemanticValidation: Boolean(initial.lsp),
-                        noSyntaxValidation: Boolean(initial.lsp),
-                    });
-                }
+                configureModelLanguage(monaco, model, initial.path, Boolean(initial.lsp));
                 const created = monaco.editor.create(container.current, {
                     model,
                     theme: 'htp-cyber',
@@ -199,26 +216,39 @@ export function MonacoEditor({
                     const wrap = created.getOption(monaco.editor.EditorOption.wordWrap);
                     created.updateOptions({ wordWrap: wrap === 'off' ? 'on' : 'off' });
                 });
+                api.current = monaco;
                 editor.current = created;
                 instance = created;
+                editorsByUri.set(model.uri.toString(), latest.current);
                 setEditorReady(true);
                 created.onDidChangeModelContent(() => {
                     emitted.current = created.getValue();
                     latest.current.onChange?.(created.getValue());
                 });
-                registerLanguageFeatures(monaco, language);
             },
             (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
         );
         return (): void => {
             disposed = true;
             editor.current = null;
-            editorsByUri.delete(`file://${path}`);
-            // The model goes with its editor: a model left behind would block the file from being opened again.
-            instance?.getModel()?.dispose();
+            api.current = null;
+            const model = instance?.getModel();
+            if (model) {
+                editorsByUri.delete(model.uri.toString());
+                model.dispose();
+            }
             instance?.dispose();
         };
-    }, [path]);
+    }, [identity]);
+
+    useEffect(() => {
+        const monaco = api.current;
+        const model = editor.current?.getModel();
+        if (!editorReady || !monaco || !model) {
+            return;
+        }
+        configureModelLanguage(monaco, model, path, hasLsp);
+    }, [path, editorReady, hasLsp]);
 
     useEffect(() => {
         const instance = editor.current;

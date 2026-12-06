@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FileEntryInfo } from '../../shared/protocol';
-import { type FileCommand, type FileTarget, runFileCommand, treePath } from '../lib/file-commands';
+import { type FileCommand, type FileTarget, relativeFilePath, runFileCommand, treePath } from '../lib/file-commands';
 import { errorMessage } from '../lib/format';
 import { workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
@@ -177,13 +177,7 @@ function Directory({
                                 keyboardMenu(event, file, openMenu);
                             }}
                             onClick={() =>
-                                void app.openFile(
-                                    entryPath,
-                                    workspacePath,
-                                    entryPath.slice(
-                                        workspacePath.endsWith('/') ? workspacePath.length : workspacePath.length + 1,
-                                    ),
-                                )
+                                void app.openFile(entryPath, workspacePath, relativeFilePath(workspacePath, entryPath))
                             }
                         >
                             <Icon name={entryIcon(entry)} size={15} />
@@ -213,17 +207,17 @@ export function FilesView({
         (action) => context?.target.path !== workspacePath || (action.id !== 'rename' && action.id !== 'delete'),
     );
     return (
-        <div className="htp-panel">
-            <div
-                className="htp-panel__list"
-                role="tree"
-                aria-label="Workspace files"
-                tabIndex={0}
-                onContextMenu={(event) => pointerMenu(event, root, openMenu)}
-                onKeyDown={(event) => {
-                    keyboardMenu(event, root, openMenu);
-                }}
-            >
+        <div
+            className="htp-panel htp-panel--files"
+            role="tree"
+            aria-label="Workspace files"
+            tabIndex={0}
+            onContextMenu={(event) => pointerMenu(event, root, openMenu)}
+            onKeyDown={(event) => {
+                keyboardMenu(event, root, openMenu);
+            }}
+        >
+            <div className="htp-panel__list">
                 <Directory
                     app={app}
                     path={workspacePath}
