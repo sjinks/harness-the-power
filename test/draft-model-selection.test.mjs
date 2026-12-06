@@ -129,6 +129,67 @@ test('creation follows a newer choice while an older selection is pending', { ti
     assert.equal(session.modelId, 'provider/newer');
 });
 
+for (const selection of [
+    { kind: 'model', modelId: 'provider/newer' },
+    { kind: 'router', routerId: 'newer-router' },
+]) {
+    test(
+        `an accepted newer ${selection.kind} releases creation before the old request settles`,
+        { timeout: 10000 },
+        async (t) => {
+            const olderRequest = Promise.withResolvers();
+            const newerRequest = Promise.withResolvers();
+            const app = fixture(t, {
+                recordModelSelection: (id) => (id === 'provider/older' ? olderRequest.promise : newerRequest.promise),
+            });
+            const older = app.selectDraftModel({ kind: 'model', modelId: 'provider/older' });
+            t.after(async () => {
+                olderRequest.resolve();
+                await older;
+            });
+            const creating = app.newSession();
+            const newer = app.selectDraftModel(selection);
+            newerRequest.resolve();
+            await newer;
+            const session = await creating;
+            assert.deepEqual(session.selection, selection);
+            assert.equal(session.modelId, selection.kind === 'model' ? 'provider/newer' : undefined);
+            olderRequest.resolve();
+            await older;
+            assert.deepEqual(app.state.draft.selection, selection);
+        },
+    );
+}
+
+test(
+    'a newer rejection reaches every creation waiter even when the old request settles later',
+    { timeout: 10000 },
+    async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const olderRequest = Promise.withResolvers();
+        const newerRequest = Promise.withResolvers();
+        const initial = { kind: 'model', modelId: 'provider/initial' };
+        const app = fixture(t, {
+            recordModelSelection: (id) => (id === 'provider/older' ? olderRequest.promise : newerRequest.promise),
+        });
+        app.set({ draft: { selection: initial, modelId: initial.modelId } });
+        const older = app.selectDraftModel({ kind: 'model', modelId: 'provider/older' });
+        const creating = [app.newSession(), app.newSession()];
+        const newer = app.selectDraftModel({ kind: 'model', modelId: 'provider/newer' });
+        const rejected = assert.rejects(newer, /Newer choice rejected/);
+        newerRequest.reject(new Error('Newer choice rejected'));
+        await rejected;
+        olderRequest.resolve();
+        await older;
+        assert.deepEqual(await Promise.all(creating), [undefined, undefined]);
+        assert.deepEqual(app.state.sessions, []);
+        assert.deepEqual(app.state.draft.selection, initial);
+        assert.equal(app.state.toasts.length, 2);
+        assert.ok(app.state.toasts.every((toast) => toast.detail.includes('Newer choice rejected')));
+        assert.deepEqual((await app.newSession()).selection, initial);
+    },
+);
+
 test(
     'a rejected pending choice cancels waiting creation but does not block later creation',
     { timeout: 10000 },
