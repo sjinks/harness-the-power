@@ -6,3 +6,4 @@ release/
 .env.*
 
 .htp/
+.ci-logs/

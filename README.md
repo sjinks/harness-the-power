@@ -424,6 +424,8 @@ missed while it was closed is not replayed, and a run is skipped while the previ
 
 ## Development
 
+See [Contributing](CONTRIBUTING.md) for reproducible setup, CI check names and Linux desktop-test requirements.
+
 ```sh
 npm run dev              # browser tab: runtime restarted on each successful build, renderer with hot reload
 npm run dev -- --shell   # the Electron shell on the hot-reloading renderer instead
