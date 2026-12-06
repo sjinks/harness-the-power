@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import fs, { link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { RuntimeStorage } from '../dist/runtime/storage.js';
@@ -593,6 +593,14 @@ for (const destination of ['outside', 'protected']) {
                         !swapped &&
                         (String(path) === join(ancestor, 'payload.bin') || String(path).endsWith(trigger))
                     ) {
+                        // Descendant pinning also opens payload.bin. Schedule the
+                        // race only while opening the allowed attachment, not a pin.
+                        if (
+                            phase === 'after-directory-open' &&
+                            (await fs.realpath(dirname(String(path)))) !== ancestor
+                        ) {
+                            return open(path, ...args);
+                        }
                         swapped = true;
                         await rename(ancestor, join(workspace, 'parked'));
                         await symlink(target, ancestor, 'dir');
@@ -667,6 +675,74 @@ test(
     },
 );
 
+for (const relocated of ['directory', 'file', 'new-file']) {
+    test(
+        `protected descendant ${relocated} relocation cannot embed credentials while the root remains in place`,
+        { skip: process.platform !== 'linux' },
+        async (t) => {
+            const f = await fixture(t);
+            const workspace = f.options.workspace.path;
+            const ancestor = join(workspace, 'race');
+            const protectedRoot = join(workspace, '.runtime');
+            const child = join(protectedRoot, 'credentials');
+            await mkdir(ancestor);
+            await mkdir(child, { recursive: true });
+            await writeFile(join(ancestor, 'payload.bin'), 'SAFE_ATTACHMENT');
+            if (relocated !== 'new-file') {
+                await writeFile(join(child, 'payload.bin'), 'DO_NOT_EXPORT_DESCENDANT_CREDENTIALS');
+            }
+            const rootIdentity = await stat(protectedRoot, { bigint: true });
+            await f.memory.saveMessages({
+                messages: [message('descendant-race', 15, 'user', [{ type: 'file', url: './race/payload.bin' }])],
+            });
+            const open = fs.open;
+            let moved = false;
+            // Interpose only to schedule real renames after path validation and
+            // before opening the attachment. Native descriptors and reads stay real.
+            const mocked = t.mock.method(fs, 'open', async (path, ...args) => {
+                const trigger = relocated === 'directory' ? '/race' : '/payload.bin';
+                if (moved || !String(path).endsWith(trigger)) {
+                    return open(path, ...args);
+                }
+                // Protected-file pinning also opens payload.bin; only race after
+                // its parent is the allowed attachment directory.
+                if (relocated !== 'directory' && (await fs.realpath(dirname(String(path)))) !== ancestor) {
+                    return open(path, ...args);
+                }
+                moved = true;
+                if (relocated === 'directory') {
+                    await rename(ancestor, join(workspace, 'parked'));
+                    await rename(child, ancestor);
+                } else {
+                    if (relocated === 'new-file') {
+                        await writeFile(join(child, 'payload.bin'), 'DO_NOT_EXPORT_DESCENDANT_CREDENTIALS');
+                    }
+                    await rename(join(child, 'payload.bin'), join(ancestor, 'payload.bin'));
+                }
+                return open(path, ...args);
+            });
+            syncBuiltinESMExports();
+            t.after(() => {
+                mocked.mock.restore();
+                syncBuiltinESMExports();
+            });
+            const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [protectedRoot] });
+            assert.equal(moved, true, 'the relocation must occur at the intended open boundary');
+            assert.equal((await stat(protectedRoot, { bigint: true })).ino, rootIdentity.ino);
+            assert.equal((await stat(join(ancestor, 'payload.bin'))).nlink, 1);
+            const asset = bundle.assets.find((asset) => asset.messageId === 'descendant-race');
+            assert.equal(asset.status, 'missing');
+            assert.equal(asset.data, undefined);
+            assert.equal(asset.source, './race/payload.bin');
+            assert.equal(bundle.assets.find((asset) => asset.source?.startsWith('data:')).data, 'AP8P');
+            assert.equal(
+                JSON.stringify(bundle).includes(Buffer.from('DO_NOT_EXPORT_DESCENDANT_CREDENTIALS').toString('base64')),
+                false,
+            );
+        },
+    );
+}
+
 test(
     'hard links to protected stores are unavailable without suppressing singly linked files or inline bytes',
     {
@@ -709,6 +785,39 @@ test('unavailable protected roots disable local embedding but preserve inline by
 });
 
 test(
+    'an incomplete protected subtree fails local embedding closed and releases partial pins',
+    { skip: process.platform !== 'linux' },
+    async (t) => {
+        const f = await fixture(t);
+        const root = join(f.options.workspace.path, '.runtime');
+        await mkdir(join(root, 'credentials'), { recursive: true });
+        await symlink(join(f.directory, 'unavailable'), join(root, 'credentials', 'linked-store'));
+        const open = fs.open;
+        const handles = [];
+        // Observe real descriptors only; the unsupported descendant is a real symlink.
+        const mocked = t.mock.method(fs, 'open', async (...args) => {
+            const handle = await open(...args);
+            handles.push(handle);
+            return handle;
+        });
+        syncBuiltinESMExports();
+        t.after(() => {
+            mocked.mock.restore();
+            syncBuiltinESMExports();
+        });
+        const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [root] });
+        assert.equal(bundle.assets.find((asset) => asset.source?.endsWith('attached.bin')).status, 'missing');
+        assert.equal(bundle.assets.find((asset) => asset.source?.startsWith('data:')).data, 'AP8P');
+        assert.equal(bundle.sessions[0].messages.length, 3);
+        assert.ok(bundle.completeness.some((issue) => issue.code === 'unavailable-attachment'));
+        assert.ok(handles.length > 0);
+        for (const handle of handles) {
+            await assert.rejects(handle.stat(), { code: 'EBADF' });
+        }
+    },
+);
+
+test(
     'protected directory pins and traversal descriptors close when capture fails',
     {
         skip: process.platform !== 'linux',
@@ -716,7 +825,8 @@ test(
     async (t) => {
         const f = await fixture(t);
         const root = join(f.options.workspace.path, '.runtime');
-        await mkdir(root);
+        await mkdir(join(root, 'credentials'), { recursive: true });
+        await writeFile(join(root, 'credentials', 'token'), 'PROTECTED_FIXTURE_TOKEN');
         const open = fs.open;
         const handles = [];
         const mocked = t.mock.method(fs, 'open', async (...args) => {

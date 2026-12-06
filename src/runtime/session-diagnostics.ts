@@ -1,5 +1,5 @@
 import { type BigIntStats, constants } from 'node:fs';
-import { type FileHandle, open, realpath } from 'node:fs/promises';
+import { type FileHandle, open, readdir, realpath } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Mastra } from '@mastra/core/mastra';
@@ -33,19 +33,20 @@ function decodePercentBytes(value: string): Buffer {
 
 interface AttachmentProtection {
     roots: string[];
-    directoryIds: Set<string>;
+    protectedIds: Set<string>;
     handles: FileHandle[];
+    directories: Map<FileHandle, BigIntStats>;
     available: boolean;
 }
 
-function directoryId(stats: BigIntStats): string {
+function fileIdentity(stats: BigIntStats): string {
     return `${stats.dev}:${stats.ino}`;
 }
 
-async function rejectProtectedDirectory(handle: FileHandle, directoryIds: ReadonlySet<string>): Promise<void> {
+async function rejectProtectedEntry(handle: FileHandle, protectedIds: ReadonlySet<string>): Promise<void> {
     const stats = await handle.stat({ bigint: true });
-    if (stats.isDirectory() && directoryIds.has(directoryId(stats))) {
-        throw new Error('Attachment traverses a protected application directory');
+    if (protectedIds.has(fileIdentity(stats))) {
+        throw new Error('Attachment traverses a protected application entry');
     }
 }
 
@@ -53,7 +54,7 @@ async function rejectProtectedDirectory(handle: FileHandle, directoryIds: Readon
 async function openCanonicalPath(
     path: string,
     directory: boolean,
-    directoryIds: ReadonlySet<string> = new Set(),
+    protectedIds: ReadonlySet<string> = new Set(),
 ): Promise<FileHandle> {
     // Node does not expose openat/openat2. Linux procfs gives each subsequent open
     // a stable directory descriptor; do not fall back to a racy pathname read.
@@ -63,14 +64,14 @@ async function openCanonicalPath(
     const flags = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;
     const handles = [await open('/', flags | constants.O_DIRECTORY)];
     try {
-        await rejectProtectedDirectory(handles[0], directoryIds);
+        await rejectProtectedEntry(handles[0], protectedIds);
         const components = path.split('/').filter(Boolean);
         for (const [index, component] of components.entries()) {
             const parent = handles[handles.length - 1];
             const directoryFlag = directory || index < components.length - 1 ? constants.O_DIRECTORY : 0;
             const handle = await open(`/proc/self/fd/${parent.fd}/${component}`, flags | directoryFlag);
             handles.push(handle);
-            await rejectProtectedDirectory(handle, directoryIds);
+            await rejectProtectedEntry(handle, protectedIds);
         }
         // Transfer ownership of the final handle to the caller; close every ancestor.
         return handles.pop()!;
@@ -79,33 +80,81 @@ async function openCanonicalPath(
     }
 }
 
+async function pinProtectedEntry(handle: FileHandle, protection: AttachmentProtection): Promise<void> {
+    protection.handles.push(handle);
+    const stats = await handle.stat({ bigint: true });
+    const identity = fileIdentity(stats);
+    if (protection.protectedIds.has(identity)) {
+        return;
+    }
+    protection.protectedIds.add(identity);
+    if (!stats.isDirectory()) {
+        if (!stats.isFile()) {
+            throw new Error('Unsupported protected application entry');
+        }
+        return;
+    }
+
+    // Pin every descendant, not just the root: a child can be renamed out while
+    // its parent stays in place. Keep descriptors open to prevent inode reuse.
+    protection.directories.set(handle, stats);
+    const flags = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;
+    for (const name of await readdir(`/proc/self/fd/${handle.fd}`)) {
+        const child = await open(`/proc/self/fd/${handle.fd}/${name}`, flags);
+        await pinProtectedEntry(child, protection);
+    }
+}
+
+async function verifyProtectedTree(protection: AttachmentProtection): Promise<void> {
+    for (const [handle, before] of protection.directories) {
+        const after = await handle.stat({ bigint: true });
+        if (after.ctimeNs !== before.ctimeNs || after.mtimeNs !== before.mtimeNs) {
+            protection.available = false;
+            throw new Error('Protected application directories changed during capture');
+        }
+    }
+}
+
 async function pinAttachmentProtection(roots: string[]): Promise<AttachmentProtection> {
-    const protection: AttachmentProtection = { roots: [], directoryIds: new Set(), handles: [], available: true };
+    const protection: AttachmentProtection = {
+        roots: [],
+        protectedIds: new Set(),
+        handles: [],
+        directories: new Map(),
+        available: true,
+    };
     try {
         for (const root of roots) {
             const path = await realpath(root);
             const handle = await openCanonicalPath(path, true);
-            protection.handles.push(handle);
-            const stats = await handle.stat({ bigint: true });
             protection.roots.push(path);
-            protection.directoryIds.add(directoryId(stats));
+            await pinProtectedEntry(handle, protection);
         }
+        // A mutation during enumeration may otherwise leave a new identity unpinned.
+        await verifyProtectedTree(protection);
     } catch {
-        // If a protected root cannot be pinned, inline bytes are still usable,
-        // but no local file can be safely classified for this capture.
+        // Incomplete or changing trees cannot safely classify local files.
+        // Release partial pins immediately, including on descriptor exhaustion.
         protection.available = false;
+        await Promise.all(protection.handles.splice(0).map((handle) => handle.close()));
+        protection.directories.clear();
     }
     return protection;
 }
 
 async function readAttachment(file: string, protection: AttachmentProtection): Promise<Buffer> {
-    const handle = await openCanonicalPath(file, false, protection.directoryIds);
+    await verifyProtectedTree(protection);
+    const handle = await openCanonicalPath(file, false, protection.protectedIds);
     try {
         const stats = await handle.stat({ bigint: true });
         if (!stats.isFile() || stats.nlink !== 1n) {
             throw new Error('Attachment is not a singly linked regular file');
         }
-        return await handle.readFile();
+        const bytes = await handle.readFile();
+        // New descendants created and moved after pinning are unknown identities;
+        // directory mutation must invalidate the bytes before they reach the bundle.
+        await verifyProtectedTree(protection);
+        return bytes;
     } finally {
         await handle.close();
     }
