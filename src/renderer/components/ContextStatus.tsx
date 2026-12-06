@@ -4,7 +4,8 @@ import type { AppSettings } from '../../shared/protocol';
 import type { AppController } from '../state/controller';
 import { formatTokens } from '../lib/format';
 import { contextWindowPercent } from '../../shared/context-feedback';
-import { runSessionCommand } from '../lib/session-commands';
+import { SESSION_COMMANDS, runSessionCommand } from '../lib/session-commands';
+import { useStore } from '../state/store';
 import { Icon, Spinner } from './ui';
 
 /** Retained memory is a useful context estimate, distinct from cumulative usage billed across turns. */
@@ -27,6 +28,9 @@ export function ContextStatus({
         settings?.compactionThresholdPercent,
         settings?.compactionModelId,
     ]);
+    const state = useStore(app.store);
+    const contextProgress = SESSION_COMMANDS.find((command) => command.id === '/context')!.progress;
+    const loading = state.commandProgress.get(connection.threadId) === contextProgress;
     const usage = view.contextWindow;
     const feedback = view.compaction;
     const compacting = feedback?.phase === 'observing' || feedback?.phase === 'reflecting';
@@ -44,6 +48,9 @@ export function ContextStatus({
               .filter(Boolean)
               .join('\n')
         : 'Context usage unavailable. Click to retry and inspect retained context.';
+    const label = usage
+        ? `Retained context ~${Math.round(percent)}% · ${formatTokens(usage.estimatedTokens)} / ${formatTokens(usage.contextWindowTokens)}`
+        : 'Context unavailable';
     return (
         <div className="htp-context-status">
             <span
@@ -70,18 +77,17 @@ export function ContextStatus({
                 type="button"
                 className="htp-context-usage"
                 title={title}
-                aria-label="Inspect context window usage"
+                aria-label={loading ? 'Reading retained context' : 'Inspect context window usage'}
+                aria-busy={loading}
+                disabled={loading}
                 onClick={() =>
                     void runSessionCommand(app, connection, '/context', '').catch((error: unknown) =>
                         app.fail(error, 'Reading context'),
                     )
                 }
             >
-                <span>
-                    {usage
-                        ? `Retained context ~${Math.round(percent)}% · ${formatTokens(usage.estimatedTokens)} / ${formatTokens(usage.contextWindowTokens)}`
-                        : 'Context unavailable'}
-                </span>
+                {loading && <Spinner size={13} />}
+                <span role={loading ? 'status' : undefined}>{loading ? 'Reading context…' : label}</span>
                 {usage && (
                     <span
                         className="htp-context-usage__track"

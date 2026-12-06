@@ -229,18 +229,11 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             }
             setText('');
             setDismissed(false);
-            app.set((state) => ({ commandProgress: new Map(state.commandProgress).set(threadId, command.progress) }));
             try {
                 await runSessionCommand(app, session.connection, command.id, args);
             } catch (error) {
                 setText((current) => current || raw);
                 app.fail(error, `Running ${command.id}`);
-            } finally {
-                app.set((state) => {
-                    const commandProgress = new Map(state.commandProgress);
-                    commandProgress.delete(threadId);
-                    return { commandProgress };
-                });
             }
             return;
         }
