@@ -15,6 +15,8 @@ import { homeRelative, truncate } from '../lib/format';
 import { workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
+import type { ModelRouterDefinition } from '../../shared/model-router';
+import { ModelRouterEditor } from './ModelRouterEditor';
 import { Dropdown, DropdownItem, Icon, IconButton } from './ui';
 
 type Section = 'instructions' | 'skills' | 'agents' | 'routers' | 'mcp' | 'lsp' | 'hooks' | 'tools';
@@ -164,7 +166,16 @@ interface ViewProps {
     readonly open: (path: string) => void;
 }
 
-function ModelRoutersTable({ view, home, open }: ViewProps): React.ReactNode {
+function ModelRoutersTable({
+    view,
+    home,
+    open,
+    onCreate,
+    onEdit,
+}: ViewProps & {
+    readonly onCreate: () => void;
+    readonly onEdit: (router: ModelRouterDefinition) => void;
+}): React.ReactNode {
     return (
         <>
             <p className="htp-text-muted">
@@ -172,6 +183,9 @@ function ModelRoutersTable({ view, home, open }: ViewProps): React.ReactNode {
                 <code> model-routers/</code> folder. Editing a file affects new selections, not an existing fixed
                 session.
             </p>
+            <button type="button" className="cyber-btn cyber-btn--sm" onClick={onCreate}>
+                <Icon name="plus" size={14} /> New model router
+            </button>
             {view.modelRouters.length === 0 && <p className="htp-text-muted">No valid model routers discovered.</p>}
             {view.modelRouters.length > 0 && (
                 <Table head={['Router', 'Routes', 'Path']}>
@@ -190,6 +204,13 @@ function ModelRoutersTable({ view, home, open }: ViewProps): React.ReactNode {
                             </td>
                             <td>
                                 <FileLink path={router.path} home={home} onOpen={open} />
+                                <button
+                                    type="button"
+                                    className="cyber-btn cyber-btn--sm"
+                                    onClick={() => onEdit(router)}
+                                >
+                                    Edit router
+                                </button>
                             </td>
                         </tr>
                     ))}
@@ -855,6 +876,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
     const state = useStore(app.store);
     const [section, setSection] = useState<Section>('instructions');
     const [preferredScope, setPreferredScope] = useState<CreationScope>('workspace');
+    const [routerEditor, setRouterEditor] = useState<ModelRouterDefinition | null | undefined>();
     const view = state.customizations;
     const workspacePath = state.customizationsWorkspacePath;
     const home = state.runtime?.homeDir;
@@ -869,6 +891,44 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
             .catch((error: unknown) => app.fail(error, 'Reloading customizations'));
     };
     const props: ViewProps = { app, view: view ?? emptyView(), home, open };
+
+    function createRouter(): void {
+        setSection('routers');
+        setRouterEditor(null);
+    }
+
+    function routerSaved(path: string): void {
+        setRouterEditor(undefined);
+        app.filesChanged();
+        app.toast('success', 'Model router saved', path);
+        void app.api
+            .refreshWorkspace(workspacePath, { force: false })
+            .then(() => Promise.all([app.loadCustomizations(workspacePath), app.loadModelRouters()]))
+            .catch((error: unknown) => app.fail(error, 'Router saved; refreshing customizations'));
+    }
+
+    function renderRouters(): React.ReactNode {
+        if (routerEditor !== undefined) {
+            return (
+                <ModelRouterEditor
+                    key={routerEditor?.path ?? 'new'}
+                    app={app}
+                    router={routerEditor}
+                    onSaved={routerSaved}
+                    onCancel={() => setRouterEditor(undefined)}
+                />
+            );
+        }
+        return (
+            <ModelRoutersTable
+                {...props}
+                view={{ ...props.view, modelRouterIssues: state.modelRouterIssues ?? props.view.modelRouterIssues }}
+                onCreate={createRouter}
+                onEdit={setRouterEditor}
+            />
+        );
+    }
+
     return (
         <div className="htp-view">
             <header className="htp-view__header">
@@ -896,25 +956,36 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                         </>
                     }
                 >
-                    {(close) =>
-                        creationRoot &&
-                        TEMPLATES.map((template) => (
+                    {(close) => (
+                        <>
                             <DropdownItem
-                                key={template.title}
-                                icon={template.icon}
+                                icon="git-branch"
                                 onSelect={() => {
                                     close();
-                                    void createFromTemplate(app, template, {
-                                        root: creationRoot,
-                                        scope,
-                                        workspacePath,
-                                    });
+                                    createRouter();
                                 }}
                             >
-                                {template.title}
+                                Model router (personal)
                             </DropdownItem>
-                        ))
-                    }
+                            {creationRoot &&
+                                TEMPLATES.map((template) => (
+                                    <DropdownItem
+                                        key={template.title}
+                                        icon={template.icon}
+                                        onSelect={() => {
+                                            close();
+                                            void createFromTemplate(app, template, {
+                                                root: creationRoot,
+                                                scope,
+                                                workspacePath,
+                                            });
+                                        }}
+                                    >
+                                        {template.title}
+                                    </DropdownItem>
+                                ))}
+                        </>
+                    )}
                 </Dropdown>
             </header>
             <p className="htp-view__intro">
@@ -946,10 +1017,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                 ) : section === 'agents' ? (
                     <AgentsTable {...props} />
                 ) : section === 'routers' ? (
-                    <ModelRoutersTable
-                        {...props}
-                        view={{ ...view, modelRouterIssues: state.modelRouterIssues ?? view.modelRouterIssues }}
-                    />
+                    renderRouters()
                 ) : section === 'mcp' ? (
                     <McpTable {...props} />
                 ) : section === 'hooks' ? (
