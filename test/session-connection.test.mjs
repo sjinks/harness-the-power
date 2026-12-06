@@ -38,10 +38,12 @@ test(
             contextWindow: () => {
                 switch (++contextCalls) {
                     case 1:
-                        return Promise.resolve(initial);
                     case 2:
-                        return staleContext.promise;
+                        // Opening reads the initial snapshot and reloads after subscribing.
+                        return Promise.resolve(initial);
                     case 3:
+                        return staleContext.promise;
+                    case 4:
                         reloadStarted.resolve();
                         return reloadContext.promise;
                     default:
