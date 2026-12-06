@@ -744,6 +744,66 @@ test('rewritten messages and automated continuation signals do not renew executi
     }
 });
 
+function omContinuation() {
+    return {
+        id: 'om-continuation',
+        role: 'user',
+        createdAt: new Date(0),
+        content: {
+            format: 2,
+            parts: [
+                { type: 'text', text: '<system-reminder>Continue naturally with the conversation.</system-reminder>' },
+            ],
+        },
+    };
+}
+
+test('observational memory compaction preserves the consumed step budget', async () => {
+    const f = fixture({ maxSteps: 2 });
+    await f.input();
+    f.output(0, 'Working');
+    // Native OM can prune the actual user message and leave only its prompt reminder.
+    f.context.messages = [omContinuation()];
+    await f.input();
+    f.output(0, 'Continuing');
+    await assert.rejects(f.input(), /2-step budget was exhausted/);
+});
+
+test('observational memory compaction preserves the previously reported token usage', async () => {
+    const f = fixture({ maxTokens: 10 });
+    await f.input();
+    f.output(0, 'Working', 4);
+    f.context.messages = [omContinuation()];
+    await f.input();
+    f.output(0, 'Continuing', 6);
+    await assert.rejects(f.input(), /10-token budget was exhausted \(10 reported input\/output tokens/);
+});
+
+test('an actual new user message after observational memory compaction renews both exhausted budgets', async () => {
+    for (const role of ['user', 'signal']) {
+        const f = fixture({ maxSteps: 2, maxTokens: 10 });
+        await f.input();
+        f.output(0, 'Working', 4);
+        f.context.messages = [omContinuation()];
+        await f.input();
+        f.output(0, 'Continuing', 6);
+        f.context.messages.push({
+            id: 'steering-request',
+            role,
+            content: {
+                format: 2,
+                parts: [{ type: 'text', text: 'Continue with the updated requirement.' }],
+                ...(role === 'signal' && { metadata: { signal: { type: 'user' } } }),
+            },
+        });
+        await f.input();
+        f.output(0, 'Working on the update', 5);
+        await f.input();
+        f.output(0, 'Finishing the update', 5);
+        await assert.rejects(f.input(), /2-step budget was exhausted/, role);
+    }
+});
+
 test('token accounting adds each step once and falls back to input plus output only when total is absent', async () => {
     for (const withTotal of [true, false]) {
         const f = fixture({ maxTokens: 10 });

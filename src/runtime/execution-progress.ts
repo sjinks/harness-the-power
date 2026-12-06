@@ -372,9 +372,11 @@ export class ExecutionProgressProcessor implements Processor {
         }
         const user = args.messages.findLast(
             (message) =>
-                message.role === 'user' ||
-                (message.role === 'signal' &&
-                    (message.content.metadata?.signal as { type?: string } | undefined)?.type === 'user'),
+                // Mastra's Observational Memory inserts this prompt-only user-role reminder after compaction.
+                message.id !== 'om-continuation' &&
+                (message.role === 'user' ||
+                    (message.role === 'signal' &&
+                        (message.content.metadata?.signal as { type?: string } | undefined)?.type === 'user')),
         );
         if (user) {
             // Hooks and context compaction may rewrite content; only a new message renews the budget.
