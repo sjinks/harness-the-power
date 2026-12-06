@@ -524,7 +524,8 @@ progress. Bounded whole-read digests prevent repeated large batches from churnin
 small ranges and fetching only missing lines after truncation.
 Successful distinct file edits and new shell operations conservatively invalidate earlier verification evidence,
 once per equivalent operation so alternating old commands cannot continually reset the guard. Live user updates
-reset repetition evidence without replenishing execution budgets. Process-output polling and unfinished tool calls
+reset repetition evidence and replenish the step and token budgets. Rewriting an existing message does not reset them.
+Process-output polling and unfinished tool calls
 are exempt from the repetition heuristic. Calls are not cached or silently skipped; this is a conservative repetition
 detector, not semantic proof of progress or a filesystem fingerprint cache. A repeated opaque command that changes
 files but produces identical output may still look stagnant; obtain fresh evidence of those changes rather than
@@ -540,8 +541,11 @@ also available through `GET` / `PUT /htp/settings`:
 | `goalMaxRuns`            | 12      | 1–1,000                    |
 
 Each execution snapshots its limits when it starts. Changing settings does not shorten, extend, or resume work already
-running or paused. New executions use the new values; a live user update does not replenish the current execution's
-budgets. Steps and reported worker input/output tokens are checked between model calls, not while a tool is running.
+running or paused. New executions use the new values. Each new user message (including a live update) replenishes
+the step and token allowances using the execution's snapshotted limits. Automated continuation signals do not.
+Steps and reported worker input/output tokens are checked between model calls, not while a tool is running.
+Tokens are summed once per worker model call, including repeated and cached input context; this measures total
+processed tokens, not unique conversation text or context-window occupancy.
 The token setting is not an aggregate cost cap for goal judges or subagents. These limits do not automatically approve
 anything. If an active goal stalls or exhausts an execution budget, its paused reason is saved; inspect the outstanding
 work before using `/goal resume`. Progress guidance also applies when the system prompt is overridden.

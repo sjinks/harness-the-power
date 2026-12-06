@@ -133,12 +133,12 @@ const EXECUTION_FIELDS = [
     {
         key: 'executionMaxSteps',
         label: 'Model steps per execution',
-        hint: 'Worker model calls allowed before the execution pauses.',
+        hint: 'Worker model calls allowed before pausing. Sending a new message resets this budget.',
     },
     {
         key: 'executionMaxTokens',
         label: 'Reported tokens per execution',
-        hint: 'Reported worker input and output tokens, checked between steps. This is not a total cost cap.',
+        hint: 'Input and output tokens summed across worker calls, including repeated and cached input. Sending a new message resets this budget; this is not a total cost cap.',
     },
     {
         key: 'executionStagnantSteps',
