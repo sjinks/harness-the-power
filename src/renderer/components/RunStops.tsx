@@ -20,7 +20,9 @@ export function RunStops({
 }): React.ReactNode {
     const current = currentRunStop(view.runStatus);
     const stops = view.runStatus?.stops ?? [];
-    const showTransientError = Boolean(view.runError && !current);
+    const showTransientError = Boolean(
+        view.runError && !view.running && !current && view.runStatus?.current?.state !== 'complete',
+    );
     return (
         <section aria-label="Run stop history" className="htp-run-stops">
             {stops.map((stop) => {

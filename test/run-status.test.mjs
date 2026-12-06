@@ -138,6 +138,63 @@ test('terminal non-retryable failures persist before any assistant message and d
     );
 });
 
+for (const wrapped of [false, true]) {
+    test(`provider retryability is recovered from the ${wrapped ? 'cause' : 'error'} when the event omits it`, async () => {
+        const f = fixture();
+        const providerError = Object.assign(new Error('Provider rejected the request'), { isRetryable: false });
+        const error = wrapped ? new Error('Provider request failed', { cause: providerError }) : providerError;
+        f.journal.event(f.session, { type: 'error', error });
+        const saved = await f.journal.read(f.session);
+        assert.equal(currentRunStop(saved).kind, 'failed');
+        assert.equal(saved.stops[0].reason, error.message);
+        assert.equal(saved.stops[0].recoverable, false);
+    });
+}
+
+test('non-retryable errors remain the terminal cause when teardown fails before agent_end', async () => {
+    const f = fixture();
+    await f.journal.begin(f.session);
+    f.running(true);
+    f.journal.event(f.session, { type: 'error', error: new Error('Provider rejection'), retryable: false });
+    f.journal.event(f.session, { type: 'error', error: new Error('Cleanup failed') });
+    f.running(false);
+    f.journal.event(f.session, { type: 'agent_end', reason: 'error' });
+    const saved = await f.journal.read(f.session);
+    assert.equal(currentRunStop(saved).kind, 'failed');
+    assert.equal(saved.stops[0].reason, 'Provider rejection');
+    assert.equal(saved.stops[0].recoverable, false);
+});
+
+test('lease loss takes precedence over a stale retryable error', async () => {
+    const f = fixture();
+    await f.journal.begin(f.session);
+    f.running(true);
+    f.journal.event(f.session, { type: 'error', error: new Error('Transient provider failure'), retryable: true });
+    f.running(false);
+    f.journal.event(f.session, { type: 'agent_end', reason: 'aborted', abortReason: 'thread-lease-lost' });
+    const saved = await f.journal.read(f.session);
+    assert.equal(currentRunStop(saved).kind, 'interrupted');
+    assert.equal(saved.stops[0].reason, 'The run was interrupted: thread-lease-lost.');
+    assert.equal(saved.stops[0].recoverable, false);
+});
+
+test('trailing terminal events cannot replace lease loss and agent_start creates a fresh lifecycle', async () => {
+    const f = fixture();
+    await f.journal.begin(f.session);
+    f.journal.event(f.session, { type: 'agent_end', reason: 'aborted', abortReason: 'thread-lease-lost' });
+    const saved = await f.journal.read(f.session);
+    assert.equal(currentRunStop(saved).recoverable, false);
+    for (const reason of ['aborted', 'error', 'complete', 'suspended']) {
+        f.journal.event(f.session, { type: 'agent_end', reason });
+        assert.deepEqual(await f.journal.read(f.session), saved);
+    }
+    f.journal.event(f.session, { type: 'agent_start' });
+    const next = await f.journal.read(f.session);
+    assert.notEqual(next.current.id, saved.current.id);
+    assert.equal(next.current.state, 'running');
+    assert.deepEqual(next.stops, saved.stops);
+});
+
 test('a marker from an earlier runtime becomes one persistent interruption with an honest unknown-cause fallback', async () => {
     const f = fixture();
     await f.journal.begin(f.session);
@@ -194,14 +251,33 @@ test('legacy native error metadata and incomplete tool-only tails recover reason
     };
     f.messages([message]);
     assert.equal(currentRunStop(await f.journal.read(f.session)).reason, 'Recorded provider failure');
-    const incomplete = fixture();
-    incomplete.messages([
-        { ...message, content: { parts: [{ type: 'tool-invocation' }], metadata: { stopReason: 'tool-calls' } } },
-    ]);
-    assert.match(
-        currentRunStop(await incomplete.journal.read(incomplete.session)).reason,
-        /no recorded completion or precise stop reason/,
-    );
+    for (const stopReason of ['tool-calls', 'tool_use']) {
+        const incomplete = fixture();
+        incomplete.messages([
+            {
+                ...message,
+                content: {
+                    format: 2,
+                    parts: [
+                        {
+                            type: 'tool-invocation',
+                            toolInvocation: {
+                                state: 'result',
+                                toolCallId: 'call',
+                                toolName: 'read_file',
+                                result: 'value',
+                            },
+                        },
+                    ],
+                    metadata: { stopReason },
+                },
+            },
+        ]);
+        const stop = currentRunStop(await incomplete.journal.read(incomplete.session));
+        assert.equal(stop.kind, 'interrupted');
+        assert.equal(stop.recoverable, true);
+        assert.match(stop.reason, /no recorded completion or precise stop reason/);
+    }
     const completed = fixture();
     completed.messages([
         { ...message, content: { parts: [{ type: 'text', text: 'Done' }], metadata: { stopReason: 'stop' } } },

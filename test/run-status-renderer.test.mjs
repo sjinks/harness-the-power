@@ -147,6 +147,32 @@ test('pending approvals and unrecoverable reasons explain why direct continuatio
     assert.match(f.markup(), /Continuation is unavailable/);
 });
 
+test('fallback errors appear only for inactive runs without recorded completion or a persisted stop', async (t) => {
+    const f = await fixture(t);
+    const error = 'Stale provider failure';
+    const current = {
+        id: 'run',
+        runtimeId: 'runtime',
+        startedAt: '2026-01-01T00:00:00Z',
+        state: 'running',
+    };
+    for (const scenario of [
+        { name: 'active run', running: true, current, visible: false },
+        { name: 'recorded success', running: false, current: { ...current, state: 'complete' }, visible: false },
+        { name: 'inactive incomplete run', running: false, current, visible: true },
+        { name: 'legacy session without a marker', running: false, current: null, visible: true },
+    ]) {
+        f.connection.view.set(() => ({
+            running: scenario.running,
+            runError: error,
+            runStatus: { version: 1, current: scenario.current, stops: [] },
+        }));
+        const markup = f.markup();
+        assert.equal(markup.includes(error), scenario.visible, scenario.name);
+        assert.equal(markup.includes('The run stopped'), scenario.visible, scenario.name);
+    }
+});
+
 test('retryable provider events do not mislabel an active retry as a stopped run', async (t) => {
     const f = await fixture(t);
     f.event({ type: 'agent_start' });

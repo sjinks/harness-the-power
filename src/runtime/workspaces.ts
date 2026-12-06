@@ -2025,11 +2025,17 @@ export class WorkspaceManager {
         if (!session) {
             throw new RouteError('Session not found', 404);
         }
-        if ((preparing || session.suspensions.hasPending() || session.approval.isArmed()) && !session.run.isRunning()) {
-            await this.#runStatus.begin(session);
+        try {
+            if (
+                (preparing || session.suspensions.hasPending() || session.approval.isArmed()) &&
+                !session.run.isRunning()
+            ) {
+                await this.#runStatus.begin(session);
+            }
+            await this.#runStatus.requestedStop(session, 'cancelled', 'The user cancelled the run.');
+        } finally {
+            session.abort();
         }
-        await this.#runStatus.requestedStop(session, 'cancelled', 'The user cancelled the run.');
-        session.abort();
     }
 
     async continueSession(workspace: OpenWorkspace, threadId: string, stopId: string): Promise<void> {
