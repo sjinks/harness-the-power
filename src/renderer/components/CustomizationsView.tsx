@@ -21,6 +21,10 @@ import { Dropdown, DropdownItem, Icon, IconButton } from './ui';
 
 type Section = 'instructions' | 'skills' | 'agents' | 'routers' | 'mcp' | 'lsp' | 'hooks' | 'tools';
 type Scope = 'user' | 'workspace' | 'builtin';
+interface RouterEditorSession {
+    router: ModelRouterDefinition | null;
+    key: number;
+}
 
 const SECTIONS: { id: Section; label: string; count: (view: Customizations) => number }[] = [
     { id: 'instructions', label: 'Instructions', count: (view) => view.instructions.length },
@@ -876,7 +880,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
     const state = useStore(app.store);
     const [section, setSection] = useState<Section>('instructions');
     const [preferredScope, setPreferredScope] = useState<CreationScope>('workspace');
-    const [routerEditor, setRouterEditor] = useState<ModelRouterDefinition | null | undefined>();
+    const [routerEditor, setRouterEditor] = useState<RouterEditorSession>();
     const view = state.customizations;
     const workspacePath = state.customizationsWorkspacePath;
     const home = state.runtime?.homeDir;
@@ -892,13 +896,17 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
     };
     const props: ViewProps = { app, view: view ?? emptyView(), home, open };
 
+    function editRouter(router: ModelRouterDefinition | null): void {
+        setRouterEditor((current) => ({ router, key: (current?.key ?? 0) + 1 }));
+    }
+
     function createRouter(): void {
         setSection('routers');
-        setRouterEditor(null);
+        editRouter(null);
     }
 
     function routerSaved(path: string): void {
-        setRouterEditor(undefined);
+        setRouterEditor((current) => (current === routerEditor ? undefined : current));
         app.filesChanged();
         app.toast('success', 'Model router saved', path);
         void app.api
@@ -911,9 +919,9 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
         if (routerEditor !== undefined) {
             return (
                 <ModelRouterEditor
-                    key={routerEditor?.path ?? 'new'}
+                    key={routerEditor.key}
                     app={app}
-                    router={routerEditor}
+                    router={routerEditor.router}
                     onSaved={routerSaved}
                     onCancel={() => setRouterEditor(undefined)}
                 />
@@ -924,7 +932,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                 {...props}
                 view={{ ...props.view, modelRouterIssues: state.modelRouterIssues ?? props.view.modelRouterIssues }}
                 onCreate={createRouter}
-                onEdit={setRouterEditor}
+                onEdit={editRouter}
             />
         );
     }
@@ -1008,6 +1016,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                 ))}
             </div>
             <div className="htp-view__body">
+                {view && <div hidden={section !== 'routers'}>{renderRouters()}</div>}
                 {!view ? (
                     <p className="htp-text-muted">Loading…</p>
                 ) : section === 'instructions' ? (
@@ -1016,9 +1025,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                     <SkillsTable {...props} />
                 ) : section === 'agents' ? (
                     <AgentsTable {...props} />
-                ) : section === 'routers' ? (
-                    renderRouters()
-                ) : section === 'mcp' ? (
+                ) : section === 'routers' ? null : section === 'mcp' ? (
                     <McpTable {...props} />
                 ) : section === 'hooks' ? (
                     <HooksTable {...props} />
