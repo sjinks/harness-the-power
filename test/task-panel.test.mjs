@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { createServer } from 'vite';
+
+const server = await createServer({ configFile: false, server: { middlewareMode: true }, appType: 'custom' });
+after(() => server.close());
+const { SessionConnection } = await server.ssrLoadModule('/src/renderer/hooks/useSession.ts');
+
+const initialTasks = [1, 2, 3, 4].map((id) => ({
+    id: String(id),
+    content: `Task ${id}`,
+    activeForm: `Working on task ${id}`,
+    status: id <= 2 ? 'completed' : 'pending',
+}));
+const completedTasks = initialTasks.map((task) => ({ ...task, status: 'completed' }));
+
+async function fixture(t) {
+    let subscription;
+    let readState = async () => ({ tasks: initialTasks });
+    // Fake only the transport: exercise the real connection's event and snapshot handling.
+    const session = {
+        state: () => readState(),
+        listMessages: async () => ({ messages: [] }),
+        getPermissions: async () => ({}),
+        subscribe: async (options) => {
+            subscription = options;
+            return { unsubscribe() {} };
+        },
+    };
+    const api = {
+        mastra: { getAgentController: () => ({ session: () => session }) },
+        resumeSession: async () => undefined,
+        goal: async () => null,
+        sessionRouting: async () => ({ turns: [] }),
+        contextWindow: async () => null,
+    };
+    const connection = new SessionConnection(api, {
+        controllerId: 'controller',
+        threadId: 'thread',
+        onChanged() {},
+        onError(error) {
+            assert.fail(error);
+        },
+    });
+    t.after(() => connection.close());
+    await connection.open();
+    return {
+        connection,
+        event: (event) => subscription.onEvent(event),
+        reconnect: () => subscription.onReconnect(),
+        state: (reader) => {
+            readState = reader;
+        },
+    };
+}
+
+function waitForTasks(connection, expected) {
+    if (connection.view.state.tasks === expected) {
+        return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+        const unsubscribe = connection.view.subscribe(() => {
+            if (connection.view.state.tasks === expected) {
+                unsubscribe();
+                resolve();
+            }
+        });
+    });
+}
+
+test('successive task events advance the panel from 2/4 to 4/4 during a run', { timeout: 10000 }, async (t) => {
+    const { connection, event } = await fixture(t);
+    assert.deepEqual(
+        connection.view.state.tasks.map(({ status }) => status),
+        ['completed', 'completed', 'pending', 'pending'],
+    );
+    event({ type: 'agent_start' });
+    const thirdCompleted = initialTasks.map((task) => (task.id === '3' ? { ...task, status: 'completed' } : task));
+    event({ type: 'task_updated', tasks: thirdCompleted });
+    assert.equal(connection.view.state.tasks.filter(({ status }) => status === 'completed').length, 3);
+    event({
+        type: 'task_updated',
+        tasks: thirdCompleted.map((task) => (task.id === '4' ? { ...task, status: 'in_progress' } : task)),
+    });
+    assert.equal(connection.view.state.tasks[3].status, 'in_progress');
+    event({ type: 'task_updated', tasks: completedTasks });
+    assert.deepEqual(
+        connection.view.state.tasks.map(({ status }) => status),
+        ['completed', 'completed', 'completed', 'completed'],
+    );
+});
+
+for (const trigger of ['agent_end', 'reconnect']) {
+    test(`${trigger} restores authoritative tasks after missed updates`, { timeout: 10000 }, async (t) => {
+        const fixtureState = await fixture(t);
+        fixtureState.state(async () => ({ tasks: completedTasks }));
+        const restored = waitForTasks(fixtureState.connection, completedTasks);
+        if (trigger === 'reconnect') {
+            fixtureState.reconnect();
+        } else {
+            fixtureState.event({ type: trigger });
+        }
+        await restored;
+        assert.deepEqual(fixtureState.connection.view.state.tasks, completedTasks);
+    });
+}
+
+test('an older snapshot cannot overwrite task events received during reload', { timeout: 10000 }, async (t) => {
+    const { connection, event, state } = await fixture(t);
+    const pending = Promise.withResolvers();
+    const reloaded = Promise.withResolvers();
+    state(() => pending.promise);
+    const unsubscribe = connection.view.subscribe(() => {
+        if (connection.view.state.modeId === 'reloaded') {
+            reloaded.resolve();
+        }
+    });
+    t.after(unsubscribe);
+    event({ type: 'agent_end' });
+    event({ type: 'task_updated', tasks: completedTasks });
+    pending.resolve({ modeId: 'reloaded', tasks: initialTasks });
+    await reloaded.promise;
+    assert.deepEqual(connection.view.state.tasks, completedTasks);
+});
+
+test('reconnection can clear a task list removed on the server', { timeout: 10000 }, async (t) => {
+    const { connection, reconnect, state } = await fixture(t);
+    const empty = [];
+    state(async () => ({ tasks: empty }));
+    const restored = waitForTasks(connection, empty);
+    reconnect();
+    await restored;
+    assert.deepEqual(connection.view.state.tasks, []);
+});

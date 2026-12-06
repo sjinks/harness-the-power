@@ -997,7 +997,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                         </Alert>
                     );
                 })}
-                <TaskList tasks={display?.tasks ?? []} />
+                <TaskList tasks={view.tasks} />
                 <FollowUps items={view.queuedMessages} />
                 {(view.running || tokens) && (
                     <div className="htp-working">
