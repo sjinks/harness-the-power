@@ -17,6 +17,8 @@ interface RawTool {
     execute?: (args: unknown, context: Record<string, unknown>) => Promise<unknown>;
 }
 
+const executedArguments = new WeakMap<object, { value: unknown }>();
+
 /** The Code Mode tool while it is built: filled in by {@link CodeMode.prepare}. */
 interface CodeTool {
     id: string;
@@ -55,7 +57,7 @@ function nestedOf(tools: ToolsInput, allowed: readonly string[] | undefined): To
     for (const name of CODE_MODE_TOOLS) {
         const tool = tools[name];
         if (tool && (!allowed || allowed.includes(name))) {
-            nested[name] = checked(name, tool as RawTool) as ToolsInput[string];
+            nested[name] = tool;
         }
     }
     return nested;
@@ -70,22 +72,48 @@ function checked(name: string, tool: RawTool): RawTool {
     return {
         ...tool,
         execute: async (args, context) => {
+            const effective = executedArguments.get(context);
+            if (effective) {
+                effective.value = args;
+            }
+            const parsed = inputSchema.safeParse(args);
+            if (!parsed.success) {
+                const problems = parsed.error.issues
+                    .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+                    .join('; ');
+                throw new Error(`Invalid input for tool "${name}": ${problems}`);
+            }
+            if (effective) {
+                effective.value = parsed.data;
+            }
+            return execute.call(tool, parsed.data, context);
+        },
+    };
+}
+
+/** Record post-hook outcomes using the validated arguments that actually reached the executor. */
+function recorded(name: string, tool: RawTool): RawTool {
+    const { execute } = tool;
+    if (!execute) {
+        return tool;
+    }
+    return {
+        ...tool,
+        execute: async (args, context) => {
+            const callContext = { ...context };
+            const effective = { value: args };
+            executedArguments.set(callContext, effective);
             try {
-                const parsed = inputSchema.safeParse(args);
-                if (!parsed.success) {
-                    const problems = parsed.error.issues
-                        .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
-                        .join('; ');
-                    throw new Error(`Invalid input for tool "${name}": ${problems}`);
-                }
-                const result = await execute.call(tool, parsed.data, context);
-                recordNestedRead(context.requestContext, name, parsed.data, result);
+                const result = await execute.call(tool, args, callContext);
+                recordNestedRead(context.requestContext, name, effective.value, result);
                 return result;
             } catch (error) {
-                recordNestedRead(context.requestContext, name, args, {
+                recordNestedRead(context.requestContext, name, effective.value, {
                     error: error instanceof Error ? { name: error.name, message: error.message } : String(error),
                 });
                 throw error;
+            } finally {
+                executedArguments.delete(callContext);
             }
         },
     };
@@ -114,7 +142,14 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
         preparing ??= (async () => {
             const plain = await source.plainTools();
             for (const entry of tools.values()) {
-                const nested = nestedOf(source.hooks.nestedTools(plain), entry.allowed);
+                const validated = Object.fromEntries(
+                    Object.entries(plain).map(([name, tool]) => [name, checked(name, tool as RawTool)]),
+                ) as ToolsInput;
+                const hooked = nestedOf(source.hooks.nestedTools(validated), entry.allowed);
+                // Observe the final hook result, while validation remains immediately around the raw executor.
+                const nested = Object.fromEntries(
+                    Object.entries(hooked).map(([name, tool]) => [name, recorded(name, tool as RawTool)]),
+                ) as ToolsInput;
                 const made = createCodeMode({ tools: nested }, (transport ??= new QuickJsCodeModeTransport()));
                 entry.tool.description = `${SUMMARY}\n\nRead focused file ranges (start with at most 100 lines). If a result is truncated, request only the missing lines in a smaller range; do not repeat the same oversized read. Reuse code already inspected unless it changed or a specific missing detail is needed.\n\n${createCodeModeInstructions({ tools: nested })}`;
                 entry.tool.outputSchema = made.tool.outputSchema as ZodType | undefined;

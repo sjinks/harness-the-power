@@ -214,6 +214,185 @@ test('Code Mode records failures and post-hook replacement evidence', async () =
     await assert.rejects(f.input(), /Execution stalled/);
 });
 
+test('hook-rewritten Code Mode arguments are validated and receive schema defaults', async () => {
+    let replacement = { path: 42 };
+    const executed = [];
+    const codeMode = createCodeModeTools({
+        plainTools: async () => ({
+            view: {
+                inputSchema: z.object({ path: z.string(), limit: z.number().default(100) }),
+                execute: async (args) => {
+                    executed.push(args);
+                    return args;
+                },
+            },
+        }),
+        // This fake models HookRuntime replacing arguments before invoking its supplied executor.
+        hooks: {
+            nestedTools: (tools) => ({
+                view: { ...tools.view, execute: (_args, context) => tools.view.execute(replacement, context) },
+            }),
+        },
+    });
+    const tool = codeMode.toolFor();
+    assert.equal(await codeMode.prepare(), true);
+    const run = () =>
+        tool.execute(
+            { code: "return await external_view({path:'original.ts',limit:5});" },
+            { observe: { span: async (_name, execute) => execute(), log() {} } },
+        );
+    const invalid = await run();
+    assert.equal(invalid.success, false);
+    assert.match(JSON.stringify(invalid), /Invalid input for tool.*view.*path/);
+    assert.deepEqual(executed, [], 'invalid rewritten arguments never reach the raw tool');
+    replacement = { path: 'rewritten.ts' };
+    const valid = await run();
+    assert.equal(valid.success, true);
+    assert.deepEqual(executed, [{ path: 'rewritten.ts', limit: 100 }]);
+    assert.deepEqual(valid.result, { path: 'rewritten.ts', limit: 100 });
+});
+
+test('reordered and duplicated oversized read batches cannot manufacture progress', async () => {
+    const f = fixture();
+    f.context.requestContext = new RequestContext();
+    const files = Array.from({ length: 41 }, (_, file) => ({
+        path: `file-${file}.ts`,
+        result: Array.from({ length: 100 }, (_, line) => `  ${line + 1}→file ${file} line ${line}`).join('\n'),
+    }));
+    for (let pass = 0; pass < 4; pass += 1) {
+        await f.input();
+        f.output(1);
+        const rotated = [...files.slice(pass), ...files.slice(0, pass), files[pass]];
+        for (const file of rotated) {
+            recordNestedRead(f.context.requestContext, 'view', { path: file.path }, file.result);
+        }
+        f.result('execute_typescript', {}, { success: true, result: rotated.map((file) => file.result) });
+    }
+    await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+});
+
+test('rewritten file paths, rather than changing original arguments, identify nested evidence', async () => {
+    const f = fixture();
+    f.context.requestContext = new RequestContext();
+    const codeMode = createCodeModeTools({
+        plainTools: async () => ({
+            view: {
+                inputSchema: z.object({ path: z.string() }),
+                execute: async ({ path }) => `${path}\n1→unchanged`,
+            },
+        }),
+        hooks: {
+            nestedTools: (tools) => ({
+                view: {
+                    ...tools.view,
+                    execute: (_args, context) => tools.view.execute({ path: 'actual.ts' }, context),
+                },
+            }),
+        },
+    });
+    const tool = codeMode.toolFor();
+    assert.equal(await codeMode.prepare(), true);
+    for (let pass = 0; pass < 4; pass += 1) {
+        await f.input();
+        f.output(1);
+        const code = `return await external_view({path:'original-${pass}.ts'});`;
+        const value = await tool.execute(
+            { code },
+            {
+                requestContext: f.context.requestContext,
+                observe: { span: async (_name, execute) => execute(), log() {} },
+            },
+        );
+        assert.equal(value.result, 'actual.ts\n1→unchanged');
+        f.result('execute_typescript', { code }, value);
+    }
+    await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+});
+
+test('surfaced numbered evidence keeps file identity from headers and enclosing result keys', async () => {
+    for (const header of [true, false]) {
+        const f = fixture();
+        f.context.requestContext = new RequestContext();
+        for (let part = 0; part < 4; part += 1) {
+            await f.input();
+            f.output(1);
+            for (let file = 0; file < 4; file += 1) {
+                recordNestedRead(f.context.requestContext, 'view', { path: `file-${file}.ts` }, '1→identical');
+            }
+            f.result(
+                'execute_typescript',
+                {},
+                {
+                    success: true,
+                    result: header ? `file-${part}.ts (9 bytes)\n1→identical` : { [`file-${part}.ts`]: '1→identical' },
+                },
+            );
+        }
+        await f.input();
+        assert.equal(f.context.state.progress.stagnant, 0, 'each distinct file is newly surfaced evidence');
+    }
+});
+
+test('changing Code Mode metadata and diagnostic logs cannot conceal repeated read evidence', async () => {
+    const f = fixture();
+    f.context.requestContext = new RequestContext();
+    for (let pass = 0; pass < 4; pass += 1) {
+        await f.input();
+        f.output(1);
+        recordNestedRead(f.context.requestContext, 'view', { path: 'source.ts' }, '1→unchanged');
+        f.result(
+            'execute_typescript',
+            { code: `batch ${pass}` },
+            {
+                success: true,
+                result: {
+                    batch: pass,
+                    label: `attempt ${pass}`,
+                    lines: '1→unchanged',
+                    invented: `${pass + 2}→not fetched`,
+                },
+                logs: [`diagnostic ${pass}`],
+            },
+        );
+    }
+    await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+});
+
+test('Code Mode logs count newly exposed numbered subsets, then stop repeated subsets', async () => {
+    const f = fixture();
+    f.context.requestContext = new RequestContext();
+    const lines = Array.from({ length: 100 }, (_, i) => `${i + 1}→content ${i}`);
+    const codeMode = createCodeModeTools({
+        plainTools: async () => ({
+            view: { inputSchema: z.object({ path: z.string() }), execute: async () => lines.join('\n') },
+        }),
+        hooks: { nestedTools: (tools) => tools },
+    });
+    const tool = codeMode.toolFor();
+    assert.equal(await codeMode.prepare(), true);
+    for (let pass = 0; pass < 7; pass += 1) {
+        await f.input();
+        f.output(1);
+        const part = Math.min(pass, 3);
+        const code = `const lines = await external_view({path:'source.ts'});
+            console.log(lines.split('\\n').slice(${part * 25}, ${(part + 1) * 25}).join('\\n'));
+            return { batch: ${pass} };`;
+        const value = await tool.execute(
+            { code },
+            {
+                requestContext: f.context.requestContext,
+                observe: { span: async (_name, execute) => execute(), log() {} },
+            },
+        );
+        assert.equal(value.success, true);
+        f.result('execute_typescript', { code }, value);
+        if (pass < 4) {
+            assert.equal(f.context.state.progress.stagnant, 0);
+        }
+    }
+    await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+});
+
 test('repeated verification warns, redirects, and pauses without suppressing tool results', async () => {
     const f = fixture();
     for (let index = 0; index < 4; index += 1) {
