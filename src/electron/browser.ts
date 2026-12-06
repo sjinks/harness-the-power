@@ -1,7 +1,13 @@
 import { type BrowserWindow, type WebContents, WebContentsView, session } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { type BrowserEvent, type BrowserRequest, type BrowserState, browserAddress } from '../shared/browser.js';
+import {
+    BROWSER_TAB_LIMIT,
+    type BrowserEvent,
+    type BrowserRequest,
+    type BrowserState,
+    browserAddress,
+} from '../shared/browser.js';
 
 const coordinate = z.number().min(-32768).max(32768);
 const dimension = z.number().min(0).max(32768);
@@ -57,6 +63,10 @@ export class BrowserTabs {
                 this.#close(tab);
                 return undefined;
             case 'bounds': {
+                if (!request.visible || request.width === 0 || request.height === 0) {
+                    tab.view.setVisible(false);
+                    return undefined;
+                }
                 const scale = owner.getZoomFactor();
                 const [width, height] = window.getContentSize();
                 const x = Math.max(0, Math.min(width, Math.round(request.x * scale)));
@@ -67,7 +77,7 @@ export class BrowserTabs {
                     width: Math.max(0, Math.min(width - x, Math.round(request.width * scale))),
                     height: Math.max(0, Math.min(height - y, Math.round(request.height * scale))),
                 });
-                tab.view.setVisible(request.visible && request.width > 0 && request.height > 0);
+                tab.view.setVisible(true);
                 return undefined;
             }
             case 'navigate':
@@ -121,7 +131,7 @@ export class BrowserTabs {
     }
 
     #open(owner: WebContents, window: BrowserWindow, id: string): BrowserTab {
-        if ([...this.#tabs.values()].filter((tab) => tab.owner === owner).length >= 8) {
+        if ([...this.#tabs.values()].filter((tab) => tab.owner === owner).length >= BROWSER_TAB_LIMIT) {
             throw new Error('Close an existing browser before opening more than eight tabs.');
         }
         const isolated = session.fromPartition(`htp-browser-${randomUUID()}`);

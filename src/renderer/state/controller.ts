@@ -1,3 +1,4 @@
+import { BROWSER_TAB_LIMIT } from '../../shared/browser';
 import { Api, ApiError } from '../api/client';
 import type { ModelSelection } from '../../shared/model-router';
 import type {
@@ -838,6 +839,10 @@ export class AppController {
 
     openBrowser(): void {
         if (!window.htp) {
+            return;
+        }
+        if (this.state.tabs.filter((tab) => tab.kind === 'browser').length >= BROWSER_TAB_LIMIT) {
+            this.toast('error', 'Close an existing browser before opening more than eight tabs.');
             return;
         }
         this.openTab({ kind: 'browser', title: 'Browser' }, { id: crypto.randomUUID() });

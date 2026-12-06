@@ -98,8 +98,20 @@ async function run() {
         await guest.executeJavaScript(
             'document.cookie="page-cookie=own"; window.retainedMarker="kept"; window.scrollTo(0,150);',
         );
-        send('bounds', { x: 0, y: 0, width: 600, height: 400, visible: false });
-        assert.equal(view.getVisible(), false);
+        const retainedBounds = { x: 0, y: 0, width: 600, height: 400 };
+        // Headless hosts may expose a 1x0 owner content area; seed a real native
+        // viewport so hide requests must preserve meaningful nonzero dimensions.
+        view.setBounds(retainedBounds);
+        assert.deepEqual(view.getBounds(), retainedBounds);
+        for (const hidden of [
+            { width: 0, height: 0, visible: false },
+            { width: 0, height: 400, visible: true },
+            { width: 600, height: 0, visible: true },
+        ]) {
+            send('bounds', { x: 0, y: 0, ...hidden });
+            assert.equal(view.getVisible(), false);
+            assert.deepEqual(view.getBounds(), retainedBounds, 'hidden or empty bounds must not resize the page');
+        }
         send('bounds', { x: 0, y: 0, width: 600, height: 400, visible: true });
         assert.equal(await guest.executeJavaScript('window.retainedMarker'), 'kept');
         assert.ok(await guest.executeJavaScript('window.scrollY >= 100'));

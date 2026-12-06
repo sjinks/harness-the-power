@@ -212,8 +212,10 @@ async function run() {
         }`);
         await waitFor(() => evaluate('window.geometryReads > 0'), 'active browser geometry tracking');
         await guest.executeJavaScript('window.retained="kept across tabs";window.scrollTo(0,120);');
+        const retainedBounds = view.getBounds();
         await evaluate('document.querySelector("[role=tablist] > button[role=tab]").click()');
         await waitFor(() => !view.getVisible(), 'chat tab surface hiding');
+        assert.deepEqual(view.getBounds(), retainedBounds, 'hiding for chat must preserve the guest viewport');
         assert.equal(
             await evaluate(`new Promise((resolve) => {
                 window.geometryReads = 0;
@@ -232,6 +234,7 @@ async function run() {
             'file tab',
         );
         assert.equal(view.getVisible(), false);
+        assert.deepEqual(view.getBounds(), retainedBounds, 'hiding for a file must preserve the guest viewport');
         await evaluate(
             '[...document.querySelectorAll(".htp-tab__select")].find((node)=>node.textContent.trim()==="Browser").click()',
         );
@@ -320,6 +323,38 @@ async function run() {
         assert.equal(guest.getURL(), url);
         await evaluate('document.querySelector("[aria-label=\\"Close Browser\\"]").click()');
         await waitFor(() => guest.isDestroyed() && guestViews().length === 0, 'browser tab destruction');
+        // The controller must reject a ninth tab before any editor or native view is created.
+        for (let count = 1; count <= 8; count++) {
+            await evaluate('window.fixture.openBrowser()');
+            await waitFor(
+                async () =>
+                    guestViews().length === count &&
+                    (await evaluate('document.querySelectorAll(".htp-browser__address:not([disabled])").length')) ===
+                        count,
+                `browser ${count} initialization`,
+            );
+        }
+        const fullTabs = await evaluate('window.fixture.state.tabs');
+        const activeAtLimit = await evaluate('window.fixture.state.activeTabId');
+        await evaluate('window.fixture.openBrowser()');
+        assert.deepEqual(await evaluate('window.fixture.state.tabs'), fullTabs, 'the ninth tab must not be created');
+        assert.equal(await evaluate('window.fixture.state.activeTabId'), activeAtLimit);
+        assert.equal(guestViews().length, 8);
+        assert.equal(
+            await evaluate('window.fixture.state.toasts.at(-1)?.message'),
+            'Close an existing browser before opening more than eight tabs.',
+        );
+        await evaluate('window.fixture.closeTab(window.fixture.state.activeTabId)');
+        await waitFor(() => guestViews().length === 7, 'native browser slot release');
+        await evaluate('window.fixture.openBrowser()');
+        await waitFor(
+            async () =>
+                guestViews().length === 8 &&
+                (await evaluate('document.querySelectorAll(".htp-browser__address:not([disabled])").length')) === 8,
+            'browser initialization after freeing a slot',
+        );
+        assert.equal(await evaluate('window.fixture.state.tabs.filter((tab) => tab.kind === "browser").length'), 8);
+        assert.notEqual(await evaluate('window.fixture.state.activeTabId'), activeAtLimit);
         console.log(
             'Browser UI: real preload/native view, StrictMode initialization, address navigation, chat/file tab retention, expansion, modal layering, guest keyboard focus, accessible errors and close cleanup passed.',
         );
