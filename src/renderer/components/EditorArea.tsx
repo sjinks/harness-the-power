@@ -7,6 +7,7 @@ import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
 import { DiffEditor, type EditorHandle, type LspQueryFn, MonacoEditor } from '../monaco/MonacoEditor';
 import { languageForPath } from '../monaco/loader';
+import { BrowserView } from './BrowserView';
 import { AutomationsView } from './AutomationsView';
 import { ChatView } from './ChatView';
 import { CustomizationsView } from './CustomizationsView';
@@ -49,6 +50,7 @@ const TAB_ICONS: Record<EditorTab['kind'], string> = {
     memories: 'file-text',
     settings: 'settings',
     terminal: 'terminal',
+    browser: 'globe',
 };
 
 /** Edits one file: loads it from disk, tracks unsaved changes and saves with Ctrl+S. */
@@ -186,6 +188,9 @@ function TabContent({
     readonly tab: EditorTab;
     readonly active: boolean;
 }): React.ReactNode {
+    if (tab.kind === 'browser') {
+        return <BrowserView id={tab.id} active={active} />;
+    }
     if (tab.kind === 'terminal') {
         return (
             <TerminalErrorBoundary>
@@ -290,6 +295,14 @@ function TabBar({ app }: { readonly app: AppController }): React.ReactNode {
                 </div>
             ))}
             <span className="htp-grow" />
+            {window.htp && (
+                <IconButton
+                    icon="globe"
+                    label="New browser"
+                    className="htp-tabs__action"
+                    onClick={() => app.openBrowser()}
+                />
+            )}
             {window.htp && (
                 <IconButton
                     icon="terminal"

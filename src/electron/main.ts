@@ -7,6 +7,7 @@ import { RuntimeHost, type RuntimeState } from './runtime-process.js';
 import { ChatGptAccounts } from './chatgpt-accounts.js';
 import type { ProtectedStorage } from './protected-storage.js';
 import { ProviderKeys } from './provider-keys.js';
+import { BrowserTabs } from './browser.js';
 import { TerminalSessions } from './terminal.js';
 import { contextMenuItems } from './context-menu.js';
 
@@ -98,6 +99,7 @@ function saveWindowState(window: BrowserWindow): void {
 let runtimeHost: RuntimeHost | undefined;
 let mainWindow: BrowserWindow | undefined;
 const terminals = new TerminalSessions();
+const browsers = new BrowserTabs();
 
 function lockUserData(): boolean {
     const override = process.env.HTP_USER_DATA_DIR;
@@ -272,10 +274,14 @@ function createWindow(rendererUrl: string): BrowserWindow {
     }
     window.on('close', () => saveWindowState(window));
     const owner = window.webContents.id;
-    window.webContents.once('destroyed', () => terminals.closeFor(owner));
+    window.webContents.once('destroyed', () => {
+        terminals.closeFor(owner);
+        browsers.closeFor(owner);
+    });
     window.webContents.on('did-start-navigation', (event) => {
         if (event.isMainFrame && !event.isSameDocument) {
             terminals.closeFor(owner);
+            browsers.closeFor(owner);
         }
     });
     window.webContents.setWindowOpenHandler(({ url }) => {
@@ -300,6 +306,7 @@ function createWindow(rendererUrl: string): BrowserWindow {
     });
     window.webContents.on('render-process-gone', (_event, details) => {
         terminals.closeFor(owner);
+        browsers.closeFor(owner);
         console.error(`[htp] Renderer gone: ${details.reason} (${details.exitCode})`);
     });
     void window.loadURL(rendererUrl);
@@ -456,6 +463,18 @@ function registerIpc(chatGpt: ChatGptAccounts, providerKeys: ProviderKeys, rende
         }
         await writeFile(filePath, content, 'utf8');
         return true;
+    });
+    ipcMain.handle('htp:browser', (event, payload: unknown): unknown => {
+        const source = URL.parse(event.senderFrame?.url ?? '');
+        if (
+            !isTrusted(event) ||
+            !mainWindow ||
+            source?.protocol !== renderer.protocol ||
+            source.host !== renderer.host
+        ) {
+            throw new Error('Browser controls are available only from the app window.');
+        }
+        return browsers.handle(event.sender, mainWindow, payload);
     });
     ipcMain.handle('htp:terminal', (event, payload: unknown): void => {
         const source = URL.parse(event.senderFrame?.url ?? '');

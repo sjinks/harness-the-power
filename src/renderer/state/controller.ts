@@ -836,6 +836,13 @@ export class AppController {
         }
     }
 
+    openBrowser(): void {
+        if (!window.htp) {
+            return;
+        }
+        this.openTab({ kind: 'browser', title: 'Browser' }, { id: crypto.randomUUID() });
+    }
+
     openTerminal(): void {
         if (!window.htp || this.state.phase !== 'ready') {
             return;
