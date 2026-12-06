@@ -308,7 +308,7 @@ export class SessionConnection {
         }
         this.#reloading = true;
         const routingLoad = this.#routingLoad;
-        const contextLoad = this.#contextLoad;
+        const contextLoad = ++this.#contextLoad;
         const finished = new Set(
             this.view.state.running
                 ? []
