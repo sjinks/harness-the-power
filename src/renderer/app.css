@@ -3,6 +3,59 @@
  * (the framework puts its rules in cascade layers, so unlayered rules win without specificity games).
  */
 
+/* ---------- Integrated browser ---------- */
+.htp-browser {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    background: var(--htp-panel-deep);
+}
+
+.htp-browser--expanded {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+}
+
+.htp-browser__toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-xs);
+    padding: var(--space-sm);
+}
+
+.htp-browser__address {
+    flex: 1;
+    min-width: 0;
+}
+
+.htp-browser__status,
+.htp-browser__policy,
+.htp-browser__error,
+.htp-browser__notice {
+    padding: var(--space-xs) var(--space-sm);
+    margin: 0;
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+}
+
+.htp-browser__error {
+    color: var(--color-error);
+}
+
+.htp-browser__surface {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    padding: 0;
+}
+
+.htp-browser__surface p {
+    padding: var(--space-lg);
+    color: var(--color-text-secondary);
+}
+
 /* ---------- Memories ---------- */
 .htp-memories {
     padding: var(--space-xl);

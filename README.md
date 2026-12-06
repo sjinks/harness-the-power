@@ -17,6 +17,8 @@ Claude Code and Codex: `AGENTS.md`, skills, custom agents, hooks, MCP servers an
   approval. A permission picker in the prompt box changes that per session, and the Settings view sets the default.
 - **Review changes**: a Changes panel with git status and diffs, and a Monaco editor with error markers, hover and
   go-to-definition from the language servers.
+- **Integrated Browser tabs** for websites and local development previews, with navigation controls, retained page
+  state, and isolated temporary browsing sessions. See [Browser tabs](docs/browser.md) for restrictions and shortcuts.
 - **Automations**: a prompt that runs on a schedule, each run being a turn of the agent in a session of its own.
 - **Copilot-compatible configuration**, read from the folder and from your home directory (see below).
 - **Hooks**: commands or HTTP endpoints that run when the agent calls a tool, when a turn starts or ends, around

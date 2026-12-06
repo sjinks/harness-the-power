@@ -1,3 +1,4 @@
+import type { BrowserEvent, BrowserRequest, BrowserState } from './browser.js';
 import type { ChatGptAction, ChatGptStatus } from './chatgpt.js';
 
 export type TerminalRequest = { id: string } & (
@@ -39,6 +40,8 @@ export interface HtpBridge {
     chatGpt(action: ChatGptAction, accountId?: string): Promise<ChatGptStatus>;
     onChatGptChanged(handler: () => void): () => void;
     providerKeys(request: ProviderKeyRequest): Promise<ProviderKeyStatus>;
+    browser(request: BrowserRequest): Promise<BrowserState | undefined>;
+    onBrowser(handler: (event: BrowserEvent) => void): () => void;
     terminal(request: TerminalRequest): Promise<void>;
     onTerminal(handler: (event: TerminalEvent) => void): () => void;
     /** A workspace folder passed on the command line, delivered once the window is up. */

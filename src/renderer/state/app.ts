@@ -17,7 +17,7 @@ import type { ModelRouterDefinition, ModelRouterDiagnostic, ModelSelection } fro
 import type { ClassifierModelInfo } from '../api/client';
 
 export type TabKind =
-    'file' | 'diff' | 'customizations' | 'automations' | 'memories' | 'settings' | 'plan' | 'terminal';
+    'file' | 'diff' | 'customizations' | 'automations' | 'memories' | 'settings' | 'plan' | 'terminal' | 'browser';
 
 export interface EditorTab {
     id: string;
