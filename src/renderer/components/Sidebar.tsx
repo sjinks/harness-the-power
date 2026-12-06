@@ -142,7 +142,11 @@ function WorkspaceGroup({
                     <span className="htp-truncate" title={workspace.path}>
                         {workspaceName(workspace.path)}
                     </span>
-                    {workspace.branch && <span className="htp-group__branch">{workspace.branch}</span>}
+                    {workspace.branch && (
+                        <span className="htp-group__branch" title={workspace.branch}>
+                            {workspace.branch}
+                        </span>
+                    )}
                 </button>
                 <IconButton
                     icon="plus"
