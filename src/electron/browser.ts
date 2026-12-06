@@ -189,8 +189,7 @@ export class BrowserTabs {
             } catch {
                 event.preventDefault();
                 this.#publish(tab, {
-                    loading: false,
-                    error: 'Navigation blocked: only HTTP and HTTPS pages are supported. External applications are never opened by page content.',
+                    notice: 'Navigation blocked: only HTTP and HTTPS pages are supported. External applications are never opened by page content.',
                 });
             }
         };
