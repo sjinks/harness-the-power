@@ -537,7 +537,7 @@ and `evidenceIds`. Use `null` to clear a blocker or note; an evidence array repl
 checkpoint context supplies evidence IDs. Invented IDs, IDs from another goal, and subagent writes to the parent
 checkpoint are rejected. Task-list and checkpoint tools themselves do not count as verification evidence.
 
-Observed references contain the tool-call ID, run ID when available, tool name, result digest, and outcome—not copied
+Observed references contain the tool-call ID, message/run IDs when available, tool name, result digest, and outcome—not copied
 command arguments or output. `returned` means only that a result was observed, not that a test passed or that the result
 supports a particular task. Later observed edit/shell results set `laterMutationAttempt`; this is conservative and does
 not prove that a file changed. Its absence does not establish unchanged inputs. External changes are not tracked.
@@ -559,6 +559,27 @@ blocker claims are limited to 600 characters each.
 Task statuses, notes, blockers, and required flags remain agent claims. Even an entirely completed task list does not
 complete the goal. The existing goal judge still evaluates the actual objective and available evidence; the checkpoint
 never bypasses approvals, resumes a paused goal, or declares success itself.
+
+#### Completion evidence inspection
+
+The existing native goal judge receives a bounded `goal_completion_evidence` snapshot through its read-only inspection
+tool. The snapshot is included in the tool description, so it is available even if the judge does not call the tool.
+It resolves attached checkpoint references and recent unassigned observations against live or archived, same-thread tool
+results using exact tool-call IDs, tool names, and result digests. New references carry message locators; older references
+use a fallback window of at most 100 recent stored messages. Compaction or missing recordings can make evidence
+unavailable; this is not an operation failure. Cross-thread, altered, and ambiguous recordings are not usable evidence.
+
+The snapshot contains at most 12 criteria and 16 resolved references, omission counts, planning claims, historical
+mutation-attempt signals, and bounded result excerpts. It distinguishes explicit reported failures and structured
+`execute_command` exit codes from unclassified output. Arbitrary shell text—including text saying checks passed or
+printing an exit code—is not parsed as a trustworthy status. A digest match or zero exit code does not certify that a
+result is relevant, that tests passed, or that current inputs are unchanged. Failed commands can be intentional negative
+tests; unavailable evidence does not automatically make a requirement fail. Text-only goals need no invented tool checks.
+
+This stage informs the native judge; it is not a deterministic completion gate or an additional supervisor model.
+The judge still decides against the actual user goal. It receives no shell, filesystem, network, or remote-artifact
+inspection permissions from this tool. Any required live checks remain ordinary authorized worker operations. The tool
+returns its prepared snapshot without additional reads or writes; result excerpts are not persisted in checkpoints.
 
 Use `/daybreak` with a compatible OpenAI model such as GPT-6 Sol to toggle Daybreak Blue for that model in the current
 conversation. The composer shows when it is on. OpenAI checks access for your signed-in account or API project.

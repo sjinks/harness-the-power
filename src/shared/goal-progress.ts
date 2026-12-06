@@ -1,6 +1,7 @@
 export interface GoalEvidence {
     id: string;
     toolCallId: string;
+    messageId?: string;
     toolName: string;
     runId?: string;
     outcome: 'returned' | 'reported_error';

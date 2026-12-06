@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type {
     ProcessInputStepArgs,
+    ProcessOutputStepArgs,
     ProcessOutputStreamArgs,
     ProcessToolResultArgs,
     Processor,
@@ -16,11 +17,13 @@ import { TOOL } from './tools.js';
 
 export const GOAL_PROGRESS_TYPE = 'htp:goal-progress';
 export const GOAL_RECOVERY_CONTEXT = 'htp:goal-recovery';
+export const GOAL_EVIDENCE_MESSAGES = 'htp:goal-evidence-messages';
 const MAX_EVIDENCE = 64;
 const MAX_CRITERIA = 32;
 const observation = z.object({
     id: z.uuid(),
     toolCallId: z.string().max(256),
+    messageId: z.string().max(256).optional(),
     toolName: z.string().max(256),
     runId: z.string().max(256).optional(),
     outcome: z.enum(['returned', 'reported_error']),
@@ -67,13 +70,13 @@ const CLAIM_TOOLS = new Set<string>([
     TOOL.taskCheckpoint,
 ]);
 
-function digest(value: unknown): string {
+export function digest(value: unknown): string {
     return createHash('sha256')
         .update(JSON.stringify(value) ?? 'undefined')
         .digest('hex');
 }
 
-function mainThread(requestContext?: RequestContext): string | undefined {
+export function mainThread(requestContext?: RequestContext): string | undefined {
     const scope = scopeOf(requestContext);
     if (scope.agent?.type || requestContext?.get(FORKED_SUBAGENT)) {
         return undefined;
@@ -210,6 +213,7 @@ export class GoalProgress {
         threadId: string,
         args: Pick<ProcessToolResultArgs, 'toolName' | 'toolCallId' | 'result'>,
         runId?: string,
+        messageId?: string,
     ): Promise<void> {
         return this.#serial(threadId, async (store) => {
             const loaded = await GoalProgress.#load(store, threadId);
@@ -228,6 +232,7 @@ export class GoalProgress {
             state.observations.push({
                 id: randomUUID(),
                 toolCallId: args.toolCallId,
+                messageId: messageId && messageId.length <= 256 ? messageId : undefined,
                 toolName: args.toolName,
                 runId,
                 outcome:
@@ -390,9 +395,11 @@ export class GoalProgressProcessor implements Processor {
         args.messageList.clearSystemMessages(this.id);
         args.requestContext?.delete(GOAL_RECOVERY_CONTEXT);
         const threadId = mainThread(args.requestContext);
+        args.state.goalKey = undefined;
         if (threadId) {
             const checkpoint = await this.#progress.read(threadId);
             if (checkpoint && checkpoint.goalStatus !== 'done') {
+                args.state.goalKey = checkpoint.goalKey;
                 const context = checkpointContext(checkpoint);
                 args.messageList.addSystem(context, this.id);
                 args.requestContext?.set(GOAL_RECOVERY_CONTEXT, recoveryContext(checkpoint));
@@ -413,13 +420,38 @@ export class GoalProgressProcessor implements Processor {
         return part;
     }
 
+    processOutputStep(args: ProcessOutputStepArgs) {
+        const threadId = mainThread(args.requestContext);
+        if (threadId && typeof args.state.goalKey === 'string') {
+            args.requestContext?.set(GOAL_EVIDENCE_MESSAGES, {
+                threadId,
+                goalKey: args.state.goalKey,
+                messages: args.messageList.get.all.db(),
+            });
+        }
+        return args.messageList;
+    }
+
     async processToolResult(args: ProcessToolResultArgs) {
         const threadId = mainThread(args.requestContext);
         if (threadId) {
+            const message = args.messageList.get.all
+                .db()
+                .findLast(
+                    (item) =>
+                        item.role === 'assistant' &&
+                        item.content.parts.some(
+                            (part) =>
+                                part.type === 'tool-invocation' &&
+                                part.toolInvocation.toolCallId === args.toolCallId &&
+                                part.toolInvocation.toolName === args.toolName,
+                        ),
+                );
             await this.#progress.observe(
                 threadId,
                 args,
                 typeof args.state.runId === 'string' ? args.state.runId : undefined,
+                message?.id,
             );
         }
         return args.messageList;

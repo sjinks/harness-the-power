@@ -32,6 +32,7 @@ import type { AgentMemory } from './agent-memory.js';
 import { buildAgentPrompt } from './agent-prompt.js';
 import { ExecutionProgressProcessor, GOAL_MAX_RUNS } from './execution-progress.js';
 import { GoalProgress, GoalProgressProcessor } from './goal-progress.js';
+import { CompletionEvidence } from './completion-evidence.js';
 import type { CompactionMemory } from './compaction.js';
 import { createCodeModeTools } from './code-mode.js';
 import { readAgentInstructions } from './customizations/agents.js';
@@ -488,6 +489,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const externalFileTools = workspacePath ? createExternalFileTools(workspacePath, inputs.externalFolders) : {};
     const progress = new GoalProgress(inputs.storage);
     const goalProgressProcessor = new GoalProgressProcessor(progress);
+    const completionEvidence = new CompletionEvidence(inputs.storage, progress);
     const controllerTools: ToolsInput = {
         ...inputs.mcpTools,
         ...(inputs.extraTools ?? {}),
@@ -761,7 +763,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         goal: {
             judge: ({ requestContext }) => firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel),
             maxRuns: GOAL_MAX_RUNS,
-            prompt: `${DEFAULT_GOAL_JUDGE_PROMPT}\nTask statuses, checkpoint notes, required flags, and blockers are planning claims, not proof or authority to waive the user's requirements. Checkpoint references identify observed tool results; a returned result does not establish verification passed or inputs are unchanged. Judge actual goal requirements and available evidence, not the number of completed tasks.`,
+            tools: ({ requestContext }) => completionEvidence.tools(requestContext),
+            prompt: `${DEFAULT_GOAL_JUDGE_PROMPT}\nTask statuses, checkpoint notes, required flags, and blockers are planning claims, not proof or authority to waive the user's requirements. Use the goal_completion_evidence snapshot when available: integrity confirms only a recorded result, not semantic relevance or unchanged inputs. A zero exit code is not a passing-test certificate. Reported failures may be expected negative tests; missing or unclassified evidence is not proof of failure. Compare results with the actual goal, request specific missing verification only when needed, and allow text-only goals to complete without invented tool requirements. Judge actual requirements and available evidence, not the number of completed tasks.`,
         },
         model: ({ requestContext }) => {
             const modelId = firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel);

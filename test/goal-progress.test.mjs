@@ -16,6 +16,7 @@ import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
 import { GoalProgress, GoalProgressProcessor, GOAL_PROGRESS_TYPE } from '../dist/runtime/goal-progress.js';
 import { ExecutionProgressProcessor } from '../dist/runtime/execution-progress.js';
+import { CompletionEvidence } from '../dist/runtime/completion-evidence.js';
 import { FORKED_SUBAGENT } from '../dist/runtime/subagent-depth.js';
 import { startRuntime } from '../dist/runtime/runtime.js';
 
@@ -94,6 +95,54 @@ async function observe(progress, toolCallId = 'verification-call', toolName = 'e
     );
     return (await progress.read(THREAD)).observations.at(-1);
 }
+
+test('completion evidence resolves archived tool results after reopening without a live transcript', async (t) => {
+    const f = await fixture(t);
+    const memory = new Memory({ storage: f.storage });
+    await memory.createThread({ threadId: THREAD, resourceId: 'checkpoint-resource' });
+    const result = { exitCode: 0, stdout: 'Recorded verification' };
+    await f.progress.observe(
+        THREAD,
+        { toolCallId: 'saved-call', toolName: 'execute_command', result },
+        'saved-run',
+        'saved-message',
+    );
+    const reference = (await f.progress.read(THREAD)).observations[0];
+    await annotate(f.progress, { evidenceIds: [reference.id] });
+    const messages = await f.storage.getStore('memory');
+    await messages.saveMessages({
+        messages: [
+            {
+                id: 'saved-message',
+                threadId: THREAD,
+                resourceId: 'checkpoint-resource',
+                role: 'assistant',
+                createdAt: new Date(),
+                content: {
+                    format: 2,
+                    parts: [
+                        {
+                            type: 'tool-invocation',
+                            toolInvocation: {
+                                toolCallId: 'saved-call',
+                                toolName: 'execute_command',
+                                args: {},
+                                state: 'result',
+                                result,
+                            },
+                        },
+                    ],
+                },
+            },
+        ],
+    });
+    const reopened = await f.reopen();
+    const summary = await new CompletionEvidence(f.storage, reopened).summary(THREAD);
+    assert.equal(summary.references[0].integrity, 'matched');
+    assert.equal(summary.references[0].classification, 'exited_zero');
+    assert.equal(summary.references[0].location, 'archive');
+    assert.equal(summary.references[0].runId, 'saved-run');
+});
 
 test('checkpoint metadata and observed references survive reopening storage and restoring an empty transcript', async (t) => {
     const f = await fixture(t);
