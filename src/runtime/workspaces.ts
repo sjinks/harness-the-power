@@ -924,6 +924,14 @@ export class WorkspaceManager {
         }
     }
 
+    #refreshModelUsage(): void {
+        this.#modelCatalog = this.#modelCatalog.map((model) => ({
+            ...model,
+            useCount: this.#options.modelUsage.counts[model.id] ?? 0,
+        }));
+        this.#applyDefaultModel();
+    }
+
     async #loadCatalog(refresh = false): Promise<CatalogModel[]> {
         const generation = ++this.#catalogGeneration;
         const source = this.quick() ?? [...this.#open.values()].find((candidate) => candidate.built);
@@ -941,7 +949,7 @@ export class WorkspaceManager {
                 reasoningEfforts: reasoningEfforts(model.id),
                 apiKeyProviderName: providerApiKeyName(model.provider),
             }));
-            this.#applyDefaultModel();
+            this.#refreshModelUsage();
             runtimeEvents.emit({ type: 'models-changed' });
             return this.#modelCatalog;
         } catch (error) {
@@ -972,10 +980,8 @@ export class WorkspaceManager {
                   ])
                 : this.#catalogLoad);
         }
-        return this.#modelCatalog.map((model) => ({
-            ...model,
-            useCount: this.#options.modelUsage.counts[model.id] ?? 0,
-        }));
+        this.#refreshModelUsage();
+        return this.#modelCatalog.map((model) => ({ ...model }));
     }
 
     /** Record one accepted draft picker choice; session creation must not count it again. */
@@ -987,6 +993,7 @@ export class WorkspaceManager {
 
     #trackModelSelection(modelId: string): void {
         this.#options.modelUsage.track(modelId);
+        this.#refreshModelUsage();
         runtimeEvents.emit({ type: 'models-changed' });
     }
 
