@@ -55,13 +55,23 @@ const PLANNING = new Set<string>([
     TOOL.taskCheck,
     TOOL.taskCheckpoint,
 ]);
-const nestedReads = new WeakMap<object, (keys: string[]) => void>();
+interface ReadLine {
+    path: string;
+    signature: string;
+}
+
+interface SurfacedEvidence {
+    paths: Set<string>;
+    lines: Map<string, Set<string>>;
+}
+
+const nestedReads = new WeakMap<object, (keys: string[], lines: ReadLine[]) => void>();
 
 function rememberEvidence(state: ProgressState, keys: string[], surfaced = false): boolean {
     const reads = surfaced ? state.surfacedReads : state.reads;
     const lines = surfaced ? state.surfaced : state.seen;
     // Whole-read digests prevent a replay from churning the finer-grained line cache.
-    if (!remember(reads, fingerprint(keys))) {
+    if (!remember(reads, fingerprint([...new Set(keys)].sort()))) {
         return false;
     }
     let novel = false;
@@ -71,23 +81,49 @@ function rememberEvidence(state: ProgressState, keys: string[], surfaced = false
     return novel;
 }
 
-function surfacedKeys(value: unknown): string[] {
+function surfacedKeys(value: unknown, candidates: SurfacedEvidence, source?: string): string[] {
     if (typeof value === 'string') {
-        const lines = value
-            .split('\n')
-            .map((line) => /^(\d+)→(.*)$/.exec(line.trimStart()))
-            .filter((line) => line !== null);
-        return lines.length
-            ? lines.map((line) => fingerprint(['surfaced-line', line[1], line[2]]))
-            : [fingerprint(value)];
+        const keys: string[] = [];
+        for (const text of value.split('\n')) {
+            const header = [...candidates.paths].find(
+                (path) => text.trim() === path || text.trim().startsWith(`${path} (`),
+            );
+            if (header) {
+                source = header;
+            }
+            const line = /^(\d+)→(.*)$/.exec(text.trimStart());
+            if (!line) {
+                continue;
+            }
+            const signature = fingerprint([Number(line[1]), line[2]]);
+            const paths = candidates.lines.get(signature);
+            if (paths && (!source || paths.has(source))) {
+                // Headerless subsets have no reliable file identity; do not consume named-file evidence.
+                keys.push(fingerprint(['surfaced-line', source ?? null, signature]));
+            }
+        }
+        return keys;
     }
     if (Array.isArray(value)) {
-        return value.flatMap(surfacedKeys);
+        return value.flatMap((entry) => surfacedKeys(entry, candidates, source));
     }
     if (value && typeof value === 'object') {
-        return Object.values(value).flatMap(surfacedKeys);
+        return Object.entries(value).flatMap(([key, entry]) =>
+            surfacedKeys(entry, candidates, candidates.paths.has(key) ? key : source),
+        );
     }
-    return [fingerprint(value)];
+    return [];
+}
+
+function readLines(toolName: string, args: unknown, result: unknown): ReadLine[] {
+    const path = args && typeof args === 'object' ? (args as { path?: unknown }).path : undefined;
+    if (toolName !== TOOL.view || typeof path !== 'string' || typeof result !== 'string') {
+        return [];
+    }
+    return result.split('\n').flatMap((text) => {
+        const line = /^(\d+)→(.*)$/.exec(text.trimStart());
+        return line ? [{ path, signature: fingerprint([Number(line[1]), line[2]]) }] : [];
+    });
 }
 
 function evidenceKeys(toolName: string, args: unknown, result: unknown): string[] {
@@ -109,7 +145,7 @@ function evidenceKeys(toolName: string, args: unknown, result: unknown): string[
 /** Nested Code Mode reads do not pass through Mastra's tool-result processors. Keep only bounded digests. */
 export function recordNestedRead(context: unknown, toolName: string, args: unknown, result: unknown): void {
     if (context && typeof context === 'object') {
-        nestedReads.get(context)?.(evidenceKeys(toolName, args, result));
+        nestedReads.get(context)?.(evidenceKeys(toolName, args, result), readLines(toolName, args, result));
     }
 }
 
@@ -126,7 +162,15 @@ interface ProgressState {
     tokens: number;
     userMessage?: string;
     toolEvidence: boolean;
-    pending?: { calls: number; results: number; novel: boolean; polling: boolean; text: string; nested?: boolean };
+    pending?: {
+        calls: number;
+        results: number;
+        novel: boolean;
+        polling: boolean;
+        text: string;
+        nested?: boolean;
+        lines?: ReadLine[];
+    };
 }
 
 function progressState(state: Record<string, unknown>, getLimits: () => ExecutionLimits): ProgressState {
@@ -310,10 +354,11 @@ export class ExecutionProgressProcessor implements Processor {
             );
         }
         if (args.requestContext) {
-            nestedReads.set(args.requestContext, (keys) => {
+            nestedReads.set(args.requestContext, (keys, lines) => {
                 if (state.pending) {
                     state.pending.nested = true;
                     state.pending.novel = rememberEvidence(state, keys) || state.pending.novel;
+                    state.pending.lines = [...(state.pending.lines ?? []), ...lines].slice(-16384);
                 }
             });
         }
@@ -352,8 +397,16 @@ export class ExecutionProgressProcessor implements Processor {
                     : evidenceKeys(args.toolName, args.args, args.result);
             let novel = keys.length > 0 && rememberEvidence(state, keys);
             if (args.toolName === TOOL.codeMode && pending.nested && args.result && typeof args.result === 'object') {
-                const output = args.result as { result?: unknown; error?: unknown };
-                novel = rememberEvidence(state, surfacedKeys(output.result ?? output.error), true) || novel;
+                const output = args.result as { result?: unknown; error?: unknown; logs?: unknown };
+                const candidates: SurfacedEvidence = { paths: new Set(), lines: new Map() };
+                for (const { path, signature } of pending.lines ?? []) {
+                    candidates.paths.add(path);
+                    const paths = candidates.lines.get(signature) ?? new Set<string>();
+                    paths.add(path);
+                    candidates.lines.set(signature, paths);
+                }
+                const surfaced = surfacedKeys([output.result, output.error, output.logs], candidates);
+                novel = (surfaced.length > 0 && rememberEvidence(state, surfaced, true)) || novel;
             }
             pending.novel ||= novel;
             const key = toolFingerprint(args.toolName, args.args, args.result);
