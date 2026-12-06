@@ -45,6 +45,7 @@ export interface SessionViewState {
     /** Last failure the agent reported for this run. */
     runError?: string;
     display: DisplayState | null;
+    tasks: DisplayState['tasks'];
     modeId?: string;
     modelId?: string;
     routing: SessionRouting;
@@ -82,6 +83,7 @@ export function applyMessageUpdate(message: MastraDBMessage, update: MessageUpda
 }
 
 interface Snapshot {
+    tasks: DisplayState['tasks'];
     modeId?: string;
     modelId?: string;
     routing: SessionRouting;
@@ -102,6 +104,7 @@ const IDLE_VIEW: SessionViewState = {
     running: false,
     submitting: false,
     display: null,
+    tasks: [],
     routing: { turns: [] },
     contextWindow: null,
     permissions: {},
@@ -138,6 +141,7 @@ export class SessionConnection {
     #reloadAgain = false;
     #routingLoad = 0;
     #contextLoad = 0;
+    #taskRevision = 0;
     #contextTimer: ReturnType<typeof setTimeout> | undefined;
     #compactionTimer: ReturnType<typeof setTimeout> | undefined;
     #pendingMessageId = 0;
@@ -245,6 +249,7 @@ export class SessionConnection {
             this.api.contextWindow(this.threadId, this.workspacePath).catch(() => null),
         ]);
         return {
+            tasks: state.tasks ?? [],
             modeId: state.modeId,
             modelId: state.modelId,
             messages: history,
@@ -309,6 +314,7 @@ export class SessionConnection {
         this.#reloading = true;
         const routingLoad = this.#routingLoad;
         const contextLoad = ++this.#contextLoad;
+        const taskRevision = this.#taskRevision;
         const finished = new Set(
             this.view.state.running
                 ? []
@@ -322,6 +328,7 @@ export class SessionConnection {
                 // A steer or queued follow-up may already be streaming while history catches up.
                 this.view.set((current) => ({
                     ...snapshot,
+                    tasks: taskRevision === this.#taskRevision ? snapshot.tasks : current.tasks,
                     routing: routingLoad === this.#routingLoad ? snapshot.routing : current.routing,
                     contextWindow: contextLoad === this.#contextLoad ? snapshot.contextWindow : current.contextWindow,
                     goal:
@@ -363,11 +370,17 @@ export class SessionConnection {
                 }
                 break;
             }
+            case 'task_updated':
+                this.#taskRevision++;
+                this.view.set({ tasks: event.tasks });
+                break;
             case 'display_state_changed': {
+                this.#taskRevision++;
                 // Opening or reconnecting mid-run can miss agent_start, but the snapshot includes its state.
                 const progress = event.displayState.omProgress;
                 this.view.set((current) => ({
                     display: event.displayState,
+                    tasks: event.displayState.tasks,
                     running: event.displayState.isRunning,
                     compaction:
                         current.compaction ??
