@@ -51,6 +51,7 @@ export class AppController {
     #workspaceSelection = 0;
     #modelLoad = 0;
     #draftModelSelection = 0;
+    #pendingDraftModelSelection: Promise<void> | undefined;
     #modelRouterLoad = 0;
     #classifierLoad = 0;
     #sessionLoad = 0;
@@ -501,6 +502,18 @@ export class AppController {
 
     async selectDraftModel(selection: ModelSelection): Promise<void> {
         const generation = ++this.#draftModelSelection;
+        const pending = this.#applyDraftModelSelection(selection, generation);
+        this.#pendingDraftModelSelection = pending;
+        try {
+            await pending;
+        } finally {
+            if (this.#pendingDraftModelSelection === pending) {
+                this.#pendingDraftModelSelection = undefined;
+            }
+        }
+    }
+
+    async #applyDraftModelSelection(selection: ModelSelection, generation: number): Promise<void> {
         if (selection.kind === 'model') {
             await this.api.recordModelSelection(selection.modelId);
         }
@@ -599,12 +612,24 @@ export class AppController {
         draftOverride?: Partial<SessionDraft>,
         openingPrompt?: string,
     ): Promise<SessionSummary | undefined> {
-        const currentDraft = this.state.draft;
-        const draft = { ...currentDraft, ...draftOverride };
-        const modelId = draft.selection?.kind === 'model' ? draft.selection.modelId : draft.modelId;
-        const effectiveDefault =
-            this.state.modes.find((mode) => mode.id === draft.modeId)?.modelId ?? this.state.defaultModelId;
         try {
+            // Every creation entry point must use the accepted choice, not the draft from before its request.
+            while (this.#pendingDraftModelSelection) {
+                const generation = this.#draftModelSelection;
+                try {
+                    await this.#pendingDraftModelSelection;
+                } catch (error) {
+                    // A superseded rejection must not cancel creation with a newer choice.
+                    if (generation === this.#draftModelSelection) {
+                        throw error;
+                    }
+                }
+            }
+            const currentDraft = this.state.draft;
+            const draft = { ...currentDraft, ...draftOverride };
+            const modelId = draft.selection?.kind === 'model' ? draft.selection.modelId : draft.modelId;
+            const effectiveDefault =
+                this.state.modes.find((mode) => mode.id === draft.modeId)?.modelId ?? this.state.defaultModelId;
             const session = await this.api.createSession({
                 workspacePath: draft.workspacePath,
                 modeId: draft.modeId,

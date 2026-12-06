@@ -29,6 +29,10 @@ function fixture(t, overrides = {}) {
         value: {
             recordModelSelection: async () => undefined,
             models: async () => ({ models: [], modes: [] }),
+            createSession: async (options) => ({ id: 'created', ...options }),
+            gitStatus: async () => null,
+            sessionEdits: async () => [],
+            customizations: async () => ({}),
             ...overrides,
         },
     });
@@ -71,6 +75,83 @@ for (const workspacePath of ['/a', undefined]) {
         },
     );
 }
+
+for (const { entry, workspacePath } of [
+    { entry: 'menu', workspacePath: '/a' },
+    { entry: 'workspace', workspacePath: '/b' },
+    { entry: 'quick chat', workspacePath: undefined },
+]) {
+    test(`session creation through ${entry} waits for the pending draft choice`, { timeout: 10000 }, async (t) => {
+        const request = Promise.withResolvers();
+        const created = [];
+        const app = fixture(t, {
+            recordModelSelection: () => request.promise,
+            createSession: async (options) => {
+                created.push(options);
+                return { id: 'created', ...options };
+            },
+        });
+        app.set({
+            workspaces: [{ path: '/a' }, { path: '/b' }],
+            draft: { workspacePath: '/a', selection: { kind: 'model', modelId: 'provider/old' } },
+        });
+        const selected = { kind: 'model', modelId: 'provider/new' };
+        const picking = app.selectDraftModel(selected);
+        const creating = entry === 'menu' ? app.menuAction('new-session') : app.newSession({ workspacePath });
+        assert.deepEqual(created, [], 'no session is submitted before the choice is accepted');
+        request.resolve();
+        await Promise.all([picking, creating]);
+        assert.equal(created.length, 1);
+        assert.deepEqual(created[0].selection, selected);
+        assert.equal(created[0].modelId, 'provider/new');
+        assert.equal(created[0].workspacePath, workspacePath);
+        assert.equal(app.state.sessions[0].modelId, 'provider/new');
+    });
+}
+
+test('creation follows a newer choice while an older selection is pending', { timeout: 10000 }, async (t) => {
+    const olderRequest = Promise.withResolvers();
+    const newerRequest = Promise.withResolvers();
+    const app = fixture(t, {
+        recordModelSelection: (id) => (id === 'provider/older' ? olderRequest.promise : newerRequest.promise),
+    });
+    const older = app.selectDraftModel({ kind: 'model', modelId: 'provider/older' });
+    const creating = app.newSession();
+    const selected = { kind: 'model', modelId: 'provider/newer' };
+    const newer = app.selectDraftModel(selected);
+    const rejected = assert.rejects(older, /Older choice rejected/);
+    olderRequest.reject(new Error('Older choice rejected'));
+    await rejected;
+    newerRequest.resolve();
+    await newer;
+    const session = await creating;
+    assert.deepEqual(session.selection, selected);
+    assert.equal(session.modelId, 'provider/newer');
+});
+
+test(
+    'a rejected pending choice cancels waiting creation but does not block later creation',
+    { timeout: 10000 },
+    async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const request = Promise.withResolvers();
+        const initial = { kind: 'model', modelId: 'provider/initial' };
+        const app = fixture(t, { recordModelSelection: () => request.promise });
+        app.set({ draft: { selection: initial, modelId: initial.modelId } });
+        const picking = app.selectDraftModel({ kind: 'model', modelId: 'provider/rejected' });
+        const rejected = assert.rejects(picking, /Selection rejected/);
+        const creating = app.newSession();
+        request.reject(new Error('Selection rejected'));
+        await rejected;
+        assert.equal(await creating, undefined);
+        assert.deepEqual(app.state.sessions, []);
+        assert.match(app.state.toasts.at(-1).detail, /Selection rejected/);
+        assert.deepEqual(app.state.draft.selection, initial);
+        const later = await app.newSession();
+        assert.deepEqual(later.selection, initial);
+        assert.equal(later.modelId, 'provider/initial');
+    },
+);
 
 for (const latest of [
     { kind: 'model', modelId: 'provider/newer' },
