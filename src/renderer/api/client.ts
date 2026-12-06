@@ -1,5 +1,6 @@
 import { MastraClient } from '@mastra/client-js';
 import type { AgentMemoryView, MemoryOwner } from '../../shared/agent-memory';
+import type { RunStatusSnapshot } from '../../shared/run-status';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../../shared/context-window';
 import type { SessionDiagnosticBundle } from '../../shared/session-diagnostics';
 import type { TelegramSettingsUpdate, TelegramSettingsView } from '../../shared/telegram';
@@ -206,6 +207,21 @@ export class Api {
             'PUT',
             `/htp/sessions/${encodeURIComponent(threadId)}/selection${query({ workspace: workspacePath })}`,
             { selection, workspacePath, implicit },
+        );
+    }
+
+    runStatus(threadId: string, workspacePath?: string): Promise<RunStatusSnapshot> {
+        return this.#request(
+            'GET',
+            `/htp/sessions/${encodeURIComponent(threadId)}/run-status${query({ workspace: workspacePath })}`,
+        );
+    }
+
+    continueSession(threadId: string, stopId: string, workspacePath?: string): Promise<void> {
+        return this.#request(
+            'POST',
+            `/htp/sessions/${encodeURIComponent(threadId)}/continue${query({ workspace: workspacePath })}`,
+            { stopId },
         );
     }
 

@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { RunStatusJournal } from '../dist/runtime/run-status.js';
+import { RUN_STATUS_KEY, currentRunStop } from '../dist/shared/run-status.js';
+
+function fixture() {
+    const values = new Map();
+    const errors = [];
+    let running = false;
+    let pending = false;
+    let writes = 0;
+    let messages = [];
+    // Fake only the native persistence/event boundary; use the real journal, classification and deduplication.
+    const session = {
+        identity: { getResourceId: () => 'workspace' },
+        run: { isRunning: () => running },
+        approval: { isArmed: () => pending },
+        suspensions: { hasPending: () => pending },
+        thread: {
+            getId: () => 'thread',
+            getSettingOn: async ({ threadId, key }) => {
+                assert.equal(threadId, 'thread');
+                return structuredClone(values.get(key));
+            },
+            setSettingOn: async ({ threadId, key, value }) => {
+                assert.equal(threadId, 'thread');
+                writes++;
+                values.set(key, structuredClone(value));
+            },
+            listActiveMessages: async () => messages,
+        },
+    };
+    const journal = new RunStatusJournal((error) => errors.push(error));
+    return {
+        session,
+        journal,
+        values,
+        errors,
+        writes: () => writes,
+        running: (value) => {
+            running = value;
+        },
+        pending: (value) => {
+            pending = value;
+        },
+        messages: (value) => {
+            messages = value;
+        },
+    };
+}
+
+for (const reason of [
+    'Execution paused: the 3-step budget was exhausted (3 steps since the latest user message).',
+    'Execution paused: the 10-token budget was exhausted (24 reported input/output tokens since the latest user message).',
+    'Execution stalled: 2 evidence steps repeated work without new evidence (configured stagnation limit: 2).',
+]) {
+    test(`persist and deduplicate guard stop: ${reason}`, async () => {
+        const f = fixture();
+        await f.journal.begin(f.session);
+        f.running(true);
+        f.journal.event(f.session, { type: 'agent_start' });
+        f.journal.event(f.session, { type: 'error', error: new Error(reason), finishReason: 'tripwire' });
+        f.running(false);
+        f.journal.event(f.session, { type: 'agent_end', reason: 'error' });
+        f.journal.event(f.session, { type: 'agent_end', reason: 'error' });
+        const saved = await f.journal.read(f.session);
+        assert.equal(saved.stops.length, 1);
+        assert.equal(currentRunStop(saved).kind, 'paused');
+        assert.equal(saved.stops[0].reason, reason);
+        assert.equal(saved.stops[0].recoverable, true);
+        const reopened = new RunStatusJournal(assert.fail);
+        assert.deepEqual(await reopened.read(f.session), saved);
+        const writes = f.writes();
+        await reopened.read(f.session);
+        assert.equal(f.writes(), writes, 'reading a stable stop must not update conversation ordering');
+        assert.deepEqual(f.errors, []);
+    });
+}
+
+test('transient provider/tool failures do not falsely mark a successfully completed run as stopped', async () => {
+    const f = fixture();
+    await f.journal.begin(f.session);
+    f.running(true);
+    f.journal.event(f.session, { type: 'error', error: new Error('retrying'), retryable: true });
+    f.journal.event(f.session, { type: 'tool_end', isError: true });
+    f.journal.event(f.session, { type: 'agent_end', reason: 'complete' });
+    f.running(false);
+    const saved = await f.journal.read(f.session);
+    assert.equal(saved.current.state, 'complete');
+    assert.deepEqual(saved.stops, []);
+});
+
+test('explicit cancellation persists without needing a final assistant message and late events do not duplicate it', async () => {
+    const f = fixture();
+    await f.journal.begin(f.session);
+    f.running(true);
+    await f.journal.requestedStop(f.session, 'cancelled', 'The user cancelled the run.');
+    let saved = await f.journal.read(f.session);
+    assert.equal(currentRunStop(saved).kind, 'cancelled');
+    f.running(false);
+    f.journal.event(f.session, { type: 'agent_end', reason: 'aborted' });
+    saved = await f.journal.read(f.session);
+    assert.equal(saved.stops.length, 1);
+    assert.equal(saved.stops[0].reason, 'The user cancelled the run.');
+    const cancelledId = saved.current.id;
+    await f.journal.begin(f.session);
+    assert.notEqual((await f.journal.read(f.session)).current.id, cancelledId);
+    assert.equal(currentRunStop(await f.journal.read(f.session)), undefined);
+});
+
+test('cancelling a parked question records the explicit cancellation rather than an unknown interruption', async () => {
+    const f = fixture();
+    await f.journal.begin(f.session);
+    f.journal.event(f.session, { type: 'agent_end', reason: 'suspended' });
+    await f.journal.flush();
+    await f.journal.requestedStop(f.session, 'cancelled', 'The user cancelled the run.');
+    f.journal.event(f.session, { type: 'agent_end', reason: 'aborted' });
+    const saved = await f.journal.read(f.session);
+    assert.equal(saved.stops.length, 1);
+    assert.equal(currentRunStop(saved).kind, 'cancelled');
+    assert.equal(saved.stops[0].reason, 'The user cancelled the run.');
+});
+
+test('terminal non-retryable failures persist before any assistant message and disable direct continuation', async () => {
+    const f = fixture();
+    f.journal.event(f.session, { type: 'error', error: new Error('Provider rejected the request'), retryable: false });
+    const saved = await f.journal.read(f.session);
+    assert.equal(saved.stops.length, 1);
+    assert.equal(currentRunStop(saved).kind, 'failed');
+    assert.equal(saved.stops[0].reason, 'Provider rejected the request');
+    assert.equal(saved.stops[0].recoverable, false);
+    f.journal.event(f.session, { type: 'error', error: new Error('Later teardown failure') });
+    f.journal.event(f.session, { type: 'agent_end', reason: 'error' });
+    assert.deepEqual(
+        (await f.journal.read(f.session)).stops,
+        saved.stops,
+        'a trailing cleanup error must not replace the actual terminal cause',
+    );
+});
+
+test('a marker from an earlier runtime becomes one persistent interruption with an honest unknown-cause fallback', async () => {
+    const f = fixture();
+    await f.journal.begin(f.session);
+    const saved = f.values.get(RUN_STATUS_KEY);
+    saved.current.runtimeId = 'previous-process';
+    f.values.set(RUN_STATUS_KEY, saved);
+    const first = await f.journal.read(f.session);
+    const second = await f.journal.read(f.session);
+    assert.equal(first.stops.length, 1);
+    assert.equal(currentRunStop(first).kind, 'interrupted');
+    assert.match(first.stops[0].reason, /precise cause is unavailable/);
+    assert.deepEqual(second, first);
+});
+
+test('controller/runtime closure preserves its known reason and does not close a parked approval as an interruption', async () => {
+    const f = fixture();
+    await f.journal.begin(f.session);
+    await f.journal.interruptResource('workspace', 'The runtime shut down before the run finished.');
+    f.journal.event(f.session, { type: 'agent_end', reason: 'aborted' });
+    assert.equal(
+        currentRunStop(await f.journal.read(f.session)).reason,
+        'The runtime shut down before the run finished.',
+    );
+    await f.journal.begin(f.session);
+    f.journal.event(f.session, { type: 'agent_end', reason: 'suspended' });
+    f.pending(true);
+    await f.journal.interruptResource('workspace', 'closed');
+    const saved = await f.journal.read(f.session);
+    assert.equal(saved.current.state, 'suspended');
+    assert.equal(saved.stops.length, 1);
+});
+
+test('native goal pauses remain stopped when the surrounding run reports normal completion', async () => {
+    const f = fixture();
+    await f.journal.begin(f.session);
+    f.journal.event(f.session, {
+        type: 'goal_evaluation',
+        payload: { status: 'paused', iteration: 3, maxRuns: 3, pausedReason: 'Goal evaluation limit reached' },
+    });
+    f.journal.event(f.session, { type: 'agent_end', reason: 'complete' });
+    const saved = await f.journal.read(f.session);
+    assert.equal(saved.stops.length, 1);
+    assert.equal(currentRunStop(saved).kind, 'paused');
+    assert.equal(saved.stops[0].reason, 'Goal evaluation limit reached');
+});
+
+test('legacy native error metadata and incomplete tool-only tails recover reasons without inventing success', async () => {
+    const f = fixture();
+    const message = {
+        id: 'message',
+        role: 'assistant',
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        content: { parts: [], metadata: { stopReason: 'error', errorMessage: 'Recorded provider failure' } },
+    };
+    f.messages([message]);
+    assert.equal(currentRunStop(await f.journal.read(f.session)).reason, 'Recorded provider failure');
+    const incomplete = fixture();
+    incomplete.messages([
+        { ...message, content: { parts: [{ type: 'tool-invocation' }], metadata: { stopReason: 'tool-calls' } } },
+    ]);
+    assert.match(
+        currentRunStop(await incomplete.journal.read(incomplete.session)).reason,
+        /no recorded completion or precise stop reason/,
+    );
+    const completed = fixture();
+    completed.messages([
+        { ...message, content: { parts: [{ type: 'text', text: 'Done' }], metadata: { stopReason: 'stop' } } },
+    ]);
+    assert.equal(currentRunStop(await completed.journal.read(completed.session)), undefined);
+});

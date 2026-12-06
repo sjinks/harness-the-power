@@ -26,6 +26,7 @@ test('live native unlimited goal events display a disabled limit rather than the
     const api = {
         mastra: { getAgentController: () => ({ session: () => session }) },
         resumeSession: async () => undefined,
+        runStatus: async () => ({ version: 1, current: null, stops: [] }),
         goal: async () => null,
         sessionRouting: async () => ({ turns: [] }),
         contextWindow: async () => null,

@@ -58,6 +58,27 @@
     color: var(--color-text-secondary);
 }
 
+/* ---------- Persistent run stops ---------- */
+.htp-run-stops:empty {
+    display: none;
+}
+
+.htp-run-stop {
+    margin-block: var(--space-md);
+}
+
+.htp-run-stop__recovery {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-sm);
+    margin-block-start: var(--space-sm);
+}
+
+.htp-run-stop__recovery p {
+    flex-basis: 100%;
+}
+
 /* ---------- Memories ---------- */
 .htp-memories {
     padding: var(--space-xl);

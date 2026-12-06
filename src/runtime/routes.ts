@@ -522,14 +522,19 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         route('/htp/sessions/:threadId/routing', 'GET', async (c) =>
             c.json(await services.workspaces.routing(workspaceOf(services, c), c.req.param('threadId'))),
         ),
-        route('/htp/sessions/:threadId/abort', 'POST', async (c) => {
-            const threadId = c.req.param('threadId');
-            services.workspaces.abortRouting(threadId);
-            const session = await WorkspaceManager.resume(workspaceOf(services, c), threadId);
-            if (!session) {
-                throw new RouteError('Session not found', 404);
+        route('/htp/sessions/:threadId/run-status', 'GET', async (c) =>
+            c.json(await services.workspaces.runStatus(workspaceOf(services, c), c.req.param('threadId'))),
+        ),
+        route('/htp/sessions/:threadId/continue', 'POST', async (c) => {
+            const { stopId } = await body<{ stopId: unknown }>(c);
+            if (typeof stopId !== 'string' || !stopId || stopId.length > 200) {
+                throw new RouteError('Expected the current stop ID.', 400);
             }
-            session.abort();
+            await services.workspaces.continueSession(workspaceOf(services, c), c.req.param('threadId'), stopId);
+            return c.json({ ok: true });
+        }),
+        route('/htp/sessions/:threadId/abort', 'POST', async (c) => {
+            await services.workspaces.abortSession(workspaceOf(services, c), c.req.param('threadId'));
             return c.json({ ok: true });
         }),
         route('/htp/sessions/:threadId/diagnostics', 'GET', async (c) =>

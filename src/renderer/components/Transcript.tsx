@@ -8,6 +8,7 @@ import type { DisplayState, SessionConnection, SessionViewState } from '../hooks
 import { truncate } from '../lib/format';
 import { isUserMessage, userMessageTextParts } from '../lib/messages';
 import type { AppController } from '../state/controller';
+import { RunStops } from './RunStops';
 import { Markdown } from './Markdown';
 import { Alert, Badge, Icon, IconButton, Spinner } from './ui';
 
@@ -931,11 +932,11 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                 {subagents.map(([id, state]) => (
                     <SubagentCard key={id} state={state} />
                 ))}
-                {view.runError && (
-                    <Alert tone="error" title="The run stopped">
-                        <pre className="htp-pre htp-pre--scroll">{view.runError}</pre>
-                    </Alert>
-                )}
+                <RunStops
+                    connection={connection}
+                    view={view}
+                    blocked={approvals.length > 0 || suspensions.length > 0}
+                />
                 {approvals.map((approval) => (
                     <ApprovalCard
                         key={approval.toolCallId}

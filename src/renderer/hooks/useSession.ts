@@ -8,6 +8,7 @@ import {
 import type { ConversationGoal, PermissionPolicyView, PermissionRulesView } from '../../shared/protocol';
 import type { ModelSelection } from '../../shared/model-router';
 import type { ContextWindowUsage } from '../../shared/context-window';
+import type { RunStatusSnapshot } from '../../shared/run-status';
 import { goalMaxRunsFromNative } from '../../shared/execution-limits';
 import type { Api, SessionRouting } from '../api/client';
 import { errorMessage } from '../lib/format';
@@ -45,6 +46,9 @@ export interface SessionViewState {
     submitting: boolean;
     /** Last failure the agent reported for this run. */
     runError?: string;
+    runStatus?: RunStatusSnapshot | null;
+    continuing?: boolean;
+    continuationError?: string;
     display: DisplayState | null;
     tasks: DisplayState['tasks'];
     modeId?: string;
@@ -84,6 +88,7 @@ export function applyMessageUpdate(message: MastraDBMessage, update: MessageUpda
 }
 
 interface Snapshot {
+    runStatus: RunStatusSnapshot;
     tasks: DisplayState['tasks'];
     modeId?: string;
     modelId?: string;
@@ -143,6 +148,8 @@ export class SessionConnection {
     #routingLoad = 0;
     #contextLoad = 0;
     #taskRevision = 0;
+    #runStatusRevision = 0;
+    #continuing = false;
     #contextTimer: ReturnType<typeof setTimeout> | undefined;
     #compactionTimer: ReturnType<typeof setTimeout> | undefined;
     #pendingMessageId = 0;
@@ -242,15 +249,17 @@ export class SessionConnection {
     }
 
     async #snapshot(): Promise<Snapshot> {
-        const [state, history, permissions, goal, routing, contextWindow] = await Promise.all([
+        const [state, history, permissions, goal, routing, contextWindow, runStatus] = await Promise.all([
             this.#session.state(),
             this.history(),
             this.#session.getPermissions(),
             this.api.goal(this.threadId, this.workspacePath),
             this.api.sessionRouting(this.threadId, this.workspacePath),
             this.api.contextWindow(this.threadId, this.workspacePath).catch(() => null),
+            this.api.runStatus(this.threadId, this.workspacePath),
         ]);
         return {
+            runStatus,
             tasks: state.tasks ?? [],
             modeId: state.modeId,
             modelId: state.modelId,
@@ -317,6 +326,7 @@ export class SessionConnection {
         const routingLoad = this.#routingLoad;
         const contextLoad = ++this.#contextLoad;
         const taskRevision = this.#taskRevision;
+        const runStatusRevision = this.#runStatusRevision;
         const finished = new Set(
             this.view.state.running
                 ? []
@@ -331,6 +341,7 @@ export class SessionConnection {
                 this.view.set((current) => ({
                     ...snapshot,
                     tasks: taskRevision === this.#taskRevision ? snapshot.tasks : current.tasks,
+                    runStatus: runStatusRevision === this.#runStatusRevision ? snapshot.runStatus : current.runStatus,
                     routing: routingLoad === this.#routingLoad ? snapshot.routing : current.routing,
                     contextWindow: contextLoad === this.#contextLoad ? snapshot.contextWindow : current.contextWindow,
                     goal:
@@ -412,9 +423,14 @@ export class SessionConnection {
                 this.#scheduleContextRefresh();
                 break;
             case 'agent_start':
+                this.#runStatusRevision++;
                 this.view.set((current) => ({
                     running: true,
                     runError: undefined,
+                    continuationError: undefined,
+                    runStatus: current.runStatus?.current
+                        ? { ...current.runStatus, current: { ...current.runStatus.current, state: 'running' } }
+                        : current.runStatus,
                     goal: current.goal?.waitingForUser ? { ...current.goal, waitingForUser: false } : current.goal,
                 }));
                 void this.refreshRouting().catch(() => undefined);
@@ -459,6 +475,7 @@ export class SessionConnection {
                 }));
                 break;
             case 'agent_end':
+                this.#runStatusRevision++;
                 this.view.set({ running: false });
                 void this.#reload();
                 this.#listener.onChanged();
@@ -490,7 +507,14 @@ export class SessionConnection {
                 this.#listener.onChanged();
                 break;
             case 'error':
+                if (event.retryable === true) {
+                    break;
+                }
+                this.#runStatusRevision++;
                 this.view.set({ runError: describeError(event) });
+                if (!this.view.state.running) {
+                    void this.#reload();
+                }
                 this.#listener.onError(describeError(event));
                 break;
             default:
@@ -534,6 +558,37 @@ export class SessionConnection {
     /** Aborts the running turn and sends `content` as the next one. */
     steer(content: string): Promise<void> {
         return this.send(content, undefined, true);
+    }
+
+    /** Explicitly resumes a recorded stop without touching the composer's unsent draft. */
+    async continueRun(stopId: string): Promise<void> {
+        if (
+            this.#continuing ||
+            this.view.state.running ||
+            this.view.state.submitting ||
+            this.view.state.status !== 'live'
+        ) {
+            return;
+        }
+        this.#continuing = true;
+        this.view.set({ continuing: true, continuationError: undefined });
+        try {
+            await this.api.continueSession(this.threadId, stopId, this.workspacePath);
+            this.#runStatusRevision++;
+            this.view.set((current) => ({
+                runError: undefined,
+                runStatus: current.runStatus?.current
+                    ? { ...current.runStatus, current: { ...current.runStatus.current, state: 'running' } }
+                    : current.runStatus,
+            }));
+            await this.#reload();
+        } catch (error) {
+            this.view.set({ continuationError: errorMessage(error) });
+            throw error;
+        } finally {
+            this.#continuing = false;
+            this.view.set({ continuing: false });
+        }
     }
 
     abort(): Promise<void> {

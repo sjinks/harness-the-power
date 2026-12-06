@@ -416,11 +416,11 @@ export class ExecutionProgressProcessor implements Processor {
         args.messageList.clearSystemMessages(this.id);
         let reason: string | undefined;
         if (limits.maxSteps > 0 && state.steps >= limits.maxSteps) {
-            reason = `Execution paused: the ${limits.maxSteps}-step budget was exhausted.`;
+            reason = `Execution paused: the ${limits.maxSteps}-step budget was exhausted (${state.steps} observed steps since the latest user message).`;
         } else if (limits.maxTokens > 0 && state.tokens >= limits.maxTokens) {
             reason = `Execution paused: the ${limits.maxTokens}-token budget was exhausted (${state.tokens} reported input/output tokens since the latest user message).`;
         } else if (limits.stagnantSteps > 0 && state.stagnant >= limits.stagnantSteps) {
-            reason = `Execution stalled: ${state.stagnant} evidence steps repeated work without new evidence.`;
+            reason = `Execution stalled: ${state.stagnant} evidence steps repeated work without new evidence (configured stagnation limit: ${limits.stagnantSteps}).`;
         }
         if (reason) {
             const { sessionId, agent: subagent } = scopeOf(args.requestContext);
