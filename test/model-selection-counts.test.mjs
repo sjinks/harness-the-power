@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -130,5 +131,79 @@ test(
         assert.deepEqual(await counts(), [1, 4]);
         await runtime.call('POST', `/htp/sessions/${session.id}/resume`, {});
         assert.deepEqual(await counts(), [1, 4], 'restoring a saved chat does not inflate totals');
+    },
+);
+
+test(
+    'non-mock fallback defaults follow live selections but never override a saved default',
+    { timeout: 60000 },
+    async (t) => {
+        const root = mkdtempSync(join(tmpdir(), 'htp-selection-default-'));
+        const data = join(root, 'data');
+        const home = join(root, 'home');
+        mkdirSync(data);
+        mkdirSync(home);
+        const first = 'ollama/alpha:latest';
+        const second = 'ollama/beta:latest';
+        writeFileSync(join(data, 'model-usage.json'), JSON.stringify({ [first]: 2, [second]: 1 }));
+
+        // Only Ollama's discovery endpoint is faked. The real runtime, catalog cache,
+        // usage store, default selector, and session creation run without inference.
+        const ollama = createHttpServer((request, response) => {
+            if (request.url === '/api/tags') {
+                response.setHeader('Content-Type', 'application/json');
+                response.end(JSON.stringify({ models: [{ name: 'alpha:latest' }, { name: 'beta:latest' }] }));
+            } else {
+                response.writeHead(404);
+                response.end();
+            }
+        });
+        let runtime;
+        t.after(async () => {
+            await runtime?.stop();
+            await new Promise((resolve) => ollama.close(resolve));
+            rmSync(root, { recursive: true, force: true });
+        });
+        await new Promise((resolve) => ollama.listen(0, '127.0.0.1', resolve));
+        runtime = await startRuntime({
+            env: {
+                HTP_DATA_DIR: data,
+                HOME: home,
+                COPILOT_HOME: join(home, '.copilot'),
+                HTP_MOCK_MODEL: '0',
+                OLLAMA_HOST: `http://127.0.0.1:${ollama.address().port}`,
+            },
+        });
+        const initial = await runtime.call('GET', '/htp/models');
+        assert.equal(initial.defaultModelId, first);
+        assert.equal(
+            initial.models.some(({ id }) => id.startsWith('mock/')),
+            false,
+        );
+        const existing = await runtime.call('POST', '/htp/sessions', {});
+        assert.equal(existing.modelId, first);
+
+        for (const expectedDefault of [first, second]) {
+            await runtime.call('POST', '/htp/models/selections', { modelId: second });
+            const catalog = await runtime.call('GET', '/htp/models');
+            assert.equal(catalog.defaultModelId, expectedDefault);
+        }
+        const current = await runtime.call('GET', '/htp/models');
+        assert.deepEqual(
+            [first, second].map((id) => current.models.find((model) => model.id === id).useCount),
+            [2, 3],
+        );
+        const next = await runtime.call('POST', '/htp/sessions', {});
+        assert.equal(next.modelId, second, 'new sessions follow the new selection-count leader');
+        await runtime.call('POST', `/htp/sessions/${existing.id}/resume`, {});
+        const restored = await runtime.call('GET', `/htp/sessions/${existing.id}`);
+        assert.equal(restored.modelId, first, 'changing the fallback does not switch existing sessions');
+
+        await runtime.call('PUT', '/htp/settings', { defaultModelId: first });
+        await runtime.call('POST', '/htp/models/selections', { modelId: second });
+        const pinned = await runtime.call('GET', '/htp/models');
+        assert.equal(pinned.defaultModelId, first, 'an explicit saved default outranks selection totals');
+        const pinnedSession = await runtime.call('POST', '/htp/sessions', {});
+        assert.equal(pinnedSession.modelId, first);
     },
 );
