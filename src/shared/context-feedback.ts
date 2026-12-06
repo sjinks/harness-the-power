@@ -3,6 +3,7 @@ import type { ContextWindowUsage } from './context-window.js';
 export interface CompactionFeedback {
     phase: 'observing' | 'reflecting' | 'complete' | 'failed';
     cycleId: string;
+    observationCycleId?: string;
     error?: string;
 }
 
@@ -21,7 +22,13 @@ export function compactionFeedback(
         return {
             phase: event.type === 'om_observation_start' ? 'observing' : 'reflecting',
             cycleId: event.cycleId,
+            ...(event.type === 'om_reflection_start' && current?.phase === 'observing'
+                ? { observationCycleId: current.cycleId }
+                : {}),
         };
+    }
+    if (event.type === 'om_observation_failed' && current?.observationCycleId === event.cycleId) {
+        return { phase: 'failed', cycleId: event.cycleId, error: event.error };
     }
     if (event.type === 'om_activation' && (current?.phase === 'complete' || current?.phase === 'failed')) {
         return { phase: 'complete', cycleId: event.cycleId };
@@ -30,7 +37,11 @@ export function compactionFeedback(
         return current;
     }
     if (event.type === 'om_observation_end' || event.type === 'om_reflection_end' || event.type === 'om_activation') {
-        return { phase: 'complete', cycleId: event.cycleId };
+        return {
+            phase: 'complete',
+            cycleId: event.cycleId,
+            ...(current?.observationCycleId ? { observationCycleId: current.observationCycleId } : {}),
+        };
     }
     if (event.type === 'om_observation_failed' || event.type === 'om_reflection_failed') {
         return { phase: 'failed', cycleId: event.cycleId, error: event.error };

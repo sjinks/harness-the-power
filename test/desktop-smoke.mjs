@@ -758,6 +758,7 @@ try {
     }
     await shot('03-context-inspector');
     await click('.htp-dialog button', 'Copy JSON');
+    await waitFor('the context copy confirmation', async () => (await text()).includes('context copied as json'));
     const copiedContext = JSON.parse(await evaluate('navigator.clipboard.readText()'));
     if (copiedContext.capturedAt !== contextSnapshot.capturedAt || copiedContext.scope !== 'memory') {
         throw new Error('Copy JSON did not copy the context snapshot shown in the inspector');

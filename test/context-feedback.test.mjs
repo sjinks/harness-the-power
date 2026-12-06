@@ -10,7 +10,7 @@ test('compaction feedback distinguishes active observation, reflection, completi
         cycleId: 'observe',
     });
     const reflecting = compactionFeedback(observing, { type: 'om_reflection_start', cycleId: 'reflect' });
-    assert.deepEqual(reflecting, { phase: 'reflecting', cycleId: 'reflect' });
+    assert.deepEqual(reflecting, { phase: 'reflecting', cycleId: 'reflect', observationCycleId: 'observe' });
     assert.deepEqual(
         compactionFeedback(reflecting, {
             type: 'om_reflection_failed',
@@ -19,6 +19,62 @@ test('compaction feedback distinguishes active observation, reflection, completi
         }),
         { phase: 'failed', cycleId: 'reflect', error: 'Provider unavailable' },
     );
+});
+
+test('an enclosing observation failure replaces successful reflection feedback', () => {
+    let feedback;
+    for (const event of [
+        { type: 'om_observation_start', cycleId: 'observe' },
+        { type: 'om_reflection_start', cycleId: 'reflect' },
+        { type: 'om_reflection_end', cycleId: 'reflect' },
+    ]) {
+        feedback = compactionFeedback(feedback, event);
+    }
+    feedback = compactionFeedback(feedback, {
+        type: 'om_observation_failed',
+        cycleId: 'unrelated',
+        error: 'Stale failure',
+    });
+    assert.equal(feedback.phase, 'complete');
+    feedback = compactionFeedback(feedback, {
+        type: 'om_observation_failed',
+        cycleId: 'observe',
+        error: 'Observation commit failed',
+    });
+    assert.equal(feedback.phase, 'failed');
+    assert.equal(feedback.error, 'Observation commit failed');
+});
+
+test('a new observation discards the previous reflection and enclosing observation IDs', () => {
+    let feedback;
+    for (const event of [
+        { type: 'om_observation_start', cycleId: 'old-observe' },
+        { type: 'om_reflection_start', cycleId: 'old-reflect' },
+        { type: 'om_reflection_end', cycleId: 'old-reflect' },
+        { type: 'om_observation_start', cycleId: 'new-observe' },
+    ]) {
+        feedback = compactionFeedback(feedback, event);
+    }
+    for (const cycleId of ['old-observe', 'old-reflect']) {
+        for (const type of ['om_observation_failed', 'om_reflection_end', 'om_activation']) {
+            feedback = compactionFeedback(feedback, { type, cycleId, error: 'Stale failure' });
+            assert.deepEqual(feedback, { phase: 'observing', cycleId: 'new-observe' });
+        }
+    }
+});
+
+test('an enclosing observation success does not clear a reflection failure', () => {
+    let feedback;
+    for (const event of [
+        { type: 'om_observation_start', cycleId: 'observe' },
+        { type: 'om_reflection_start', cycleId: 'reflect' },
+        { type: 'om_reflection_failed', cycleId: 'reflect', error: 'Reflection failed' },
+        { type: 'om_observation_end', cycleId: 'observe' },
+    ]) {
+        feedback = compactionFeedback(feedback, event);
+    }
+    assert.equal(feedback.phase, 'failed');
+    assert.equal(feedback.error, 'Reflection failed');
 });
 
 test('a terminal event from an older cycle cannot hide the current compaction', () => {
