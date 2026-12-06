@@ -83,6 +83,7 @@ globalThis.fetch = async (input, init) => {
             return runtime;
         },
         file,
+        data,
         decisionCalls,
         decisionReady,
         async restart() {
@@ -198,6 +199,47 @@ test('fixed routing persists the snapshotted definition and per-response history
         false,
     );
 });
+
+test(
+    'router selection and automatic concrete-model resolution leave API and persisted selection totals unchanged',
+    { timeout: 60000 },
+    async (context) => {
+        const env = await fixture(context, multiRouteYaml, true);
+        const { runtime } = env;
+        await runtime.call('PUT', '/htp/settings', { classifierModelId: 'openai/gpt-6-luna' });
+        // Seed unequal, nonzero totals through the real counting API so missing/reset state cannot satisfy the oracle.
+        for (const modelId of [concrete, concrete, alternate]) {
+            await runtime.call('POST', '/htp/models/selections', { modelId });
+        }
+        const assertTotals = async () => {
+            const { models } = await runtime.call('GET', '/htp/models');
+            assert.deepEqual(
+                [concrete, alternate].map((id) => models.find((model) => model.id === id).useCount),
+                [2, 1],
+            );
+            assert.deepEqual(JSON.parse(readFileSync(join(env.data, 'model-usage.json'), 'utf8')), {
+                [concrete]: 2,
+                [alternate]: 1,
+            });
+        };
+        const { id } = await runtime.call('POST', '/htp/sessions', { modelId: concrete });
+        await assertTotals();
+        assert.equal((await select(runtime, id, selection)).status, 200);
+        const selected = await getSummary(runtime, id);
+        assert.deepEqual(selected.selection, selection);
+        assert.equal(selected.modelId, concrete);
+        await assertTotals();
+
+        // Only the external classifier transport is faked by fixture(); dispatch, switching and persistence are real.
+        writeFileSync(env.decisionReady, 'ready');
+        await turn(runtime, id, '[mock:prompt-count] "first routed turn"');
+        const resolved = await getSummary(runtime, id);
+        assert.equal(resolved.modelId, alternate, 'routing must actually switch away from the placeholder model');
+        assert.equal(resolved.routingDecision.modelId, alternate);
+        assert.deepEqual(resolved.selection, selection);
+        await assertTotals();
+    },
+);
 
 test('a multi-route session without a classifier fails before dispatch and remains unrouted', async (context) => {
     const { runtime } = await fixture(context, multiRouteYaml);
