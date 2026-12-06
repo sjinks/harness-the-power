@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -292,6 +294,147 @@ test('attachment decoding preserves empty and inline bytes while explicitly mark
     assert.deepEqual(Buffer.from(assets[2].data, 'base64'), Buffer.from([0, 255, 15]));
     assert.equal(Buffer.from(assets[3].data, 'base64').toString('utf8'), 'hello world');
 });
+
+test('data URIs preserve media parameters and percent-encoded binary octets, rejecting malformed escapes', async (t) => {
+    const f = await fixture(t);
+    const cases = [
+        ['data:text/plain;charset=utf-8,hello%20world', 'text/plain;charset=utf-8', 'aGVsbG8gd29ybGQ='],
+        ['data:application/octet-stream,%00%FF%0F', 'application/octet-stream', 'AP8P'],
+        ['data:text/plain;charset=utf-8;base64,aGVsbG8=', 'text/plain;charset=utf-8', 'aGVsbG8='],
+        ['data:,a+b', undefined, 'YSti'],
+        ['data:,bad%0', undefined, undefined],
+        ['data:,bad%GG', undefined, undefined],
+    ];
+    await f.memory.saveMessages({
+        messages: [
+            message(
+                'uri-cases',
+                9,
+                'user',
+                cases.map(([url]) => ({ type: 'file', url })),
+            ),
+        ],
+    });
+    const bundle = await exportSessionDiagnostics(f.options);
+    const assets = bundle.assets.filter((asset) => asset.messageId === 'uri-cases');
+    assert.equal(assets.length, cases.length);
+    for (const [index, [, mediaType, data]] of cases.entries()) {
+        assert.equal(assets[index].status, data === undefined ? 'missing' : 'embedded');
+        assert.equal(assets[index].data, data);
+        assert.equal(assets[index].mediaType, mediaType);
+    }
+});
+
+test('cross-resource child attachments never use same-named files from the root workspace', async (t) => {
+    const f = await fixture(t);
+    await f.memory.saveMessages({
+        messages: [
+            {
+                ...message(
+                    'child-file',
+                    10,
+                    'user',
+                    [
+                        { type: 'file', url: './attached.bin' },
+                        { type: 'file', url: 'data:application/octet-stream,%00%FF%0F' },
+                    ],
+                    'traced-child',
+                ),
+                resourceId: 'child-resource',
+            },
+            message('fork-file', 11, 'user', [{ type: 'file', url: './attached.bin' }], 'fork'),
+        ],
+    });
+    const bundle = await exportSessionDiagnostics(f.options);
+    const asset = bundle.assets.find((asset) => asset.messageId === 'child-file');
+    assert.equal(asset.status, 'missing');
+    assert.equal(asset.data, undefined);
+    assert.equal(asset.source, './attached.bin');
+    const inline = bundle.assets.find((asset) => asset.messageId === 'child-file' && asset.partIndex === 1);
+    assert.equal(inline.status, 'embedded');
+    assert.equal(inline.data, 'AP8P');
+    const fork = bundle.assets.find((asset) => asset.messageId === 'fork-file');
+    assert.equal(fork.status, 'embedded');
+    assert.equal(fork.data, 'AP8P');
+});
+
+test('nested traced descendants retain the nearest parent across unthreaded spans and fork metadata', async (t) => {
+    const f = await fixture(t);
+    const memoryApi = new Memory({ storage: f.storage });
+    await memoryApi.createThread({ threadId: 'grandchild', resourceId: 'child-resource' });
+    await memoryApi.createThread({
+        threadId: 'nested-fork',
+        resourceId: 'child-resource',
+        metadata: { parentThreadId: 'traced-child', forkedSubagent: true },
+    });
+    // Insert descendants before their intermediate parent: storage order is not ancestry.
+    await f.span('5'.repeat(16), {
+        parentSpanId: '4'.repeat(16),
+        threadId: 'grandchild',
+        resourceId: 'child-resource',
+    });
+    await f.span('6'.repeat(16), {
+        parentSpanId: rootSpanId,
+        threadId: 'nested-fork',
+        resourceId: 'child-resource',
+    });
+    await f.span('4'.repeat(16), {
+        parentSpanId: '3'.repeat(16),
+        threadId: undefined,
+        resourceId: undefined,
+    });
+    const bundle = await exportSessionDiagnostics(f.options);
+    const grandchild = bundle.sessions.find((session) => session.threadId === 'grandchild');
+    assert.equal(grandchild.parentThreadId, 'traced-child');
+    assert.equal(grandchild.relationship, 'trace-descendant');
+    const fork = bundle.sessions.find((session) => session.threadId === 'nested-fork');
+    assert.equal(fork.parentThreadId, 'traced-child');
+    assert.equal(fork.relationship, 'fork');
+});
+
+test(
+    'non-regular attachments are unavailable without waiting for a FIFO writer',
+    { skip: process.platform === 'win32' },
+    async (t) => {
+        const directory = await mkdtemp(join(tmpdir(), 'htp-diagnostic-fifo-'));
+        t.after(() => rm(directory, { recursive: true, force: true }));
+        await promisify(execFile)('mkfifo', [join(directory, 'pipe')]);
+        // A child process bounds even a synchronous regression that freezes its event loop.
+        // Use real storage/files; only retained-context and trace-flush boundaries are inert.
+        const script = `
+        import { LibSQLStore } from '@mastra/libsql';
+        import { Memory } from '@mastra/memory';
+        import { exportSessionDiagnostics } from './dist/runtime/session-diagnostics.js';
+        const storage = new LibSQLStore({ id: 'fifo', url: 'file::memory:' });
+        await storage.init();
+        try {
+            await new Memory({ storage }).createThread({ threadId: 'root', resourceId: 'workspace' });
+            const memory = await storage.getStore('memory');
+            await memory.saveMessages({ messages: [{
+                id: 'file', threadId: 'root', resourceId: 'workspace', role: 'user', createdAt: new Date(0),
+                content: { format: 2, parts: [{ type: 'file', url: './pipe' }, { type: 'file', url: './' }] },
+            }] });
+            const bundle = await exportSessionDiagnostics({
+                storage, mastra: { observability: { flush: async () => {} } },
+                appVersion: 'test', threadId: 'root', tracingEnabled: false,
+                workspace: { resourceId: 'workspace', path: process.argv[1] },
+                isRunning: async () => false, retainedContext: async () => null,
+            });
+            process.stdout.write(JSON.stringify(bundle.assets.map(({ status, data }) => ({ status, data }))));
+        } finally {
+            await storage.close();
+        }
+    `;
+        const { stdout } = await promisify(execFile)(
+            process.execPath,
+            ['--input-type=module', '-e', script, directory],
+            {
+                timeout: 15_000,
+            },
+        );
+        assert.deepEqual(JSON.parse(stdout), [{ status: 'missing' }, { status: 'missing' }]);
+    },
+);
 
 test('attachment references cannot copy application stores even when the workspace contains them', async (t) => {
     const f = await fixture(t);

@@ -215,7 +215,10 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             if (
                 !session ||
                 !threadId ||
-                (running && command.id !== '/goal' && command.id !== '/context') ||
+                (running &&
+                    command.id !== '/goal' &&
+                    command.id !== '/context' &&
+                    !(command.id === '/export' && args.toLowerCase() === 'debug')) ||
                 (args && command.id !== '/export' && command.id !== '/goal' && command.id !== '/context')
             ) {
                 const detail =
