@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import fs, { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -565,6 +565,130 @@ for (const destination of ['outside', 'protected']) {
         );
     }
 }
+
+test(
+    'protected directory identities cannot be moved into an allowed attachment ancestor',
+    {
+        skip: process.platform !== 'linux',
+    },
+    async (t) => {
+        const f = await fixture(t);
+        const workspace = f.options.workspace.path;
+        const ancestor = join(workspace, 'race');
+        const protectedRoot = join(workspace, '.runtime');
+        await mkdir(ancestor);
+        await mkdir(protectedRoot);
+        await writeFile(join(ancestor, 'payload.bin'), 'SAFE_ATTACHMENT');
+        await writeFile(join(protectedRoot, 'payload.bin'), 'DO_NOT_EXPORT_PROTECTED_BYTES');
+        const identity = await stat(protectedRoot, { bigint: true });
+        await f.memory.saveMessages({
+            messages: [message('directory-race', 13, 'user', [{ type: 'file', url: './race/payload.bin' }])],
+        });
+        const open = fs.open;
+        let moved = false;
+        // Only schedule real filesystem moves at the open boundary. Recreate the
+        // old protected pathname so rechecking paths cannot substitute for pinning.
+        const mocked = t.mock.method(fs, 'open', async (path, ...args) => {
+            if (!moved && String(path).endsWith('/race')) {
+                moved = true;
+                await rename(ancestor, join(workspace, 'parked'));
+                await rename(protectedRoot, ancestor);
+                await mkdir(protectedRoot);
+            }
+            return open(path, ...args);
+        });
+        syncBuiltinESMExports();
+        t.after(() => {
+            mocked.mock.restore();
+            syncBuiltinESMExports();
+        });
+        const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [protectedRoot] });
+        assert.equal(moved, true);
+        assert.equal((await stat(ancestor, { bigint: true })).ino, identity.ino);
+        assert.equal((await fs.lstat(ancestor)).isSymbolicLink(), false);
+        const asset = bundle.assets.find((asset) => asset.messageId === 'directory-race');
+        assert.equal(asset.status, 'missing');
+        assert.equal(asset.data, undefined);
+        assert.equal(asset.source, './race/payload.bin');
+        assert.equal(bundle.assets.find((asset) => asset.source?.endsWith('attached.bin')).status, 'embedded');
+    },
+);
+
+test(
+    'hard links to protected stores are unavailable without suppressing singly linked files or inline bytes',
+    {
+        skip: process.platform !== 'linux',
+    },
+    async (t) => {
+        const f = await fixture(t);
+        const workspace = f.options.workspace.path;
+        const protectedRoot = join(workspace, '.runtime');
+        await mkdir(protectedRoot);
+        const database = join(protectedRoot, 'htp.db');
+        await writeFile(database, 'UNRELATED_SESSIONS_AND_CREDENTIALS');
+        const alias = join(workspace, 'alias.db');
+        await link(database, alias);
+        assert.equal((await stat(alias)).nlink, 2);
+        await f.memory.saveMessages({
+            messages: [message('hard-link', 14, 'user', [{ type: 'file', url: './alias.db' }])],
+        });
+        const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [protectedRoot] });
+        const asset = bundle.assets.find((asset) => asset.messageId === 'hard-link');
+        assert.equal(asset.status, 'missing');
+        assert.equal(asset.data, undefined);
+        assert.equal(asset.source, './alias.db');
+        assert.match(asset.reason, /multiply linked/);
+        assert.equal(bundle.assets.find((asset) => asset.source?.endsWith('attached.bin')).status, 'embedded');
+        assert.equal(bundle.assets.find((asset) => asset.source?.startsWith('data:')).data, 'AP8P');
+    },
+);
+
+test('unavailable protected roots disable local embedding but preserve inline bytes and history', async (t) => {
+    const f = await fixture(t);
+    const bundle = await exportSessionDiagnostics({
+        ...f.options,
+        excludedAttachmentRoots: [join(f.directory, 'absent-runtime')],
+    });
+    assert.equal(bundle.sessions[0].messages.length, 3);
+    assert.equal(bundle.assets.find((asset) => asset.source?.endsWith('attached.bin')).status, 'missing');
+    assert.equal(bundle.assets.find((asset) => asset.source?.startsWith('data:')).data, 'AP8P');
+    assert.ok(bundle.completeness.some((issue) => issue.code === 'unavailable-attachment'));
+});
+
+test(
+    'protected directory pins and traversal descriptors close when capture fails',
+    {
+        skip: process.platform !== 'linux',
+    },
+    async (t) => {
+        const f = await fixture(t);
+        const root = join(f.options.workspace.path, '.runtime');
+        await mkdir(root);
+        const open = fs.open;
+        const handles = [];
+        const mocked = t.mock.method(fs, 'open', async (...args) => {
+            const handle = await open(...args);
+            handles.push(handle);
+            return handle;
+        });
+        syncBuiltinESMExports();
+        t.after(() => {
+            mocked.mock.restore();
+            syncBuiltinESMExports();
+        });
+        t.mock.method(f.memory, 'listMessages', async () => {
+            throw new Error('History unavailable');
+        });
+        await assert.rejects(
+            exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [root] }),
+            /History unavailable/,
+        );
+        assert.ok(handles.length > 0);
+        for (const handle of handles) {
+            await assert.rejects(handle.stat(), { code: 'EBADF' });
+        }
+    },
+);
 
 test('attachment references cannot copy application stores even when the workspace contains them', async (t) => {
     const f = await fixture(t);
