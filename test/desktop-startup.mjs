@@ -204,6 +204,8 @@ try {
             waiting.set(id, resolve);
             socket.send(JSON.stringify({ id, method, params }));
         });
+    // The offscreen window never receives native focus; editor menus still need focused-page semantics.
+    await command('Emulation.setFocusEmulationEnabled', { enabled: true });
     const evaluate = async (expression) => {
         const message = await command('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
         if (message.result?.exceptionDetails) {
@@ -223,7 +225,8 @@ try {
         writeFileSync(join(shots, `${name}.png`), Buffer.from(result.data, 'base64'));
     };
     const waitFor = async (label, probe, timeout = 15000) => {
-        for (let waited = 0; waited < timeout; waited += 150) {
+        const deadline = performance.now() + timeout;
+        while (performance.now() < deadline) {
             const value = await probe();
             if (value) {
                 return value;
@@ -971,23 +974,43 @@ try {
     await press('Enter', 'Enter', 13);
     const agentFile = join(runtime.dataDir, 'agents', 'save-shortcut.agent.md');
     await waitFor('the new agent file', () => existsSync(agentFile));
-    // Monaco may render its token spans before the tab finishes laying out. Wait until the actual description
-    // line is visible and can receive the pointer, rather than right-clicking an offscreen or zero-size token.
+    // Monaco can expose text before its containing pane settles. Require a stable, visible
+    // text point across painted frames rather than sending a stale coordinate to the sidebar.
     const menuPoint = await waitFor('the agent description in the visible editor to receive the pointer', () =>
-        evaluate(`(() => {
+        evaluate(`(async () => {
+            const pointOf = (token) => {
+                if (!token.isConnected) return null;
+                const rect = token.getBoundingClientRect();
+                const pane = token.closest('.htp-main__pane').getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) return null;
+                const point = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+                if (point.x < pane.left || point.x > pane.right || point.y < pane.top || point.y > pane.bottom) return null;
+                return document.elementFromPoint(point.x, point.y)?.closest('.view-line') === token.closest('.view-line') ? point : null;
+            };
             const tokens = document.querySelectorAll('.htp-main__pane:not([hidden]) .htp-file .monaco-editor .view-line span span');
             for (const token of tokens) {
                 if (!token.textContent.includes('Describe')) continue;
-                const rect = token.getBoundingClientRect();
-                if (rect.width <= 0 || rect.height <= 0) continue;
-                const point = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-                if (document.elementFromPoint(point.x, point.y)?.closest('.view-line') === token.closest('.view-line')) {
-                    return point;
-                }
+                const before = pointOf(token);
+                if (!before) continue;
+                await new Promise(requestAnimationFrame);
+                await new Promise(requestAnimationFrame);
+                const after = pointOf(token);
+                if (after && Math.abs(after.x - before.x) < 0.5 && Math.abs(after.y - before.y) < 0.5) return after;
+                return null;
             }
             return null;
         })()`),
     );
+    await evaluate(`(() => {
+        window.__monacoMenuEvents = [];
+        window.__monacoMenuAbort = new AbortController();
+        for (const type of ['mousedown', 'mouseup', 'contextmenu', 'focus', 'blur']) {
+            document.addEventListener(type, (event) => queueMicrotask(() => window.__monacoMenuEvents.push({
+                type, target: event.target.className, button: event.button, buttons: event.buttons, x: event.clientX, y: event.clientY,
+                prevented: event.defaultPrevented, focused: document.hasFocus(),
+            })), { capture: true, signal: window.__monacoMenuAbort.signal });
+        }
+    })()`);
     await command('Input.dispatchMouseEvent', { ...menuPoint, type: 'mouseMoved' });
     for (const type of ['mousePressed', 'mouseReleased']) {
         await command('Input.dispatchMouseEvent', { ...menuPoint, type, button: 'right', clickCount: 1 });
@@ -1001,7 +1024,29 @@ try {
             if (!surface) return null;
             return { background: getComputedStyle(surface).backgroundColor, text: getComputedStyle(row).color };
         })()`),
-    );
+    ).catch(async (error) => {
+        await shot('editor-context-menu-failure');
+        const diagnostic = await evaluate(`(() => {
+            const roots = [document];
+            for (let index = 0; index < roots.length; index += 1) {
+                for (const element of roots[index].querySelectorAll('*')) {
+                    if (element.shadowRoot) roots.push(element.shadowRoot);
+                }
+            }
+            return {
+                events: window.__monacoMenuEvents,
+                focused: document.activeElement?.outerHTML.slice(0, 500),
+                menus: roots.flatMap((root) => [...root.querySelectorAll('[role^="menuitem"]')].map((item) => ({
+                    text: item.textContent,
+                    className: item.className,
+                    width: item.getBoundingClientRect().width,
+                }))).slice(0, 30),
+            };
+        })()`);
+        console.error('Monaco context menu diagnostic:', JSON.stringify({ point: menuPoint, ...diagnostic }));
+        throw error;
+    });
+    await evaluate('window.__monacoMenuAbort.abort()');
     const alpha = Number(menuColors.background.match(/[\d.]+/g)[3] ?? 1);
     const contrast = contrastRatio(menuColors.background, menuColors.text);
     if (alpha !== 1 || !Number.isFinite(contrast) || contrast < 4.5) {
