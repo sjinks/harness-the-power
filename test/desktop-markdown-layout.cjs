@@ -13,6 +13,7 @@ app.setPath('userData', profile);
 
 async function run() {
     await app.whenReady();
+    assert.fail('Intentional desktop CI failure probe; this branch must not be merged.');
     const { createServer } = await import('vite');
     const window = new BrowserWindow({ show: false, width: 1000, height: 900 });
     const prose = 'First paragraph.\n\n> A short quote.\n\nSecond paragraph.\n\nThird paragraph.';
