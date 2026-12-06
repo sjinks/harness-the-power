@@ -138,6 +138,44 @@ describe('agent runtime', () => {
         }
     }
 
+    it('manages durable memories through authenticated, validated, owner-scoped routes', async () => {
+        const desktop = '/htp/memories';
+        const telegram = `${desktop}?owner=${encode('["telegram","123","456"]')}`;
+        const unauthenticated = await fetch(`${runtime.baseUrl}${desktop}`);
+        assert.equal(unauthenticated.status, 401);
+        assert.deepEqual(await runtime.call('GET', desktop), { notes: {} });
+        assert.deepEqual(await runtime.call('GET', `${desktop}/owners`), [{ id: '["local"]', label: 'Desktop' }]);
+        assert.deepEqual(await runtime.call('PUT', desktop, { key: 'preference', value: 'Desktop preference' }), {
+            notes: { preference: 'Desktop preference' },
+        });
+        await runtime.call('PUT', telegram, { key: 'preference', value: 'Telegram preference' });
+        const owners = await runtime.call('GET', `${desktop}/owners`);
+        assert.equal(
+            owners.some((owner) => owner.id === '["telegram","123","456"]'),
+            true,
+        );
+        for (const payload of [
+            { key: 'INVALID', value: 'note' },
+            { key: 'note', value: '' },
+            { key: 'note', value: 'x'.repeat(501) },
+            {},
+        ]) {
+            assert.equal((await runtime.call('PUT', desktop, payload, { raw: true })).status, 400);
+        }
+        assert.equal((await runtime.call('GET', `${desktop}?owner=invalid`, undefined, { raw: true })).status, 400);
+        assert.equal(
+            (await runtime.call('GET', `${desktop}?workspace=${encode('/not-open')}`, undefined, { raw: true })).status,
+            404,
+        );
+        assert.deepEqual(await runtime.call('PUT', desktop, { key: 'preference', value: 'Revised' }), {
+            notes: { preference: 'Revised' },
+        });
+        assert.deepEqual(await runtime.call('PUT', desktop, { key: 'preference', value: null }), { notes: {} });
+        assert.deepEqual(await runtime.call('GET', telegram), { notes: { preference: 'Telegram preference' } });
+        assert.deepEqual(await runtime.call('DELETE', telegram), { notes: {} });
+        assert.deepEqual(await runtime.call('GET', telegram), { notes: {} });
+    });
+
     it('rejects requests without the launch token', async () => {
         const response = await fetch(`${runtime.baseUrl}/htp/bootstrap`);
         assert.equal(response.status, 401);

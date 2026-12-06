@@ -1,4 +1,5 @@
 import { MastraClient } from '@mastra/client-js';
+import type { AgentMemoryView, MemoryOwner } from '../../shared/agent-memory';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../../shared/context-window';
 import type { TelegramSettingsUpdate, TelegramSettingsView } from '../../shared/telegram';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../../shared/model-router';
@@ -111,6 +112,22 @@ export class Api {
 
     bootstrap(): Promise<RuntimeInfo> {
         return this.#request('GET', '/htp/bootstrap');
+    }
+
+    memoryOwners(workspacePath?: string): Promise<MemoryOwner[]> {
+        return this.#request('GET', `/htp/memories/owners${query({ workspace: workspacePath })}`);
+    }
+
+    memories(owner: string, workspacePath?: string): Promise<AgentMemoryView> {
+        return this.#request('GET', `/htp/memories${query({ workspace: workspacePath, owner })}`);
+    }
+
+    updateMemory(owner: string, key: string, value: string | null, workspacePath?: string): Promise<AgentMemoryView> {
+        return this.#request('PUT', `/htp/memories${query({ workspace: workspacePath, owner })}`, { key, value });
+    }
+
+    clearMemories(owner: string, workspacePath?: string): Promise<AgentMemoryView> {
+        return this.#request('DELETE', `/htp/memories${query({ workspace: workspacePath, owner })}`);
     }
 
     getSettings(): Promise<AppSettings> {
