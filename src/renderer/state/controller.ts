@@ -322,10 +322,14 @@ export class AppController {
         if (load !== this.#sessionLoad) {
             return;
         }
+        const activeSessionId = this.state.activeSessionId;
         this.set((state) => {
             const active = sessions.some((session) => session.id === state.activeSessionId);
             return { sessions, activeSessionId: active ? state.activeSessionId : undefined };
         });
+        if (activeSessionId !== undefined && this.state.activeSessionId === undefined) {
+            this.selectSession();
+        }
         const active = sessions.find((session) => session.id === this.state.activeSessionId);
         if (active?.workspacePath) {
             void this.loadSessionEdits(active.id, active.workspacePath);
@@ -603,13 +607,8 @@ export class AppController {
                 ...(state.draft === currentDraft && draftOverride?.permissions === undefined && currentDraft.permissions
                     ? { draft: { ...currentDraft, permissions: undefined } }
                     : {}),
-                activeSessionId: session.id,
-                activeTabId: undefined,
-                sessionEdits: [],
             }));
-            if (draft.workspacePath) {
-                this.scheduleGitRefresh(draft.workspacePath);
-            }
+            this.selectSession(session.id);
             return session;
         } catch (error) {
             this.fail(error, 'Starting the session');

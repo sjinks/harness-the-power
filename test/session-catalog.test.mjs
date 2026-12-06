@@ -153,3 +153,90 @@ test('model change events and draft edits retain the active conversation catalog
     await afterDraftEdit;
     assertCatalog(app, catalogA);
 });
+
+for (const [name, workspacePath, expectedCatalog] of [
+    ['draft workspace', '/b', catalogB],
+    ['quick chat', undefined, globalCatalog],
+]) {
+    test(`creating a ${name} conversation replaces the previous catalog`, { timeout: 10000 }, async (t) => {
+        const pendingCatalog = Promise.withResolvers();
+        const created = { id: 'created', workspacePath };
+        const app = fixture({
+            createSession: async (request) => {
+                assert.equal(request.workspacePath, workspacePath);
+                return created;
+            },
+            models: async (path) => {
+                if (path === workspacePath) {
+                    return pendingCatalog.promise;
+                }
+                if (path === '/a') {
+                    return catalogA;
+                }
+                return path === '/b' ? catalogB : globalCatalog;
+            },
+        });
+        const initial = waitForCatalog(t, app, catalogA);
+        app.selectSession('saved-a');
+        await initial;
+
+        const loaded = waitForCatalog(t, app, expectedCatalog);
+        assert.equal(await app.newSession({ workspacePath }), created);
+        assert.equal(app.state.activeSessionId, 'created');
+        assert.deepEqual(app.state.models, []);
+        assert.deepEqual(app.state.modes, []);
+        assert.equal(app.state.defaultModelId, undefined);
+        pendingCatalog.resolve(expectedCatalog);
+        await loaded;
+        assertCatalog(app, expectedCatalog);
+    });
+}
+
+for (const removal of ['delete', 'refresh']) {
+    test(`${removal} of the active conversation restores the draft catalog`, { timeout: 10000 }, async (t) => {
+        const pendingCatalog = Promise.withResolvers();
+        const app = fixture({
+            deleteSession: async (id, path) => {
+                assert.equal(id, 'saved-a');
+                assert.equal(path, '/a');
+            },
+            sessions: async () => [{ id: 'quick' }],
+            models: async (path) => {
+                if (path === '/b') {
+                    return pendingCatalog.promise;
+                }
+                return path === '/a' ? catalogA : globalCatalog;
+            },
+        });
+        const initial = waitForCatalog(t, app, catalogA);
+        app.selectSession('saved-a');
+        await initial;
+
+        const loaded = waitForCatalog(t, app, catalogB);
+        if (removal === 'delete') {
+            await app.deleteSession('saved-a');
+        } else {
+            await app.refreshSessions();
+        }
+        assert.equal(app.state.activeSessionId, undefined);
+        assert.deepEqual(app.state.models, []);
+        assert.deepEqual(app.state.modes, []);
+        assert.equal(app.state.defaultModelId, undefined);
+        pendingCatalog.resolve(catalogB);
+        await loaded;
+        assertCatalog(app, catalogB);
+    });
+}
+
+test('deleting another conversation preserves the active catalog', { timeout: 10000 }, async (t) => {
+    const app = fixture({
+        deleteSession: async () => undefined,
+        sessions: async () => [{ id: 'saved-a', workspacePath: '/a' }],
+    });
+    const initial = waitForCatalog(t, app, catalogA);
+    app.selectSession('saved-a');
+    await initial;
+    await app.deleteSession('quick');
+    assert.equal(app.state.activeSessionId, 'saved-a');
+    assertCatalog(app, catalogA);
+});
