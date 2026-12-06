@@ -79,7 +79,7 @@ export function ContextStatus({
                 title={title}
                 aria-label={loading ? 'Reading retained context' : 'Inspect context window usage'}
                 aria-busy={loading}
-                disabled={loading}
+                disabled={state.commandProgress.has(connection.threadId)}
                 onClick={() =>
                     void runSessionCommand(app, connection, '/context', '').catch((error: unknown) =>
                         app.fail(error, 'Reading context'),

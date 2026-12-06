@@ -90,6 +90,42 @@ test(
     },
 );
 
+for (const [threadId, disabled] of [
+    ['thread', true],
+    ['other-thread', false],
+]) {
+    test(
+        `pending recap in ${threadId} ${disabled ? 'disables' : 'does not disable'} context inspection`,
+        { timeout: 10000 },
+        async () => {
+            const f = fixture();
+            const recap = Promise.withResolvers();
+            Object.defineProperty(f.app, 'api', {
+                configurable: true,
+                value: { ...f.app.api, recapConversation: () => recap.promise },
+            });
+            const command = runSessionCommand(f.app, { ...f.session, threadId }, '/recap', '');
+            const pending = f.markup();
+            if (disabled) {
+                assert.match(pending, /disabled=""/);
+            } else {
+                assert.doesNotMatch(pending, /disabled=""/);
+            }
+            assert.match(pending, /aria-busy="false"/);
+            assert.doesNotMatch(pending, /Reading context…/);
+            assert.equal(f.requests(), 0);
+
+            const shown = waitForDialog(f.app);
+            recap.resolve({ summary: 'Conversation summary' });
+            await shown;
+            assert.equal(f.app.state.dialogs[0].title, 'Conversation recap');
+            f.app.answerDialog(false);
+            await command;
+            assert.doesNotMatch(f.markup(), /disabled=""/);
+        },
+    );
+}
+
 test(
     'context failure clears progress, propagates the error for feedback, and permits retry',
     { timeout: 10000 },
