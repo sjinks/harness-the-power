@@ -1,0 +1,119 @@
+// Run with: node_modules/.bin/electron test/desktop-markdown-layout.cjs
+// Real browser layout of the production Markdown renderer and stylesheet; no agent/runtime needed.
+const assert = require('node:assert/strict');
+const console = require('node:console');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { app, BrowserWindow } = require('electron');
+
+const profile = mkdtempSync(join(tmpdir(), 'htp-markdown-layout-'));
+app.setPath('userData', profile);
+
+async function run() {
+    await app.whenReady();
+    const { createServer } = await import('vite');
+    const window = new BrowserWindow({ show: false, width: 1000, height: 900 });
+    const prose = 'First paragraph.\n\n> A short quote.\n\nSecond paragraph.\n\nThird paragraph.';
+    const nested = '> Outer quote.\n>\n> > Nested quote.\n>\n> - First item\n> - Second item';
+    const code = '```text\n  first\n    second\n```\n\n    indented\n    code\n\nLine one  \nLine two';
+    const fixture = `<!doctype html><html><head>
+        <link rel="stylesheet" href="/node_modules/cybercore-css/dist/cybercore.min.css">
+        <link rel="stylesheet" href="/src/renderer/app.css">
+        <script>window.fixtureReady = new Promise((resolve) => window.fixtureLoaded = resolve);</script>
+        </head><body><script type="module">
+        import { renderMarkdown } from '/src/renderer/lib/markdown.ts';
+        const samples = ${JSON.stringify({ prose, nested, code })};
+        for (const role of ['user', 'assistant']) {
+            for (const [name, text] of Object.entries(samples)) {
+                const wrapper = document.createElement('section');
+                wrapper.className = role === 'user' ? 'htp-msg__bubble' : 'htp-msg__body';
+                wrapper.dataset.sample = name;
+                wrapper.dataset.role = role;
+                wrapper.innerHTML = '<div class="htp-md">' + renderMarkdown(text) + '</div>';
+                document.body.append(wrapper);
+            }
+        }
+        window.fixtureLoaded();
+        </script></body></html>`;
+    const server = await createServer({
+        configFile: false,
+        server: { port: 0, hmr: false },
+        plugins: [
+            {
+                name: 'markdown-layout-fixture',
+                configureServer(server) {
+                    server.middlewares.use('/__markdown_layout', (_request, response) => {
+                        response.setHeader('Content-Type', 'text/html');
+                        response.end(fixture);
+                    });
+                },
+            },
+        ],
+    });
+    try {
+        await server.listen();
+        await window.loadURL(`${server.resolvedUrls.local[0]}__markdown_layout`);
+        const results = await window.webContents.executeJavaScript(`(async () => {
+            await window.fixtureReady;
+            return [...document.querySelectorAll('section')].map((section) => {
+                const md = section.querySelector('.htp-md');
+                const quotes = [...md.querySelectorAll('blockquote')];
+                return {
+                    role: section.dataset.role, sample: section.dataset.sample,
+                    height: md.getBoundingClientRect().height,
+                    whiteSpace: getComputedStyle(md).whiteSpace,
+                    quoteHeights: quotes.map((quote) => quote.getBoundingClientRect().height),
+                    lineHeight: parseFloat(getComputedStyle(md).lineHeight),
+                    firstMargin: getComputedStyle(md.firstElementChild).marginTop,
+                    lastMargin: getComputedStyle(md.lastElementChild).marginBottom,
+                    quoteLastMargins: quotes.map((quote) => getComputedStyle(quote.lastElementChild).marginBottom),
+                    code: [...md.querySelectorAll('pre code')].map((code) => ({ text: code.textContent, whiteSpace: getComputedStyle(code).whiteSpace })),
+                    breaks: md.querySelectorAll('br').length,
+                    listItems: md.querySelectorAll('li').length,
+                };
+            });
+        })()`);
+        assert.equal(results.length, 6);
+        for (const result of results) {
+            assert.equal(result.whiteSpace, 'normal', `${result.role}/${result.sample} ignores serializer newlines`);
+            assert.equal(result.firstMargin, '0px');
+            assert.equal(result.lastMargin, '0px');
+            assert.ok(result.quoteLastMargins.every((margin) => margin === '0px'));
+            if (result.sample === 'prose') {
+                assert.ok(result.quoteHeights[0] <= result.lineHeight + 1, 'one-line quote has no extra line boxes');
+            } else if (result.sample === 'nested') {
+                assert.equal(result.quoteHeights.length, 2);
+                assert.equal(result.listItems, 2);
+            } else {
+                assert.deepEqual(
+                    result.code.map(({ text }) => text),
+                    ['  first\n    second', 'indented\ncode'],
+                );
+                assert.ok(result.code.every(({ whiteSpace }) => whiteSpace === 'pre'));
+                assert.equal(result.breaks, 1, 'intentional hard break survives');
+            }
+        }
+        for (const sample of ['prose', 'nested', 'code']) {
+            const heights = results.filter((result) => result.sample === sample).map(({ height }) => height);
+            // List-item margins can collapse through a block parent but not the assistant's flex parent.
+            const tolerance = sample === 'nested' ? 2.1 : 1;
+            assert.ok(
+                Math.abs(heights[0] - heights[1]) <= tolerance,
+                `${sample} spacing is consistent for both roles: ${heights.join(', ')}`,
+            );
+        }
+        console.log('PASS: prose and blockquotes are compact; code whitespace and hard breaks are preserved');
+    } finally {
+        window.destroy();
+        await server.close();
+    }
+}
+
+run()
+    .then(() => app.exit(0))
+    .catch((error) => {
+        console.error(error);
+        app.exit(1);
+    });
+app.on('quit', () => rmSync(profile, { recursive: true, force: true }));

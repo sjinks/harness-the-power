@@ -1450,17 +1450,20 @@ button {
 
 /* ---------- Markdown ---------- */
 .htp-md {
+    white-space: normal;
     min-width: 0;
     font-size: var(--text-base);
     line-height: 1.6;
     overflow-wrap: anywhere;
 }
 
-.htp-md > :first-child {
+.htp-md > :first-child,
+.htp-md blockquote > :first-child {
     margin-top: 0;
 }
 
-.htp-md > :last-child {
+.htp-md > :last-child,
+.htp-md blockquote > :last-child {
     margin-bottom: 0;
 }
 
