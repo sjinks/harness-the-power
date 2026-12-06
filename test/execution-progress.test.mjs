@@ -804,6 +804,31 @@ test('an actual new user message after observational memory compaction renews bo
     }
 });
 
+test('the first real user message after an OM-only startup renews both exhausted budgets', async () => {
+    for (const role of ['user', 'signal']) {
+        const f = fixture({ maxSteps: 2, maxTokens: 10 });
+        f.context.messages = [omContinuation()];
+        await f.input();
+        f.output(0, 'Working from observations', 4);
+        await f.input();
+        f.output(0, 'Continuing from observations', 6);
+        f.context.messages.push({
+            id: 'first-real-user-message',
+            role,
+            content: {
+                format: 2,
+                parts: [{ type: 'text', text: 'Continue with the updated requirement.' }],
+                ...(role === 'signal' && { metadata: { signal: { type: 'user' } } }),
+            },
+        });
+        await f.input();
+        f.output(0, 'Working on the update', 5);
+        await f.input();
+        f.output(0, 'Finishing the update', 5);
+        await assert.rejects(f.input(), /2-step budget was exhausted/, role);
+    }
+});
+
 test('token accounting adds each step once and falls back to input plus output only when total is absent', async () => {
     for (const withTotal of [true, false]) {
         const f = fixture({ maxTokens: 10 });
