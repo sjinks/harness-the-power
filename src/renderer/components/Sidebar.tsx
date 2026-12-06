@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { SessionSummary, WorkspaceInfo } from '../../shared/protocol';
 import { relativeTime } from '../lib/format';
+import { sessionGroups } from '../lib/session-groups';
 import { type AppState, workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
@@ -262,18 +263,10 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
     const [filter, setFilter] = useState('');
     const [doneOpen, setDoneOpen] = useState(false);
 
-    const groups = useMemo(() => {
-        const needle = filter.trim().toLowerCase();
-        const visible = state.sessions.filter((session) => !needle || session.title.toLowerCase().includes(needle));
-        return {
-            chats: visible.filter((session) => !session.workspacePath && !session.done),
-            workspaces: state.workspaces.map((workspace) => ({
-                workspace,
-                sessions: visible.filter((session) => session.workspacePath === workspace.path && !session.done),
-            })),
-            done: visible.filter((session) => session.done),
-        };
-    }, [state.sessions, state.workspaces, filter]);
+    const groups = useMemo(
+        () => sessionGroups(state.sessions, state.workspaces, filter),
+        [state.sessions, state.workspaces, filter],
+    );
     const running = state.sessions.filter((session) => session.status === 'running').length;
     const attention = state.sessions.filter((session) => session.status === 'needs-input').length;
 
@@ -369,15 +362,34 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                         </div>
                     )}
                 </section>
-                {groups.workspaces.map(({ workspace, sessions }) => (
-                    <WorkspaceGroup
-                        key={workspace.path}
-                        app={app}
-                        state={state}
-                        workspace={workspace}
-                        sessions={sessions}
-                    />
-                ))}
+                {groups.workspaces.map(({ path, workspace, sessions }) =>
+                    workspace ? (
+                        <WorkspaceGroup key={path} app={app} state={state} workspace={workspace} sessions={sessions} />
+                    ) : (
+                        <section key={path} className="htp-group htp-group--workspace">
+                            <button
+                                type="button"
+                                className="htp-group__header htp-group__header--button"
+                                title={`${path} — open this folder to resume its sessions`}
+                                onClick={() => void app.openWorkspace(path)}
+                            >
+                                <Icon name="folder" size={15} />
+                                <span className="htp-truncate">{workspaceName(path)}</span>
+                                <span className="htp-text-muted">Closed</span>
+                            </button>
+                            <div className="htp-group__items">
+                                {sessions.map((session) => (
+                                    <SessionRow
+                                        key={session.id}
+                                        app={app}
+                                        session={session}
+                                        active={state.activeSessionId === session.id}
+                                    />
+                                ))}
+                            </div>
+                        </section>
+                    ),
+                )}
                 {groups.done.length > 0 && (
                     <section className="htp-group">
                         <button

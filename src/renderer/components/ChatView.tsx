@@ -248,6 +248,20 @@ function SessionPane({
 export function ChatView({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     const session = state.sessions.find((candidate) => candidate.id === state.activeSessionId);
+    if (session?.workspacePath && !state.workspaces.some((workspace) => workspace.path === session.workspacePath)) {
+        return (
+            <div className="htp-welcome">
+                <h2>{session.title}</h2>
+                <p>This session belongs to {session.workspacePath}. Its workspace is not open.</p>
+                <p>
+                    If the folder is unavailable, restore it at this path and retry. The saved conversation is retained.
+                </p>
+                <button type="button" className="cyber-btn" onClick={() => app.selectSession(session.id)}>
+                    Open workspace / retry
+                </button>
+            </div>
+        );
+    }
     return session ? (
         <SessionPane key={session.id} app={app} state={state} session={session} />
     ) : (

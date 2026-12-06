@@ -633,10 +633,23 @@ export class AppController {
         }));
     }
 
+    /** Activate a historical folder only when its conversation or actions are requested. */
+    async #ensureSessionWorkspace(session: SessionSummary | undefined): Promise<void> {
+        const path = session?.workspacePath;
+        if (!path || this.state.workspaces.some((workspace) => workspace.path === path)) {
+            return;
+        }
+        const workspace = await this.api.openWorkspace(path, { backgroundMcp: true });
+        this.set((state) => ({
+            workspaces: [...state.workspaces.filter((item) => item.path !== workspace.path), workspace],
+        }));
+    }
+
     async renameSession(id: string, title: string): Promise<void> {
         const session = this.state.sessions.find((candidate) => candidate.id === id);
-        const controllerId = controllerIdOf(this.state, session?.workspacePath);
         try {
+            await this.#ensureSessionWorkspace(session);
+            const controllerId = controllerIdOf(this.state, session?.workspacePath);
             await this.api.renameSession(controllerId, id, title);
             await this.refreshSessions();
         } catch (error) {
@@ -647,6 +660,7 @@ export class AppController {
     async setSessionDone(id: string, done: boolean): Promise<void> {
         const session = this.state.sessions.find((candidate) => candidate.id === id);
         try {
+            await this.#ensureSessionWorkspace(session);
             await this.api.markDone(id, session?.workspacePath, done);
             await this.refreshSessions();
         } catch (error) {
@@ -657,6 +671,7 @@ export class AppController {
     async deleteSession(id: string): Promise<void> {
         const session = this.state.sessions.find((candidate) => candidate.id === id);
         try {
+            await this.#ensureSessionWorkspace(session);
             await this.api.deleteSession(id, session?.workspacePath);
             this.#openingPrompts.delete(id);
             await this.refreshSessions();
@@ -673,11 +688,18 @@ export class AppController {
         this.set({ activeSessionId: id, activeTabId: undefined, sessionEdits: [] });
         const session = this.state.sessions.find((candidate) => candidate.id === id);
         if (session?.workspacePath) {
-            void this.refreshGit(session.workspacePath);
-            void this.loadSessionEdits(session.id, session.workspacePath);
-            if (session.workspacePath !== this.state.customizationsWorkspacePath) {
-                void this.loadCustomizations(session.workspacePath);
-            }
+            void this.#ensureSessionWorkspace(session)
+                .then(() => {
+                    if (this.state.activeSessionId !== id) {
+                        return;
+                    }
+                    void this.refreshGit(session.workspacePath);
+                    void this.loadSessionEdits(session.id, session.workspacePath);
+                    if (session.workspacePath !== this.state.customizationsWorkspacePath) {
+                        void this.loadCustomizations(session.workspacePath);
+                    }
+                })
+                .catch((error: unknown) => this.fail(error, 'Opening the session workspace'));
         }
     }
 
