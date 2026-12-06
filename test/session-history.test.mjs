@@ -64,6 +64,7 @@ test(
                     assert.equal(path, '/a');
                     return opened.promise;
                 },
+                models: async () => ({ models: [], modes: [] }),
                 gitStatus: async () => null,
                 sessionEdits: async (id, path) => {
                     assert.equal(id, 'saved');

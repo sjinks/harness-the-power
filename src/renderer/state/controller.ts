@@ -194,10 +194,7 @@ export class AppController {
             }
             // Models load in the background: a slow model catalog must not hold back the first paint. A chat without a
             // folder needs no workspace, so its models are ready to load; a folder that is not open yet is not.
-            const folder = this.state.draft.workspacePath;
-            if (!folder || this.state.workspaces.some((workspace) => workspace.path === folder)) {
-                void this.loadModels(folder);
-            }
+            void this.loadModels();
             void this.loadModelRouters();
             void this.loadClassifierModels();
             if (!this.state.draft.workspacePath && runtime.workspaces[0]) {
@@ -257,7 +254,7 @@ export class AppController {
                 void this.loadModelRouters();
                 break;
             case 'models-changed':
-                void this.loadModels(this.state.draft.workspacePath);
+                void this.loadModels();
                 void this.loadModelRouters();
                 void this.loadClassifierModels();
                 break;
@@ -308,7 +305,7 @@ export class AppController {
                     : {}),
             };
         });
-        void this.loadModels(this.state.draft.workspacePath);
+        void this.loadModels();
         await this.loadCustomizations();
     }
 
@@ -335,14 +332,24 @@ export class AppController {
         }
     }
 
-    async loadModels(workspacePath?: string): Promise<void> {
+    #catalogWorkspacePath(): string | undefined {
+        const active = this.state.sessions.find((session) => session.id === this.state.activeSessionId);
+        return active ? active.workspacePath : this.state.draft.workspacePath;
+    }
+
+    async loadModels(): Promise<void> {
+        const workspacePath = this.#catalogWorkspacePath();
+        const load = ++this.#modelLoad;
         if (!this.#isWorkspaceAvailable(workspacePath)) {
             return;
         }
-        const load = ++this.#modelLoad;
         try {
             const response = await this.api.models(workspacePath);
-            if (load !== this.#modelLoad || !this.#isWorkspaceAvailable(workspacePath)) {
+            if (
+                load !== this.#modelLoad ||
+                workspacePath !== this.#catalogWorkspacePath() ||
+                !this.#isWorkspaceAvailable(workspacePath)
+            ) {
                 return;
             }
             this.set({
@@ -351,7 +358,11 @@ export class AppController {
                 defaultModelId: response.defaultModelId,
             });
         } catch (error) {
-            if (load === this.#modelLoad && this.#isWorkspaceAvailable(workspacePath)) {
+            if (
+                load === this.#modelLoad &&
+                workspacePath === this.#catalogWorkspacePath() &&
+                this.#isWorkspaceAvailable(workspacePath)
+            ) {
                 this.fail(error, 'Loading models');
             }
         }
@@ -489,7 +500,7 @@ export class AppController {
         persistDraft(draft);
         this.set({ draft, ...(workspaceChanged ? { customizationsWorkspacePath: draft.workspacePath } : {}) });
         if (workspaceChanged) {
-            void this.loadModels(draft.workspacePath);
+            void this.loadModels();
             void this.loadCustomizations(draft.workspacePath);
             void this.refreshGit(draft.workspacePath);
         }
@@ -685,7 +696,14 @@ export class AppController {
 
     /** Shows a session, or the welcome screen when `id` is omitted. */
     selectSession(id?: string): void {
-        this.set({ activeSessionId: id, activeTabId: undefined, sessionEdits: [] });
+        this.set({
+            activeSessionId: id,
+            activeTabId: undefined,
+            sessionEdits: [],
+            models: [],
+            modes: [],
+            defaultModelId: undefined,
+        });
         const session = this.state.sessions.find((candidate) => candidate.id === id);
         if (session?.workspacePath) {
             void this.#ensureSessionWorkspace(session)
@@ -693,6 +711,7 @@ export class AppController {
                     if (this.state.activeSessionId !== id) {
                         return;
                     }
+                    void this.loadModels();
                     void this.refreshGit(session.workspacePath);
                     void this.loadSessionEdits(session.id, session.workspacePath);
                     if (session.workspacePath !== this.state.customizationsWorkspacePath) {
@@ -700,6 +719,8 @@ export class AppController {
                     }
                 })
                 .catch((error: unknown) => this.fail(error, 'Opening the session workspace'));
+        } else {
+            void this.loadModels();
         }
     }
 
