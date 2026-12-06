@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import fs, { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { LibSQLStore } from '@mastra/libsql';
+import { RuntimeStorage } from '../dist/runtime/storage.js';
 import { Memory } from '@mastra/memory';
 import { SpanType } from '@mastra/core/observability';
 import { exportSessionDiagnostics } from '../dist/runtime/session-diagnostics.js';
@@ -28,7 +29,7 @@ function message(id, index, role, parts, threadId = 'root') {
 
 async function fixture(t) {
     const directory = await mkdtemp(join(tmpdir(), 'htp-diagnostics-'));
-    const storage = new LibSQLStore({ id: 'diagnostic-fixture', url: 'file::memory:' });
+    const storage = new RuntimeStorage({ id: 'diagnostic-fixture', path: join(directory, 'diagnostics.db') });
     await storage.init();
     t.after(async () => {
         await storage.close();
@@ -267,6 +268,80 @@ test('only verified fork and traced descendant sessions are included, never unre
     assert.ok(bundle.completeness.some((issue) => issue.code === 'cross-thread-context-omitted'));
 });
 
+test('exporting a traced descendant includes its branches and descendants without parent or sibling payloads', async (t) => {
+    const f = await fixture(t);
+    await new Memory({ storage: f.storage }).createThread({ threadId: 'grandchild', resourceId: 'child-resource' });
+    await f.span('4'.repeat(16), { parentSpanId: rootSpanId, input: 'PARENT_SIBLING_SECRET' });
+    await f.span('5'.repeat(16), {
+        parentSpanId: '3'.repeat(16),
+        threadId: 'traced-child',
+        resourceId: 'child-resource',
+        spanType: SpanType.MODEL_INFERENCE,
+        input: [{ role: 'user', content: 'Child historical input' }],
+        output: 'Child response',
+    });
+    await f.span('6'.repeat(16), {
+        parentSpanId: '3'.repeat(16),
+        threadId: 'grandchild',
+        resourceId: 'child-resource',
+    });
+    await f.span('7'.repeat(16), {
+        parentSpanId: rootSpanId,
+        threadId: 'traced-child',
+        resourceId: 'child-resource',
+        endedAt: null,
+    });
+    await f.span('8'.repeat(16), {
+        parentSpanId: rootSpanId,
+        threadId: 'traced-child',
+        resourceId: 'other-resource',
+        input: 'CROSS_RESOURCE_SECRET',
+    });
+    const bundle = await exportSessionDiagnostics({
+        ...f.options,
+        threadId: 'traced-child',
+        workspace: { ...f.options.workspace, resourceId: 'child-resource' },
+    });
+    assert.equal(bundle.rootThreadId, 'traced-child');
+    assert.deepEqual(bundle.sessions.map((session) => session.threadId).sort(), ['grandchild', 'traced-child']);
+    assert.equal(bundle.sessions[0].relationship, 'root');
+    assert.equal(bundle.sessions[0].parentThreadId, undefined);
+    const grandchild = bundle.sessions.find((session) => session.threadId === 'grandchild');
+    assert.equal(grandchild.parentThreadId, 'traced-child');
+    const spans = bundle.traces.flatMap((trace) => trace.spans);
+    assert.deepEqual(
+        spans.map((span) => span.spanId).sort(),
+        ['3', '5', '6', '7'].map((id) => id.repeat(16)),
+    );
+    assert.equal(spans.find((span) => span.spanId === '5'.repeat(16)).input[0].content, 'Child historical input');
+    assert.ok(!bundle.completeness.some((issue) => issue.code === 'no-recorded-traces'));
+    assert.ok(bundle.completeness.some((issue) => issue.code === 'unfinished-span'));
+    assert.doesNotMatch(
+        JSON.stringify(bundle),
+        /PARENT_SIBLING_SECRET|CROSS_RESOURCE_SECRET|Actual historical system prompt|UNRELATED/,
+    );
+});
+
+test('descendant branch discovery includes anchors beyond the first identity page', async (t) => {
+    const f = await fixture(t);
+    const ids = Array.from({ length: 101 }, (_, index) => (index + 100).toString(16).padStart(16, '0'));
+    for (const spanId of ids) {
+        await f.span(spanId, {
+            parentSpanId: rootSpanId,
+            threadId: 'traced-child',
+            resourceId: 'child-resource',
+            input: `Child branch ${spanId}`,
+        });
+    }
+    const bundle = await exportSessionDiagnostics({
+        ...f.options,
+        threadId: 'traced-child',
+        workspace: { ...f.options.workspace, resourceId: 'child-resource' },
+    });
+    const exportedIds = bundle.traces.flatMap((trace) => trace.spans.map((span) => span.spanId)).sort();
+    assert.deepEqual(exportedIds, [...ids, '3'.repeat(16)].sort());
+});
+
 test('attachment decoding preserves empty and inline bytes while explicitly marking malformed data', async (t) => {
     const f = await fixture(t);
     await f.memory.saveMessages({
@@ -402,10 +477,10 @@ test(
         // A child process bounds even a synchronous regression that freezes its event loop.
         // Use real storage/files; only retained-context and trace-flush boundaries are inert.
         const script = `
-        import { LibSQLStore } from '@mastra/libsql';
+        import { RuntimeStorage } from './dist/runtime/storage.js';
         import { Memory } from '@mastra/memory';
         import { exportSessionDiagnostics } from './dist/runtime/session-diagnostics.js';
-        const storage = new LibSQLStore({ id: 'fifo', url: 'file::memory:' });
+        const storage = new RuntimeStorage({ id: 'fifo', path: process.argv[1] + '/diagnostics.db' });
         await storage.init();
         try {
             await new Memory({ storage }).createThread({ threadId: 'root', resourceId: 'workspace' });
@@ -435,6 +510,61 @@ test(
         assert.deepEqual(JSON.parse(stdout), [{ status: 'missing' }, { status: 'missing' }]);
     },
 );
+
+for (const destination of ['outside', 'protected']) {
+    for (const phase of ['before-directory-open', 'after-directory-open']) {
+        test(
+            `attachment confinement survives ${destination} ancestor symlink replacement ${phase}`,
+            {
+                skip: process.platform !== 'linux',
+            },
+            async (t) => {
+                const f = await fixture(t);
+                const workspace = f.options.workspace.path;
+                const ancestor = join(workspace, 'race');
+                const target = join(destination === 'outside' ? f.directory : workspace, 'secret-store');
+                await mkdir(ancestor);
+                await mkdir(target);
+                await writeFile(join(ancestor, 'payload.bin'), 'SAFE_ATTACHMENT');
+                await writeFile(join(target, 'payload.bin'), 'DO_NOT_EXPORT_PROTECTED_BYTES');
+                await f.memory.saveMessages({
+                    messages: [message('racing-file', 12, 'user', [{ type: 'file', url: './race/payload.bin' }])],
+                });
+                const open = fs.open;
+                let swapped = false;
+                // Interpose only at the OS-open boundary to deterministically schedule a
+                // real rename/symlink race. Actual descriptors, checks and reads are unchanged.
+                const mocked = t.mock.method(fs, 'open', async (path, ...args) => {
+                    const trigger = phase === 'before-directory-open' ? '/race' : '/payload.bin';
+                    if (
+                        !swapped &&
+                        (String(path) === join(ancestor, 'payload.bin') || String(path).endsWith(trigger))
+                    ) {
+                        swapped = true;
+                        await rename(ancestor, join(workspace, 'parked'));
+                        await symlink(target, ancestor, 'dir');
+                    }
+                    return open(path, ...args);
+                });
+                syncBuiltinESMExports();
+                t.after(() => {
+                    mocked.mock.restore();
+                    syncBuiltinESMExports();
+                });
+                const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [target] });
+                assert.equal(swapped, true, 'the race must occur at the intended file-system boundary');
+                const asset = bundle.assets.find((asset) => asset.messageId === 'racing-file');
+                if (phase === 'before-directory-open') {
+                    assert.equal(asset.status, 'missing');
+                    assert.equal(asset.data, undefined);
+                } else {
+                    assert.equal(asset.status, 'embedded');
+                    assert.equal(Buffer.from(asset.data, 'base64').toString(), 'SAFE_ATTACHMENT');
+                }
+            },
+        );
+    }
+}
 
 test('attachment references cannot copy application stores even when the workspace contains them', async (t) => {
     const f = await fixture(t);

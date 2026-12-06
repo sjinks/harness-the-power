@@ -7,7 +7,6 @@ import { type ServerType, serve } from '@hono/node-server';
 import { type HonoBindings, type HonoVariables, MastraServer } from '@mastra/hono';
 import { Mastra } from '@mastra/core/mastra';
 import { SimpleAuth } from '@mastra/core/server';
-import { LibSQLStore } from '@mastra/libsql';
 import { MastraStorageExporter, Observability, SamplingStrategyType } from '@mastra/observability';
 import { AgentMemory } from './agent-memory.js';
 import { AutomationService } from './automations.js';
@@ -22,6 +21,7 @@ import { ModelUsageStore } from './model-usage.js';
 import { type RuntimePaths, resolvePaths } from './paths.js';
 import { createRoutes } from './routes.js';
 import { SettingsStore } from './settings.js';
+import { RuntimeStorage } from './storage.js';
 import type { RuntimeServices } from './services.js';
 import { WorkspaceManager } from './workspaces.js';
 import { OllamaGateway } from './models.js';
@@ -81,7 +81,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
     const ollama = new OllamaGateway();
     const vireonix = new VireonixGateway();
     const chatGpt = options.chatGptAccess ? new ChatGptGateway(options.chatGptAccess) : undefined;
-    const storage = new LibSQLStore({ id: 'htp-storage', url: `file:${join(paths.dataDir, 'htp.db')}` });
+    const storage = new RuntimeStorage({ id: 'htp-storage', path: join(paths.dataDir, 'htp.db') });
     // The scripted model exists for deterministic tests and demos; it is never registered otherwise.
     const gateways = [
         ollama,

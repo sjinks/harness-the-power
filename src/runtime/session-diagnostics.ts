@@ -9,6 +9,7 @@ import { GOAL_STATE_TYPE, TASK_STATE_TYPE } from '@mastra/core/tools';
 import type { ContextWindowSnapshot } from '../shared/context-window.js';
 import type { DiagnosticAsset, SessionDiagnosticBundle } from '../shared/session-diagnostics.js';
 import { GOAL_PROGRESS_TYPE } from './goal-progress.js';
+import { RuntimeStorage } from './storage.js';
 import { RouteError, isInside } from './util.js';
 
 function record(value: unknown): Record<string, unknown> {
@@ -28,6 +29,32 @@ function decodePercentBytes(value: string): Buffer {
                     : Buffer.from(part, 'utf8'),
             ),
     );
+}
+
+/** Walk a canonical absolute path without ever re-resolving an opened ancestor. */
+async function readAttachment(file: string): Promise<Buffer> {
+    // Node does not expose openat/openat2. Linux procfs gives each subsequent open
+    // a stable directory descriptor; do not fall back to a racy pathname read.
+    if (process.platform !== 'linux') {
+        throw new Error('Descriptor-anchored attachment reads are unavailable');
+    }
+    const flags = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;
+    const handles = [await open('/', flags | constants.O_DIRECTORY)];
+    try {
+        const components = file.split('/').filter(Boolean);
+        for (const [index, component] of components.entries()) {
+            const directory = handles[handles.length - 1];
+            const directoryFlag = index < components.length - 1 ? constants.O_DIRECTORY : 0;
+            handles.push(await open(`/proc/self/fd/${directory.fd}/${component}`, flags | directoryFlag));
+        }
+        const handle = handles[handles.length - 1];
+        if (!(await handle.stat()).isFile()) {
+            throw new Error('Attachment is not a regular file');
+        }
+        return await handle.readFile();
+    } finally {
+        await Promise.all(handles.map((handle) => handle.close()));
+    }
 }
 
 async function attachmentAssets(
@@ -112,17 +139,7 @@ async function attachmentAssets(
                     ) {
                         throw new Error('Attachment outside workspace or inside application stores');
                     }
-                    // Nonblocking open prevents a FIFO replacement from waiting for a writer.
-                    // Check the opened descriptor, so only regular files can reach readFile.
-                    const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
-                    try {
-                        if (!(await handle.stat()).isFile()) {
-                            throw new Error('Attachment is not a regular file');
-                        }
-                        bytes = await handle.readFile();
-                    } finally {
-                        await handle.close();
-                    }
+                    bytes = await readAttachment(file);
                 } else if (
                     typeof part.data === 'string' &&
                     asset.mediaType &&
@@ -319,18 +336,25 @@ export async function exportSessionDiagnostics(options: DiagnosticExportOptions)
         for (let page = 0; ; page += 1) {
             const roots = await optional(
                 'Trace index',
-                () =>
-                    observability.listTracesLight({
+                () => {
+                    if (storage instanceof RuntimeStorage) {
+                        return storage.listDiagnosticBranches(thread.id, resourceId, page);
+                    }
+                    return observability.listBranches({
                         filters: { threadId: thread.id, resourceId },
                         pagination: { page, perPage: 100 },
                         orderBy: { field: 'startedAt', direction: 'ASC' },
-                    }),
+                    });
+                },
                 thread.id,
             );
             if (!roots) {
                 break;
             }
-            for (const rootSpan of roots.spans) {
+            for (const rootSpan of roots.branches) {
+                if (traceSpans.get(rootSpan.traceId)?.has(rootSpan.spanId)) {
+                    continue;
+                }
                 const trace = await optional(
                     'Recorded trace',
                     () => observability.getBranch({ traceId: rootSpan.traceId, spanId: rootSpan.spanId }),
