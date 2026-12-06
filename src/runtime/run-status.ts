@@ -63,6 +63,18 @@ function classifyError(current: RunLifecycle): { kind: RunStopKind; reason: stri
     };
 }
 
+function errorRetryability(error: unknown): boolean | undefined {
+    const seen = new Set<object>();
+    while (error && typeof error === 'object' && !seen.has(error)) {
+        seen.add(error);
+        if ('isRetryable' in error && typeof error.isRetryable === 'boolean') {
+            return error.isRetryable;
+        }
+        error = 'cause' in error ? error.cause : undefined;
+    }
+    return undefined;
+}
+
 /** Application-owned lifecycle records in native thread metadata; model output is not required. */
 export class RunStatusJournal {
     readonly #writes = new Map<string, Promise<unknown>>();
@@ -173,25 +185,28 @@ export class RunStatusJournal {
                 };
                 snapshot.current = current;
             }
-            if (!current) {
+            // Terminal causes are immutable until agent_start creates the next lifecycle.
+            if (!current || current.state === 'stopped') {
                 return;
             }
             if (event.type === 'error') {
-                // Preserve the terminal cause if trailing teardown events report another error for the same run.
-                if (current.state === 'stopped') {
-                    return;
+                const retryable = event.retryable ?? errorRetryability(event.error);
+                // A terminal provider error can precede teardown while the native run is still active.
+                if (current.lastError?.recoverable !== false) {
+                    current.lastError = {
+                        message: event.error instanceof Error ? event.error.message : String(event.error),
+                        recoverable: retryable !== false,
+                    };
                 }
-                current.lastError = {
-                    message: event.error instanceof Error ? event.error.message : String(event.error),
-                    recoverable: event.retryable !== false,
-                };
-                if (!running && event.retryable !== true) {
+                if (!running && retryable !== true) {
                     const error = classifyError(current);
                     finish(snapshot, error.kind, error.reason, error.recoverable);
                 }
                 return;
             }
-            if (current.requestedStop) {
+            if (event.abortReason === 'thread-lease-lost') {
+                finish(snapshot, 'interrupted', 'The run was interrupted: thread-lease-lost.', false);
+            } else if (current.requestedStop) {
                 finish(snapshot, current.requestedStop.kind, current.requestedStop.reason);
             } else if (event.reason === 'complete') {
                 current.state = 'complete';
@@ -240,7 +255,7 @@ export class RunStatusJournal {
                     (reason ||
                         stopReason === 'error' ||
                         stopReason === 'aborted' ||
-                        (incomplete && (!stopReason || stopReason === 'tool-calls')))
+                        (incomplete && (!stopReason || stopReason === 'tool-calls' || stopReason === 'tool_use')))
                 ) {
                     snapshot.current = {
                         id: `legacy:${last.id}`,

@@ -73,6 +73,7 @@ test(
         const status = await runtime.call('GET', path);
         assert.equal(status.stops.length, 1);
         assert.equal(currentRunStop(status).kind, 'failed');
+        assert.equal(currentRunStop(status).recoverable, false);
         assert.match(status.stops[0].reason, /Fixture provider rejected this request/);
         assert.ok(
             requests.some((url) => /responses|completions/.test(url)),
