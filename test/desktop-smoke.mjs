@@ -734,6 +734,37 @@ try {
     await waitFor('the session model picker to become enabled after the first run', () =>
         evaluate("Boolean(document.querySelector('.htp-model-picker .cyber-dropdown__trigger:enabled'))"),
     );
+    await waitFor('estimated context window usage', () =>
+        evaluate("document.querySelector('.htp-context-usage')?.textContent.includes('Retained context ~')"),
+    );
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type('/context');
+    await press('Enter', 'Enter', 13);
+    const contextJson = await waitFor('the retained-context inspector', () =>
+        evaluate("document.querySelector('.htp-dialog__message--code')?.textContent"),
+    );
+    const contextSnapshot = JSON.parse(contextJson);
+    if (
+        contextSnapshot.scope !== 'memory' ||
+        contextSnapshot.usage.estimatedTokens <= 0 ||
+        contextSnapshot.usage.contextWindowTokens !== 32768 ||
+        contextSnapshot.usage.limitSource !== 'fallback' ||
+        !JSON.stringify(contextSnapshot.messages).includes('List the root files [mock:files]') ||
+        !contextSnapshot.limitations.join(' ').includes('instructions')
+    ) {
+        throw new Error(
+            `The context inspector did not report the current stored memory: ${contextJson.slice(0, 1000)}`,
+        );
+    }
+    await shot('03-context-inspector');
+    await click('.htp-dialog button', 'Copy JSON');
+    const copiedContext = JSON.parse(await evaluate('navigator.clipboard.readText()'));
+    if (copiedContext.capturedAt !== contextSnapshot.capturedAt || copiedContext.scope !== 'memory') {
+        throw new Error('Copy JSON did not copy the context snapshot shown in the inspector');
+    }
+    console.log(
+        '✓ context usage is estimated against the model window and /context inspects and copies retained memory',
+    );
     const sessionPicker = await openMenu('.htp-model-picker .cyber-dropdown__trigger');
     const over = sessionPicker.menu;
     if (!(

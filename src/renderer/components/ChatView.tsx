@@ -7,6 +7,7 @@ import { SessionConnection } from '../hooks/useSession';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
 import { Composer } from './Composer';
+import { ContextStatus } from './ContextStatus';
 import { Transcript } from './Transcript';
 import { Icon, Spinner } from './ui';
 
@@ -237,6 +238,7 @@ function SessionPane({
                 )}
             </header>
             <Transcript app={app} connection={connection} view={transcriptView} />
+            <ContextStatus app={app} connection={connection} view={view} settings={state.settings} />
             <Composer app={app} session={{ connection, view }} placeholder="Ask anything, or describe a task" />
         </div>
     );

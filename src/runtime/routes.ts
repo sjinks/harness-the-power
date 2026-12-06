@@ -545,6 +545,12 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         route('/htp/sessions/:threadId/system-prompt', 'GET', async (c) =>
             c.json(await services.workspaces.recordedSystemPrompt(workspaceOf(services, c), c.req.param('threadId'))),
         ),
+        route('/htp/sessions/:threadId/context-window', 'GET', async (c) =>
+            c.json(await services.workspaces.contextWindow(workspaceOf(services, c), c.req.param('threadId'))),
+        ),
+        route('/htp/sessions/:threadId/context', 'GET', async (c) =>
+            c.json(await services.workspaces.contextSnapshot(workspaceOf(services, c), c.req.param('threadId'))),
+        ),
         route('/htp/sessions/:threadId/compact', 'POST', async (c) =>
             c.json(
                 await services.workspaces.summarizeConversation(

@@ -1,0 +1,108 @@
+import { useEffect } from 'react';
+import type { SessionConnection, SessionViewState } from '../hooks/useSession';
+import type { AppSettings } from '../../shared/protocol';
+import type { AppController } from '../state/controller';
+import { formatTokens } from '../lib/format';
+import { contextWindowPercent } from '../../shared/context-feedback';
+import { runSessionCommand } from '../lib/session-commands';
+import { Icon, Spinner } from './ui';
+
+/** Retained memory is a useful context estimate, distinct from cumulative usage billed across turns. */
+export function ContextStatus({
+    app,
+    connection,
+    view,
+    settings,
+}: {
+    readonly app: AppController;
+    readonly connection: SessionConnection;
+    readonly view: SessionViewState;
+    readonly settings: AppSettings | null;
+}): React.ReactNode {
+    useEffect(() => {
+        void connection.refreshContextWindow();
+    }, [
+        connection,
+        settings?.compactionContextTokens,
+        settings?.compactionThresholdPercent,
+        settings?.compactionModelId,
+    ]);
+    const usage = view.contextWindow;
+    const feedback = view.compaction;
+    const compacting = feedback?.phase === 'observing' || feedback?.phase === 'reflecting';
+    const percent = usage ? contextWindowPercent(usage) : 0;
+    const title = usage
+        ? [
+              `Estimated retained context: ${usage.estimatedTokens.toLocaleString()} tokens`,
+              `Model context window: ${usage.contextWindowTokens.toLocaleString()} tokens (${usage.limitSource === 'fallback' ? 'configured fallback' : usage.limitSource})`,
+              `Recent messages: ${usage.messageTokens.toLocaleString()} · Compaction summaries: ${usage.observationTokens.toLocaleString()}`,
+              usage.compactionThresholdTokens === null
+                  ? ''
+                  : `Automatic compaction threshold: ${usage.compactionThresholdTokens.toLocaleString()} message tokens`,
+              'Excludes agent instructions, tool definitions, and in-flight changes. Click to inspect retained context.',
+          ]
+              .filter(Boolean)
+              .join('\n')
+        : 'Context usage unavailable. Click to retry and inspect retained context.';
+    return (
+        <div className="htp-context-status">
+            <span
+                className={`htp-compaction ${feedback?.phase === 'failed' ? 'htp-compaction--failed' : ''}`}
+                role="status"
+                title={feedback?.error}
+            >
+                {compacting ? (
+                    <>
+                        <Spinner />{' '}
+                        {feedback.phase === 'reflecting' ? 'Compressing context summaries…' : 'Compacting context…'}
+                    </>
+                ) : feedback?.phase === 'complete' ? (
+                    <>
+                        <Icon name="check" size={13} /> Compaction finished
+                    </>
+                ) : feedback?.phase === 'failed' ? (
+                    <>
+                        <Icon name="warning" size={13} /> Compaction failed
+                    </>
+                ) : null}
+            </span>
+            <button
+                type="button"
+                className="htp-context-usage"
+                title={title}
+                aria-label="Inspect context window usage"
+                onClick={() =>
+                    void runSessionCommand(app, connection, '/context', '').catch((error: unknown) =>
+                        app.fail(error, 'Reading context'),
+                    )
+                }
+            >
+                <span>
+                    {usage
+                        ? `Retained context ~${Math.round(percent)}% · ${formatTokens(usage.estimatedTokens)} / ${formatTokens(usage.contextWindowTokens)}`
+                        : 'Context unavailable'}
+                </span>
+                {usage && (
+                    <span
+                        className="htp-context-usage__track"
+                        role="progressbar"
+                        aria-label="Estimated retained context usage"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.min(100, Math.round(percent))}
+                        aria-valuetext={`${Math.round(percent)}% estimated retained context`}
+                    >
+                        <span
+                            className={
+                                percent >= 80
+                                    ? 'htp-context-usage__fill htp-context-usage__fill--high'
+                                    : 'htp-context-usage__fill'
+                            }
+                            style={{ width: `${Math.min(100, percent)}%` }}
+                        />
+                    </span>
+                )}
+            </button>
+        </div>
+    );
+}

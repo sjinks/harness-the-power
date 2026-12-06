@@ -978,6 +978,64 @@ button {
     color: var(--color-text-secondary);
 }
 
+.htp-context-status {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-sm);
+    padding: var(--space-xs) var(--space-md);
+    color: var(--color-text-secondary);
+    font-size: var(--text-xs);
+}
+
+.htp-compaction {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-xs);
+}
+
+.htp-compaction--failed {
+    color: var(--cyber-yellow-400);
+}
+
+.htp-context-usage {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 3px 6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: inherit;
+    font-family: var(--font-mono);
+    font-size: inherit;
+    cursor: pointer;
+}
+
+.htp-context-usage:hover {
+    background: var(--htp-hover);
+    color: var(--color-text-primary);
+}
+
+.htp-context-usage__track {
+    height: 3px;
+    width: 100%;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--htp-line);
+}
+
+.htp-context-usage__fill {
+    display: block;
+    height: 100%;
+    background: var(--cyber-cyan-500);
+}
+
+.htp-context-usage__fill--high {
+    background: var(--cyber-yellow-400);
+}
+
 .htp-transcript {
     flex: 1 1 auto;
     min-height: 0;
@@ -2419,6 +2477,21 @@ button {
     overflow-wrap: anywhere;
     user-select: text;
     white-space: pre-wrap;
+}
+
+.htp-dialog__box--code {
+    width: min(74rem, 95vw);
+    max-width: 95vw;
+}
+
+.htp-dialog__message--code {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+}
+
+.htp-dialog__description {
+    margin: 0 0 var(--space-sm);
+    color: var(--color-text-secondary);
 }
 
 .htp-toasts {

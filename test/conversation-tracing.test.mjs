@@ -4,8 +4,59 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { startRuntime } from '../dist/runtime/runtime.js';
+import { readLatestRecordedContext } from '../dist/runtime/recorded-context.js';
 import { WorkspaceManager } from '../dist/runtime/workspaces.js';
 import { fixtureGit } from './helpers/fixture.mjs';
+
+test('recorded context skips newer traces without inference and nested model calls', async () => {
+    const startedAt = new Date('2026-01-01T00:00:00Z');
+    const identity = { threadId: 'thread', resourceId: 'resource' };
+    const root = { ...identity, traceId: 'main', spanId: 'root', spanType: 'agent_run', startedAt };
+    const latest = { ...root, traceId: 'later', spanId: 'later-root', startedAt: new Date('2026-01-01T00:00:02Z') };
+    const mainInference = {
+        ...root,
+        spanId: 'main-inference',
+        parentSpanId: 'main-step',
+        spanType: 'model_inference',
+    };
+    const mainSpans = [
+        root,
+        { ...root, spanId: 'main-generation', parentSpanId: 'root', spanType: 'model_generation' },
+        { ...root, spanId: 'main-step', parentSpanId: 'main-generation', spanType: 'model_step' },
+        mainInference,
+        { ...root, spanId: 'nested-agent', parentSpanId: 'root' },
+        { ...root, spanId: 'nested-generation', parentSpanId: 'nested-agent', spanType: 'model_generation' },
+        { ...root, spanId: 'nested-step', parentSpanId: 'nested-generation', spanType: 'model_step' },
+        {
+            ...mainInference,
+            spanId: 'nested-inference',
+            parentSpanId: 'nested-step',
+            startedAt: new Date('2026-01-01T00:00:01Z'),
+        },
+    ];
+    const store = {
+        async listTracesLight({ pagination }) {
+            return pagination.page === 0
+                ? { spans: [latest], pagination: { hasMore: true } }
+                : { spans: [root], pagination: { hasMore: false } };
+        },
+        async getStructure({ traceId }) {
+            return { spans: traceId === 'later' ? [latest] : mainSpans };
+        },
+        async getSpan({ spanId }) {
+            return { span: { input: [{ role: 'user', content: spanId }] } };
+        },
+    };
+    const recorded = await readLatestRecordedContext(
+        { observability: { flush: async () => undefined } },
+        { getStore: async () => store },
+        identity,
+    );
+    assert.deepEqual(recorded, {
+        capturedAt: '2026-01-01T00:00:00.000Z',
+        messages: [{ role: 'user', content: 'main-inference' }],
+    });
+});
 
 test('conversation tracing saves model inputs locally only while enabled', async (t) => {
     const dataDir = await mkdtemp(join(tmpdir(), 'htp-tracing-'));
@@ -91,8 +142,14 @@ test('conversation tracing saves model inputs locally only while enabled', async
     const before = await send('Untraced before opt-in');
     const recordedPrompt = (threadId) =>
         call(`sessions/${threadId}/system-prompt?workspace=${encodeURIComponent(workspacePath)}`);
+    const recordedContext = (threadId) =>
+        readLatestRecordedContext(runtime.mastra, runtime.mastra.getStorage(), {
+            threadId,
+            resourceId: workspace.resourceId,
+        });
     assert.deepEqual((await storage.listTraces({ filters: { threadId: before } })).spans, []);
     assert.deepEqual(await recordedPrompt(before), []);
+    assert.equal(await recordedContext(before), undefined);
 
     assert.equal((await call('settings', { conversationTracing: true })).conversationTracing, true);
     const recorded = await send('Trace fixture user prompt [mock:inspect]');
@@ -116,6 +173,21 @@ test('conversation tracing saves model inputs locally only while enabled', async
         ),
         'the next model call records the path reminder added after the tool call',
     );
+    const context = await recordedContext(recorded);
+    assert.ok(context, 'the latest real model inference is available as recorded context');
+    assert.match(JSON.stringify(context.messages), /Trace fixture path reminder/);
+    assert.match(JSON.stringify(context.messages), /Trace fixture custom instructions/);
+    assert.equal(
+        context.tools?.find((tool) => tool.name === 'ask_user')?.parameters.properties.question.type,
+        'string',
+    );
+    assert.equal(
+        await readLatestRecordedContext(runtime.mastra, runtime.mastra.getStorage(), {
+            threadId: recorded,
+            resourceId: 'another-workspace',
+        }),
+        undefined,
+    );
 
     const configuredCoAuthor = 'Trace Fixture <trace@example.test>';
     assert.equal((await call('settings', { gitCoAuthor: ` ${configuredCoAuthor} ` })).gitCoAuthor, configuredCoAuthor);
@@ -132,6 +204,15 @@ test('conversation tracing saves model inputs locally only while enabled', async
     const exported = await recordedPrompt(recorded);
     assert.ok(exported.every(({ role, createdAt }) => role === 'system' && Number.isFinite(Date.parse(createdAt))));
     assert.equal(exported.map(({ content }) => content).join('\n\n'), customPrompt);
+    const resumed = await WorkspaceManager.resume(workspace, recorded);
+    try {
+        await resumed.sendMessage({ content: 'Later recorded user turn', untilIdle: true });
+    } finally {
+        await workspace.built.controller.deleteSession({ sessionId: recorded });
+    }
+    const latest = await recordedContext(recorded);
+    assert.match(JSON.stringify(latest?.messages), /Later recorded user turn/);
+    assert.ok(Date.parse(latest.capturedAt) >= Date.parse(context.capturedAt));
     await call(`sessions/${recorded}/system-prompt`, undefined, 404);
     const buildPrompt = systemPrompt(await traceSpans(build));
     const sharedPrefix = customPrompt.split('## Tool guidance')[0];
@@ -179,5 +260,6 @@ test('conversation tracing saves model inputs locally only while enabled', async
     assert.equal((await call('settings', { conversationTracing: false })).conversationTracing, false);
     const after = await send('Untraced after opt-out');
     assert.deepEqual((await storage.listTraces({ filters: { threadId: after } })).spans, []);
+    assert.equal(await recordedContext(after), undefined);
     assert.ok(await storage.getTrace({ traceId: generation.traceId }));
 });

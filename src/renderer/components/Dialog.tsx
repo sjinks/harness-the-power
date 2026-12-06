@@ -52,7 +52,7 @@ export function Dialog({
             }}
         >
             <div
-                className="cyber-modal__dialog htp-dialog__box"
+                className={`cyber-modal__dialog htp-dialog__box ${request.kind === 'confirm' && request.monospace ? 'htp-dialog__box--code' : ''}`}
                 role={choosing ? 'dialog' : asking ? 'form' : 'alertdialog'}
                 aria-modal="true"
                 aria-labelledby={titleId}
@@ -122,6 +122,11 @@ export function Dialog({
                                 </option>
                             ))}
                         </select>
+                    ) : request.monospace ? (
+                        <>
+                            {request.description && <p className="htp-dialog__description">{request.description}</p>}
+                            <pre className="htp-dialog__message htp-dialog__message--code">{request.message}</pre>
+                        </>
                     ) : (
                         <p className="htp-dialog__message">{request.message}</p>
                     )}

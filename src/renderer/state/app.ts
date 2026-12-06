@@ -59,6 +59,8 @@ export interface ConfirmRequest {
     kind: 'confirm';
     title: string;
     message: string;
+    description?: string;
+    monospace?: boolean;
     /** `OK` when left out. */
     confirmLabel?: string;
     /** `Cancel` when left out. */

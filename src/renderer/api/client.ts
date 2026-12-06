@@ -1,4 +1,5 @@
 import { MastraClient } from '@mastra/client-js';
+import type { ContextWindowSnapshot, ContextWindowUsage } from '../../shared/context-window';
 import type { TelegramSettingsUpdate, TelegramSettingsView } from '../../shared/telegram';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../../shared/model-router';
 import type {
@@ -148,6 +149,20 @@ export class Api {
         return this.#request(
             'GET',
             `/htp/sessions/${encodeURIComponent(threadId)}/routing${query({ workspace: workspacePath })}`,
+        );
+    }
+
+    contextWindow(threadId: string, workspacePath?: string): Promise<ContextWindowUsage> {
+        return this.#request(
+            'GET',
+            `/htp/sessions/${encodeURIComponent(threadId)}/context-window${query({ workspace: workspacePath })}`,
+        );
+    }
+
+    contextSnapshot(threadId: string, workspacePath?: string): Promise<ContextWindowSnapshot> {
+        return this.#request(
+            'GET',
+            `/htp/sessions/${encodeURIComponent(threadId)}/context${query({ workspace: workspacePath })}`,
         );
     }
 
