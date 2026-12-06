@@ -910,16 +910,19 @@ try {
     await shot('03c-agent-working');
     // A running turn locks the current model and mode. Permissions remain available, so their menu exercises the
     // same dropdown Escape handling and must not stop the run.
-    if (
-        !(await evaluate(`(() => {
-        const mode = [...document.querySelectorAll('.htp-composer__context .cyber-dropdown__trigger')]
-            .find((button) => button.innerText.includes('Agent'));
-        const model = document.querySelector('.htp-model-picker .cyber-dropdown__trigger');
-        return Boolean(mode?.disabled && model?.disabled);
-    })()`))
-    ) {
-        throw new Error('The agent and model selectors must remain disabled during an active run');
-    }
+    await waitFor('the active conversation model and mode selectors to be locked', async () => {
+        if (!(await agentWorks())) {
+            throw new Error('The slow fixture ended before its selector locks could be checked');
+        }
+        return evaluate(`(() => {
+            const composer = [...document.querySelectorAll('.htp-composer:not(.htp-composer--welcome)')]
+                .find((element) => element.getClientRects().length > 0);
+            const mode = [...(composer?.querySelectorAll('.htp-composer__context .cyber-dropdown__trigger') ?? [])]
+                .find((button) => button.querySelector('.htp-truncate')?.textContent === 'Agent');
+            const model = composer?.querySelector('.htp-model-picker .cyber-dropdown__trigger');
+            return Boolean(mode?.disabled && model?.disabled);
+        })()`);
+    });
     await escapeKeepsAgent('the menu of the permission picker', async () => {
         await click('.htp-composer__context .cyber-dropdown__trigger', 'Manual permissions');
         await waitFor('the menu of the permission picker', () =>
@@ -1127,8 +1130,16 @@ try {
     // Plan mode: the plan is written to a file, reviewed in the conversation, and approval carries it out in Agent mode.
     await click('.htp-new-session');
     await waitFor('the welcome screen before planning', async () => (await text()).includes("what's the move"));
-    await evaluate(
-        "[...document.querySelectorAll('.htp-composer .cyber-dropdown__trigger')].find((e) => e.textContent.trim() === 'Agent')?.click()",
+    // The welcome heading can render before modes are ready after a controller rebuild.
+    // Match the visible label, not whitespace from decorative SVG markup, and wait for an enabled trigger.
+    await waitFor('the enabled Agent picker before planning', () =>
+        evaluate(`(() => {
+            const trigger = [...document.querySelectorAll('.htp-composer__context .cyber-dropdown__trigger')]
+                .find((button) => button.querySelector('.htp-truncate')?.textContent === 'Agent' && !button.disabled && button.getClientRects().length > 0);
+            if (!trigger) return false;
+            trigger.click();
+            return true;
+        })()`),
     );
     await waitFor('the agent menu', () => evaluate("!!document.querySelector('[role=menuitem]')"));
     await click('[role=menuitem]', 'Plan');
