@@ -1,4 +1,5 @@
 import { MastraClient } from '@mastra/client-js';
+import type { FileContextSnapshot } from '../../shared/file-context';
 import type { AgentMemoryView, MemoryOwner } from '../../shared/agent-memory';
 import type { RunStatusSnapshot } from '../../shared/run-status';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../../shared/context-window';
@@ -394,6 +395,10 @@ export class Api {
 
     mcpAction(name: string, action: 'start' | 'stop', workspacePath?: string): Promise<void> {
         return this.#request('POST', '/htp/mcp/lifecycle', { workspacePath, name, action });
+    }
+
+    collectFileContext(workspacePath: string, paths: string[]): Promise<FileContextSnapshot> {
+        return this.#request('POST', `/htp/fs/context${query({ workspace: workspacePath })}`, { paths });
     }
 
     listDirectory(path: string): Promise<FileEntryInfo[]> {

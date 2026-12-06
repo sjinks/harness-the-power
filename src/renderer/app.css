@@ -79,6 +79,70 @@
     flex-basis: 100%;
 }
 
+/* ---------- Composer file context ---------- */
+.htp-composer-files {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-sm);
+    padding: var(--space-sm);
+    font-size: var(--text-sm);
+}
+
+.htp-composer-files details {
+    flex-basis: 100%;
+    max-height: 180px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+
+.htp-context-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-xs);
+    border: 1px solid var(--htp-line);
+    padding: var(--space-xs);
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
+.htp-file-picker {
+    color: var(--color-text-primary);
+    background: var(--htp-panel-deep);
+    border: 1px solid var(--htp-line);
+    width: min(720px, 90vw);
+    max-height: 85vh;
+    overflow: auto;
+    padding: var(--space-lg);
+}
+
+.htp-file-picker::backdrop {
+    background: rgb(0 0 0 / 65%);
+}
+
+.htp-file-picker__entries {
+    max-height: 40vh;
+    overflow: auto;
+    margin-block: var(--space-md);
+}
+
+.htp-file-picker__entry,
+.htp-file-picker__navigation,
+.htp-file-picker footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-sm);
+    padding-block: var(--space-xs);
+    overflow-wrap: anywhere;
+}
+
+.htp-file-picker__entry label {
+    display: flex;
+    align-items: center;
+    gap: var(--space-xs);
+}
+
 /* ---------- Memories ---------- */
 .htp-memories {
     padding: var(--space-xl);
