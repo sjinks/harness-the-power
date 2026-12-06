@@ -1,4 +1,7 @@
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { withFileContext } from '../../shared/file-context';
+import { contextScope, setContextDraft } from '../lib/file-context';
+import { ComposerFileContext } from './ComposerFileContext';
 import { CHATGPT_USAGE_URL } from '../../shared/chatgpt';
 import { supportsDaybreakBlue } from '../../shared/daybreak';
 import type { PermissionPreset, SkillInfo } from '../../shared/protocol';
@@ -103,6 +106,12 @@ const MAX_HEIGHT = 360;
 export function Composer({ app, session, placeholder, autoFocus }: ComposerProps): React.ReactNode {
     const state = useStore(app.store);
     const draft = state.draft;
+    const workspacePath = session ? session.connection.workspacePath : draft.workspacePath;
+    const scope = contextScope(workspacePath, session?.connection.threadId);
+    const contextSnapshot = state.contextDrafts.get(scope);
+    const [collectingScope, setCollectingScope] = useState<string>();
+    const collectingContext = collectingScope === scope;
+    const submitting = useRef(false);
     const selection = session ? session.view.routing.selection : draft.selection;
     const routerId = selection?.kind === 'router' ? selection.routerId : undefined;
     const routingDecision = session?.view.routing.decision;
@@ -184,6 +193,8 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         const raw = input.trim();
         if (
             !raw ||
+            collectingContext ||
+            submitting.current ||
             savingReasoning ||
             savingSelection ||
             session?.view.submitting ||
@@ -240,7 +251,8 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             }
             return;
         }
-        const content = expandSlash(raw, skills);
+        const content = withFileContext(expandSlash(raw, skills), contextSnapshot);
+        submitting.current = true;
         setText('');
         setDismissed(false);
         try {
@@ -255,11 +267,18 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             } else {
                 if (!(await app.newSession(undefined, content))) {
                     setText((current) => current || raw);
+                    return;
                 }
+            }
+            // Do not erase a newer selection added while the request was starting.
+            if (app.state.contextDrafts.get(scope) === contextSnapshot) {
+                setContextDraft(app, scope);
             }
         } catch (error) {
             setText((current) => current || raw);
             app.fail(error, steer ? 'Steering the agent' : 'Sending the message');
+        } finally {
+            submitting.current = false;
         }
     };
 
@@ -354,7 +373,6 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         state.models.some((model) => model.id === modelId && model.hasApiKey);
     const defaultPermissions = state.settings?.permissionPreset ?? 'manual';
     const permissions = session ? presetOf(session.view) : (draft.permissions ?? defaultPermissions);
-    const workspacePath = session ? session.connection.workspacePath : draft.workspacePath;
     const workspace = state.workspaces.find((candidate) => candidate.path === workspacePath);
 
     const workspaceMenu = (
@@ -458,6 +476,26 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     }}
                 />
             </div>
+            {collectingContext && (
+                <p role="status">
+                    <Spinner /> Collecting file context…
+                </p>
+            )}
+            <ComposerFileContext
+                key={scope}
+                app={app}
+                scope={scope}
+                workspacePath={workspacePath}
+                snapshot={contextSnapshot}
+                onPending={(pending) => {
+                    setCollectingScope((current) => {
+                        if (pending) {
+                            return scope;
+                        }
+                        return current === scope ? undefined : current;
+                    });
+                }}
+            />
             {goal && (
                 <button
                     className="htp-goal"
@@ -599,6 +637,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                 title="Interrupt the current turn and send this direction (Ctrl/⌘+Enter)"
                                 disabled={
                                     !text.trim() ||
+                                    collectingContext ||
                                     savingReasoning ||
                                     savingSelection ||
                                     session.view.submitting ||
@@ -629,6 +668,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                             disabled={
                                 !!commandProgress ||
                                 !text.trim() ||
+                                collectingContext ||
                                 savingReasoning ||
                                 savingSelection ||
                                 session?.view.status === 'connecting'

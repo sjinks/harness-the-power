@@ -1,0 +1,195 @@
+// Run after build:node: electron --no-sandbox --ozone-platform=headless --disable-gpu test/desktop-composer-file-context.cjs
+const assert = require('node:assert/strict');
+const console = require('node:console');
+const process = require('node:process');
+const { URL } = require('node:url');
+const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { app, BrowserWindow } = require('electron');
+const home = mkdtempSync(join(tmpdir(), 'htp-composer-context-'));
+const workspace = join(home, 'workspace α');
+mkdirSync(join(workspace, 'nested'), { recursive: true });
+writeFileSync(join(workspace, 'α.txt'), 'alpha source\n');
+writeFileSync(join(workspace, 'nested/b.txt'), 'nested source\n');
+app.setPath('userData', join(home, 'profile'));
+
+const entry = `
+import React, {useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import {Composer} from '/src/renderer/components/Composer.tsx';
+import {AppController} from '/src/renderer/state/controller.ts';
+import '/src/renderer/app.css';
+const root = ${JSON.stringify(workspace)};
+const app = new AppController();
+const fixture = window.fixture = {app, sent: [], attempts: 0, collects: 0, failSend: false, failCollect: false};
+Object.defineProperty(app, 'api', {value: {
+    listDirectory: async (path) => (await fetch('/tree?path=' + encodeURIComponent(path))).json(),
+    collectFileContext: async (workspacePath, paths) => {
+        fixture.collects++;
+        if (fixture.hold) await fixture.hold;
+        if (fixture.failCollect) throw new Error('Fixture collection failed');
+        const response = await fetch('/collect', {method:'POST', body: JSON.stringify({workspacePath, paths})});
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error);
+        return result;
+    },
+}});
+function Fixture() {
+    const [workspacePath, setWorkspace] = useState(root);
+    fixture.setWorkspace = setWorkspace;
+    const connection = {
+        threadId: 'session-a', workspacePath,
+        send: async (content) => {
+            fixture.attempts++;
+            if (fixture.failSend) throw new Error('Fixture send failed');
+            fixture.sent.push(content);
+        },
+    };
+    const view = {status: 'live', modeId: 'build', routing: {turns: []}, permissions: {categories:{}}, running: false, submitting: false};
+    return React.createElement(Composer, {app, session: {connection, view}, placeholder: 'Prompt'});
+}
+createRoot(document.getElementById('root')).render(React.createElement(Fixture));
+`;
+
+async function run() {
+    await app.whenReady();
+    const { createServer } = await import('vite');
+    const { collectFileContext } = await import('../dist/runtime/file-context.js');
+    const { listDirectory } = await import('../dist/runtime/files.js');
+    const server = await createServer({
+        configFile: false,
+        appType: 'custom',
+        server: { host: '127.0.0.1', port: 0, hmr: false },
+        plugins: [
+            {
+                name: 'composer-context-fixture',
+                resolveId(id) {
+                    if (id === '/__fixture.js') return '\0fixture.js';
+                },
+                load(id) {
+                    if (id === '\0fixture.js') return entry;
+                },
+                configureServer(server) {
+                    server.middlewares.use(async (req, res, next) => {
+                        const url = new URL(req.url, 'http://localhost');
+                        if (url.pathname === '/') {
+                            res.setHeader('Content-Type', 'text/html');
+                            res.end('<div id="root"></div><script type="module" src="/__fixture.js"></script>');
+                        } else if (url.pathname === '/tree') {
+                            res.setHeader('Content-Type', 'application/json');
+                            res.end(JSON.stringify(listDirectory(url.searchParams.get('path'))));
+                        } else if (url.pathname === '/collect') {
+                            try {
+                                let body = '';
+                                for await (const chunk of req) body += chunk;
+                                const { workspacePath, paths } = JSON.parse(body);
+                                res.setHeader('Content-Type', 'application/json');
+                                res.end(JSON.stringify(await collectFileContext(workspacePath, paths)));
+                            } catch (error) {
+                                res.statusCode = 400;
+                                res.end(JSON.stringify({ error: error.message }));
+                            }
+                        } else {
+                            next();
+                        }
+                    });
+                },
+            },
+        ],
+    });
+    const window = new BrowserWindow({ show: false, width: 1000, height: 800 });
+    window.webContents.on('console-message', (event) => console.error(event.message));
+    try {
+        await server.listen();
+        await window.loadURL(server.resolvedUrls.local[0]);
+        const result = await window.webContents.executeJavaScript(`(async () => {
+            const check = (condition, message) => { if (!condition) throw new Error(message); };
+            const wait = (predicate) => new Promise((resolve, reject) => {
+                const observer = new MutationObserver(checkState);
+                const poll = setInterval(checkState, 10);
+                const timer = setTimeout(() => {clearInterval(poll); observer.disconnect(); reject(new Error('Context UI did not settle: ' + JSON.stringify({attempts: fixture.attempts, sent: fixture.sent.length, value: document.querySelector('textarea').value}) + document.body.innerText));}, 10000);
+                function checkState() { if (predicate()) {clearInterval(poll); clearTimeout(timer); observer.disconnect(); resolve();} }
+                observer.observe(document.body, {subtree: true, childList: true, attributes: true});
+                checkState();
+            });
+            const button = (label) => [...document.querySelectorAll('button')].find((node) => node.textContent.trim() === label);
+            const choose = (name) => [...document.querySelectorAll('dialog label')].find((node) => node.textContent.trim() === name)?.querySelector('input');
+            const open = async () => {
+                button('Add').click();
+                await wait(() => document.querySelector('[role="menuitem"]'));
+                document.querySelector('[role="menuitem"]').click();
+                await wait(() => choose('α.txt'));
+                check(document.querySelector('dialog').contains(document.activeElement), 'picker lacks initial focus');
+            };
+            await wait(() => button('Add'));
+            const input = document.querySelector('textarea');
+            const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+            setValue.call(input, 'Explain these sources');
+            input.dispatchEvent(new Event('input', {bubbles:true}));
+            await open();
+            choose('α.txt').click();
+            choose('nested').click();
+            button('Add context').click();
+            await wait(() => document.querySelectorAll('.htp-context-chip').length === 2);
+            check(input.value === 'Explain these sources', 'context changed editable prompt');
+            document.querySelector('[aria-label="Remove context nested"]').click();
+            await wait(() => document.querySelectorAll('.htp-context-chip').length === 1);
+            await open();
+            choose('nested').click();
+            fixture.failCollect = true;
+            button('Add context').click();
+            await wait(() => document.querySelector('dialog [role="alert"]'));
+            check(document.querySelector('dialog [role="alert"]').textContent.includes('collection failed'), 'collection failure not visible');
+            check(document.querySelectorAll('.htp-context-chip').length === 1, 'failed collection replaced existing selection');
+            fixture.failCollect = false;
+            let release;
+            fixture.hold = new Promise((resolve) => {release = resolve;});
+            const before = fixture.collects;
+            const add = button('Add context');
+            add.click(); add.click();
+            await wait(() => document.querySelector('dialog [disabled]') && button('Collecting context…'));
+            check(fixture.collects === before + 1, 'duplicate collection submitted');
+            check(document.body.innerText.includes('Collecting file context'), 'collection lacks pending feedback');
+            release(); fixture.hold = undefined;
+            await wait(() => !document.querySelector('dialog'));
+            check(document.querySelectorAll('.htp-context-chip').length === 2, 'retry did not restore two selections');
+            fixture.setWorkspace('/other workspace');
+            await wait(() => !document.querySelector('.htp-context-chip'));
+            fixture.setWorkspace(${JSON.stringify(workspace)});
+            await wait(() => document.querySelectorAll('.htp-context-chip').length === 2);
+            fixture.failSend = true;
+            input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles:true, cancelable:true}));
+            await wait(() => input.value === 'Explain these sources' && fixture.app.state.toasts.some((toast) => toast.detail?.includes('Fixture send failed')));
+            check(document.querySelectorAll('.htp-context-chip').length === 2, 'failed send lost context');
+            fixture.failSend = false;
+            input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles:true, cancelable:true}));
+            input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles:true, cancelable:true}));
+            await wait(() => !document.querySelector('.htp-context-chip'));
+            check(fixture.sent.length === 1 && fixture.attempts === 2, 'send duplicated or retry failed');
+            return {sent: fixture.sent[0], prompt: input.value};
+        })()`);
+        assert.equal(result.prompt, '');
+        assert.ok(result.sent.startsWith('Explain these sources\n\n## Selected file context'));
+        const snapshot = JSON.parse(result.sent.split('\n\n').at(-1));
+        assert.deepEqual(snapshot.files.map(({ path, content }) => [path, content]).sort(), [
+            ['nested/b.txt', 'nested source\n'],
+            ['α.txt', 'alpha source\n'],
+        ]);
+        console.log(
+            'Composer file context: multi-picker, removable chips, prompt preservation, scoped workspace selections, pending/duplicate suppression, failure/retry and submitted content passed.',
+        );
+    } finally {
+        window.destroy();
+        await server.close();
+    }
+}
+run()
+    .catch((error) => {
+        console.error(error);
+        process.exitCode = 1;
+    })
+    .finally(() => {
+        rmSync(home, { recursive: true, force: true });
+        app.exit(process.exitCode ?? 0);
+    });

@@ -20,6 +20,7 @@ import type {
     SessionSummary,
     ToolListing,
 } from '../shared/protocol.js';
+import { collectFileContext } from './file-context.js';
 import { createEntry, deleteEntry, listDirectory, readFileContent, renameEntry, writeFileContent } from './files.js';
 import { gitDiff, gitShow, gitStatus } from './git.js';
 import { isLspServerAvailable } from './lsp-config.js';
@@ -652,6 +653,14 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         route('/htp/fs/exists', 'GET', async (c) => {
             const path = editableFile(services, c.req.query('path') ?? '');
             return c.json({ exists: existsSync(path) });
+        }),
+        route('/htp/fs/context', 'POST', async (c) => {
+            const workspace = workspaceOf(services, c);
+            if (!workspace.path) {
+                throw new RouteError('Open a workspace before selecting file context.', 400);
+            }
+            const { paths } = await body<{ paths: unknown }>(c);
+            return c.json(await collectFileContext(workspace.path, paths));
         }),
         route('/htp/fs/tree', 'GET', async (c) => {
             const directory = editableFile(services, c.req.query('path') ?? '');

@@ -12,7 +12,7 @@ export interface GitResult {
 }
 
 /** Runs `git` with a minimal environment so credentials loaded for model providers never reach hooks or helpers. */
-export async function git(cwd: string, args: string[]): Promise<GitResult> {
+export async function git(cwd: string, args: string[], input?: string): Promise<GitResult> {
     const env: NodeJS.ProcessEnv = {};
     for (const key of [
         'PATH',
@@ -36,15 +36,25 @@ export async function git(cwd: string, args: string[]): Promise<GitResult> {
     }
     return new Promise((resolve) => {
         // Git is found through `PATH`, like any command a user runs in a terminal.
-        // eslint-disable-next-line sonarjs/no-os-command-from-path
-        execFile('git', args, { cwd, env, maxBuffer: MAX_BUFFER, windowsHide: true }, (error, stdout, stderr) => {
-            if (error) {
-                const code = (error as NodeJS.ErrnoException).code;
-                resolve({ code: typeof code === 'number' ? code : 1, stdout, stderr });
-                return;
-            }
-            resolve({ code: 0, stdout, stderr });
-        });
+        const child = execFile(
+            // eslint-disable-next-line sonarjs/no-os-command-from-path
+            'git',
+            args,
+            { cwd, env, maxBuffer: MAX_BUFFER, windowsHide: true },
+            (error, stdout, stderr) => {
+                if (error) {
+                    const code = (error as NodeJS.ErrnoException).code;
+                    resolve({ code: typeof code === 'number' ? code : 1, stdout, stderr });
+                    return;
+                }
+                resolve({ code: 0, stdout, stderr });
+            },
+        );
+        if (input !== undefined) {
+            // An early Git failure is reported by execFile; do not also throw an unhandled EPIPE.
+            child.stdin?.on('error', () => undefined);
+            child.stdin?.end(input);
+        }
     });
 }
 

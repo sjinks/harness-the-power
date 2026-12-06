@@ -1,3 +1,4 @@
+import type { FileContextSnapshot } from '../../shared/file-context';
 import type {
     AppSettings,
     Customizations,
@@ -120,6 +121,7 @@ export interface AppState {
     toasts: Toast[];
     /** Questions waiting for the user; the first one is on screen. */
     dialogs: DialogRequest[];
+    contextDrafts: ReadonlyMap<string, FileContextSnapshot>;
     commandProgress: ReadonlyMap<string, string>;
     eventStream: 'connecting' | 'open' | 'closed';
     /** Progress indicator shown in the status bar while an operation runs. */
@@ -211,6 +213,7 @@ export function initialState(): AppState {
         sessionEdits: [],
         toasts: [],
         dialogs: [],
+        contextDrafts: new Map(),
         commandProgress: new Map(),
         eventStream: 'connecting',
         busy: null,
