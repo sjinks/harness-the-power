@@ -375,12 +375,12 @@ export class SessionConnection {
                 this.view.set({ tasks: event.tasks });
                 break;
             case 'display_state_changed': {
-                this.#taskRevision++;
+                // The display's task mirror may be unhydrated or stale. Only task_updated and
+                // persisted session state are authoritative for the task panel.
                 // Opening or reconnecting mid-run can miss agent_start, but the snapshot includes its state.
                 const progress = event.displayState.omProgress;
                 this.view.set((current) => ({
                     display: event.displayState,
-                    tasks: event.displayState.tasks,
                     running: event.displayState.isRunning,
                     compaction:
                         current.compaction ??
