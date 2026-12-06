@@ -3,6 +3,7 @@ import { createCodeMode, createCodeModeInstructions } from '@mastra/core/tools';
 import { QuickJsCodeModeTransport } from '@mastra/quickjs';
 import { type ZodType, z } from 'zod';
 import type { HookRuntime } from './hook-events.js';
+import { recordNestedRead } from './execution-progress.js';
 import { CODE_MODE_TOOLS, TOOL } from './tools.js';
 
 /** What the tool says of itself until the tools a program may call are read; their declarations then follow. */
@@ -76,7 +77,9 @@ function checked(name: string, tool: RawTool): RawTool {
                     .join('; ');
                 throw new Error(`Invalid input for tool "${name}": ${problems}`);
             }
-            return execute.call(tool, parsed.data, context);
+            const result = await execute.call(tool, parsed.data, context);
+            recordNestedRead(context.requestContext, name, parsed.data, result);
+            return result;
         },
     };
 }
@@ -106,7 +109,7 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
             for (const entry of tools.values()) {
                 const nested = source.hooks.nestedTools(nestedOf(plain, entry.allowed));
                 const made = createCodeMode({ tools: nested }, (transport ??= new QuickJsCodeModeTransport()));
-                entry.tool.description = `${SUMMARY}\n\n${createCodeModeInstructions({ tools: nested })}`;
+                entry.tool.description = `${SUMMARY}\n\nRead focused file ranges (start with at most 100 lines). If a result is truncated, request only the missing lines in a smaller range; do not repeat the same oversized read. Reuse code already inspected unless it changed or a specific missing detail is needed.\n\n${createCodeModeInstructions({ tools: nested })}`;
                 entry.tool.outputSchema = made.tool.outputSchema as ZodType | undefined;
                 entry.tool.execute = made.tool.execute as CodeTool['execute'];
             }

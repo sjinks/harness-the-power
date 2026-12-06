@@ -14,6 +14,8 @@ import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
 import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { RequestContext } from '@mastra/core/request-context';
+import { z } from 'zod';
+import { createCodeModeTools } from '../dist/runtime/code-mode.js';
 import { ExecutionProgressProcessor } from '../dist/runtime/execution-progress.js';
 import { buildAgentPrompt } from '../dist/runtime/agent-prompt.js';
 
@@ -62,6 +64,66 @@ function fixture(limits = {}) {
     return { processor, warnings, context, input, output, result, tool };
 }
 
+test('overlapping reads reuse evidence while missing lines and changed contents remain progress', async () => {
+    const f = fixture();
+    await f.tool('view', { path: 'source.ts', offset: 1, limit: 2 }, 'source.ts\n  1→first\n  2→second');
+    await f.tool('view', { path: 'source.ts', offset: 2, limit: 1 }, 'source.ts\n  2→second');
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 1);
+    f.output(1);
+    f.result('view', { path: 'source.ts', offset: 2, limit: 2 }, 'source.ts\n  2→second\n  3→third');
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 0, 'new lines are new evidence');
+    f.output(1);
+    f.result('view', { path: 'source.ts', offset: 2, limit: 1 }, 'source.ts\n  2→changed');
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 0, 'externally changed content is new evidence');
+});
+
+test('Code Mode batch rewrites and concurrent reads cannot manufacture new evidence', async () => {
+    const f = fixture();
+    f.context.requestContext = new RequestContext();
+    let content = 'first';
+    const codeMode = createCodeModeTools({
+        plainTools: async () => ({
+            view: {
+                inputSchema: z.object({ path: z.string(), offset: z.number().optional() }),
+                execute: async ({ path }) => `${path}\n  1→${content}\n  2→second`,
+            },
+        }),
+        hooks: { nestedTools: (tools) => tools },
+    });
+    const tool = codeMode.toolFor();
+    assert.equal(await codeMode.prepare(), true);
+    const call = async (code) => {
+        await f.input();
+        f.output(1);
+        const value = await tool.execute(
+            { code },
+            {
+                requestContext: f.context.requestContext,
+                observe: { span: async (_name, execute) => execute(), log() {} },
+            },
+        );
+        assert.equal(value.success, true, JSON.stringify(value));
+        f.result('execute_typescript', { code }, value);
+    };
+    await call("return await external_view({path:'source.ts'});");
+    await call("return await external_view({path:'source.ts',offset:1});");
+    content = 'externally changed';
+    await call("return await external_view({path:'source.ts'});");
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 0, 'changed nested read results reset stagnation');
+    f.output(0);
+    for (let index = 0; index < 3; index += 1) {
+        await call(`console.log('batch ${index}'); return await Promise.all([
+            external_view({path:'source.ts',offset:${index + 1}}),
+            external_view({path:'source.ts'})
+        ]);`);
+    }
+    await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+});
+
 test('repeated verification warns, redirects, and pauses without suppressing tool results', async () => {
     const f = fixture();
     for (let index = 0; index < 4; index += 1) {
@@ -107,11 +169,13 @@ test('file changes invalidate earlier evidence, but repeated identical edits do 
 });
 
 test('planning-only steps and repeated final answers cannot keep a run alive', async () => {
-    const plan = fixture();
-    for (let index = 0; index < 3; index += 1) {
-        await plan.tool('write_plan', { plan: `Plan revision ${index}` }, 'saved');
+    for (const name of ['write_plan', 'task_write', 'task_update', 'task_complete']) {
+        const plan = fixture();
+        for (let index = 0; index < 3; index += 1) {
+            await plan.tool(name, { plan: `Plan revision ${index}` }, 'saved');
+        }
+        await assert.rejects(plan.input(), /Execution stalled/, name);
     }
-    await assert.rejects(plan.input(), /Execution stalled/);
     const answer = fixture();
     for (let index = 0; index < 4; index += 1) {
         await answer.input();
@@ -360,6 +424,46 @@ test('Mastra runs the guard across real tool-loop steps and persists a paused go
     assert.match(goal.pausedReason, /Execution stalled/);
     await agent.updateObjectiveOptions({ threadId: 'progress-thread', status: 'active' });
     assert.equal((await agent.getObjective({ threadId: 'progress-thread' })).pausedReason, undefined);
+});
+
+test('the native loop pauses rewritten Code Mode batches instead of rereading forever', async (t) => {
+    let executions = 0;
+    const codeMode = createCodeModeTools({
+        plainTools: async () => ({
+            view: {
+                inputSchema: z.object({ path: z.string() }),
+                execute: async () => {
+                    executions += 1;
+                    return 'source.ts\n  1→unchanged source';
+                },
+            },
+        }),
+        hooks: { nestedTools: (tools) => tools },
+    });
+    const tool = codeMode.toolFor();
+    assert.equal(await codeMode.prepare(), true);
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async () => ({
+            content: [
+                {
+                    type: 'tool-call',
+                    toolCallId: `read-${executions}`,
+                    toolName: 'execute_typescript',
+                    input: JSON.stringify({
+                        code: `console.log(${executions}); return await external_view({path:'source.ts'});`,
+                    }),
+                },
+            ],
+            finishReason: 'tool-calls',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            warnings: [],
+        }),
+    });
+    const { agent, run } = await agentFixture(t, { model, tools: { execute_typescript: tool } });
+    const result = await run();
+    assert.equal(executions, 4);
+    assert.match(result.tripwire?.reason ?? '', /Execution stalled/);
+    assert.equal((await agent.getObjective({ threadId: 'progress-thread' })).status, 'paused');
 });
 
 test('goal budgets stay fixed while running and use new settings only after explicit resume', async (t) => {

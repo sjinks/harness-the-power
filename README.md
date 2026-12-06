@@ -121,8 +121,12 @@ Long conversations are automatically summarized while their original messages re
 **Settings → Agent → Context compaction**, choose a summarizing model, a fallback context window, and a trigger percentage.
 By default the session’s model summarizes, the fallback is 32,768 tokens, and summarization starts at 80% of the
 conversation budget. The runtime uses provider-specific limits from [models.dev](https://models.dev/) when available
-and accounts for a smaller window allocated by Ollama. The conversation budget leaves room for instructions, tools,
-earlier summaries, and replies.
+and accounts for a smaller window allocated by Ollama. ChatGPT model IDs use the matching OpenAI catalog entry;
+unknown models or an unavailable catalog use the configured fallback, not an assumed large context window. The
+smaller of the session model’s and summarizer’s budgets controls automatic compaction. The conversation budget
+leaves room for instructions, tools, earlier summaries, and replies, so the trigger is below the selected percentage
+of the model’s advertised context window. Summaries preserve confirmed findings, completed inspection, and concrete
+next actions rather than restarting a generic investigation.
 
 ## Configuration it reads
 
@@ -503,7 +507,10 @@ user input.
 The runtime also watches execution for repeated tool arguments and results, repeated identical answers, and
 planning-only steps. It warns with recovery guidance, then stops at the configured stagnation threshold (three
 evidence steps by default). New tool evidence resets the counter; rephrasing a status report after tool use does not
-erase repeated-work evidence.
+erase repeated-work evidence. File reads compare returned, numbered lines, including actual reads inside Code Mode:
+reordering batches, changing overlapping ranges, or rewording task lists does not manufacture progress. New lines
+and changed file contents still count as fresh evidence. Code Mode recommends small ranges and fetching only
+missing lines after truncation.
 Successful distinct file edits and new shell operations conservatively invalidate earlier verification evidence,
 once per equivalent operation so alternating old commands cannot continually reset the guard. Live user updates
 reset repetition evidence without replenishing execution budgets. Process-output polling and unfinished tool calls
