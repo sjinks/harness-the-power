@@ -1,3 +1,5 @@
+export const BROWSER_TAB_LIMIT = 8;
+
 export interface BrowserState {
     id: string;
     revision: number;
