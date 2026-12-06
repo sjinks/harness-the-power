@@ -196,6 +196,14 @@ function SessionPane({
     }, [connection, app]);
 
     const workspace = state.workspaces.find((candidate) => candidate.path === session.workspacePath);
+    async function copySessionId(): Promise<void> {
+        try {
+            await (window.htp ? window.htp.copyText(session.id) : navigator.clipboard.writeText(session.id));
+            app.toast('success', 'Session ID copied', session.id);
+        } catch (error) {
+            app.fail(error, 'Copying the session ID');
+        }
+    }
     return (
         <div className="htp-chat" ref={pane}>
             <header className="htp-chat__header">
@@ -209,6 +217,16 @@ function SessionPane({
                     />
                 )}
                 <SessionTitle app={app} id={session.id} title={session.title} />
+                <button
+                    type="button"
+                    className="htp-session-id"
+                    aria-label="Copy session ID"
+                    title={`Session ID (Mastra thread ID): ${session.id} · click to copy`}
+                    onClick={() => void copySessionId()}
+                >
+                    <span>ID: {session.id.slice(0, 8)}</span>
+                    <Icon name="clipboard" size={13} />
+                </button>
                 <span className="htp-grow" />
                 {workspace && (
                     <span className="htp-chat__workspace" title={workspace.path}>

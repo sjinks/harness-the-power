@@ -27,6 +27,8 @@ const shots = process.env.HTP_SMOKE_SHOTS
 /** Removes the browser profile, which keeps a copy of the app and is of no use once the test is over. */
 const cleanupProfile = () => rmSync(profile, { recursive: true, force: true });
 
+// Only chooses a local debugging port for this test profile.
+// eslint-disable-next-line sonarjs/pseudo-random
 const debugPort = 9400 + Math.floor(Math.random() * 400);
 // The test reads its own Copilot folder, so the user's MCP servers and instructions never take part in it.
 const copilotHome = join(profile, 'copilot-home');
@@ -705,6 +707,27 @@ try {
     }
     await shot('03-session');
     console.log('✓ session created, tool call rendered, reply streamed');
+
+    // Copy the full stored thread ID, not the shortened header label or the session title.
+    const storedSessionId = await evaluate(`(async () => {
+        const { serverUrl, token } = await window.htp.bootstrap();
+        const response = await fetch(serverUrl + '/htp/sessions?workspace=' + encodeURIComponent(${JSON.stringify(projectRoot)}), {
+            headers: { Authorization: 'Bearer ' + token },
+        });
+        const sessions = await response.json();
+        return sessions.find((session) => session.title === 'List the root files [mock:files]')?.id;
+    })()`);
+    if (!storedSessionId) {
+        throw new Error('The first conversation has no stored session ID');
+    }
+    await command('Browser.grantPermissions', { permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+    await click('.htp-chat__header [aria-label="Copy session ID"]');
+    await waitFor('the session ID copy confirmation', async () => (await text()).includes('session id copied'));
+    const copiedSessionId = await evaluate('navigator.clipboard.readText()');
+    if (copiedSessionId !== storedSessionId) {
+        throw new Error(`Copied session ID ${copiedSessionId} does not match stored thread ${storedSessionId}`);
+    }
+    console.log('✓ the chat header copies the full session ID used by Mastra storage');
 
     // In a session the prompt box is at the bottom of the window, with no room under the picker: its menu opens over it.
     // The text can finish streaming before the run has ended; selecting a model is deliberately locked until idle.
