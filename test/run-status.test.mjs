@@ -437,6 +437,51 @@ test('a failed strict read cannot overwrite an existing journal', async () => {
     assert.deepEqual(f.values.get(RUN_STATUS_KEY), before);
 });
 
+for (const refresh of ['read', 'flush']) {
+    test(`a failed pre-dispatch start preserves the current stop through ${refresh} and permits retry`, async () => {
+        const f = fixture();
+        await f.journal.begin(f.session);
+        await f.journal.requestedStop(f.session, 'paused', 'Original pause');
+        const stopped = structuredClone(f.values.get(RUN_STATUS_KEY));
+        const memory = await f.session.getMemory();
+        const write = memory.updateThread;
+        memory.updateThread = async () => {
+            throw new Error('Start write failed');
+        };
+        f.session.getMemory = async () => memory;
+        await assert.rejects(f.journal.begin(f.session), /Start write failed/);
+        memory.updateThread = write;
+        if (refresh === 'read') {
+            assert.deepEqual(await f.journal.read(f.session), stopped);
+        } else {
+            await f.journal.flush();
+        }
+        assert.deepEqual(f.values.get(RUN_STATUS_KEY), stopped);
+        await f.journal.begin(f.session);
+        const started = await f.journal.read(f.session);
+        assert.equal(started.current.state, 'running');
+        assert.notEqual(started.current.id, stopped.current.id);
+        assert.deepEqual(started.stops, stopped.stops);
+    });
+}
+
+test('a failed accepted native start marker is retained for retry', async () => {
+    const f = fixture();
+    const memory = await f.session.getMemory();
+    const write = memory.updateThread;
+    memory.updateThread = async () => {
+        throw new Error('Native start write failed');
+    };
+    f.session.getMemory = async () => memory;
+    f.running(true);
+    f.journal.event(f.session, { type: 'agent_start' });
+    await assert.rejects(f.journal.flush(), /Native start write failed/);
+    memory.updateThread = write;
+    await f.journal.flush();
+    assert.equal((await f.journal.read(f.session)).current.state, 'running');
+    assert.match(String(f.errors[0]), /Native start write failed/);
+});
+
 for (const retry of ['later event', 'flush']) {
     test(`a rejected terminal write reports failure and preserves the first cause on ${retry}`, async () => {
         const f = fixture();
