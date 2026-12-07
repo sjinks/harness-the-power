@@ -1253,10 +1253,25 @@ try {
         'the new compaction threshold to be saved',
         async () => (await persistedSettings()).compactionThresholdPercent === 65,
     );
+    const chooseWorkingContext = async (mode) =>
+        evaluate(`(() => {
+        const select = document.querySelector('[aria-label="Working context mode"]');
+        select.value = ${JSON.stringify(mode)};
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await chooseWorkingContext('custom');
+    await waitFor('the custom context budget to appear', () =>
+        evaluate(`Boolean(document.querySelector('input[aria-label="Working context budget"]'))`),
+    );
     await enterSetting('[aria-label="Working context budget"]', '45000');
     await waitFor(
         'the working context budget to be saved',
         async () => (await persistedSettings()).workingContextTokens === 45_000,
+    );
+    await chooseWorkingContext('auto');
+    await waitFor(
+        'automatic working context to be restored',
+        async () => (await persistedSettings()).workingContextTokens === null,
     );
     const compaction = `.htp-settings__section:has(${thresholdInput})`;
     await searchModels(compaction, 'alternate', { choose: true });

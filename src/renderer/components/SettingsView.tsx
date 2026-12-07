@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import {
     DEFAULT_COMPACTION_CONTEXT_TOKENS,
     DEFAULT_COMPACTION_THRESHOLD_PERCENT,
-    DEFAULT_WORKING_CONTEXT_TOKENS,
+    DEFAULT_CUSTOM_WORKING_CONTEXT_TOKENS,
     MAX_COMPACTION_CONTEXT_TOKENS,
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../../shared/compaction';
@@ -567,15 +567,33 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                     </Row>
                     <Row
                         label="Working context budget"
-                        hint="Preferred conversation tokens, including summaries. Smaller model limits still apply; compaction starts before this budget fills."
+                        hint="Auto follows the session and summarizing models. Choose a custom budget to compact earlier and reduce repeated input costs."
                     >
-                        <NumberSetting
-                            label="Working context budget"
-                            value={settings?.workingContextTokens ?? DEFAULT_WORKING_CONTEXT_TOKENS}
-                            min={MIN_COMPACTION_CONTEXT_TOKENS}
-                            max={MAX_COMPACTION_CONTEXT_TOKENS}
-                            onSave={(workingContextTokens) => save({ workingContextTokens })}
-                        />
+                        <select
+                            className="cyber-select cyber-select--sm"
+                            aria-label="Working context mode"
+                            value={typeof settings?.workingContextTokens === 'number' ? 'custom' : 'auto'}
+                            onChange={(event) =>
+                                save({
+                                    workingContextTokens:
+                                        event.currentTarget.value === 'custom'
+                                            ? DEFAULT_CUSTOM_WORKING_CONTEXT_TOKENS
+                                            : null,
+                                })
+                            }
+                        >
+                            <option value="auto">Auto (model-aware)</option>
+                            <option value="custom">Custom budget</option>
+                        </select>
+                        {typeof settings?.workingContextTokens === 'number' && (
+                            <NumberSetting
+                                label="Working context budget"
+                                value={settings.workingContextTokens}
+                                min={MIN_COMPACTION_CONTEXT_TOKENS}
+                                max={MAX_COMPACTION_CONTEXT_TOKENS}
+                                onSave={(workingContextTokens) => save({ workingContextTokens })}
+                            />
+                        )}
                     </Row>
                     <Row
                         label="Compaction threshold"
