@@ -30,6 +30,36 @@ export interface DiagnosticSession {
     retainedContext: unknown;
 }
 
+export interface PromptFingerprint {
+    /** Bytes in the JSON representation of the recorded preview, not provider tokens. */
+    bytes: number;
+    /** Keyed fingerprint, comparable only within one export. */
+    fingerprint: string;
+}
+
+export interface PromptCacheDiagnostic {
+    source: 'mastra-inference-preview';
+    traceId: string;
+    spanId: string;
+    threadId?: string;
+    startedAt: string;
+    inputTokens?: number;
+    cachedInputTokens?: number;
+    cacheHitRatio?: number;
+    model?: PromptFingerprint;
+    input?: PromptFingerprint;
+    system?: PromptFingerprint;
+    tools?: PromptFingerprint;
+    /** False when a recorded tool lacks a function schema or provider tool identifier. */
+    toolSchemasComplete?: boolean;
+    stateSignalCandidates?: PromptFingerprint;
+    previous?: { traceId: string; spanId: string };
+    /** Equality describes only the normalized recorded preview, not the provider request. */
+    changes?: Record<string, 'unchanged' | 'changed' | 'unknown'>;
+    /** Complete matching messages in order; excludes JSON array separators and provider-specific serialization. */
+    commonPrefix?: { messages: number; messageBytes: number; firstDifferingMessagePrefixBytes?: number };
+}
+
 export interface SessionDiagnosticBundle {
     format: 'htp-session-diagnostics';
     version: 1;
@@ -44,6 +74,8 @@ export interface SessionDiagnosticBundle {
     sessions: DiagnosticSession[];
     /** Full recorded span payloads, including historical model inputs, separate from current retained context. */
     traces: { traceId: string; spans: unknown[] }[];
+    /** Derived from recorded inference previews, without copying any prompt content. */
+    promptCache?: PromptCacheDiagnostic[];
     assets: DiagnosticAsset[];
     completeness: SessionDiagnosticIssue[];
 }

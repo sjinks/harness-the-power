@@ -136,6 +136,28 @@ describe('code mode', () => {
         );
     });
 
+    it('projects an oversized result, preserves the full history and retrieves omitted details without rerunning', async () => {
+        await setCodeMode(true);
+        const session = await newSession();
+        const { text } = await turn(session, '[mock:code-pages]');
+        assert.match(text, /Result characters 11000-\d+ of \d+\. End of result\./);
+        assert.match(text, /END_OF_FIXTURE/);
+        const page = await runtime.client.getAgentController(controllerId).session(session.id).listMessages(session.id);
+        const results = (Array.isArray(page) ? page : page.messages)
+            .flatMap((message) => message.content.parts ?? [])
+            .filter((part) => part.type === 'tool-invocation' && part.toolInvocation.toolName === TOOL);
+        assert.equal(results.length, 2);
+        const first = results[0];
+        assert.equal(first.toolInvocation.result.result, 'A'.repeat(12000) + 'END_OF_FIXTURE');
+        const preview = first.providerMetadata.mastra.modelOutput;
+        assert.equal(preview.type, 'text');
+        assert.ok(preview.value.length <= 8000);
+        assert.doesNotMatch(preview.value, /END_OF_FIXTURE/);
+        const subagent = await turn(await newSession(), '[mock:seeker-code-pages]');
+        assert.match(subagent.text, /Result characters 11000-\d+ of \d+\. End of result\./);
+        assert.match(subagent.text, /END_OF_FIXTURE/);
+    });
+
     it('keeps a program to the tools of its run, and away from the host', async () => {
         const escaped = await turn(await newSession(), '[mock:code-escape]');
         assert.equal(escaped.text, "The program answered: failed with ReferenceError: 'require' is not defined");

@@ -235,6 +235,14 @@ test('portable diagnostics preserve native history, structured failures, traces,
     assert.equal(recorded.attributes.tools[0].name, 'read_file');
     assert.equal(recorded.attributes.usage.totalTokens, 17);
     assert.equal(recorded.error.message, 'Recorded provider failure');
+    assert.equal(
+        bundle.promptCache.find((row) => row.spanId === recorded.spanId)?.inputTokens,
+        recorded.attributes.usage.inputTokens,
+    );
+    assert.doesNotMatch(
+        JSON.stringify(bundle.promptCache),
+        /Actual historical system prompt|Recorded provider failure/,
+    );
     assert.deepEqual(
         bundle.assets.map((asset) => asset.status),
         ['embedded', 'embedded', 'external', 'missing', 'missing'],

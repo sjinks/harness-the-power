@@ -1,4 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import type { ToolsInput } from '@mastra/core/agent';
+import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, type RequestContext } from '@mastra/core/request-context';
+import type { MastraCompositeStore } from '@mastra/core/storage';
 import { createCodeMode, createCodeModeInstructions } from '@mastra/core/tools';
 import { QuickJsCodeModeTransport } from '@mastra/quickjs';
 import { type ZodType, z } from 'zod';
@@ -8,6 +11,162 @@ import { CODE_MODE_TOOLS, TOOL } from './tools.js';
 
 /** What the tool says of itself until the tools a program may call are read; their declarations then follow. */
 const SUMMARY = 'Run one TypeScript program that combines the reading tools into a single result.';
+
+const PREVIEW_CHARACTERS = 8_000;
+const PAGE_CHARACTERS = 6_000;
+const codeInput = z.object({
+    code: z
+        .string()
+        .optional()
+        .describe(
+            'TypeScript program calling available external_* tools. Batch independent calls with Promise.all; do arithmetic in JS. End with return <value> containing only decision-relevant evidence.',
+        ),
+    resultId: z
+        .uuid()
+        .optional()
+        .describe('Instead of code, specify the ID of an oversized program result in this conversation.'),
+    offset: z
+        .number()
+        .int()
+        .nonnegative()
+        .optional()
+        .describe('Character offset into the stored JSON result; defaults to zero.'),
+});
+type CodeInput = z.infer<typeof codeInput>;
+
+interface CodeOutcome {
+    success: boolean;
+    result?: unknown;
+    logs?: string[];
+    error?: { message: string; name?: string; line?: number };
+    resultId?: string;
+    page?: { offset: number; nextOffset?: number; totalCharacters: number; text: string };
+}
+
+interface CodeMessage {
+    threadId?: string;
+    resourceId?: string;
+    content: { parts?: readonly unknown[] };
+}
+
+interface CodeContext extends Record<string, unknown> {
+    // Plain core tools receive MastraToolInvocationOptions rather than ToolExecutionContext.
+    requestContext?: RequestContext;
+    getMessages?: () => readonly CodeMessage[];
+    abortSignal?: AbortSignal;
+}
+
+/** The raw result is persisted by Mastra; only its model-facing projection is limited. */
+function codeModelOutput(output: unknown): { type: 'json' | 'text'; value: unknown } {
+    const result = output as CodeOutcome;
+    if (result.page) {
+        const { offset, nextOffset, totalCharacters, text } = result.page;
+        return {
+            type: 'text',
+            value: `Result characters ${offset}-${offset + text.length} of ${totalCharacters}. ${nextOffset === undefined ? 'End of result.' : `Read resultId ${result.resultId} with offset ${nextOffset} for the next page.`}\n${text}`,
+        };
+    }
+    const serialized = JSON.stringify(result);
+    if (serialized.length <= PREVIEW_CHARACTERS) {
+        return { type: 'json', value: output };
+    }
+    const error = result.error ? `\nError: ${result.error.message.slice(0, 800)}` : '';
+    const header = `Code Mode ${result.success ? 'succeeded' : 'failed'}. Result truncated (${serialized.length} characters). ${result.resultId ? `Read resultId ${result.resultId} with offset 0 to retrieve the complete JSON result.` : 'Complete result is in conversation history.'}${error}\n`;
+    return { type: 'text', value: header + serialized.slice(0, Math.max(0, PREVIEW_CHARACTERS - header.length)) };
+}
+
+async function readCodeResult(
+    input: { resultId: string; offset: number },
+    context: CodeContext,
+    storage: MastraCompositeStore,
+): Promise<CodeOutcome> {
+    const threadId = context.requestContext?.get(MASTRA_THREAD_ID_KEY);
+    const resourceId = context.requestContext?.get(MASTRA_RESOURCE_ID_KEY);
+    const scoped = typeof threadId === 'string' && !!threadId && typeof resourceId === 'string' && !!resourceId;
+    const resultFrom = (messages: readonly CodeMessage[]): CodeOutcome | undefined => {
+        for (const message of messages) {
+            if (
+                scoped
+                    ? message.threadId !== threadId || message.resourceId !== resourceId
+                    : message.threadId || message.resourceId
+            ) {
+                continue;
+            }
+            for (const part of message.content.parts ?? []) {
+                const invocation = (
+                    part as { toolInvocation?: { toolName?: string; state?: string; result?: CodeOutcome } }
+                ).toolInvocation;
+                const outcome = invocation?.result;
+                if (
+                    invocation?.toolName !== TOOL.codeMode ||
+                    invocation.state !== 'result' ||
+                    outcome?.resultId !== input.resultId ||
+                    outcome.page
+                ) {
+                    continue;
+                }
+                const serialized = JSON.stringify(outcome);
+                if (input.offset > serialized.length) {
+                    return { success: false, error: { message: 'Offset is beyond the complete result.' } };
+                }
+                // Offsets are UTF-16 character offsets into the JSON result. Avoid splitting a surrogate pair.
+                let end = Math.min(input.offset + PAGE_CHARACTERS, serialized.length);
+                if (end < serialized.length && /[\uD800-\uDBFF]/.test(serialized[end - 1])) {
+                    end--;
+                }
+                return {
+                    success: true,
+                    resultId: input.resultId,
+                    page: {
+                        offset: input.offset,
+                        nextOffset: end < serialized.length ? end : undefined,
+                        totalCharacters: serialized.length,
+                        text: serialized.slice(input.offset, end),
+                    },
+                };
+            }
+        }
+        return undefined;
+    };
+    // Fresh, memoryless subagents have no persisted thread identity. Their run-local message list can
+    // still contain their own result, but never look up durable records using a missing identity.
+    const active = resultFrom(context.getMessages?.() ?? []);
+    if (active) {
+        return active;
+    }
+    if (scoped) {
+        const memory = await storage.getStore('memory');
+        // Scope every page to the trusted run identity; never accept a thread or resource from model input.
+        if (memory && (await memory.getThreadById({ threadId, resourceId }))?.resourceId === resourceId) {
+            for (let page = 0; ; page++) {
+                if (context.abortSignal?.aborted) {
+                    break;
+                }
+                const result = await memory.listMessages({
+                    threadId,
+                    resourceId,
+                    page,
+                    perPage: 50,
+                    includeTotal: false,
+                    orderBy: { field: 'createdAt', direction: 'DESC' },
+                });
+                const found = resultFrom(result.messages);
+                if (found) {
+                    return found;
+                }
+                if (!result.hasMore) {
+                    break;
+                }
+            }
+        }
+    }
+    return {
+        success: false,
+        error: {
+            message: 'Result is not available in this thread’s conversation history.',
+        },
+    };
+}
 
 /** A tool as the workspace defines it, of which a program's call needs the description, the schema and the run. */
 interface RawTool {
@@ -25,13 +184,15 @@ interface CodeTool {
     description: string;
     inputSchema: ZodType;
     outputSchema?: ZodType;
-    execute: (input: { code: string }, context: Record<string, unknown>) => Promise<unknown>;
+    execute: (input: CodeInput, context: CodeContext) => Promise<unknown>;
+    toModelOutput: typeof codeModelOutput;
 }
 
 export interface CodeModeSource {
     /** The workspace's tools without the hooks, by exposed name. The hooks of a call are added around them. */
     plainTools: () => Promise<ToolsInput>;
     hooks: HookRuntime;
+    storage: MastraCompositeStore;
 }
 
 export interface CodeModeTools {
@@ -151,9 +312,46 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
                     Object.entries(hooked).map(([name, tool]) => [name, recorded(name, tool as RawTool)]),
                 ) as ToolsInput;
                 const made = createCodeMode({ tools: nested }, (transport ??= new QuickJsCodeModeTransport()));
-                entry.tool.description = `${SUMMARY}\n\nRead focused file ranges (start with at most 100 lines). If a result is truncated, request only the missing lines in a smaller range; do not repeat the same oversized read. Reuse code already inspected unless it changed or a specific missing detail is needed.\n\n${createCodeModeInstructions({ tools: nested })}`;
-                entry.tool.outputSchema = made.tool.outputSchema as ZodType | undefined;
-                entry.tool.execute = made.tool.execute as CodeTool['execute'];
+                entry.tool.description = `${SUMMARY}\n\nRead focused file ranges (start with at most 100 lines). Return only useful results; avoid logging whole files. If a nested read is truncated, request missing lines in a smaller range. Large program results are shown as bounded previews; use resultId and offset to page through results in this conversation without rerunning the program.\n\n${createCodeModeInstructions({ tools: nested })}`;
+                // Keep the native execution and schema validation, with an additive page-result shape.
+                entry.tool.outputSchema = z.object({
+                    success: z.boolean(),
+                    result: z.unknown().optional(),
+                    logs: z.array(z.string()).optional(),
+                    error: z
+                        .object({ message: z.string(), name: z.string().optional(), line: z.number().optional() })
+                        .optional(),
+                    resultId: z.string().optional(),
+                    page: z
+                        .object({
+                            offset: z.number(),
+                            nextOffset: z.number().optional(),
+                            totalCharacters: z.number(),
+                            text: z.string(),
+                        })
+                        .optional(),
+                });
+                entry.tool.execute = async (input, context) => {
+                    if (input.resultId && input.code === undefined) {
+                        return readCodeResult(
+                            { resultId: input.resultId, offset: input.offset ?? 0 },
+                            context,
+                            source.storage,
+                        );
+                    }
+                    if (input.code === undefined || input.resultId || input.offset !== undefined) {
+                        return {
+                            success: false,
+                            error: { message: 'Specify either code or resultId with an optional offset.' },
+                        };
+                    }
+                    const outcome = await (
+                        made.tool.execute as (input: { code: string }, context: CodeContext) => Promise<CodeOutcome>
+                    )({ code: input.code }, context);
+                    return JSON.stringify(outcome).length > PREVIEW_CHARACTERS
+                        ? { ...outcome, resultId: randomUUID() }
+                        : outcome;
+                };
             }
             prepared = true;
         })().finally(() => {
@@ -176,13 +374,8 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
                 tool: {
                     id: TOOL.codeMode,
                     description: SUMMARY,
-                    inputSchema: z.object({
-                        code: z
-                            .string()
-                            .describe(
-                                'A TypeScript program that orchestrates the available external_* tools and returns a final value. Use Promise.all to batch calls; do arithmetic in JS. End with `return <value>`.',
-                            ),
-                    }),
+                    inputSchema: codeInput,
+                    toModelOutput: codeModelOutput,
                     execute: async () => {
                         throw new Error('The Code Mode tool is not ready: the tools a program may call were not read.');
                     },

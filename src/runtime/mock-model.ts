@@ -411,6 +411,11 @@ const SCENARIOS: Record<string, Scenario> = {
         },
         reply: (output) => `The program answered: ${codeResult(output)}`,
     },
+    'code-pages': {
+        tool: 'execute_typescript',
+        args: { code: "return 'A'.repeat(12000) + 'END_OF_FIXTURE';" },
+        reply: (output) => asText(output),
+    },
     'code-view': {
         tool: 'execute_typescript',
         args: {
@@ -465,6 +470,11 @@ const SCENARIOS: Record<string, Scenario> = {
     'seeker-code-view': {
         tool: 'subagent',
         args: { agentType: 'agent:seeker', task: '[mock:code-view]' },
+        reply: (output) => `The seeker answered: ${asText(output).trim()}`,
+    },
+    'seeker-code-pages': {
+        tool: 'subagent',
+        args: { agentType: 'agent:seeker', task: '[mock:code-pages]' },
         reply: (output) => `The seeker answered: ${asText(output).trim()}`,
     },
     slow: {
@@ -643,6 +653,18 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
             let chunks: Record<string, unknown>[];
             if (!scenario.tool) {
                 chunks = answer(undefined);
+            } else if (scenarioName === 'code-pages' && steps === 1) {
+                const preview = toolResultText(prompt, 'call-code-pages');
+                const id = /Read resultId ([a-f0-9-]+) with offset 0/.exec(preview)?.[1];
+                chunks = id
+                    ? [
+                          start,
+                          ...toolCallParts('call-page', 'execute_typescript', { resultId: id, offset: 11000 }),
+                          finishChunk('tool-calls', 24),
+                      ]
+                    : answer('Missing result ID in model preview.');
+            } else if (scenarioName === 'code-pages' && steps > 1) {
+                chunks = answer(toolResultText(prompt, 'call-page'));
             } else if (steps === 0 || steps < (scenario.repeatSteps ?? 0)) {
                 chunks = [
                     start,
