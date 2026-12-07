@@ -512,9 +512,8 @@ export class SessionConnection {
                 }
                 this.#runStatusRevision++;
                 this.view.set({ runError: describeError(event) });
-                if (!this.view.state.running) {
-                    void this.#reload();
-                }
+                // The journal may already be terminal while native teardown is still running.
+                void this.#reload();
                 this.#listener.onError(describeError(event));
                 break;
             default:
