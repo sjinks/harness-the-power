@@ -15,7 +15,7 @@ const { RunStops } = await server.ssrLoadModule('/src/renderer/components/RunSto
 const reason =
     'Execution paused: the 10-token budget was exhausted (24 reported input/output tokens since the latest user message).';
 
-async function fixture(t) {
+async function fixture(t, onError = assert.fail) {
     let onEvent;
     let snapshot = {
         version: 1,
@@ -67,7 +67,7 @@ async function fixture(t) {
         threadId: 'thread',
         workspacePath: '/workspace',
         onChanged() {},
-        onError: assert.fail,
+        onError,
     });
     t.after(() => connection.close());
     await connection.open();
@@ -181,3 +181,66 @@ test('retryable provider events do not mislabel an active retry as a stopped run
     assert.equal(f.connection.view.state.running, true);
     assert.doesNotMatch(f.markup(), /Provider is retrying/);
 });
+
+for (const terminal of [
+    { kind: 'paused', reason, recoverable: true, event: { finishReason: 'tripwire' } },
+    {
+        kind: 'failed',
+        reason: 'Provider rejected the request',
+        recoverable: false,
+        event: { retryable: false },
+    },
+]) {
+    test(
+        `a persisted ${terminal.kind} reason appears before agent_end while continuation remains blocked`,
+        { timeout: 10000 },
+        async (t) => {
+            const errors = [];
+            const f = await fixture(t, (error) => errors.push(error));
+            const running = {
+                version: 1,
+                current: { id: 'active', runtimeId: 'runtime', state: 'running', startedAt: '2026-01-01T00:02:00Z' },
+                stops: [],
+            };
+            f.connection.view.set({ runStatus: running });
+            f.event({ type: 'agent_start' });
+            const stopped = {
+                ...running,
+                current: { ...running.current, state: 'stopped' },
+                stops: [
+                    {
+                        id: 'active',
+                        kind: terminal.kind,
+                        reason: terminal.reason,
+                        recoverable: terminal.recoverable,
+                        stoppedAt: '2026-01-01T00:03:00Z',
+                    },
+                ],
+            };
+            // Only the API/event transport is faked: the runtime journal has finalized,
+            // but native teardown never sends agent_end. Real connection reload and markup run.
+            f.snapshot(stopped);
+            const applied = Promise.withResolvers();
+            t.after(
+                f.connection.view.subscribe(() => {
+                    if (f.connection.view.state.runStatus?.current?.state === 'stopped') {
+                        applied.resolve();
+                    }
+                }),
+            );
+            f.event({ type: 'error', error: { message: terminal.reason }, ...terminal.event });
+            await applied.promise;
+            assert.deepEqual(f.connection.view.state.runStatus, stopped);
+            assert.equal(
+                f.connection.view.state.running,
+                true,
+                'refreshing the stop must not mark native teardown idle',
+            );
+            assert.equal(f.markup().split(terminal.reason).length - 1, 1);
+            assert.doesNotMatch(f.markup(), /aria-label="Continue stopped session"/);
+            await f.connection.continueRun('active');
+            assert.deepEqual(f.requests, [], 'continuation must not start before native execution settles');
+            assert.deepEqual(errors, [terminal.reason]);
+        },
+    );
+}
