@@ -186,7 +186,7 @@ export class RunStatusJournal {
                 snapshot.current = current;
             }
             // Terminal causes are immutable until agent_start creates the next lifecycle.
-            if (!current || current.state === 'stopped') {
+            if (!current || current.state === 'stopped' || current.state === 'complete') {
                 return;
             }
             if (event.type === 'error') {
