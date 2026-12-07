@@ -8,17 +8,44 @@ export interface FileTarget {
 
 export type FileCommand = 'new-file' | 'new-folder' | 'rename' | 'delete' | 'copy-full-path' | 'copy-relative-path';
 
-function normalizedPath(path: string): string {
-    // A backslash is a filename character on POSIX, but a separator in drive/UNC paths.
-    const forward = path.startsWith('/') ? path : path.replaceAll('\\', '/');
-    if (/^(?:[a-z]:)?\/$/i.test(forward)) {
-        return forward;
+function windowsPath(path: string): boolean {
+    return /^[a-z]:/i.test(path) || path.startsWith('\\\\') || path.startsWith('//');
+}
+
+function normalizedPath(path: string, windows = windowsPath(path)): string {
+    // Use the workspace's path flavour: POSIX backslashes are filename characters,
+    // and a repeated leading slash in a POSIX tab is not a Windows UNC root.
+    const forward = windows ? path.replaceAll('\\', '/') : path;
+    const unc = windows ? /^\/\/([^/]+)\/+([^/]+)\/*/.exec(forward) : null;
+    const drive = windows ? /^([a-z]:)\/+/i.exec(forward) : null;
+    let root = '';
+    let rest = forward;
+    if (unc) {
+        root = `//${unc[1]}/${unc[2]}/`;
+        rest = forward.slice(unc[0].length);
+    } else if (drive) {
+        root = `${drive[1]}/`;
+        rest = forward.slice(drive[0].length);
+    } else if (forward.startsWith('/')) {
+        root = '/';
     }
-    let end = forward.length;
-    while (end > 0 && forward[end - 1] === '/') {
-        end -= 1;
+
+    const segments: string[] = [];
+    for (const segment of rest.split('/')) {
+        if (!segment || segment === '.') {
+            continue;
+        }
+        if (segment === '..') {
+            if (segments.length > 0 && segments.at(-1) !== '..') {
+                segments.pop();
+            } else if (!root) {
+                segments.push(segment);
+            }
+        } else {
+            segments.push(segment);
+        }
     }
-    return forward.slice(0, end);
+    return root + segments.join('/') || '.';
 }
 
 export function treePath(parent: string, name: string): string {
@@ -27,8 +54,9 @@ export function treePath(parent: string, name: string): string {
 }
 
 export function relativeFilePath(root: string, path: string): string {
-    root = normalizedPath(root);
-    path = normalizedPath(path);
+    const windows = windowsPath(root);
+    root = normalizedPath(root, windows);
+    path = normalizedPath(path, windows);
     return comparisonPath(path) === comparisonPath(root)
         ? '.'
         : path.slice(root.endsWith('/') ? root.length : root.length + 1);
@@ -41,6 +69,7 @@ function comparisonPath(path: string): string {
 }
 
 function containsPath(root: string, path: string): boolean {
+    path = normalizedPath(path, windowsPath(root));
     root = comparisonPath(root);
     path = comparisonPath(path);
     return path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`);
@@ -75,8 +104,9 @@ function validName(value: string): string {
 
 /** File tree actions share prompts and preserve editor identity when paths change. */
 export async function runFileCommand(app: AppController, target: FileTarget, command: FileCommand): Promise<void> {
-    const path = normalizedPath(target.path);
-    const workspacePath = normalizedPath(target.workspacePath);
+    const windows = windowsPath(target.workspacePath);
+    const path = normalizedPath(target.path, windows);
+    const workspacePath = normalizedPath(target.workspacePath, windows);
     const { type } = target;
     if (!containsPath(workspacePath, path)) {
         throw new Error('The selected entry is outside this workspace.');
@@ -129,7 +159,7 @@ export async function runFileCommand(app: AppController, target: FileTarget, com
                 if (!tab.path || !containsPath(path, tab.path)) {
                     return tab;
                 }
-                const next = destination + normalizedPath(tab.path).slice(path.length);
+                const next = destination + normalizedPath(tab.path, windows).slice(path.length);
                 return {
                     ...tab,
                     path: next,

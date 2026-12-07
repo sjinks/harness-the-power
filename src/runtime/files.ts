@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { FileContent, FileEntryInfo } from '../shared/protocol.js';
 import { renameNoReplace } from './rename-no-replace.js';
 import { RouteError } from './util.js';
@@ -68,12 +69,6 @@ export function writeFileContent(file: string, content: string, encoding: 'utf8'
     renameSync(temporary, file);
 }
 
-function requireMutationPlatform(): void {
-    if (process.platform !== 'linux') {
-        throw new RouteError('File creation, renaming and deletion are supported only on Linux.', 501);
-    }
-}
-
 function requireAbsent(file: string): void {
     if (lstatSync(file, { throwIfNoEntry: false })) {
         throw new RouteError('An entry already exists at this path. Choose another name.', 409);
@@ -82,7 +77,6 @@ function requireAbsent(file: string): void {
 
 /** Trusted-user Explorer operations intentionally follow directory symlinks; see docs/file-explorer.md. */
 export function createEntry(file: string, type: 'file' | 'directory', content = ''): void {
-    requireMutationPlatform();
     requireAbsent(file);
     mkdirSync(dirname(file), { recursive: true });
     if (type === 'directory') {
@@ -93,13 +87,38 @@ export function createEntry(file: string, type: 'file' | 'directory', content = 
 }
 
 export function deleteEntry(file: string): void {
-    requireMutationPlatform();
     rmSync(file, { recursive: true, force: true });
 }
 
+function renameCapitalization(from: string, to: string): void {
+    // Moving aside first makes the old spelling disappear on case-insensitive
+    // volumes. Both moves still reject a distinct destination atomically.
+    const temporary = join(dirname(from), `.htp-rename-${randomUUID()}`);
+    renameNoReplace(from, temporary);
+    try {
+        renameNoReplace(temporary, to);
+    } catch (error) {
+        try {
+            renameNoReplace(temporary, from);
+        } catch (restoreError) {
+            throw new AggregateError(
+                [error, restoreError],
+                `Could not complete the rename or restore ${from}. Recover the original entry from ${temporary}.`,
+                { cause: restoreError },
+            );
+        }
+        throw error;
+    }
+}
+
 export function renameEntry(from: string, to: string): void {
-    requireMutationPlatform();
     if (from === to) {
+        return;
+    }
+    const capitalizationOnly =
+        dirname(from) === dirname(to) && basename(from).toLowerCase() === basename(to).toLowerCase();
+    if (capitalizationOnly && lstatSync(to, { throwIfNoEntry: false })) {
+        renameCapitalization(from, to);
         return;
     }
     requireAbsent(to);

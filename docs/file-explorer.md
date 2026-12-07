@@ -18,8 +18,15 @@ an authorization bypass. This policy does not extend to agent tools, external-fo
 filesystem operations; their permission boundaries remain separate.
 
 Deletion identifies the target and asks for confirmation. Creation and rename never overwrite an existing entry.
-Filesystem failures are shown to the user. Create, rename and delete support Linux only; other platforms report an
-explicit unsupported-operation error. Reading and path copying are unaffected.
+Filesystem failures are shown to the user. Create, rename and delete support Linux, Windows and macOS, including
+case-only renames on case-insensitive volumes. Reading and path copying are unaffected.
+
+Ordinary renames use the platform's native no-replace operation. When a case-only destination already resolves to an
+entry, rename first moves the source to a uniquely named temporary sibling, then moves it to the requested spelling.
+If completion fails, it restores the original name without overwriting another entry. If another process prevents
+restoration as well, the error identifies the temporary path containing the original entry for manual recovery.
+Case-only staging is not a single atomic rename and can be interrupted by process termination; an `.htp-rename-*`
+sibling left by an interrupted operation contains the original entry, not disposable scratch data.
 
 Open workspace roots, including roots registered beneath another workspace, must be closed before they or their
 ancestors can be renamed or deleted from the Explorer. This avoids leaving sessions, language servers and editors
