@@ -318,6 +318,9 @@ never waits for an approval, and nothing that writes or runs a command is given 
 - The hooks of a session run for a tool the program calls. A `preToolUse` hook that denies it fails the program, and
   the agent is told why.
 - A program ends after 30 seconds, which is Mastra's default.
+- Large program results have an 8,000-character model-facing preview. The complete result, including logs and errors, stays in conversation history. The agent can request 6,000-character pages by result ID and offset from the same thread, including after compaction; the full historical result is also available in the transcript and diagnostic export. Fresh memoryless subagents can page results only within their own run. Return focused evidence instead of printing entire files.
+
+The native workspace text tools (`view`, `search_content`, `execute_command`, `get_process_output`) use Mastra's 2,000-token preview limit (per stream for commands). Read additional file ranges or narrower searches as needed. Before potentially verbose commands, preserve necessary full output in an authorized workspace log file and inspect focused ranges rather than relying on a truncated command preview. Native media responses follow their separate size limits.
 
 Switching Code mode on or off rebuilds the controllers. One with a run going is rebuilt once the run has ended.
 

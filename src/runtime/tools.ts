@@ -46,7 +46,18 @@ export const TOOL = {
 interface ToolOptions {
     enabled?: boolean;
     name?: string;
+    maxOutputTokens?: number;
 }
+
+// Pin Mastra's existing textual preview limit, rather than silently tightening it.
+// The native command tool applies this per stream; view/search use it for the complete text result.
+const OUTPUT_LIMITED_TOOLS = new Set<string>([
+    TOOL.view,
+    TOOL.searchContent,
+    TOOL.executeCommand,
+    TOOL.getProcessOutput,
+]);
+const WORKSPACE_PREVIEW_TOKENS = 2_000;
 
 const RENAMES: Partial<Record<WorkspaceToolName, string>> = {
     [WORKSPACE_TOOLS.FILESYSTEM.READ_FILE]: TOOL.view,
@@ -130,7 +141,11 @@ const CATEGORIES: Record<string, ToolCategory> = {
 export function workspaceToolsConfig(): WorkspaceToolsConfig {
     const config: Record<string, ToolOptions> = {};
     for (const [canonical, name] of Object.entries(RENAMES) as [WorkspaceToolName, string][]) {
-        config[canonical] = { ...config[canonical], name };
+        config[canonical] = {
+            ...config[canonical],
+            name,
+            ...(OUTPUT_LIMITED_TOOLS.has(name) ? { maxOutputTokens: WORKSPACE_PREVIEW_TOKENS } : {}),
+        };
     }
     return config;
 }

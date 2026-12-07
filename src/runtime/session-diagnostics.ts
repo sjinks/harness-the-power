@@ -9,6 +9,7 @@ import { GOAL_STATE_TYPE, TASK_STATE_TYPE } from '@mastra/core/tools';
 import type { ContextWindowSnapshot } from '../shared/context-window.js';
 import type { DiagnosticAsset, SessionDiagnosticBundle } from '../shared/session-diagnostics.js';
 import { GOAL_PROGRESS_TYPE } from './goal-progress.js';
+import { promptCacheDiagnostics } from './prompt-cache-diagnostics.js';
 import { RuntimeStorage } from './storage.js';
 import { RouteError, isInside } from './util.js';
 
@@ -599,6 +600,8 @@ async function captureSessionDiagnostics(
         }
     }
     bundle.traces = [...traceSpans].map(([traceId, spans]) => ({ traceId, spans: [...spans.values()] }));
+    bundle.promptCache =
+        (await optional('Prompt-cache diagnostics', async () => promptCacheDiagnostics(bundle.traces))) ?? undefined;
     for (const asset of bundle.assets) {
         if (asset.status !== 'embedded') {
             warn(

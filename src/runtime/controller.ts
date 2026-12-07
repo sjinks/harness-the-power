@@ -566,7 +566,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         const tool = (await plainToolsOf())[toolName] as { execute?: Execute } | undefined;
         return tool?.execute;
     });
-    const codeMode = createCodeModeTools({ plainTools: plainToolsOf, hooks: inputs.hooks });
+    const codeMode = createCodeModeTools({ plainTools: plainToolsOf, hooks: inputs.hooks, storage: inputs.storage });
     let hookWorkspace: HookWorkspace | undefined;
     if (workspacePath) {
         hookWorkspace = new HookWorkspace({

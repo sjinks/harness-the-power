@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { startRuntime } from '../dist/runtime/runtime.js';
 import { readLatestRecordedContext } from '../dist/runtime/recorded-context.js';
+import { promptCacheDiagnostics } from '../dist/runtime/prompt-cache-diagnostics.js';
 import { WorkspaceManager } from '../dist/runtime/workspaces.js';
 import { fixtureGit } from './helpers/fixture.mjs';
 
@@ -160,6 +161,16 @@ test('conversation tracing saves model inputs locally only while enabled', async
         );
     };
     const spans = await traceSpans(recorded);
+    const cacheRows = promptCacheDiagnostics([{ traceId: spans[0].traceId, spans }]);
+    assert.ok(cacheRows.length >= 2);
+    assert.equal(cacheRows[0].inputTokens, 12);
+    assert.equal(cacheRows[0].cachedInputTokens, 0);
+    assert.equal(cacheRows[0].cacheHitRatio, 0);
+    assert.equal(cacheRows[1].previous.spanId, cacheRows[0].spanId);
+    assert.ok(cacheRows[0].system.bytes > 0);
+    assert.ok(cacheRows[0].tools.bytes > 0);
+    assert.equal(cacheRows[0].toolSchemasComplete, true);
+    assert.doesNotMatch(JSON.stringify(cacheRows), /Trace fixture/);
     const generation = spans.find((span) => span.spanType === 'model_generation');
     assert.ok(generation);
     assert.match(JSON.stringify(generation.input), /Trace fixture user prompt/);
