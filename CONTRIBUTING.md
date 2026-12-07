@@ -42,6 +42,11 @@ would change tests for unavailable/real-provider behavior.
 The **CI** workflow runs for pull requests, pushes to `master`, and manual dispatches. Stable check names suitable for
 branch protection are **Typecheck**, **Lint**, **Formatting**, **Unit tests**, **Build** and **Desktop tests**. Desktop
 checks build the application independently and run `npm run test:desktop` under Xvfb, separate from unit/runtime tests.
+The **Native file operations (windows-latest)** and **Native file operations (macos-latest)** jobs build the runtime,
+run `node --test test/file-operations.test.mjs test/file-commands.test.mjs`, and exercise the native rename binding inside
+Electron. These cover
+real platform filesystem behavior, including case-only renames and trusted directory-link traversal; Linux runs the
+same cases as part of the unit and desktop suites.
 
 Validation uses read-only repository permissions, no supplied secrets, and checkout without persisted Git credentials.
 It supports fork pull requests without `pull_request_target`. Actions are pinned to commit SHAs. Dependency downloads

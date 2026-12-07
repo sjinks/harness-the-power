@@ -3,16 +3,25 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join as joinNative } from 'node:path';
 import { after, test } from 'node:test';
 import { createServer } from 'vite';
 import { createEntry, deleteEntry, renameEntry } from '../dist/runtime/files.js';
 import { git, gitStatus } from '../dist/runtime/git.js';
 
-const server = await createServer({ configFile: false, server: { middlewareMode: true }, appType: 'custom' });
+const server = await createServer({
+    configFile: false,
+    server: { middlewareMode: true, hmr: false, ws: false },
+    appType: 'custom',
+});
 after(() => server.close());
 const { relativeFilePath, runFileCommand, treePath } = await server.ssrLoadModule('/src/renderer/lib/file-commands.ts');
 const { AppController } = await server.ssrLoadModule('/src/renderer/state/controller.ts');
+
+function join(...parts) {
+    const path = joinNative(...parts);
+    return process.platform === 'win32' ? path.replaceAll('\\', '/') : path;
+}
 
 async function fixture(t) {
     const home = await mkdtemp(join(tmpdir(), 'htp-file-commands-'));
@@ -216,10 +225,18 @@ test(
     },
 );
 
-test('Linux case-only rename preserves distinct case-sensitive sibling editors', async (t) => {
+test('case-only rename on a case-sensitive volume preserves distinct sibling editors', async (t) => {
     const f = await fixture(t);
     const sibling = join(f.folder, 'SOURCE FILE.TS');
-    await writeFile(sibling, 'KEEP_DISTINCT_CASE');
+    try {
+        await writeFile(sibling, 'KEEP_DISTINCT_CASE', { flag: 'wx' });
+    } catch (error) {
+        if (error.code === 'EEXIST') {
+            t.skip('This volume cannot contain distinct case-only sibling entries.');
+            return;
+        }
+        throw error;
+    }
     await f.app.openFile(f.file, f.root);
     const sourceId = f.app.state.activeTabId;
     await f.app.openFile(sibling, f.root);
@@ -306,7 +323,7 @@ for (const type of ['file', 'directory', 'symlink']) {
         if (type === 'directory') {
             assert.deepEqual(await readdir(destination), []);
         } else if (type === 'symlink') {
-            assert.equal(fs.readlinkSync(destination), join(f.root, 'missing target'));
+            assert.equal(join(fs.readlinkSync(destination)), join(f.root, 'missing target'));
         } else {
             assert.equal(await readFile(destination, 'utf8'), 'KEEP_CONCURRENT_DESTINATION');
         }
@@ -406,7 +423,7 @@ test('trusted Explorer mutations follow external directory links but deleting th
     const outside = join(f.home, 'outside');
     await mkdir(outside);
     const link = join(f.root, 'linked');
-    await symlink(outside, link, 'dir');
+    await symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
     const target = { path: link, workspacePath: f.root, type: 'directory' };
     const create = runFileCommand(f.app, target, 'new-file');
     f.app.answerDialog('created.txt');
@@ -429,23 +446,155 @@ test('trusted Explorer mutations follow external directory links but deleting th
     assert.equal(await readFile(join(outside, 'keep.txt'), 'utf8'), 'KEEP_TARGET');
 });
 
-for (const platform of ['win32', 'darwin']) {
-    test(`Explorer mutations fail visibly on unsupported ${platform} without modifying files`, async (t) => {
+for (const command of ['rename', 'delete']) {
+    test(`${command} reconciles dot-segment transcript paths without touching an escaped sibling tab`, async (t) => {
         const f = await fixture(t);
-        const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');
-        Object.defineProperty(process, 'platform', { value: platform });
-        try {
-            const error = { status: 501, message: /supported only on Linux/ };
-            assert.throws(() => createEntry(join(f.folder, 'new.txt'), 'file'), error);
-            assert.throws(() => deleteEntry(f.file), error);
-            assert.throws(() => renameEntry(f.file, join(f.folder, 'Source file.ts')), error);
-        } finally {
-            Object.defineProperty(process, 'platform', descriptor);
+        const aliasedFile = `${f.folder}//./source file.ts`;
+        const sibling = join(f.root, 'keep.ts');
+        const aliasedSibling = `${f.folder}/../keep.ts`;
+        await writeFile(sibling, 'KEEP_UNRELATED_FILE');
+        await f.app.revealFile(aliasedFile);
+        const affectedId = f.app.state.activeTabId;
+        await f.app.revealFile(aliasedSibling);
+        const siblingId = f.app.state.activeTabId;
+
+        const target = command === 'rename' ? { path: f.folder, workspacePath: f.root, type: 'directory' } : f.target;
+        const pending = runFileCommand(f.app, target, command);
+        f.app.answerDialog(command === 'rename' ? 'renamed' : true);
+        await pending;
+
+        const folder = command === 'rename' ? join(f.root, 'renamed') : f.folder;
+        if (command === 'rename') {
+            const renamed = join(folder, 'source file.ts');
+            assert.equal(await readFile(renamed, 'utf8'), 'original');
+            assert.equal(f.app.state.tabs.find((tab) => tab.id === affectedId)?.path, renamed);
+            assert.equal(f.app.state.tabs.find((tab) => tab.id === affectedId)?.relativePath, 'renamed/source file.ts');
+        } else {
+            await assert.rejects(stat(f.file), { code: 'ENOENT' });
+            assert.equal(
+                f.app.state.tabs.some((tab) => tab.id === affectedId),
+                false,
+            );
         }
-        assert.equal(await readFile(f.file, 'utf8'), 'original');
-        assert.deepEqual(await readdir(f.folder), ['source file.ts']);
+        const deletion = runFileCommand(f.app, { path: folder, workspacePath: f.root, type: 'directory' }, 'delete');
+        f.app.answerDialog(true);
+        await deletion;
+        assert.equal(await readFile(sibling, 'utf8'), 'KEEP_UNRELATED_FILE');
+        assert.deepEqual(
+            f.app.state.tabs.map((tab) => tab.id),
+            [siblingId],
+        );
+        assert.equal(f.app.state.tabs[0].path, aliasedSibling);
     });
 }
+
+test('deleting a folder never closes a transcript tab whose parent segments resolve outside it', async (t) => {
+    const f = await fixture(t);
+    const sibling = join(f.root, 'keep.ts');
+    await writeFile(sibling, 'KEEP_UNRELATED_FILE');
+    await f.app.revealFile(`${f.folder}/../keep.ts`);
+    const siblingId = f.app.state.activeTabId;
+    const pending = runFileCommand(f.app, { path: f.folder, workspacePath: f.root, type: 'directory' }, 'delete');
+    f.app.answerDialog(true);
+    await pending;
+    assert.equal(await readFile(sibling, 'utf8'), 'KEEP_UNRELATED_FILE');
+    assert.deepEqual(
+        f.app.state.tabs.map((tab) => tab.id),
+        [siblingId],
+    );
+});
+
+test('path helpers collapse segments without escaping drive or UNC roots or interpreting POSIX backslashes', () => {
+    for (const [root, path, expected] of [
+        ['/repo', '/repo//pkg/../a.ts', 'a.ts'],
+        ['/repo', '//repo///./a.ts', 'a.ts'],
+        ['C:\\repo', 'C:/repo/pkg/../a.ts', 'a.ts'],
+        ['C:/', 'C:/../../a.ts', 'a.ts'],
+        ['\\\\server\\share', '//server/share/../../a.ts', 'a.ts'],
+        ['/repo', '/repo/literal\\folder/./a.ts', 'literal\\folder/a.ts'],
+    ]) {
+        assert.equal(relativeFilePath(root, path), expected);
+    }
+    assert.equal(treePath('C:/../', 'a.ts'), 'C:/a.ts');
+    assert.equal(treePath('\\\\server\\share\\..', 'a.ts'), '//server/share/a.ts');
+});
+
+test('failed case-only completion and restoration expose the original entry recovery path without overwriting a new source', async (t) => {
+    const f = await fixture(t);
+    const nativeModule = '\0explorer-native-failure';
+    const runtime = await createServer({
+        configFile: false,
+        server: { middlewareMode: true, hmr: false, ws: false },
+        appType: 'custom',
+        plugins: [
+            {
+                name: 'explorer-native-failure',
+                enforce: 'pre',
+                resolveId(id) {
+                    return /\/rename-no-replace\.[jt]s$/.test(id) ? nativeModule : undefined;
+                },
+                load(id) {
+                    if (id !== nativeModule) {
+                        return undefined;
+                    }
+                    // Only the native error boundary is replaced. Stage a real file,
+                    // then simulate a completion failure and a concurrently occupied source.
+                    return `
+                    import { renameSync, writeFileSync } from 'node:fs';
+                    export const calls = [];
+                    export const completion = new Error('Completion failed');
+                    export const restoration = new Error('Source was occupied');
+                    export function renameNoReplace(from, to) {
+                        calls.push({ from, to });
+                        if (calls.length === 1) {
+                            renameSync(from, to);
+                            return;
+                        }
+                        if (calls.length === 2) {
+                            writeFileSync(calls[0].from, 'CONCURRENT_SOURCE', { flag: 'wx' });
+                            throw completion;
+                        }
+                        throw restoration;
+                    }
+                `;
+                },
+            },
+        ],
+    });
+    t.after(() => runtime.close());
+    const { renameEntry: renameWithFailures } = await runtime.ssrLoadModule('/src/runtime/files.ts');
+    const native = await runtime.ssrLoadModule(nativeModule);
+    const destination = join(f.folder, 'Source file.ts');
+    let distinctDestination = false;
+    try {
+        fs.writeFileSync(destination, 'KEEP_DESTINATION', { flag: 'wx' });
+        distinctDestination = true;
+    } catch (error) {
+        if (error.code !== 'EEXIST') {
+            throw error;
+        }
+    }
+
+    assert.throws(
+        () => renameWithFailures(f.file, destination),
+        (error) => {
+            assert.ok(error instanceof AggregateError);
+            assert.deepEqual(error.errors, [native.completion, native.restoration]);
+            assert.strictEqual(error.cause, native.restoration);
+            assert.ok(error.message.includes(native.calls[0].to));
+            return true;
+        },
+    );
+    const temporary = join(native.calls[0].to);
+    assert.equal(await readFile(temporary, 'utf8'), 'original');
+    assert.equal(await readFile(f.file, 'utf8'), 'CONCURRENT_SOURCE');
+    const expectedEntries = [temporary.slice(temporary.lastIndexOf('/') + 1), 'source file.ts'];
+    if (distinctDestination) {
+        assert.equal(await readFile(destination, 'utf8'), 'KEEP_DESTINATION');
+        expectedEntries.push('Source file.ts');
+    }
+    assert.deepEqual((await readdir(f.folder)).sort(), expectedEntries.sort());
+});
 
 test('invalid names, workspace-root mutation and outside entries are rejected without filesystem effects', async (t) => {
     const f = await fixture(t);

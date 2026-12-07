@@ -96,7 +96,7 @@ if (existsSync(smokeHooks)) {
 }
 // A file with a type error, placed in the workspace for the language-server check and removed again.
 const smokeFile = join(projectRoot, '__htp_smoke_lsp__.ts');
-/** Made through the `New` menu of the Files panel; removed again afterwards. */
+/** Made through the Files context menu; removed again afterwards. */
 const panelFile = join(projectRoot, '__htp_smoke_panel__.txt');
 rmSync(smokeFile, { force: true });
 rmSync(panelFile, { force: true });
@@ -693,6 +693,14 @@ try {
 
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('List the root files [mock:files]');
+    await waitFor('the opening message to be ready to send after model selection', () =>
+        evaluate(`(() => {
+            const composer = document.querySelector('.htp-composer--welcome');
+            const input = composer?.querySelector('.htp-composer__input');
+            const send = composer?.querySelector('.htp-send');
+            return input?.value === 'List the root files [mock:files]' && send && !send.disabled;
+        })()`),
+    );
     await shot('02-composer');
     await press('Enter', 'Enter', 13);
     const firstTurn = await waitFor('the scripted tool call and reply', async () => {
@@ -907,7 +915,7 @@ try {
     await type('Keep going [mock:slow]');
     await press('Enter', 'Enter', 13);
     await waitFor('the agent to work on a slow reply', agentWorks, 20000);
-    await shot('03c-agent-working');
+    // Avoid screenshot latency while exercising this deliberately bounded slow turn.
     // A running turn locks the current model and mode. Permissions remain available, so their menu exercises the
     // same dropdown Escape handling and must not stop the run.
     await waitFor('the active conversation model and mode selectors to be locked', async () => {
@@ -1215,16 +1223,20 @@ try {
     await shot('05-editor');
     console.log('✓ Monaco opened a file from the workspace');
 
-    // A new file from the `New` menu of the Files panel asks for its name in the dialog as well, and the tree shows
-    // the file made.
-    await click('.htp-filerow--entry .cyber-dropdown__trigger');
-    await click('.htp-menu--floating [role=menuitem]', 'New file');
+    // Create through the workspace-root context menu, then verify the result on disk and in the tree.
+    await evaluate('document.querySelector(\'[role=tree][aria-label="Workspace files"]\')?.focus()');
+    await press('ContextMenu', 'ContextMenu', 93);
+    await waitFor('the Files context menu', () => evaluate("!!document.querySelector('[role=menu]')"));
+    if (!(await click('.htp-menu--floating [role=menuitem]', 'New File'))) {
+        throw new Error('The Files context menu has no New File action');
+    }
     const newFile = await waitFor('the dialog for a new file', dialogFacts);
     if (!(
         newFile.role === 'form' &&
-        newFile.value === 'notes.md' &&
-        newFile.selected === 'notes.md' &&
+        newFile.value === '' &&
+        newFile.selected === '' &&
         newFile.focus === 'input' &&
+        newFile.confirmDisabled === true &&
         newFile.buttons.join() === 'CANCEL,CREATE'
     )) {
         throw new Error(`The dialog for a new file is not as it should be: ${JSON.stringify(newFile)}`);

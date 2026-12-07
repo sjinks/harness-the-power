@@ -12,6 +12,7 @@ app.setPath('userData', join(directory, 'profile'));
 async function run() {
     await app.whenReady();
     const { renameNoReplace } = await import('../dist/runtime/rename-no-replace.js');
+    const { renameEntry } = await import('../dist/runtime/files.js');
     const source = join(directory, 'source α.txt');
     const target = join(directory, 'target β.txt');
     writeFileSync(source, 'SOURCE');
@@ -34,7 +35,17 @@ async function run() {
     const renamed = join(directory, 'renamed folder');
     renameNoReplace(folder, renamed);
     assert.equal(readFileSync(join(renamed, 'child.txt'), 'utf8'), 'CHILD');
-    console.log('Native Electron no-replace moves preserve colliding files and directories and move Unicode paths');
+    const capitalizedFile = join(directory, 'Moved γ.txt');
+    renameEntry(moved, capitalizedFile);
+    assert.equal(readFileSync(capitalizedFile, 'utf8'), 'SOURCE');
+    assert.equal(readdirSync(directory).includes('Moved γ.txt'), true);
+    assert.equal(readdirSync(directory).includes('moved γ.txt'), false);
+    const capitalizedFolder = join(directory, 'Renamed Folder');
+    renameEntry(renamed, capitalizedFolder);
+    assert.equal(readFileSync(join(capitalizedFolder, 'child.txt'), 'utf8'), 'CHILD');
+    assert.equal(readdirSync(directory).includes('Renamed Folder'), true);
+    assert.equal(readdirSync(directory).includes('renamed folder'), false);
+    console.log('Native Electron moves preserve collisions, Unicode contents and case-only file/folder renames');
 }
 
 function finish(code) {
