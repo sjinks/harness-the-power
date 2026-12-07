@@ -15,8 +15,10 @@ after(() => server.close());
 const { AppController } = await server.ssrLoadModule('/src/renderer/state/controller.ts');
 const {
     beginContextCollection,
+    beginComposerSubmission,
     contextScope,
     finishContextCollection,
+    finishComposerSubmission,
     joinContextPath,
     removeContextSelection,
     setContextDraft,
@@ -97,23 +99,30 @@ test('POSIX folder removal does not treat a literal backslash as a directory sep
     ]);
 });
 
-test('collection ownership prevents duplicates and stale releases across draft scopes', () => {
-    const app = new AppController();
-    const scope = contextScope('/repo', 'session');
-    const other = contextScope('/other', 'session');
-    const first = beginContextCollection(app, scope);
-    assert.equal(typeof first, 'symbol');
-    assert.equal(beginContextCollection(app, scope), undefined);
-    const concurrent = beginContextCollection(app, other);
-    finishContextCollection(app, scope, first);
-    const next = beginContextCollection(app, scope);
-    finishContextCollection(app, scope, first);
-    assert.equal(app.state.contextCollections.get(scope), next);
-    assert.equal(app.state.contextCollections.get(other), concurrent);
-    finishContextCollection(app, scope, next);
-    finishContextCollection(app, other, concurrent);
-    assert.equal(app.state.contextCollections.size, 0);
-});
+for (const [name, begin, finish, field] of [
+    ['collection', beginContextCollection, finishContextCollection, 'contextCollections'],
+    ['submission', beginComposerSubmission, finishComposerSubmission, 'composerSubmissions'],
+]) {
+    test(`${name} ownership prevents duplicates and stale releases across draft scopes`, () => {
+        const app = new AppController();
+        const scope = contextScope('/repo', 'session');
+        const other = contextScope('/other', 'session');
+        const first = begin(app, scope);
+        assert.equal(typeof first, 'symbol');
+        assert.equal(begin(app, scope), undefined);
+        const concurrent = begin(app, other);
+        assert.equal(typeof concurrent, 'symbol', 'another scope must be independently usable');
+        assert.notEqual(concurrent, first);
+        finish(app, scope, first);
+        const next = begin(app, scope);
+        finish(app, scope, first);
+        assert.equal(app.state[field].get(scope), next);
+        assert.equal(app.state[field].get(other), concurrent);
+        finish(app, scope, next);
+        finish(app, other, concurrent);
+        assert.equal(app.state[field].size, 0);
+    });
+}
 
 for (const newer of [false, true]) {
     test(`opening draft ownership transfers to the session without losing ${newer ? 'newer welcome edits' : 'the prompt or snapshot'}`, () => {

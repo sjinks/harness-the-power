@@ -72,6 +72,25 @@ export function transferComposerDraft(
     });
 }
 
+export function beginComposerSubmission(app: AppController, scope: string): symbol | undefined {
+    if (app.state.composerSubmissions.has(scope)) {
+        return undefined;
+    }
+    const request = Symbol(scope);
+    app.set((state) => ({ composerSubmissions: new Map(state.composerSubmissions).set(scope, request) }));
+    return request;
+}
+
+export function finishComposerSubmission(app: AppController, scope: string, request: symbol): void {
+    app.set((state) => {
+        const composerSubmissions = new Map(state.composerSubmissions);
+        if (composerSubmissions.get(scope) === request) {
+            composerSubmissions.delete(scope);
+        }
+        return { composerSubmissions };
+    });
+}
+
 export function beginContextCollection(app: AppController, scope: string): symbol | undefined {
     if (app.state.contextCollections.has(scope)) {
         return undefined;

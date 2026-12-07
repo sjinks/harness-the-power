@@ -1,6 +1,12 @@
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { withFileContext } from '../../shared/file-context';
-import { contextScope, setContextDraft, setPromptDraft } from '../lib/file-context';
+import {
+    beginComposerSubmission,
+    contextScope,
+    finishComposerSubmission,
+    setContextDraft,
+    setPromptDraft,
+} from '../lib/file-context';
 import { ComposerFileContext } from './ComposerFileContext';
 import { CHATGPT_USAGE_URL } from '../../shared/chatgpt';
 import { supportsDaybreakBlue } from '../../shared/daybreak';
@@ -110,7 +116,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const scope = contextScope(workspacePath, session?.connection.threadId);
     const contextSnapshot = state.contextDrafts.get(scope);
     const collectingContext = state.contextCollections.has(scope);
-    const submitting = useRef(false);
+    const submitting = state.composerSubmissions.has(scope);
     const selection = session ? session.view.routing.selection : draft.selection;
     const routerId = selection?.kind === 'router' ? selection.routerId : undefined;
     const routingDecision = session?.view.routing.decision;
@@ -194,7 +200,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         if (
             !raw ||
             collectingContext ||
-            submitting.current ||
+            app.state.composerSubmissions.has(scope) ||
             savingReasoning ||
             savingSelection ||
             session?.view.submitting ||
@@ -252,7 +258,10 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             return;
         }
         const content = withFileContext(expandSlash(raw, skills), contextSnapshot);
-        submitting.current = true;
+        const request = beginComposerSubmission(app, scope);
+        if (!request) {
+            return;
+        }
         if (session) {
             setText('');
         }
@@ -279,7 +288,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             setText((current) => current || raw);
             app.fail(error, steer ? 'Steering the agent' : 'Sending the message');
         } finally {
-            submitting.current = false;
+            finishComposerSubmission(app, scope, request);
         }
     };
 
@@ -558,7 +567,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                             </>
                         ) : session?.view.status === 'error' ? (
                             'Reconnecting…'
-                        ) : session?.view.submitting ? (
+                        ) : submitting || session?.view.submitting ? (
                             <>
                                 <Spinner /> Preparing the request…
                             </>
@@ -634,6 +643,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                     collectingContext ||
                                     savingReasoning ||
                                     savingSelection ||
+                                    submitting ||
                                     session.view.submitting ||
                                     session.view.status !== 'live'
                                 }
@@ -661,6 +671,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                             title="Send (Enter)"
                             disabled={
                                 !!commandProgress ||
+                                submitting ||
                                 !text.trim() ||
                                 collectingContext ||
                                 savingReasoning ||
