@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { WorkspaceManager } from '../dist/runtime/workspaces.js';
+import { strictSettingsFixture } from './helpers/run-status-persistence.mjs';
 
 for (const failure of ['begin validation', 'stop validation', 'stop write']) {
     test(`cancellation aborts native execution despite journal ${failure} failure`, async (t) => {
@@ -15,7 +16,10 @@ for (const failure of ['begin validation', 'stop validation', 'stop write']) {
             log: { warn() {} },
         });
         t.after(async () => {
-            session.thread.getSettingOn = async () => undefined;
+            session.getMemory = async () => ({
+                getThreadById: async () => ({ resourceId: 'workspace', metadata: {} }),
+                updateThread: async () => undefined,
+            });
             await manager.shutdown();
             await rm(dir, { recursive: true, force: true });
         });
@@ -31,16 +35,21 @@ for (const failure of ['begin validation', 'stop validation', 'stop write']) {
             run: { isRunning: () => failure !== 'begin validation' },
             suspensions: { hasPending: () => failure === 'begin validation' },
             approval: { isArmed: () => false },
-            thread: {
-                getId: () => 'thread',
-                getSettingOn: async () =>
-                    failure === 'stop write' ? structuredClone(snapshot) : { version: 'invalid' },
-                setSettingOn: async () => {
+            thread: { getId: () => 'thread' },
+            getMemory: async () => ({
+                getThreadById: async () => ({
+                    resourceId: 'workspace',
+                    metadata: {
+                        htpRunStatus: failure === 'stop write' ? structuredClone(snapshot) : { version: 'invalid' },
+                    },
+                }),
+                updateThread: async () => {
                     throw new Error('Fixture persistence write failed');
                 },
-            },
+            }),
             abort: () => execution.abort(),
         };
+        strictSettingsFixture(session);
         t.mock.method(WorkspaceManager, 'resume', async () => session);
         const expected = failure === 'stop write' ? /Fixture persistence write failed/ : /Stored run status is invalid/;
         await assert.rejects(manager.abortSession({}, 'thread'), expected);
@@ -66,25 +75,31 @@ for (const action of ['pause', 'clear']) {
             // Fake the native execution and persistence boundaries; the manager's pause/clear path is real.
             const session = {
                 run: { isRunning: () => !execution.signal.aborted },
-                thread: {
-                    getId: () => 'thread',
-                    getSettingOn: async () =>
-                        failure === 'invalid metadata'
-                            ? { version: 'invalid' }
-                            : {
-                                  version: 1,
-                                  current: {
-                                      id: 'run',
-                                      runtimeId: 'runtime',
-                                      startedAt: '2026-01-01T00:00:00Z',
-                                      state: 'running',
-                                  },
-                                  stops: [],
-                              },
-                    setSettingOn: async () => {
+                identity: { getResourceId: () => 'workspace' },
+                thread: { getId: () => 'thread' },
+                getMemory: async () => ({
+                    getThreadById: async () => ({
+                        resourceId: 'workspace',
+                        metadata: {
+                            htpRunStatus:
+                                failure === 'invalid metadata'
+                                    ? { version: 'invalid' }
+                                    : {
+                                          version: 1,
+                                          current: {
+                                              id: 'run',
+                                              runtimeId: 'runtime',
+                                              startedAt: '2026-01-01T00:00:00Z',
+                                              state: 'running',
+                                          },
+                                          stops: [],
+                                      },
+                        },
+                    }),
+                    updateThread: async () => {
                         throw new Error('Goal stop write failed');
                     },
-                },
+                }),
                 abort: () => execution.abort(),
             };
             const workspace = {
@@ -94,6 +109,7 @@ for (const action of ['pause', 'clear']) {
                     agent: { getObjective: async () => ({ status: 'active' }) },
                 },
             };
+            strictSettingsFixture(session);
             t.mock.method(WorkspaceManager, 'resume', async () => session);
             await assert.rejects(
                 manager.conversationGoal(workspace, 'thread', { action }),
