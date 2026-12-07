@@ -1,12 +1,13 @@
 // Exercise the native no-replace binding inside Electron, not just the Node test runner.
 const assert = require('node:assert/strict');
 const console = require('node:console');
-const { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } = require('node:fs');
-const { tmpdir } = require('node:os');
+const { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
+const process = require('node:process');
 const { app } = require('electron');
 
-const directory = mkdtempSync(join(tmpdir(), 'htp-native-rename-'));
+const directory = process.argv[2];
+assert.ok(directory, 'Run this fixture through node test/desktop-native-rename.mjs');
 app.setPath('userData', join(directory, 'profile'));
 
 async function run() {
@@ -48,14 +49,10 @@ async function run() {
     console.log('Native Electron moves preserve collisions, Unicode contents and case-only file/folder renames');
 }
 
-function finish(code) {
-    rmSync(directory, { recursive: true, force: true });
-    app.exit(code);
-}
 run().then(
-    () => finish(0),
+    () => app.exit(0),
     (error) => {
         console.error(error);
-        finish(1);
+        app.exit(1);
     },
 );
