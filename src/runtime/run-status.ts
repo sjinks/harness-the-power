@@ -86,7 +86,11 @@ export class RunStatusJournal {
         this.#onError = onError;
     }
 
-    async #update<T>(session: Session, update: (snapshot: RunStatusSnapshot) => T | Promise<T>): Promise<T> {
+    async #update<T>(
+        session: Session,
+        update: (snapshot: RunStatusSnapshot) => T | Promise<T>,
+        retainFailedUpdate = true,
+    ): Promise<T> {
         const threadId = session.thread.getId();
         if (!threadId) {
             throw new Error('Cannot record run status without a thread.');
@@ -122,7 +126,9 @@ export class RunStatusJournal {
                 const before = JSON.stringify(snapshot);
                 const result = await update(snapshot);
                 if (JSON.stringify(snapshot) !== before) {
-                    this.#pending.set(threadId, { session, snapshot: structuredClone(snapshot) });
+                    if (retainFailedUpdate) {
+                        this.#pending.set(threadId, { session, snapshot: structuredClone(snapshot) });
+                    }
                     await controller.setThreadSetting({ key: RUN_STATUS_KEY, value: snapshot });
                     this.#pending.delete(threadId);
                 }
@@ -143,27 +149,33 @@ export class RunStatusJournal {
         if (threadId) {
             this.#sessions.set(threadId, session);
         }
-        return this.#update(session, (snapshot) => {
-            if (!startEvent && snapshot.current && session.run.isRunning()) {
-                return;
-            }
-            if (snapshot.current?.state === 'running' && snapshot.current.runtimeId === RUNTIME_ID) {
-                return;
-            }
-            if (snapshot.current?.state === 'running') {
-                finish(
-                    snapshot,
-                    'interrupted',
-                    'The runtime ended before recording a stop reason. Its precise cause is unavailable.',
-                );
-            }
-            snapshot.current = {
-                id: randomUUID(),
-                runtimeId: RUNTIME_ID,
-                startedAt: new Date().toISOString(),
-                state: 'running',
-            };
-        });
+        // A pre-dispatch marker is speculative: failure must leave the previous stop retryable.
+        // agent_start instead confirms native execution and must retain its failed diagnostic write.
+        return this.#update(
+            session,
+            (snapshot) => {
+                if (!startEvent && snapshot.current && session.run.isRunning()) {
+                    return;
+                }
+                if (snapshot.current?.state === 'running' && snapshot.current.runtimeId === RUNTIME_ID) {
+                    return;
+                }
+                if (snapshot.current?.state === 'running') {
+                    finish(
+                        snapshot,
+                        'interrupted',
+                        'The runtime ended before recording a stop reason. Its precise cause is unavailable.',
+                    );
+                }
+                snapshot.current = {
+                    id: randomUUID(),
+                    runtimeId: RUNTIME_ID,
+                    startedAt: new Date().toISOString(),
+                    state: 'running',
+                };
+            },
+            startEvent,
+        );
     }
 
     async requestedStop(session: Session, kind: RunStopKind, reason: string): Promise<void> {
