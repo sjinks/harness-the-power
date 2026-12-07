@@ -914,6 +914,63 @@ describe('agent runtime', () => {
         assert.equal(personal.content, 'Prefer concise answers.\n');
     });
 
+    it('Explorer routes protect registered workspace aliases and return pre-mutation editor remapping', async () => {
+        const outside = mkdtempSync(join(userHome, 'explorer-alias-'));
+        const source = join(outside, 'pkg');
+        const tree = join(outside, 'tree');
+        const link = join(tree, 'explorer-alias');
+        const canonicalRoot = realpathSync(outside);
+        const canonicalSource = join(canonicalRoot, 'pkg');
+        mkdirSync(tree);
+        mkdirSync(source);
+        writeFileSync(join(source, 'keep.ts'), 'KEEP_REGISTERED_WORKSPACE');
+        symlinkSync(outside, link, 'dir');
+        try {
+            await runtime.call('POST', '/htp/workspaces/open', { path: tree, trusted: false });
+            await runtime.call('POST', '/htp/workspaces/open', { path: source, trusted: false });
+            for (const operation of ['rename', 'delete']) {
+                const response = await runtime.call(
+                    'POST',
+                    `/htp/fs/${operation}`,
+                    { path: join(link, 'pkg'), newPath: join(link, 'renamed') },
+                    { raw: true },
+                );
+                assert.equal(response.status, 409);
+                assert.match(response.body.error, /Close open workspaces/);
+                assert.equal(readFileSync(join(source, 'keep.ts'), 'utf8'), 'KEEP_REGISTERED_WORKSPACE');
+                assert.equal(existsSync(join(outside, 'renamed')), false);
+            }
+            await runtime.call('POST', '/htp/workspaces/close', { path: canonicalSource });
+            const tab = { id: 'real-path-tab', path: join(canonicalSource, 'keep.ts'), workspacePath: canonicalRoot };
+            const renamed = await runtime.call('POST', '/htp/fs/rename', {
+                path: join(link, 'pkg'),
+                newPath: join(link, 'renamed'),
+                tabs: [tab],
+            });
+            assert.deepEqual(renamed.affectedTabs, [
+                {
+                    id: tab.id,
+                    previousPath: tab.path,
+                    path: join(canonicalRoot, 'renamed/keep.ts'),
+                    relativePath: 'renamed/keep.ts',
+                },
+            ]);
+            const deleted = await runtime.call('POST', '/htp/fs/delete', {
+                path: join(link, 'renamed'),
+                tabs: [{ ...tab, path: join(canonicalRoot, 'renamed/keep.ts') }],
+            });
+            assert.deepEqual(deleted.affectedTabs, [
+                { id: tab.id, previousPath: join(canonicalRoot, 'renamed/keep.ts') },
+            ]);
+            assert.equal(existsSync(join(outside, 'renamed')), false);
+        } finally {
+            await runtime.call('POST', '/htp/workspaces/close', { path: canonicalSource });
+            await runtime.call('POST', '/htp/workspaces/close', { path: realpathSync(tree) });
+            rmSync(link, { force: true });
+            rmSync(outside, { recursive: true, force: true });
+        }
+    });
+
     it('answers language-server queries with the bundled TypeScript server', async () => {
         const types = readFileSync(file('src/types.ts'), 'utf8');
         const result = await runtime.call('POST', '/htp/lsp/query', {

@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join as joinNative } from 'node:path';
 import { after, test } from 'node:test';
 import { createServer } from 'vite';
-import { createEntry, deleteEntry, renameEntry } from '../dist/runtime/files.js';
+import { createEntry, renameEntry } from '../dist/runtime/files.js';
+import { mutateEntry } from '../dist/runtime/file-mutations.js';
 import { git, gitStatus } from '../dist/runtime/git.js';
 
 const server = await createServer({
@@ -36,8 +37,20 @@ async function fixture(t) {
     Object.defineProperty(app, 'api', {
         value: {
             createEntry: async (path, type) => createEntry(path, type),
-            renameEntry: async (from, to) => renameEntry(from, to),
-            deleteEntry: async (path) => deleteEntry(path),
+            renameEntry: async (from, to, tabs) =>
+                mutateEntry(
+                    from,
+                    to,
+                    app.state.workspaces.map((workspace) => workspace.path),
+                    tabs,
+                ),
+            deleteEntry: async (path, tabs) =>
+                mutateEntry(
+                    path,
+                    undefined,
+                    app.state.workspaces.map((workspace) => workspace.path),
+                    tabs,
+                ),
             gitStatus: async () => ({ isRepo: false, files: [] }),
         },
     });
@@ -503,6 +516,197 @@ test('deleting a folder never closes a transcript tab whose parent segments reso
         [siblingId],
     );
 });
+
+for (const command of ['rename', 'delete']) {
+    for (const registration of ['entry', 'descendant', 'during-dialog']) {
+        test(`${command} protects a canonical workspace reached through a directory link (${registration})`, async (t) => {
+            const f = await fixture(t);
+            const outside = join(f.home, 'outside');
+            const nested = join(outside, 'pkg');
+            await mkdir(nested, { recursive: true });
+            await writeFile(join(nested, 'keep.ts'), 'KEEP_WORKSPACE');
+            const link = join(f.root, 'external');
+            await symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+            // Mutate a real directory through a parent link, not the link leaf itself.
+            const target = { path: join(link, 'pkg'), workspacePath: f.root, type: 'directory' };
+            const workspacePath = registration === 'descendant' ? join(nested, 'child') : nested;
+            if (registration === 'descendant') {
+                await mkdir(workspacePath);
+            }
+            const workspace = { path: workspacePath, name: 'registered alias target' };
+            if (registration !== 'during-dialog') {
+                f.app.set({ workspaces: [workspace] });
+            }
+            const before = f.app.state.tabs;
+            const pending = runFileCommand(f.app, target, command);
+            if (registration === 'during-dialog') {
+                f.app.set({ workspaces: [workspace] });
+            }
+            f.app.answerDialog(command === 'rename' ? 'renamed' : true);
+            await assert.rejects(pending, /Close open workspaces/);
+            assert.equal(await readFile(join(nested, 'keep.ts'), 'utf8'), 'KEEP_WORKSPACE');
+            assert.equal(f.app.state.workspaces[0].path, workspacePath);
+            assert.equal(f.app.state.tabs, before);
+            assert.equal(f.app.state.fileRevision, 0);
+            assert.equal((await stat(nested)).isDirectory(), true);
+        });
+    }
+
+    test(`${command} reconciles real-path editors when the selected entry is beneath an external directory link`, async (t) => {
+        const f = await fixture(t);
+        const outside = join(f.home, 'outside');
+        const source = join(outside, 'pkg');
+        await mkdir(source, { recursive: true });
+        const file = join(source, 'a.ts');
+        const keep = join(outside, 'keep.ts');
+        await writeFile(file, 'KEEP_BUFFER_SOURCE');
+        await writeFile(keep, 'KEEP_SIBLING');
+        const link = join(f.root, 'external');
+        await symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+        await f.app.openFile(file, outside, 'pkg/a.ts');
+        const id = f.app.state.activeTabId;
+        await f.app.openFile(keep, outside, 'keep.ts');
+        const keepId = f.app.state.activeTabId;
+        const target = { path: join(link, 'pkg'), workspacePath: f.root, type: 'directory' };
+        const pending = runFileCommand(f.app, target, command);
+        f.app.answerDialog(command === 'rename' ? 'renamed' : true);
+        await pending;
+        assert.equal(await readFile(keep, 'utf8'), 'KEEP_SIBLING');
+        if (command === 'rename') {
+            const expected = join(fs.realpathSync(outside), 'renamed/a.ts');
+            const tab = f.app.state.tabs.find((entry) => entry.id === id);
+            assert.equal(tab.path, expected);
+            assert.equal(tab.relativePath, 'renamed/a.ts');
+            assert.equal(tab.workspacePath, outside);
+            assert.equal(await readFile(expected, 'utf8'), 'KEEP_BUFFER_SOURCE');
+            assert.deepEqual(
+                f.app.state.tabs.map((entry) => entry.id),
+                [id, keepId],
+            );
+        } else {
+            assert.deepEqual(
+                f.app.state.tabs.map((entry) => entry.id),
+                [keepId],
+            );
+            await assert.rejects(stat(source), { code: 'ENOENT' });
+        }
+    });
+
+    test(`${command} of a directory link leaves target editors and registered target workspaces unchanged`, async (t) => {
+        const f = await fixture(t);
+        const outside = join(f.home, 'outside');
+        await mkdir(outside);
+        const file = join(outside, 'keep.ts');
+        await writeFile(file, 'KEEP_TARGET');
+        const link = join(f.root, 'external');
+        await symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+        f.app.set({ workspaces: [{ path: outside, name: 'target' }] });
+        await f.app.openFile(file, outside, 'keep.ts');
+        const id = f.app.state.activeTabId;
+        await f.app.openFile(join(link, 'keep.ts'), f.root, 'external/keep.ts');
+        const linkId = f.app.state.activeTabId;
+        const pending = runFileCommand(f.app, { path: link, workspacePath: f.root, type: 'directory' }, command);
+        f.app.answerDialog(command === 'rename' ? 'renamed-link' : true);
+        await pending;
+        assert.equal(await readFile(file, 'utf8'), 'KEEP_TARGET');
+        assert.equal(f.app.state.tabs.find((tab) => tab.id === id).path, file);
+        assert.equal(f.app.state.workspaces[0].path, outside);
+        if (command === 'rename') {
+            assert.equal(f.app.state.tabs.find((tab) => tab.id === linkId).path, join(f.root, 'renamed-link/keep.ts'));
+            assert.equal(f.app.state.tabs.find((tab) => tab.id === linkId).relativePath, 'renamed-link/keep.ts');
+        } else {
+            assert.deepEqual(
+                f.app.state.tabs.map((tab) => tab.id),
+                [id],
+            );
+        }
+    });
+
+    test(`${command} reconciles editors beneath a case-aliased directory on a case-insensitive volume`, async (t) => {
+        const f = await fixture(t);
+        const folder = join(f.root, 'pkg');
+        await mkdir(folder);
+        await writeFile(join(folder, 'a.ts'), 'CASE_ALIAS');
+        const alias = join(f.root, 'PKG/a.ts');
+        if (!fs.existsSync(alias)) {
+            t.skip('The fixture volume is case-sensitive; distinct-case entries are covered separately.');
+            return;
+        }
+        await f.app.openFile(alias, f.root, 'PKG/a.ts');
+        const id = f.app.state.activeTabId;
+        const pending = runFileCommand(f.app, { path: folder, workspacePath: f.root, type: 'directory' }, command);
+        f.app.answerDialog(command === 'rename' ? 'renamed' : true);
+        await pending;
+        if (command === 'rename') {
+            const tab = f.app.state.tabs[0];
+            assert.equal(tab.id, id);
+            assert.equal(fs.realpathSync(tab.path), fs.realpathSync(join(f.root, 'renamed/a.ts')));
+            assert.equal(tab.relativePath, 'renamed/a.ts');
+        } else {
+            assert.deepEqual(f.app.state.tabs, []);
+        }
+    });
+
+    test(`${command} reconciles a case-aliased editor only on a case-insensitive volume`, async (t) => {
+        const f = await fixture(t);
+        const alias = join(f.folder, 'SOURCE FILE.TS');
+        if (!fs.existsSync(alias)) {
+            t.skip('The fixture volume is case-sensitive; distinct-case entries are covered separately.');
+            return;
+        }
+        await f.app.openFile(alias, f.root, 'каталог/SOURCE FILE.TS');
+        const id = f.app.state.activeTabId;
+        const pending = runFileCommand(f.app, f.target, command);
+        f.app.answerDialog(command === 'rename' ? 'renamed.ts' : true);
+        await pending;
+        if (command === 'rename') {
+            assert.equal(f.app.state.tabs[0].id, id);
+            assert.equal(fs.realpathSync(f.app.state.tabs[0].path), fs.realpathSync(join(f.folder, 'renamed.ts')));
+            assert.equal(f.app.state.tabs[0].relativePath, 'каталог/renamed.ts');
+        } else {
+            assert.deepEqual(f.app.state.tabs, []);
+        }
+    });
+}
+
+for (const command of ['rename', 'delete']) {
+    test(
+        `${command} ignores a stale editor snapshot when the tab path changes before the response`,
+        { timeout: 10000 },
+        async (t) => {
+            const f = await fixture(t);
+            await f.app.openFile(f.file, f.root, 'каталог/source file.ts');
+            const id = f.app.state.activeTabId;
+            const replacement = join(f.root, 'replacement.ts');
+            await writeFile(replacement, 'KEEP_NEW_PATH');
+            const entered = Promise.withResolvers();
+            const release = Promise.withResolvers();
+            t.after(() => release.resolve());
+            const method = command === 'rename' ? 'renameEntry' : 'deleteEntry';
+            const mutate = f.app.api[method].bind(f.app.api);
+            // Delay only the transport response; the real filesystem mutation and captured result have completed.
+            f.app.api[method] = async (...args) => {
+                const result = await mutate(...args);
+                entered.resolve();
+                await release.promise;
+                return result;
+            };
+            const pending = runFileCommand(f.app, f.target, command);
+            void pending.catch((error) => entered.reject(error));
+            f.app.answerDialog(command === 'rename' ? 'renamed.ts' : true);
+            await entered.promise;
+            f.app.set({
+                tabs: f.app.state.tabs.map((tab) => ({ ...tab, path: replacement, relativePath: 'replacement.ts' })),
+            });
+            release.resolve();
+            await pending;
+            assert.equal(f.app.state.tabs[0].id, id);
+            assert.equal(f.app.state.tabs[0].path, replacement);
+            assert.equal(f.app.state.tabs[0].relativePath, 'replacement.ts');
+            assert.equal(await readFile(replacement, 'utf8'), 'KEEP_NEW_PATH');
+        },
+    );
+}
 
 test('path helpers collapse segments without escaping drive or UNC roots or interpreting POSIX backslashes', () => {
     for (const [root, path, expected] of [
