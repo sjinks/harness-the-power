@@ -32,6 +32,7 @@ import { ProviderApiKeyGateway } from './gateways/provider-api-keys.js';
 import type { ChatGptAccess } from '../shared/chatgpt.js';
 import { TelegramService } from './telegram.js';
 import { RouteError } from './util.js';
+import { type DiagnosticAttachmentRoot, initializeDiagnosticAttachmentRoot } from './session-diagnostics.js';
 
 export interface RuntimeOptions {
     /** Shared secret every request must present as a bearer token. */
@@ -74,6 +75,21 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         paths.appRoot = options.appRoot;
     }
     mkdirSync(paths.dataDir, { recursive: true });
+    const diagnosticAttachmentRoot = await initializeDiagnosticAttachmentRoot(paths.dataDir);
+    try {
+        return await startInitializedRuntime(options, paths, log, diagnosticAttachmentRoot);
+    } catch (error) {
+        await diagnosticAttachmentRoot.handle?.close();
+        throw error;
+    }
+}
+
+async function startInitializedRuntime(
+    options: RuntimeOptions,
+    paths: RuntimePaths,
+    log: Logger,
+    diagnosticAttachmentRoot: DiagnosticAttachmentRoot,
+): Promise<RunningRuntime> {
     loadEnvFile(join(paths.appRoot, '.env'));
     loadEnvFile(join(paths.dataDir, '.env'));
 
@@ -280,6 +296,7 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
         modelUsage: new ModelUsageStore(join(paths.dataDir, 'model-usage.json')),
         appRoot: paths.appRoot,
         dataDir: paths.dataDir,
+        diagnosticAttachmentRoot,
         copilotHome: paths.copilotHome,
         home: paths.home,
         appVersion,
@@ -301,13 +318,17 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
     let closing: Promise<void> | undefined;
     const shutdown = (): Promise<void> => {
         closing ??= (async () => {
-            await services.telegram.shutdown();
-            await services.workspaces.shutdown().catch(() => undefined);
-            await mastra.shutdown().catch(() => undefined);
-            await new Promise<void>((resolve) => {
-                http.close(() => resolve());
-            });
-            log.info('Runtime stopped');
+            try {
+                await services.telegram.shutdown();
+                await services.workspaces.shutdown().catch(() => undefined);
+                await mastra.shutdown().catch(() => undefined);
+                await new Promise<void>((resolve) => {
+                    http.close(() => resolve());
+                });
+                log.info('Runtime stopped');
+            } finally {
+                await diagnosticAttachmentRoot.handle?.close();
+            }
         })();
         return closing;
     };

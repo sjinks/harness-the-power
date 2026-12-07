@@ -16,6 +16,20 @@ function record(value: unknown): Record<string, unknown> {
     return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
+function decodeBase64(value: string): Buffer {
+    // Padding is optional, but when present it must complete a four-character group.
+    const validAlphabet = /^[A-Za-z0-9+/]*={0,2}$/.test(value);
+    const validPadding = !value.endsWith('=') || value.length % 4 === 0;
+    if (!validAlphabet || !validPadding) {
+        throw new Error('Invalid base64 attachment');
+    }
+    const bytes = Buffer.from(value, 'base64');
+    if (bytes.toString('base64').replace(/={1,2}$/, '') !== value.replace(/={1,2}$/, '')) {
+        throw new Error('Invalid base64 attachment');
+    }
+    return bytes;
+}
+
 function decodePercentBytes(value: string): Buffer {
     if (/%(?![0-9a-f]{2})/i.test(value)) {
         throw new Error('Invalid percent escape');
@@ -80,10 +94,32 @@ async function openCanonicalPath(
     }
 }
 
-async function pinProtectedEntry(handle: FileHandle, protection: AttachmentProtection): Promise<void> {
+/** A runtime-owned descriptor retained from initialization, never reacquired during export. */
+export interface DiagnosticAttachmentRoot {
+    readonly path: string;
+    readonly handle?: FileHandle;
+}
+
+export async function initializeDiagnosticAttachmentRoot(path: string): Promise<DiagnosticAttachmentRoot> {
+    try {
+        return { path, handle: await openCanonicalPath(await realpath(path), true) };
+    } catch {
+        // Export can still preserve history and inline assets if local reads are unavailable.
+        return { path };
+    }
+}
+
+async function pinProtectedEntry(
+    handle: FileHandle,
+    protection: AttachmentProtection,
+    expectedIdentity?: string,
+): Promise<void> {
     protection.handles.push(handle);
     const stats = await handle.stat({ bigint: true });
     const identity = fileIdentity(stats);
+    if (expectedIdentity !== undefined && identity !== expectedIdentity) {
+        throw new Error('Protected application root changed since runtime initialization');
+    }
     if (protection.protectedIds.has(identity)) {
         return;
     }
@@ -115,7 +151,7 @@ async function verifyProtectedTree(protection: AttachmentProtection): Promise<vo
     }
 }
 
-async function pinAttachmentProtection(roots: string[]): Promise<AttachmentProtection> {
+async function pinAttachmentProtection(roots: readonly DiagnosticAttachmentRoot[]): Promise<AttachmentProtection> {
     const protection: AttachmentProtection = {
         roots: [],
         protectedIds: new Set(),
@@ -125,10 +161,14 @@ async function pinAttachmentProtection(roots: string[]): Promise<AttachmentProte
     };
     try {
         for (const root of roots) {
-            const path = await realpath(root);
+            if (!root.handle) {
+                throw new Error('Protected application root was not pinned at runtime initialization');
+            }
+            const expectedIdentity = fileIdentity(await root.handle.stat({ bigint: true }));
+            const path = await realpath(root.path);
             const handle = await openCanonicalPath(path, true);
             protection.roots.push(path);
-            await pinProtectedEntry(handle, protection);
+            await pinProtectedEntry(handle, protection, expectedIdentity);
         }
         // A mutation during enumeration may otherwise leave a new identity unpinned.
         await verifyProtectedTree(protection);
@@ -207,10 +247,7 @@ async function attachmentAssets(
                     const payload = decodePercentBytes(match[2]);
                     if (base64) {
                         const encoded = payload.toString('utf8').replace(/\s/g, '');
-                        bytes = Buffer.from(encoded, 'base64');
-                        if (bytes.toString('base64').replace(/={1,2}$/, '') !== encoded.replace(/={1,2}$/, '')) {
-                            throw new Error('Invalid base64 attachment');
-                        }
+                        bytes = decodeBase64(encoded);
                     } else {
                         bytes = payload;
                     }
@@ -236,15 +273,8 @@ async function attachmentAssets(
                         throw new Error('Attachment outside workspace or inside application stores');
                     }
                     bytes = await readAttachment(file, protection);
-                } else if (
-                    typeof part.data === 'string' &&
-                    asset.mediaType &&
-                    /^[A-Za-z0-9+/]*={0,2}$/.test(part.data)
-                ) {
-                    bytes = Buffer.from(part.data, 'base64');
-                    if (bytes.toString('base64').replace(/={1,2}$/, '') !== part.data.replace(/={1,2}$/, '')) {
-                        throw new Error('Invalid base64 attachment');
-                    }
+                } else if (typeof part.data === 'string' && asset.mediaType) {
+                    bytes = decodeBase64(part.data);
                 } else {
                     throw new Error('Unavailable attachment reference');
                 }
@@ -268,7 +298,8 @@ export interface DiagnosticExportOptions {
     threadId: string;
     workspace: SessionDiagnosticBundle['workspace'];
     tracingEnabled: boolean;
-    excludedAttachmentRoots?: string[];
+    /** Caller-owned root descriptors must predate capture and remain open until it completes. */
+    excludedAttachmentRoots?: readonly DiagnosticAttachmentRoot[];
     isRunning: () => Promise<boolean>;
     retainedContext: (threadId: string, resourceId: string) => Promise<ContextWindowSnapshot>;
 }
@@ -494,7 +525,7 @@ async function captureSessionDiagnostics(
                         warn(
                             'missing-model-input',
                             'A recorded model inference has no historical input payload.',
-                            thread.id,
+                            span.threadId ?? thread.id,
                         );
                     }
                     if (
@@ -504,14 +535,14 @@ async function captureSessionDiagnostics(
                         warn(
                             'missing-model-output',
                             'A recorded model inference has no persisted response payload.',
-                            thread.id,
+                            span.threadId ?? thread.id,
                         );
                     }
                     if (span.spanType === SpanType.MODEL_INFERENCE && !Array.isArray(span.attributes?.tools)) {
                         warn(
                             'unavailable-tool-definitions',
                             'Historical tool definitions are not available on a recorded inference span; their absence may also mean no tools were offered.',
-                            thread.id,
+                            span.threadId ?? thread.id,
                         );
                     }
                     if (span.threadId && span.threadId !== thread.id && span.resourceId && !queued.has(span.threadId)) {
