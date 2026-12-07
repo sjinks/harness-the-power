@@ -1,4 +1,5 @@
 import { BROWSER_TAB_LIMIT } from '../../shared/browser';
+import { type ComposerDraft, transferComposerDraft } from '../lib/file-context';
 import { Api, ApiError } from '../api/client';
 import type { ModelSelection } from '../../shared/model-router';
 import type {
@@ -629,6 +630,7 @@ export class AppController {
     async newSession(
         draftOverride?: Partial<SessionDraft>,
         openingPrompt?: string,
+        openingDraft?: ComposerDraft,
     ): Promise<SessionSummary | undefined> {
         try {
             // Subscribe to the current generation, not an individual request that may be superseded.
@@ -655,6 +657,9 @@ export class AppController {
             });
             if (openingPrompt) {
                 this.#openingPrompts.set(session.id, openingPrompt);
+            }
+            if (openingDraft) {
+                transferComposerDraft(this, session.workspacePath, session.id, openingDraft);
             }
             this.set((state) => ({
                 sessions: [session, ...state.sessions.filter((other) => other.id !== session.id)],

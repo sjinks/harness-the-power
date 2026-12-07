@@ -4,6 +4,7 @@ import { workspaceName } from '../state/app';
 import { currentRunStop } from '../../shared/run-status';
 import type { SessionSummary } from '../../shared/protocol';
 import { pendingUserMessage } from '../lib/messages';
+import { contextScope, setContextDraft, setPromptDraft } from '../lib/file-context';
 import { SessionConnection } from '../hooks/useSession';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
@@ -171,12 +172,21 @@ function SessionPane({
         if (view.status === 'live') {
             const content = app.takeOpeningPrompt(session.id);
             if (content) {
+                const scope = contextScope(session.workspacePath, session.id);
+                const prompt = app.state.promptDrafts.get(scope);
+                const context = app.state.contextDrafts.get(scope);
                 connection
                     .send(content, openingMessage)
+                    .then(() => {
+                        setPromptDraft(app, scope, (current) => (current === prompt ? '' : current));
+                        if (app.state.contextDrafts.get(scope) === context) {
+                            setContextDraft(app, scope);
+                        }
+                    })
                     .catch((error: unknown) => app.fail(error, 'Sending the message'));
             }
         }
-    }, [app, connection, openingMessage, session.id, view.status]);
+    }, [app, connection, openingMessage, session.id, session.workspacePath, view.status]);
 
     // Escape stops a running agent, as in the VS Code Agents window. The conversation has to be the one on screen,
     // and nothing nearer may have taken the key: a menu or the `/` commands that closed on it closed on that key.

@@ -17,12 +17,87 @@ export function setContextDraft(app: AppController, scope: string, snapshot?: Fi
     });
 }
 
+function isWindowsWorkspace(path: string): boolean {
+    return /^(?:[a-z]:[\\/]|\\\\)/i.test(path);
+}
+
+export function joinContextPath(parent: string, name: string): string {
+    const child = isWindowsWorkspace(parent) ? name.replaceAll('\\', '/') : name;
+    return `${parent.endsWith('/') ? parent.slice(0, -1) : parent}/${child}`;
+}
+
+export function setPromptDraft(
+    app: AppController,
+    scope: string,
+    update: string | ((current: string) => string),
+): void {
+    app.set((state) => {
+        const promptDrafts = new Map(state.promptDrafts);
+        const value = typeof update === 'function' ? update(promptDrafts.get(scope) ?? '') : update;
+        if (value) {
+            promptDrafts.set(scope, value);
+        } else {
+            promptDrafts.delete(scope);
+        }
+        return { promptDrafts };
+    });
+}
+
+export interface ComposerDraft {
+    text: string;
+    context?: FileContextSnapshot;
+}
+
+export function transferComposerDraft(
+    app: AppController,
+    workspacePath: string | undefined,
+    threadId: string,
+    draft: ComposerDraft,
+): void {
+    const source = contextScope(workspacePath);
+    const target = contextScope(workspacePath, threadId);
+    app.set((state) => {
+        const promptDrafts = new Map(state.promptDrafts).set(target, draft.text);
+        const contextDrafts = new Map(state.contextDrafts);
+        if (promptDrafts.get(source) === draft.text) {
+            promptDrafts.delete(source);
+        }
+        if (draft.context) {
+            contextDrafts.set(target, draft.context);
+            if (contextDrafts.get(source) === draft.context) {
+                contextDrafts.delete(source);
+            }
+        }
+        return { promptDrafts, contextDrafts };
+    });
+}
+
+export function beginContextCollection(app: AppController, scope: string): symbol | undefined {
+    if (app.state.contextCollections.has(scope)) {
+        return undefined;
+    }
+    const request = Symbol(scope);
+    app.set((state) => ({ contextCollections: new Map(state.contextCollections).set(scope, request) }));
+    return request;
+}
+
+export function finishContextCollection(app: AppController, scope: string, request: symbol): void {
+    app.set((state) => {
+        const contextCollections = new Map(state.contextCollections);
+        if (contextCollections.get(scope) === request) {
+            contextCollections.delete(scope);
+        }
+        return { contextCollections };
+    });
+}
+
 export function removeContextSelection(
     snapshot: FileContextSnapshot,
     selection: string,
 ): FileContextSnapshot | undefined {
+    const separator = isWindowsWorkspace(snapshot.workspacePath) ? '\\' : '/';
     const contains = (path: string): boolean =>
-        selection === '.' || path === selection || path.startsWith(`${selection}/`);
+        selection === '.' || path === selection || path.startsWith(`${selection}${separator}`);
     const files = snapshot.files.filter((file) => !contains(file.path));
     if (!files.length) {
         return undefined;

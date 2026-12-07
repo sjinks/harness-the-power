@@ -121,7 +121,9 @@ export interface AppState {
     toasts: Toast[];
     /** Questions waiting for the user; the first one is on screen. */
     dialogs: DialogRequest[];
+    promptDrafts: ReadonlyMap<string, string>;
     contextDrafts: ReadonlyMap<string, FileContextSnapshot>;
+    contextCollections: ReadonlyMap<string, symbol>;
     commandProgress: ReadonlyMap<string, string>;
     eventStream: 'connecting' | 'open' | 'closed';
     /** Progress indicator shown in the status bar while an operation runs. */
@@ -213,7 +215,9 @@ export function initialState(): AppState {
         sessionEdits: [],
         toasts: [],
         dialogs: [],
+        promptDrafts: new Map(),
         contextDrafts: new Map(),
+        contextCollections: new Map(),
         commandProgress: new Map(),
         eventStream: 'connecting',
         busy: null,
