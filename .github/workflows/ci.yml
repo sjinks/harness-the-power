@@ -20,7 +20,7 @@ defaults:
 jobs:
     validation:
         name: ${{ matrix.name }}
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 15
         strategy:
             fail-fast: false
@@ -68,7 +68,7 @@ jobs:
 
     unit:
         name: Unit tests
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 45
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,7 +97,7 @@ jobs:
 
     desktop:
         name: Desktop tests
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 30
         env:
             HTP_SMOKE_SHOTS: ${{ github.workspace }}/.ci-logs/screenshots
