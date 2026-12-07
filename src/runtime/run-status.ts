@@ -198,7 +198,7 @@ export class RunStatusJournal {
                         recoverable: retryable !== false,
                     };
                 }
-                if (!running && retryable !== true) {
+                if (event.finishReason === 'tripwire' || retryable === false || (!running && retryable !== true)) {
                     const error = classifyError(current);
                     finish(snapshot, error.kind, error.reason, error.recoverable);
                 }
@@ -295,8 +295,13 @@ export class RunStatusJournal {
     async interruptResource(resourceId: string | undefined, reason: string): Promise<void> {
         for (const [threadId, session] of this.#sessions) {
             if (resourceId === undefined || session.identity.getResourceId() === resourceId) {
-                await this.interrupt(session, reason);
-                this.#sessions.delete(threadId);
+                try {
+                    await this.interrupt(session, reason);
+                } catch (error) {
+                    this.#onError(error);
+                } finally {
+                    this.#sessions.delete(threadId);
+                }
             }
         }
     }

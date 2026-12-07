@@ -60,6 +60,10 @@ for (const reason of [
         f.running(true);
         f.journal.event(f.session, { type: 'agent_start' });
         f.journal.event(f.session, { type: 'error', error: new Error(reason), finishReason: 'tripwire' });
+        const terminal = await f.journal.read(f.session);
+        assert.equal(terminal.current.state, 'stopped', 'tripwires must finalize while native execution is active');
+        assert.equal(terminal.stops[0].reason, reason);
+        f.journal.event(f.session, { type: 'error', error: new Error('Cleanup failed') });
         f.running(false);
         f.journal.event(f.session, { type: 'agent_end', reason: 'error' });
         f.journal.event(f.session, { type: 'agent_end', reason: 'error' });
@@ -156,6 +160,15 @@ test('non-retryable errors remain the terminal cause when teardown fails before 
     await f.journal.begin(f.session);
     f.running(true);
     f.journal.event(f.session, { type: 'error', error: new Error('Provider rejection'), retryable: false });
+    const terminal = await f.journal.read(f.session);
+    assert.equal(terminal.current.state, 'stopped', 'provider rejection must not wait for agent_end');
+    assert.equal(terminal.stops[0].recoverable, false);
+    const stored = f.values.get(RUN_STATUS_KEY);
+    stored.current.runtimeId = 'previous-process';
+    f.values.set(RUN_STATUS_KEY, stored);
+    const reopened = await new RunStatusJournal(assert.fail).read(f.session);
+    assert.equal(reopened.current.state, 'stopped');
+    assert.deepEqual(reopened.stops, terminal.stops);
     f.journal.event(f.session, { type: 'error', error: new Error('Cleanup failed') });
     f.running(false);
     f.journal.event(f.session, { type: 'agent_end', reason: 'error' });
@@ -284,3 +297,47 @@ test('legacy native error metadata and incomplete tool-only tails recover reason
     ]);
     assert.equal(currentRunStop(await completed.journal.read(completed.session)), undefined);
 });
+
+for (const failure of ['invalid metadata', 'write failure']) {
+    test(`resource interruption reports ${failure} and continues with subsequent matching sessions`, async () => {
+        const failed = fixture();
+        const healthy = fixture();
+        const unrelated = fixture();
+        const errors = [];
+        const cleanup = new RunStatusJournal((error) => errors.push(error));
+        healthy.session.thread.getId = () => 'healthy';
+        unrelated.session.thread.getId = () => 'unrelated';
+        unrelated.session.identity.getResourceId = () => 'other-workspace';
+        // Each native persistence fake keeps its own backing map; thread IDs only select journal queues.
+        for (const f of [healthy, unrelated]) {
+            f.session.thread.getSettingOn = async ({ key }) => structuredClone(f.values.get(key));
+            f.session.thread.setSettingOn = async ({ key, value }) => f.values.set(key, structuredClone(value));
+        }
+        await cleanup.begin(failed.session);
+        await cleanup.begin(healthy.session);
+        await cleanup.begin(unrelated.session);
+        const expected = new Error('Interruption write failed');
+        if (failure === 'invalid metadata') {
+            failed.values.set(RUN_STATUS_KEY, { version: 'invalid' });
+        } else {
+            failed.session.thread.setSettingOn = async () => {
+                throw expected;
+            };
+        }
+        await cleanup.interruptResource('workspace', 'Workspace closed');
+        assert.equal(errors.length, 1);
+        assert.match(
+            String(errors[0]),
+            failure === 'invalid metadata' ? /Stored run status is invalid/ : /Interruption write failed/,
+        );
+        const saved = await cleanup.read(healthy.session);
+        assert.equal(saved.current.state, 'stopped');
+        assert.equal(saved.stops[0].reason, 'Workspace closed');
+        assert.equal((await cleanup.read(unrelated.session)).current.state, 'running');
+        await cleanup.interruptResource('workspace', 'Repeated close');
+        assert.equal(errors.length, 1, 'failed sessions must be released after reporting their failure');
+        assert.deepEqual((await cleanup.read(healthy.session)).stops, saved.stops);
+        await cleanup.interruptResource(undefined, 'Runtime shutdown');
+        assert.equal((await cleanup.read(unrelated.session)).stops[0].reason, 'Runtime shutdown');
+    });
+}

@@ -666,7 +666,11 @@ export class WorkspaceManager {
             undefined,
             'The runtime shut down before the run finished. Review pending work before continuing.',
         );
-        await this.#runStatus.flush();
+        try {
+            await this.#runStatus.flush();
+        } catch (error) {
+            this.#options.log.warn('Could not flush session stop status during shutdown', { error: String(error) });
+        }
         const open = [...this.#open.values()].filter((candidate) => candidate.built);
         const ends = open.flatMap((workspace) =>
             workspace.hookSessions.ids().map((sessionId) => workspace.hooks.sessionEnded(sessionId, 'user_exit')),
@@ -1779,14 +1783,17 @@ export class WorkspaceManager {
                         throw new RouteError('Pause the goal or wait for the current turn to finish.', 409);
                     }
                     if (current?.status === 'active') {
-                        await this.#runStatus.requestedStop(
-                            session,
-                            change.action === 'pause' ? 'paused' : 'cancelled',
-                            change.action === 'pause'
-                                ? 'The user paused the conversation goal.'
-                                : 'The user cleared the conversation goal.',
-                        );
-                        session.abort();
+                        try {
+                            await this.#runStatus.requestedStop(
+                                session,
+                                change.action === 'pause' ? 'paused' : 'cancelled',
+                                change.action === 'pause'
+                                    ? 'The user paused the conversation goal.'
+                                    : 'The user cleared the conversation goal.',
+                            );
+                        } finally {
+                            session.abort();
+                        }
                         await session.abortSettled({ untilIdle: true });
                         if (session.run.isRunning() || session.run.getRunId()) {
                             throw new RouteError(
