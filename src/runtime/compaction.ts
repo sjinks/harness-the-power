@@ -133,6 +133,7 @@ export class CompactionMemory {
     readonly #catalog = new ModelsDevLimits();
     readonly #plain: ContextMemory;
     readonly #memories = new Map<string, ContextMemory>();
+    readonly #workingBudgets = new WeakMap<ContextMemory, number>();
 
     constructor(
         private readonly storage: MastraCompositeStore,
@@ -169,6 +170,7 @@ export class CompactionMemory {
         const usage: ContextWindowUsage = {
             modelId: modelId ?? null,
             contextWindowTokens: limits.contextWindow,
+            workingContextTokens: this.#workingBudgets.get(memory) ?? null,
             limitSource: limits.source,
             ...memory.estimate(context, modelId),
             compactionThresholdTokens: typeof threshold === 'number' ? threshold : null,
@@ -367,13 +369,13 @@ export class CompactionMemory {
             sessionLimits,
             summaryModel === modelId ? sessionLimits : this.#limits(summaryModel, fallback),
         ]);
-        const budget = Math.min(conversationBudget(model), conversationBudget(summary));
+        const budget = Math.min(settings.workingContextTokens, conversationBudget(model), conversationBudget(summary));
         const observationTokens = Math.max(1, Math.min(16_000, Math.floor(budget / 5)));
         const messageTokens = Math.max(
             1,
             Math.floor(((budget - observationTokens) * settings.compactionThresholdPercent) / 100),
         );
-        const key = JSON.stringify([summaryModel, messageTokens, observationTokens]);
+        const key = JSON.stringify([summaryModel, budget, messageTokens, observationTokens]);
         const cached = this.#memories.get(key);
         if (cached) {
             return cached;
@@ -400,6 +402,7 @@ export class CompactionMemory {
             }
         }
         this.#memories.set(key, memory);
+        this.#workingBudgets.set(memory, budget);
         return memory;
     }
 }

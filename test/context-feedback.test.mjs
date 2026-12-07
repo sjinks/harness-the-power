@@ -130,3 +130,18 @@ test('context usage is retained tokens divided by the full window, including ove
     assert.equal(contextWindowPercent({ estimatedTokens: 0, contextWindowTokens: 32_000 }), 0);
     assert.equal(contextWindowPercent({ estimatedTokens: 100, contextWindowTokens: 0 }), 0);
 });
+
+test('context usage reports the effective working budget while preserving model-capacity fallback', () => {
+    assert.equal(
+        contextWindowPercent({ estimatedTokens: 30_000, contextWindowTokens: 1_000_000, workingContextTokens: 60_000 }),
+        50,
+    );
+    assert.equal(
+        contextWindowPercent({ estimatedTokens: 75_000, contextWindowTokens: 1_000_000, workingContextTokens: 60_000 }),
+        125,
+    );
+    assert.equal(
+        contextWindowPercent({ estimatedTokens: 8_000, contextWindowTokens: 32_000, workingContextTokens: null }),
+        25,
+    );
+});

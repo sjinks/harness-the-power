@@ -1253,6 +1253,11 @@ try {
         'the new compaction threshold to be saved',
         async () => (await persistedSettings()).compactionThresholdPercent === 65,
     );
+    await enterSetting('[aria-label="Working context budget"]', '45000');
+    await waitFor(
+        'the working context budget to be saved',
+        async () => (await persistedSettings()).workingContextTokens === 45_000,
+    );
     const compaction = `.htp-settings__section:has(${thresholdInput})`;
     await searchModels(compaction, 'alternate', { choose: true });
     await waitFor(

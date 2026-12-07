@@ -72,6 +72,7 @@ test('compaction uses provider-specific limits, the configured fallback and Olla
 
 test('ChatGPT uses OpenAI catalog limits and respects a smaller summarizer window', async (context) => {
     const { settings, storage } = await fixture(context);
+    settings.update({ workingContextTokens: 1_000_000 });
     context.mock.method(globalThis, 'fetch', async () =>
         Response.json({
             openai: {
@@ -91,6 +92,79 @@ test('ChatGPT uses OpenAI catalog limits and respects a smaller summarizer windo
     assert.equal(await threshold('unrelated/worker'), 1_671, 'other providers keep their own limits');
     settings.update({ compactionModelId: 'chatgpt/summary' });
     assert.equal(await threshold('chatgpt/worker'), 68_668, 'the observer must fit its own context window');
+});
+
+test('the working budget bounds large models and refreshes thresholds without enlarging small limits', async (context) => {
+    const { settings, storage } = await fixture(context);
+    context.mock.method(globalThis, 'fetch', async () =>
+        Response.json({
+            fixture: {
+                models: {
+                    large: { limit: { context: 1_000_000 } },
+                    small: { limit: { context: 4_096 } },
+                },
+            },
+        }),
+    );
+    const memory = new CompactionMemory(storage, settings, new OllamaGateway('http://ollama.test'), []);
+    const configuration = async () =>
+        (await memory.forModel('fixture/large')).getMergedThreadConfig().observationalMemory;
+    const defaults = await configuration();
+    assert.equal(defaults.observation.messageTokens, 38_400);
+    assert.equal(defaults.reflection.observationTokens, 12_000);
+    await (await memory.forModel('fixture/large')).createThread({ threadId: 'working-budget', resourceId: 'working' });
+    assert.equal(
+        (await memory.contextWindow('working-budget', 'working', 'fixture/large')).workingContextTokens,
+        60_000,
+    );
+    settings.update({ workingContextTokens: 40_000 });
+    assert.equal((await configuration()).observation.messageTokens, 25_600);
+    assert.equal(
+        (await memory.contextWindow('working-budget', 'working', 'fixture/large')).workingContextTokens,
+        40_000,
+    );
+    settings.update({ workingContextTokens: 60_000, compactionModelId: 'fixture/small' });
+    assert.equal(
+        (await configuration()).observation.messageTokens,
+        1_671,
+        'a smaller summarizer remains authoritative',
+    );
+    assert.equal(
+        (await memory.contextWindow('working-budget', 'working', 'fixture/large')).workingContextTokens,
+        2_611,
+    );
+    settings.update({ compactionModelId: null, workingContextTokens: 1_024, compactionThresholdPercent: 100 });
+    assert.equal(
+        (await configuration()).observation.messageTokens,
+        820,
+        'the minimum budget reserves summary space even at 100%',
+    );
+    settings.update({ workingContextTokens: 10_000_000 });
+    assert.equal(
+        (await memory.forModel('fixture/small')).getMergedThreadConfig().observationalMemory.observation.messageTokens,
+        2_089,
+    );
+});
+
+test('working budget settings migrate old files and reject invalid updates atomically', async (context) => {
+    const { settingsFile } = await fixture(context);
+    await writeFile(settingsFile, JSON.stringify({ compactionThresholdPercent: 65 }));
+    const settings = new SettingsStore(settingsFile);
+    assert.equal(settings.get().workingContextTokens, 60_000);
+    assert.equal(settings.get().compactionThresholdPercent, 65);
+    for (const value of [1_024, 10_000_000, 45_000]) {
+        settings.update({ workingContextTokens: value });
+        assert.equal(new SettingsStore(settingsFile).get().workingContextTokens, value);
+    }
+    for (const value of [1_023, 10_000_001, 40_000.5, null, '60000']) {
+        assert.throws(() => settings.update({ workingContextTokens: value, compactionThresholdPercent: 1 }), {
+            status: 400,
+        });
+        assert.equal(settings.get().workingContextTokens, 45_000);
+        assert.equal(new SettingsStore(settingsFile).get().compactionThresholdPercent, 65);
+    }
+    await writeFile(settingsFile, JSON.stringify({ workingContextTokens: -1 }));
+    assert.equal(new SettingsStore(settingsFile).get().workingContextTokens, 60_000);
 });
 
 test('compaction settings persist and invalid settings leave the saved values intact', async (context) => {
@@ -214,7 +288,8 @@ test('inspecting a stored context does not recreate its session or restore a dis
 test('automatic and manual compaction use the configured summarizer and keep the original history', async (context) => {
     const { settings, storage } = await fixture(context);
     settings.update({
-        compactionContextTokens: 1_024,
+        compactionContextTokens: 32_768,
+        workingContextTokens: 1_024,
         compactionThresholdPercent: 5,
         compactionModelId: 'mock/summary',
     });
@@ -326,7 +401,7 @@ test('automatic and manual compaction use the configured summarizer and keep the
     assert.match(automaticallyCompacted.systemMessage, /Orion migration audit is on Friday morning/);
     assert.doesNotMatch(JSON.stringify(automaticallyCompacted.messages), /retain its original deployment window/);
 
-    settings.update({ compactionContextTokens: 20_000, compactionThresholdPercent: 80 });
+    settings.update({ compactionContextTokens: 20_000, workingContextTokens: 60_000, compactionThresholdPercent: 80 });
     const manual = await controller.createSession({ id: 'manual-compaction-session', resourceId: 'manual-fixture' });
     const threadId = manual.thread.getId();
     const thread = await controller.queryThreadById({ threadId });
