@@ -15,7 +15,7 @@ import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import { SpanType } from '@mastra/core/observability';
 import type { MastraCompositeStore } from '@mastra/core/storage';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../shared/context-window.js';
-import { CONTINUATION_PROMPT, type RunStatusSnapshot, currentRunStop } from '../shared/run-status.js';
+import { CONTINUATION_PROMPT, type RunStatusSnapshot, type RunStopKind, currentRunStop } from '../shared/run-status.js';
 import { RunStatusJournal } from './run-status.js';
 import { goalMaxRunsFromNative, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../shared/model-router.js';
@@ -1783,17 +1783,13 @@ export class WorkspaceManager {
                         throw new RouteError('Pause the goal or wait for the current turn to finish.', 409);
                     }
                     if (current?.status === 'active') {
-                        try {
-                            await this.#runStatus.requestedStop(
-                                session,
-                                change.action === 'pause' ? 'paused' : 'cancelled',
-                                change.action === 'pause'
-                                    ? 'The user paused the conversation goal.'
-                                    : 'The user cleared the conversation goal.',
-                            );
-                        } finally {
-                            session.abort();
-                        }
+                        await this.#abortWithStatus(
+                            session,
+                            change.action === 'pause' ? 'paused' : 'cancelled',
+                            change.action === 'pause'
+                                ? 'The user paused the conversation goal.'
+                                : 'The user cleared the conversation goal.',
+                        );
                         await session.abortSettled({ untilIdle: true });
                         if (session.run.isRunning() || session.run.getRunId()) {
                             throw new RouteError(
@@ -2025,6 +2021,21 @@ export class WorkspaceManager {
         return this.#runStatus.read(session);
     }
 
+    async #abortWithStatus(session: Session, kind: RunStopKind, reason: string, begin = false): Promise<void> {
+        const writes: Promise<void>[] = [];
+        if (begin) {
+            writes.push(this.#runStatus.begin(session));
+        }
+        // Queue intent before abort emits terminal events, but never wait for storage to stop execution.
+        writes.push(this.#runStatus.requestedStop(session, kind, reason));
+        const persisted = Promise.all(writes);
+        try {
+            session.abort();
+        } finally {
+            await persisted;
+        }
+    }
+
     async abortSession(workspace: OpenWorkspace, threadId: string): Promise<void> {
         const preparing = this.#routingAborts.has(threadId);
         this.abortRouting(threadId);
@@ -2032,17 +2043,9 @@ export class WorkspaceManager {
         if (!session) {
             throw new RouteError('Session not found', 404);
         }
-        try {
-            if (
-                (preparing || session.suspensions.hasPending() || session.approval.isArmed()) &&
-                !session.run.isRunning()
-            ) {
-                await this.#runStatus.begin(session);
-            }
-            await this.#runStatus.requestedStop(session, 'cancelled', 'The user cancelled the run.');
-        } finally {
-            session.abort();
-        }
+        const begin =
+            (preparing || session.suspensions.hasPending() || session.approval.isArmed()) && !session.run.isRunning();
+        await this.#abortWithStatus(session, 'cancelled', 'The user cancelled the run.', begin);
     }
 
     async continueSession(workspace: OpenWorkspace, threadId: string, stopId: string): Promise<void> {

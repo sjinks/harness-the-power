@@ -146,7 +146,10 @@ test('explicit cancellation persists without needing a final assistant message a
     const f = fixture();
     await f.journal.begin(f.session);
     f.running(true);
-    await f.journal.requestedStop(f.session, 'cancelled', 'The user cancelled the run.');
+    const stopping = f.journal.requestedStop(f.session, 'cancelled', 'The user cancelled the run.');
+    f.running(false);
+    f.journal.event(f.session, { type: 'agent_end', reason: 'complete' });
+    await stopping;
     let saved = await f.journal.read(f.session);
     assert.equal(currentRunStop(saved).kind, 'cancelled');
     f.running(false);
