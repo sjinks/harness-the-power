@@ -1,11 +1,53 @@
 {
   "version": 1,
   "skills": {
+    "equivalence-class-audit": {
+      "source": "sjinks/ai-skills",
+      "sourceType": "github",
+      "skillPath": "skills/equivalence-class-audit/SKILL.md",
+      "computedHash": "59f2167e8c7da168db00763b68a4c89e14430ef0f610ca510eaa83de2789bf72"
+    },
+    "failure-mode-design": {
+      "source": "sjinks/ai-skills",
+      "sourceType": "github",
+      "skillPath": "skills/failure-mode-design/SKILL.md",
+      "computedHash": "4bb4572262d553bce3d0c75b82332b83a196730673954c4f8c7e93126450cc53"
+    },
+    "filesystem-path-safety": {
+      "source": "sjinks/ai-skills",
+      "sourceType": "github",
+      "skillPath": "skills/filesystem-path-safety/SKILL.md",
+      "computedHash": "5c8e38209a21dc0ad0df39e347ed9bd446e81d1e2ee99970dd2ce963baaf73dc"
+    },
+    "fix-batching-and-root-cause": {
+      "source": "sjinks/ai-skills",
+      "sourceType": "github",
+      "skillPath": "skills/fix-batching-and-root-cause/SKILL.md",
+      "computedHash": "382fb0aa6c69d80dbece9fa1be3aba253f512f24f6060265457117bcfd935df6"
+    },
+    "fix-blast-radius": {
+      "source": "sjinks/ai-skills",
+      "sourceType": "github",
+      "skillPath": "skills/fix-blast-radius/SKILL.md",
+      "computedHash": "5fafbb2531e437e4181257944b188ca8b67f6d9ddc5bb26281bee66745e94560"
+    },
+    "interface-contract-design": {
+      "source": "sjinks/ai-skills",
+      "sourceType": "github",
+      "skillPath": "skills/interface-contract-design/SKILL.md",
+      "computedHash": "ab1f6af03a0e238dc6a71748bc63321b32a3285a5991d40f7f4c47a251e4aff0"
+    },
     "mastra": {
       "source": "mastra-ai/skills",
       "sourceType": "github",
       "skillPath": "skills/mastra/SKILL.md",
-      "computedHash": "82c644898a7b5c61cdac9641f38b50cdc70604104ef11c64623e16a5f2465ad6"
+      "computedHash": "d008b149f95114c0cf34426bbe5680eda9e2d08e255dc0749b8a432943e6a901"
+    },
+    "single-pass-review-completeness": {
+      "source": "sjinks/ai-skills",
+      "sourceType": "github",
+      "skillPath": "skills/single-pass-review-completeness/SKILL.md",
+      "computedHash": "1c75cccd07779525fb7b2af446405f27f54ec2a1a17c76fb35956fcf36c700fa"
     }
   }
 }

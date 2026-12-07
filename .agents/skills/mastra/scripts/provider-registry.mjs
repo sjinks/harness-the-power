@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,19 +8,55 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 function findRegistryPath() {
   const rel = join('node_modules', '@mastra', 'core', 'dist', 'provider-registry.json');
-  // Walk up from script location to find project root with node_modules
+  // Resolve like Node does from the caller's directory first, so an app uses its own install.
+  const cwd = process.cwd();
+  for (let dir = cwd; ; dir = dirname(dir)) {
+    const candidate = join(dir, rel);
+    if (existsSync(candidate)) return candidate;
+    if (dirname(dir) === dir) break;
+  }
+
+  // Fall back to walking up from the script location.
   let dir = __dirname;
   for (let i = 0; i < 10; i++) {
+    const p = join(dir, rel);
+    if (existsSync(p)) return p;
+    dir = dirname(dir);
+  }
+
+  // Package managers with isolated linkers expose dependencies inside each workspace.
+  // The depth limit covers apps/* and packages/@scope/* layouts without walking a whole disk.
+  const maxSearchDepth = 4;
+  const matches = new Map();
+  const directoriesToSearch = [{ dir: cwd, depth: 0 }];
+  for (let index = 0; index < directoriesToSearch.length; index++) {
+    const { dir, depth } = directoriesToSearch[index];
+    const candidate = join(dir, rel);
+    if (existsSync(candidate)) {
+      const realPath = realpathSync(candidate);
+      if (!matches.has(realPath)) matches.set(realPath, candidate);
+    }
+    if (depth === maxSearchDepth) continue;
+
     try {
-      const p = join(dir, rel);
-      readFileSync(p, "utf-8");
-      return p;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory() && entry.name !== "node_modules" && !entry.name.startsWith(".")) {
+          directoriesToSearch.push({ dir: join(dir, entry.name), depth: depth + 1 });
+        }
+      }
     } catch {
-      dir = dirname(dir);
+      continue;
     }
   }
-  // Fall back to cwd
-  return join(process.cwd(), rel);
+
+  if (matches.size > 1) {
+    console.error("Error: Multiple @mastra/core installations found:");
+    for (const path of matches.values()) console.error(`  ${path}`);
+    console.error("Run this command from the application directory you intend to use.");
+    process.exit(1);
+  }
+
+  return matches.values().next().value ?? join(cwd, rel);
 }
 
 function loadRegistry() {
@@ -116,7 +152,12 @@ Options:
 Examples:
   node provider-registry.mjs --list
   node provider-registry.mjs --provider openai
-  node provider-registry.mjs --provider anthropic`);
+  node provider-registry.mjs --provider anthropic
+  node provider-registry.mjs --provider mastra
+
+Mastra Gateway (--provider mastra) fetches the live model catalog used with v2 (msk-gateway-) keys and uses:
+  MASTRA_GATEWAY_API_KEY   Gateway API key (optional for listing; may limit the list)
+  MASTRA_GATEWAY_URL       Gateway base URL (default https://gateway-api.mastra.ai)`);
 }
 
 function listProviders(registry) {
@@ -134,6 +175,52 @@ function listProviders(registry) {
     console.log(`${entry.key.padEnd(maxKey)}  ${entry.name.padEnd(maxName)}  ${modelCount}`);
   }
   console.log(`\n${entries.length} providers`);
+  console.log(`\nMastra Gateway (mastra): run --provider mastra for its live catalog.`);
+}
+
+// Mirrors MastraGateway in @mastra/core for v2 (msk-gateway-) keys: fetch /v1/models and keep chat models.
+async function listGatewayModels() {
+  const raw = process.env.MASTRA_GATEWAY_URL ?? "https://gateway-api.mastra.ai";
+  // Loop instead of /\/+$/ to match core and avoid a quadratic regex on long runs of "/".
+  let end = raw.length;
+  while (end > 0 && raw[end - 1] === "/") end--;
+  const base = raw.slice(0, end).replace(/\/v1$/, "");
+  const key = process.env.MASTRA_GATEWAY_API_KEY;
+
+  let response;
+  try {
+    response = await fetch(`${base}/v1/models`, {
+      headers: key ? { Authorization: `Bearer ${key}` } : {},
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (e) {
+    console.error(`Error: Could not reach Mastra Gateway at ${base}: ${e.message}`);
+    process.exit(1);
+  }
+  if (!response.ok) {
+    const hint = response.status === 401 || response.status === 403 ? " Check MASTRA_GATEWAY_API_KEY." : "";
+    console.error(`Error: Gateway model catalog unavailable (HTTP ${response.status}).${hint}`);
+    process.exit(1);
+  }
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  if (!body || !Array.isArray(body.data)) {
+    console.error("Error: Gateway model catalog has an invalid response");
+    process.exit(1);
+  }
+
+  const models = body.data
+    .filter((item) => item && typeof item.id === "string" && Array.isArray(item.endpoints) && item.endpoints.includes("chat"))
+    .map((item) => item.id)
+    .sort((a, b) => a.localeCompare(b));
+
+  console.log(`Gateway — ${models.length} chat models (use as mastra/<provider>/<model>)\n`);
+  for (const model of models) console.log(`  mastra/${model}`);
+  if (!key) console.error("\nNote: set MASTRA_GATEWAY_API_KEY to use these models; your key may limit the list.");
 }
 
 function listModels(registry, providerName) {
@@ -170,6 +257,10 @@ if (providerIdx !== -1) {
   if (!name) {
     console.error("Error: --provider requires a provider name.");
     process.exit(1);
+  }
+  if (name === "mastra") {
+    await listGatewayModels();
+    process.exit(0);
   }
   listModels(loadRegistry(), name);
   process.exit(0);
