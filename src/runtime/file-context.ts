@@ -80,22 +80,32 @@ export async function collectFileContext(workspacePath: string, requested: unkno
                 400,
             );
         }
-        const isRepo = repository.code === 0;
+        const isRepo = repository.code === 0 && repository.stdout.trim() === 'true';
         const visited = new Set<string>();
         let scanned = 0;
         const exclude = (path: string, reason: string): void => {
             snapshot.excluded.push({ path: relative(root, path) || '.', reason });
         };
 
-        async function openSelection(path: string): Promise<FileHandle | undefined> {
+        // undefined denotes the workspace root; null denotes an excluded special file.
+        async function openSelection(path: string): Promise<FileHandle | null | undefined> {
             const parts = relative(root, path).split(sep).filter(Boolean);
             let parent = anchor;
             let owned = false;
             try {
                 for (const [index, part] of parts.entries()) {
                     const child = join(descriptorPath(parent), part);
-                    if ((await lstat(child)).isSymbolicLink()) {
+                    const info = await lstat(child);
+                    if (info.isSymbolicLink()) {
                         throw new RouteError(`Symlink selections are not supported: ${relative(root, path)}`, 400);
+                    }
+                    if (!info.isDirectory() && !info.isFile()) {
+                        exclude(path, 'Not a regular file');
+                        if (owned) {
+                            owned = false;
+                            await parent.close();
+                        }
+                        return null;
                     }
                     const directoryFlag = index < parts.length - 1 ? constants.O_DIRECTORY : 0;
                     const next = await open(child, READ_FLAGS | directoryFlag);
@@ -177,12 +187,13 @@ export async function collectFileContext(workspacePath: string, requested: unkno
                         continue;
                     }
                     const childPath = join(descriptorPath(file), entry.name);
-                    if ((await lstat(childPath)).isSymbolicLink()) {
+                    const childInfo = await lstat(childPath);
+                    if (childInfo.isSymbolicLink() || (!childInfo.isDirectory() && !childInfo.isFile())) {
                         scanned += 1;
                         if (scanned > MAX_ENTRIES) {
                             throw new RouteError('Selection exceeds 5,000 entries. Select a smaller folder.', 413);
                         }
-                        exclude(child, 'Symlink not followed');
+                        exclude(child, childInfo.isSymbolicLink() ? 'Symlink not followed' : 'Not a regular file');
                         continue;
                     }
                     const childFile = await open(childPath, READ_FLAGS);
@@ -248,6 +259,9 @@ export async function collectFileContext(workspacePath: string, requested: unkno
                 }
             }
             const selected = await openSelection(path);
+            if (selected === null) {
+                continue;
+            }
             try {
                 await visit(path, 0, selected ?? anchor);
             } finally {

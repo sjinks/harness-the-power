@@ -34,6 +34,8 @@ export async function git(cwd: string, args: string[], input?: string): Promise<
             env[key] = value;
         }
     }
+    // Some callers classify Git diagnostics; keep them independent of the user's UI locale.
+    env.LC_ALL = 'C';
     return new Promise((resolve) => {
         // Git is found through `PATH`, like any command a user runs in a terminal.
         const child = execFile(
@@ -44,7 +46,8 @@ export async function git(cwd: string, args: string[], input?: string): Promise<
             (error, stdout, stderr) => {
                 if (error) {
                     const code = (error as NodeJS.ErrnoException).code;
-                    resolve({ code: typeof code === 'number' ? code : 1, stdout, stderr });
+                    // Exit 1 can mean a successful check-ignore probe with no matches.
+                    resolve({ code: typeof code === 'number' ? code : -1, stdout, stderr });
                     return;
                 }
                 resolve({ code: 0, stdout, stderr });
