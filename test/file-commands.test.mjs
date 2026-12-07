@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { createServer } from 'vite';
 import { createEntry, deleteEntry, renameEntry } from '../dist/runtime/files.js';
+import { git, gitStatus } from '../dist/runtime/git.js';
 
 const server = await createServer({ configFile: false, server: { middlewareMode: true }, appType: 'custom' });
 after(() => server.close());
@@ -28,6 +29,7 @@ async function fixture(t) {
             createEntry: async (path, type) => createEntry(path, type),
             renameEntry: async (from, to) => renameEntry(from, to),
             deleteEntry: async (path) => deleteEntry(path),
+            gitStatus: async () => ({ isRepo: false, files: [] }),
         },
     });
     return { app, root, folder, file, home, target: { path: file, workspacePath: root, type: 'file' } };
@@ -214,6 +216,30 @@ test(
     },
 );
 
+test('Linux case-only rename preserves distinct case-sensitive sibling editors', async (t) => {
+    const f = await fixture(t);
+    const sibling = join(f.folder, 'SOURCE FILE.TS');
+    await writeFile(sibling, 'KEEP_DISTINCT_CASE');
+    await f.app.openFile(f.file, f.root);
+    const sourceId = f.app.state.activeTabId;
+    await f.app.openFile(sibling, f.root);
+    const pending = runFileCommand(f.app, f.target, 'rename');
+    f.app.answerDialog('Source file.ts');
+    await pending;
+    const renamed = join(f.folder, 'Source file.ts');
+    assert.equal(await readFile(renamed, 'utf8'), 'original');
+    await assert.rejects(stat(f.file), { code: 'ENOENT' });
+    assert.equal(f.app.state.tabs.find((tab) => tab.id === sourceId).path, renamed);
+    const deletion = runFileCommand(f.app, { ...f.target, path: renamed }, 'delete');
+    f.app.answerDialog(true);
+    await deletion;
+    assert.equal(await readFile(sibling, 'utf8'), 'KEEP_DISTINCT_CASE');
+    assert.deepEqual(
+        f.app.state.tabs.map((tab) => tab.path),
+        [sibling],
+    );
+});
+
 test('mixed Windows separators remap link-opened tabs on rename and close only the deleted subtree', async (t) => {
     const f = await fixture(t);
     const calls = [];
@@ -221,8 +247,8 @@ test('mixed Windows separators remap link-opened tabs on rename and close only t
     // filesystem transport, keeping the real dialogs, controller and tab matching.
     f.app.api.renameEntry = async (from, to) => calls.push({ from, to });
     f.app.api.deleteEntry = async (path) => calls.push({ delete: path });
-    await f.app.openFile('C:/repo/pkg/a.ts', 'C:\\repo', 'pkg/a.ts');
-    await f.app.openFile('C:\\repo\\pkg\\b.ts', 'C:/repo', 'pkg/b.ts');
+    await f.app.openFile('C:/REPO/PKG/a.ts', 'C:\\repo', 'PKG/a.ts');
+    await f.app.openFile('c:\\repo\\Pkg\\b.ts', 'C:/repo', 'Pkg/b.ts');
     await f.app.openFile('C:/repo/pkg-keep/c.ts', 'C:/repo', 'pkg-keep/c.ts');
     const target = { path: 'C:\\repo/pkg', workspacePath: 'C:\\repo\\', type: 'directory' };
     const pending = runFileCommand(f.app, target, 'rename');
@@ -294,6 +320,132 @@ test('native rename rejects null bytes instead of truncating a source path at th
     assert.equal(await readFile(f.file, 'utf8'), 'original');
     await assert.rejects(stat(destination), { code: 'ENOENT' });
 });
+
+test(
+    'successful Explorer mutations refresh cached Git status for their workspace, not the selected draft',
+    { timeout: 10_000 },
+    async (t) => {
+        const f = await fixture(t);
+        assert.equal((await git(f.root, ['init', '--quiet'])).code, 0);
+        f.app.api.gitStatus = gitStatus;
+        f.app.set({ draft: { ...f.app.state.draft, workspacePath: '/different-workspace' } });
+        await f.app.refreshGit(f.root);
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+
+        async function expectGitFiles(expected) {
+            await new Promise((resolve, reject) => {
+                // Observe the public store after the debounced refresh, not just the scheduling call.
+                const timeout = setTimeout(() => reject(new Error('Git status did not refresh')), 10_000);
+                const unsubscribe = f.app.store.subscribe(() => {
+                    const paths = f.app.state.gitStatus?.files.map((file) => file.path).sort();
+                    if (JSON.stringify(paths) === JSON.stringify(expected)) {
+                        clearTimeout(timeout);
+                        unsubscribe();
+                        resolve();
+                    }
+                });
+                t.after(unsubscribe);
+                t.mock.timers.tick(600);
+            });
+            assert.equal(f.app.state.gitWorkspacePath, f.root);
+        }
+
+        const create = runFileCommand(f.app, f.target, 'new-file');
+        f.app.answerDialog('created.txt');
+        await create;
+        await expectGitFiles(['каталог/created.txt', 'каталог/source file.ts']);
+
+        const rename = runFileCommand(f.app, f.target, 'rename');
+        f.app.answerDialog('renamed.ts');
+        await rename;
+        await expectGitFiles(['каталог/created.txt', 'каталог/renamed.ts']);
+
+        const deletion = runFileCommand(f.app, { ...f.target, path: join(f.folder, 'renamed.ts') }, 'delete');
+        f.app.answerDialog(true);
+        await deletion;
+        await expectGitFiles(['каталог/created.txt']);
+    },
+);
+
+for (const command of ['rename', 'delete']) {
+    for (const registration of ['entry', 'descendant', 'during-dialog']) {
+        test(`${command} preserves registered workspaces (${registration})`, async (t) => {
+            const f = await fixture(t);
+            const nested = join(f.folder, 'nested');
+            await mkdir(nested);
+            await f.app.openFile(f.file, f.folder, 'source file.ts');
+            const tabs = f.app.state.tabs;
+            const workspace = { path: registration === 'entry' ? f.folder : nested, name: 'nested' };
+            if (registration !== 'during-dialog') {
+                f.app.set({ workspaces: [workspace] });
+            }
+            const pending = runFileCommand(
+                f.app,
+                { path: f.folder, workspacePath: f.root, type: 'directory' },
+                command,
+            );
+            const rejected = assert.rejects(pending, /Close open workspaces/);
+            if (registration === 'during-dialog') {
+                f.app.set({ workspaces: [workspace] });
+            }
+            if (f.app.state.dialogs.length > 0) {
+                f.app.answerDialog(command === 'rename' ? 'renamed' : true);
+            }
+            await rejected;
+            assert.equal(await readFile(f.file, 'utf8'), 'original');
+            assert.deepEqual(f.app.state.workspaces, [workspace]);
+            assert.strictEqual(f.app.state.tabs, tabs);
+            assert.equal(f.app.state.fileRevision, 0);
+            assert.equal(f.app.state.dialogs.length, 0);
+        });
+    }
+}
+
+test('trusted Explorer mutations follow external directory links but deleting the link preserves its target', async (t) => {
+    const f = await fixture(t);
+    const outside = join(f.home, 'outside');
+    await mkdir(outside);
+    const link = join(f.root, 'linked');
+    await symlink(outside, link, 'dir');
+    const target = { path: link, workspacePath: f.root, type: 'directory' };
+    const create = runFileCommand(f.app, target, 'new-file');
+    f.app.answerDialog('created.txt');
+    await create;
+    assert.equal(await readFile(join(outside, 'created.txt'), 'utf8'), '');
+    const rename = runFileCommand(f.app, { ...target, path: join(link, 'created.txt'), type: 'file' }, 'rename');
+    f.app.answerDialog('renamed.txt');
+    await rename;
+    await assert.rejects(stat(join(outside, 'created.txt')), { code: 'ENOENT' });
+    assert.equal(await readFile(join(outside, 'renamed.txt'), 'utf8'), '');
+    const deletion = runFileCommand(f.app, { ...target, path: join(link, 'renamed.txt'), type: 'file' }, 'delete');
+    f.app.answerDialog(true);
+    await deletion;
+    await assert.rejects(stat(join(outside, 'renamed.txt')), { code: 'ENOENT' });
+    await writeFile(join(outside, 'keep.txt'), 'KEEP_TARGET');
+    const unlink = runFileCommand(f.app, target, 'delete');
+    f.app.answerDialog(true);
+    await unlink;
+    await assert.rejects(stat(link), { code: 'ENOENT' });
+    assert.equal(await readFile(join(outside, 'keep.txt'), 'utf8'), 'KEEP_TARGET');
+});
+
+for (const platform of ['win32', 'darwin']) {
+    test(`Explorer mutations fail visibly on unsupported ${platform} without modifying files`, async (t) => {
+        const f = await fixture(t);
+        const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+        Object.defineProperty(process, 'platform', { value: platform });
+        try {
+            const error = { status: 501, message: /supported only on Linux/ };
+            assert.throws(() => createEntry(join(f.folder, 'new.txt'), 'file'), error);
+            assert.throws(() => deleteEntry(f.file), error);
+            assert.throws(() => renameEntry(f.file, join(f.folder, 'Source file.ts')), error);
+        } finally {
+            Object.defineProperty(process, 'platform', descriptor);
+        }
+        assert.equal(await readFile(f.file, 'utf8'), 'original');
+        assert.deepEqual(await readdir(f.folder), ['source file.ts']);
+    });
+}
 
 test('invalid names, workspace-root mutation and outside entries are rejected without filesystem effects', async (t) => {
     const f = await fixture(t);

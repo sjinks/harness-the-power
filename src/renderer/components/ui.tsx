@@ -322,7 +322,9 @@ export function ContextMenu({
         if (!list) {
             return undefined;
         }
-        placeMenu(new DOMRect(anchor.x, anchor.y, 0, 0), list, {
+        const x = Math.max(0, Math.min(anchor.x, document.documentElement.clientWidth));
+        const y = Math.max(0, Math.min(anchor.y, window.innerHeight));
+        placeMenu(new DOMRect(x, y, 0, 0), list, {
             cap: Number.parseFloat(getComputedStyle(list).maxHeight) || Number.POSITIVE_INFINITY,
             prefer: 'below',
             align: 'start',
