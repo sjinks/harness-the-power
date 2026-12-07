@@ -43,8 +43,9 @@ The **CI** workflow runs for pull requests, pushes to `master`, and manual dispa
 branch protection are **Typecheck**, **Lint**, **Formatting**, **Unit tests**, **Build** and **Desktop tests**. Desktop
 checks build the application independently and run `npm run test:desktop` under Xvfb, separate from unit/runtime tests.
 The **Native file operations (windows-latest)** and **Native file operations (macos-latest)** jobs build the runtime,
-run `node --test test/file-operations.test.mjs test/file-commands.test.mjs`, and exercise the native rename binding inside
-Electron. These cover
+run `node --test test/file-operations.test.mjs test/file-commands.test.mjs test/native-rename-launcher.test.mjs`, and
+exercise the native rename binding inside Electron through `node test/desktop-native-rename.mjs`. The launcher removes
+its temporary profile after Electron exits, when Chromium no longer holds profile files open. These cover
 real platform filesystem behavior, including case-only renames and trusted directory-link traversal; Linux runs the
 same cases as part of the unit and desktop suites.
 
