@@ -53,6 +53,7 @@ Object.defineProperty(app, 'api', { value: {
     goal: async () => null,
     sessionRouting: async () => ({ turns: [] }),
     contextWindow: async () => null,
+    runStatus: async () => ({ version: 1, current: null, stops: [] }),
     sendMessage: async (threadId, workspacePath, content) => {
         fixture.attempts++;
         if (fixture.attempts === 1) {
