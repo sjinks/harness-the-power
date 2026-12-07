@@ -15,7 +15,7 @@ const { RunStops } = await server.ssrLoadModule('/src/renderer/components/RunSto
 const reason =
     'Execution paused: the 10-token budget was exhausted (24 reported input/output tokens since the latest user message).';
 
-async function fixture(t, onError = assert.fail) {
+async function fixture(t, onError = assert.fail, statusError) {
     let onEvent;
     let snapshot = {
         version: 1,
@@ -56,7 +56,12 @@ async function fixture(t, onError = assert.fail) {
         goal: async () => null,
         sessionRouting: async () => ({ turns: [] }),
         contextWindow: async () => null,
-        runStatus: async () => structuredClone(snapshot),
+        runStatus: async () => {
+            if (statusError) {
+                throw statusError;
+            }
+            return structuredClone(snapshot);
+        },
         continueSession: async (...args) => {
             requests.push(args);
             await request.promise;
@@ -84,11 +89,40 @@ async function fixture(t, onError = assert.fail) {
             request = Promise.withResolvers();
         },
         snapshot: (value) => {
+            statusError = undefined;
             snapshot = value;
         },
         markup: (blocked = false) =>
             renderToStaticMarkup(createElement(RunStops, { connection, view: connection.view.state, blocked })),
     };
+}
+
+for (const failure of ['Stored run status is invalid', 'Legacy stop persistence failed']) {
+    test(`diagnostic failure preserves history and event connection: ${failure}`, { timeout: 10000 }, async (t) => {
+        const f = await fixture(t, assert.fail, new Error(failure));
+        assert.equal(f.connection.view.state.status, 'live');
+        assert.deepEqual(f.connection.view.state.messages, f.messages);
+        assert.equal(f.connection.view.state.runStatus, null);
+        assert.match(f.markup(), /Run status unavailable/);
+        assert.ok(f.markup().includes(failure));
+        assert.doesNotMatch(f.markup(), /Continue stopped session/);
+        f.event({ type: 'agent_start' });
+        assert.equal(f.connection.view.state.running, true, 'the event subscription must remain active');
+        const refreshed = Promise.withResolvers();
+        const unsubscribe = f.connection.view.subscribe(() => {
+            if (f.connection.view.state.runStatus?.current?.state === 'complete') {
+                refreshed.resolve();
+            }
+        });
+        t.after(unsubscribe);
+        f.snapshot({ version: 1, current: { id: 'new-run', state: 'complete' }, stops: [] });
+        f.event({ type: 'agent_end', reason: 'complete' });
+        await refreshed.promise;
+        assert.equal(f.connection.view.state.running, false);
+        assert.equal(f.connection.view.state.runStatusError, undefined);
+        assert.doesNotMatch(f.markup(), /Run status unavailable/);
+        assert.deepEqual(f.connection.view.state.messages, f.messages);
+    });
 }
 
 test('restored reasons render once with cumulative-token help and an accessible Continue action', async (t) => {

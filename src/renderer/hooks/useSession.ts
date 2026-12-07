@@ -47,6 +47,7 @@ export interface SessionViewState {
     /** Last failure the agent reported for this run. */
     runError?: string;
     runStatus?: RunStatusSnapshot | null;
+    runStatusError?: string;
     continuing?: boolean;
     continuationError?: string;
     display: DisplayState | null;
@@ -88,7 +89,8 @@ export function applyMessageUpdate(message: MastraDBMessage, update: MessageUpda
 }
 
 interface Snapshot {
-    runStatus: RunStatusSnapshot;
+    runStatus: RunStatusSnapshot | null;
+    runStatusError?: string;
     tasks: DisplayState['tasks'];
     modeId?: string;
     modelId?: string;
@@ -256,10 +258,13 @@ export class SessionConnection {
             this.api.goal(this.threadId, this.workspacePath),
             this.api.sessionRouting(this.threadId, this.workspacePath),
             this.api.contextWindow(this.threadId, this.workspacePath).catch(() => null),
-            this.api.runStatus(this.threadId, this.workspacePath),
+            this.api.runStatus(this.threadId, this.workspacePath).then(
+                (status) => ({ runStatus: status, runStatusError: undefined }),
+                (error: unknown) => ({ runStatus: null, runStatusError: errorMessage(error) }),
+            ),
         ]);
         return {
-            runStatus,
+            ...runStatus,
             tasks: state.tasks ?? [],
             modeId: state.modeId,
             modelId: state.modelId,

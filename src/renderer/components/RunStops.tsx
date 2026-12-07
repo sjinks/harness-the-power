@@ -25,6 +25,12 @@ export function RunStops({
     );
     return (
         <section aria-label="Run stop history" className="htp-run-stops">
+            {view.runStatusError && (
+                <Alert tone="error" title="Run status unavailable">
+                    <p>{view.runStatusError}</p>
+                    <p>Conversation history is still available. The run's completion status could not be verified.</p>
+                </Alert>
+            )}
             {stops.map((stop) => {
                 const isCurrent = current?.id === stop.id;
                 const active = isCurrent && !view.running;

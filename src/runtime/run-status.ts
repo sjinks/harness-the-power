@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AgentControllerEvent, Session } from '@mastra/core/agent-controller';
+import type { AgentControllerEvent, AgentControllerRequestContext, Session } from '@mastra/core/agent-controller';
 import { z } from 'zod';
 import { RUN_STATUS_KEY, type RunLifecycle, type RunStatusSnapshot, type RunStopKind } from '../shared/run-status.js';
 
@@ -79,6 +79,7 @@ function errorRetryability(error: unknown): boolean | undefined {
 export class RunStatusJournal {
     readonly #writes = new Map<string, Promise<unknown>>();
     readonly #sessions = new Map<string, Session>();
+    readonly #pending = new Map<string, { session: Session; snapshot: RunStatusSnapshot }>();
     readonly #onError: (error: unknown) => void;
 
     constructor(onError: (error: unknown) => void) {
@@ -94,7 +95,25 @@ export class RunStatusJournal {
         const work = Promise.resolve(previous)
             .catch(() => undefined)
             .then(async () => {
-                const stored = await session.thread.getSettingOn({ threadId, key: RUN_STATUS_KEY });
+                const requestContext = await session.machinery.buildRequestContext();
+                const controller = requestContext.get<'controller', AgentControllerRequestContext | undefined>(
+                    'controller',
+                );
+                if (
+                    controller?.threadId !== threadId ||
+                    controller.resourceId !== session.identity.getResourceId() ||
+                    !controller.getThreadSetting ||
+                    !controller.setThreadSetting
+                ) {
+                    throw new Error('Strict run status persistence is unavailable for this thread.');
+                }
+                // Request-scoped settings propagate errors and share the controller's metadata write queue.
+                const pending = this.#pending.get(threadId);
+                if (pending) {
+                    await controller.setThreadSetting({ key: RUN_STATUS_KEY, value: pending.snapshot });
+                    this.#pending.delete(threadId);
+                }
+                const stored = await controller.getThreadSetting(RUN_STATUS_KEY);
                 const parsed = statusSchema.safeParse(stored);
                 if (stored !== undefined && stored !== null && !parsed.success) {
                     throw new Error('Stored run status is invalid; refusing to overwrite it.');
@@ -103,7 +122,9 @@ export class RunStatusJournal {
                 const before = JSON.stringify(snapshot);
                 const result = await update(snapshot);
                 if (JSON.stringify(snapshot) !== before) {
-                    await session.thread.setSettingOn({ threadId, key: RUN_STATUS_KEY, value: snapshot });
+                    this.#pending.set(threadId, { session, snapshot: structuredClone(snapshot) });
+                    await controller.setThreadSetting({ key: RUN_STATUS_KEY, value: snapshot });
+                    this.#pending.delete(threadId);
                 }
                 return result;
             });
@@ -308,5 +329,6 @@ export class RunStatusJournal {
 
     async flush(): Promise<void> {
         await Promise.all([...this.#writes.values()]);
+        await Promise.all([...this.#pending.values()].map(({ session }) => this.#update(session, () => undefined)));
     }
 }
