@@ -154,6 +154,15 @@ directly; **`/context save`** saves it as a JSON file. The snapshot contains cur
 When conversation tracing previously captured a model call, it also includes the last recorded request and tool definitions,
 with a separate timestamp. That previous request is not a reconstruction of the next call; inspecting context never enables tracing.
 
+### Selected file context
+
+The composer's **Add → Files and folders** picker captures bounded source snapshots for the next message.
+Secure collection currently requires Linux with `/proc` mounted; other platforms report an explicit error rather
+than using an unsafe path-based fallback. Traversal retains directory handles, refuses symlink components and
+checks opened file types before bounded reads. Renaming a selected directory cannot redirect reads to a new
+symlink target. The configured workspace root's ancestors and mount namespace remain trusted; hard-linked files
+are treated as workspace files, not as a separate origin boundary.
+
 ## Configuration it reads
 
 On Linux, the app profile is `~/.config/harness-the-power/`, or `$XDG_CONFIG_HOME/harness-the-power/` when set.

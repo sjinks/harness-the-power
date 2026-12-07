@@ -158,6 +158,10 @@ test(
         const snapshot = collected.body;
         const rejected = await runtime.call('POST', `/htp/fs/context${query}`, { paths: [home] }, { raw: true });
         assert.equal(rejected.status, 403);
+        await symlink(join(home, 'missing-target'), join(root, 'dangling'));
+        const listing = await runtime.call('GET', `/htp/fs/tree?path=${encodeURIComponent(root)}&followSymlinks=false`);
+        assert.equal(listing.find((entry) => entry.name === 'dangling').symlink, true);
+        assert.equal(listing.find((entry) => entry.name === 'α.txt').type, 'file');
         const session = await runtime.call('POST', '/htp/sessions', { workspacePath: root, modelId: 'mock/scripted' });
         const content = withFileContext('Describe this file.', snapshot);
         const observer = observe(runtime.client, controller, session.id);
@@ -187,7 +191,8 @@ test(
             texts
                 .find((text) => text.includes('## Selected file context'))
                 .split('\n\n')
-                .at(-1),
+                .at(-1)
+                .replace(/^```json\n|\n```$/g, ''),
         );
         assert.equal(persisted.files[0].content, 'original α\n');
         assert.equal(persisted.workspacePath, root);
