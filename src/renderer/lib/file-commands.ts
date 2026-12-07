@@ -29,13 +29,32 @@ export function treePath(parent: string, name: string): string {
 export function relativeFilePath(root: string, path: string): string {
     root = normalizedPath(root);
     path = normalizedPath(path);
-    return path === root ? '.' : path.slice(root.endsWith('/') ? root.length : root.length + 1);
+    return comparisonPath(path) === comparisonPath(root)
+        ? '.'
+        : path.slice(root.endsWith('/') ? root.length : root.length + 1);
+}
+
+function comparisonPath(path: string): string {
+    const normalized = normalizedPath(path);
+    const windows = /^[a-z]:\//i.test(normalized) || normalized.startsWith('//');
+    return windows ? normalized.toLowerCase() : normalized;
 }
 
 function containsPath(root: string, path: string): boolean {
-    root = normalizedPath(root);
-    path = normalizedPath(path);
+    root = comparisonPath(root);
+    path = comparisonPath(path);
     return path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`);
+}
+
+function requireMovableEntry(app: AppController, path: string): void {
+    if (app.state.workspaces.some((workspace) => containsPath(path, workspace.path))) {
+        throw new Error('Close open workspaces inside this entry before renaming or deleting it.');
+    }
+}
+
+function refreshAfterMutation(app: AppController, workspacePath: string): void {
+    app.filesChanged();
+    app.scheduleGitRefresh(workspacePath);
 }
 
 function validName(value: string): string {
@@ -82,12 +101,13 @@ export async function runFileCommand(app: AppController, target: FileTarget, com
         }
         const destination = treePath(directory, validName(answer));
         await app.api.createEntry(destination, folder ? 'directory' : 'file');
-        app.filesChanged();
+        refreshAfterMutation(app, workspacePath);
         return;
     }
-    if (path === workspacePath) {
+    if (comparisonPath(path) === comparisonPath(workspacePath)) {
         throw new Error('The workspace root cannot be renamed or deleted from the Files view.');
     }
+    requireMovableEntry(app, path);
     if (command === 'rename') {
         const answer = await app.askText({
             title: 'Rename entry',
@@ -102,6 +122,7 @@ export async function runFileCommand(app: AppController, target: FileTarget, com
         if (destination === path) {
             return;
         }
+        requireMovableEntry(app, path);
         await app.api.renameEntry(path, destination);
         app.set((state) => ({
             tabs: state.tabs.map((tab) => {
@@ -117,7 +138,7 @@ export async function runFileCommand(app: AppController, target: FileTarget, com
                 };
             }),
         }));
-        app.filesChanged();
+        refreshAfterMutation(app, workspacePath);
         return;
     }
     const confirmed = await app.confirm({
@@ -130,9 +151,10 @@ export async function runFileCommand(app: AppController, target: FileTarget, com
     if (!confirmed) {
         return;
     }
+    requireMovableEntry(app, path);
     await app.api.deleteEntry(path);
     for (const tab of app.state.tabs.filter((tab) => tab.path && containsPath(path, tab.path))) {
         app.closeTab(tab.id);
     }
-    app.filesChanged();
+    refreshAfterMutation(app, workspacePath);
 }

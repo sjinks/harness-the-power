@@ -16,7 +16,8 @@ Claude Code and Codex: `AGENTS.md`, skills, custom agents, hooks, MCP servers an
 - **Permissions**: by default reading and editing are allowed, and terminal commands and MCP tools wait for your
   approval. A permission picker in the prompt box changes that per session, and the Settings view sets the default.
 - **Review changes**: a Changes panel with git status and diffs, and a Monaco editor with error markers, hover and
-  go-to-definition from the language servers.
+  go-to-definition from the language servers. The [Files Explorer](docs/file-explorer.md) supports trusted-user
+  create, rename and delete actions, including through directory symlinks outside the workspace.
 - **Integrated Browser tabs** for websites and local development previews, with navigation controls, retained page
   state, and isolated temporary browsing sessions. See [Browser tabs](docs/browser.md) for restrictions and shortcuts.
 - **Persistent run-stop reasons** with an explicit Continue action for recoverable stops, without discarding an

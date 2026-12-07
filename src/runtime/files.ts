@@ -68,13 +68,21 @@ export function writeFileContent(file: string, content: string, encoding: 'utf8'
     renameSync(temporary, file);
 }
 
+function requireMutationPlatform(): void {
+    if (process.platform !== 'linux') {
+        throw new RouteError('File creation, renaming and deletion are supported only on Linux.', 501);
+    }
+}
+
 function requireAbsent(file: string): void {
     if (lstatSync(file, { throwIfNoEntry: false })) {
         throw new RouteError('An entry already exists at this path. Choose another name.', 409);
     }
 }
 
+/** Trusted-user Explorer operations intentionally follow directory symlinks; see docs/file-explorer.md. */
 export function createEntry(file: string, type: 'file' | 'directory', content = ''): void {
+    requireMutationPlatform();
     requireAbsent(file);
     mkdirSync(dirname(file), { recursive: true });
     if (type === 'directory') {
@@ -85,10 +93,12 @@ export function createEntry(file: string, type: 'file' | 'directory', content = 
 }
 
 export function deleteEntry(file: string): void {
+    requireMutationPlatform();
     rmSync(file, { recursive: true, force: true });
 }
 
 export function renameEntry(from: string, to: string): void {
+    requireMutationPlatform();
     if (from === to) {
         return;
     }

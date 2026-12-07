@@ -29,6 +29,7 @@ const parent = (path) => path.slice(0, path.lastIndexOf('/'));
 const name = (path) => path.slice(path.lastIndexOf('/') + 1);
 // Only HTTP and clipboard are faked. Real prompts, commands, tree/store and menu focus behavior run unchanged.
 Object.defineProperty(app, 'api', { value: {
+    async gitStatus() { return {isRepo: false, files: []}; },
     async listDirectory(path) { return [...(entries.get(path) ?? [])]; },
     async createEntry(path, type) {
         fixture.requests.push({action: 'create', path, type});
@@ -206,6 +207,19 @@ async function run() {
             window.fixture.app.answerDialog(undefined);
             await wait(() => window.fixture.app.state.dialogs.length === 0);
             check(window.fixture.requests.length === 4, 'cancelled empty-root creation mutated files');
+            tree.style.minHeight = '1800px';
+            tree.focus({preventScroll: true});
+            check(tree.getBoundingClientRect().bottom > innerHeight, 'tall tree fixture does not extend beyond the viewport');
+            for (const [value, shift] of [['ContextMenu', false], ['F10', true]]) {
+                key(tree, value, shift);
+                await wait(() => document.querySelector('[role="menu"]'));
+                const visible = document.querySelector('[role="menu"]').getBoundingClientRect();
+                check(visible.top >= 0 && visible.bottom <= innerHeight && visible.left >= 0 && visible.right <= innerWidth, 'keyboard menu for a tall tree is outside the viewport');
+                check(document.activeElement === button('New File'), 'tall tree keyboard menu does not receive focus');
+                key(document.activeElement, 'Escape');
+                await wait(() => !document.querySelector('[role="menu"]'));
+            }
+            tree.style.minHeight = '';
             context(tree);
             await wait(() => document.querySelector('[role="menu"]'));
             window.fixture.app.set({draft: {...window.fixture.app.state.draft, workspacePath: '/other workspace'}});
