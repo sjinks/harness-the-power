@@ -26,7 +26,7 @@ const snapshot = {
     selections: ['source.ts'], files: [{ path: 'source.ts', content: source, bytes: new TextEncoder().encode(source).length }],
     excluded: [], bytes: new TextEncoder().encode(source).length,
 };
-const fixture = window.fixture = { app, snapshot, sent: [], attempts: 0, failCreate: true };
+const fixture = window.fixture = { app, snapshot, sent: [], attempts: 0, creations: 0, failCreate: true };
 let release;
 const pending = new Promise((resolve) => { release = resolve; });
 fixture.releaseFailure = release;
@@ -38,6 +38,8 @@ const nativeSession = {
 };
 Object.defineProperty(app, 'api', { value: {
     createSession: async () => {
+        fixture.creations++;
+        if (fixture.holdCreate) await fixture.holdCreate;
         if (fixture.failCreate) throw new Error('Fixture session creation failed');
         return { id: fixture.sessionId ?? 'created', workspacePath: '/repo', title: 'Created session', status: 'idle' };
     },
@@ -71,6 +73,7 @@ app.loadCustomizations = async () => undefined;
 app.set((state) => ({
     draft: { ...state.draft, workspacePath: '/repo', modelId: 'mock/scripted' },
     workspaces: [{ path: '/repo', controllerId: 'controller', name: 'Repo' }],
+    sessions: [{id: 'existing', workspacePath: '/repo', title: 'Existing session', status: 'idle'}],
 }));
 setContextDraft(app, contextScope('/repo'), snapshot);
 createRoot(document.getElementById('root')).render(React.createElement(ChatView, { app }));
@@ -135,7 +138,19 @@ async function run() {
             );
             await wait(() => document.querySelector('textarea') && document.querySelector('.htp-context-chip'));
             type('Explain this source');
+            let releaseCreate;
+            fixture.holdCreate = new Promise((resolve) => { releaseCreate = resolve; });
             submit();
+            await wait(() => fixture.creations === 1);
+            fixture.app.selectSession('existing');
+            await wait(() => !document.querySelector('.htp-composer--welcome') && document.querySelector('textarea')?.value === '');
+            fixture.app.selectSession();
+            await wait(() => document.querySelector('.htp-composer--welcome textarea')?.value === 'Explain this source');
+            submit();
+            check(fixture.creations === 1, 'welcome remount created a duplicate session');
+            check(document.querySelector('button[title="Send (Enter)"]').disabled, 'remounted welcome composer must show its pending creation');
+            releaseCreate();
+            fixture.holdCreate = undefined;
             await wait(() => fixture.app.state.toasts.some((toast) => toast.detail?.includes('Fixture session creation failed')));
             check(document.querySelector('textarea').value === 'Explain this source', 'creation failure lost prompt');
             check(document.querySelector('.htp-context-chip'), 'creation failure lost context');
@@ -149,6 +164,13 @@ async function run() {
             check(fixture.app.state.activeSessionId === 'created', 'new session was not selected');
             check(document.querySelector('textarea').value === 'Explain this source', 'pending opening delivery lost editable prompt');
             check(document.querySelector('.htp-context-chip'), 'pending opening delivery lost snapshot chips');
+            fixture.app.selectSession('existing');
+            await wait(() => document.querySelector('textarea')?.value === '');
+            fixture.app.selectSession('created');
+            await wait(() => document.querySelector('textarea')?.value === 'Explain this source' && !document.querySelector('textarea').disabled);
+            submit();
+            check(fixture.attempts === 1, 'session remount duplicated pending opening delivery');
+            check(document.querySelector('button[title="Send (Enter)"]').disabled, 'remounted session must show its pending opening request');
             type('Retry this source');
             fixture.releaseFailure();
             await wait(() => fixture.app.state.toasts.some((toast) => toast.detail?.includes('Fixture opening delivery failed')));
@@ -171,6 +193,12 @@ async function run() {
             submit();
             await wait(() => fixture.attempts === 3);
             check(document.querySelector('textarea').value === 'Opening succeeds', 'pending successful opening cleared text early');
+            fixture.app.selectSession('existing');
+            await wait(() => document.querySelector('textarea')?.value === '');
+            fixture.app.selectSession('created-success');
+            await wait(() => document.querySelector('textarea')?.value === 'Opening succeeds' && !document.querySelector('textarea').disabled);
+            submit();
+            check(fixture.attempts === 3, 'successful opening was duplicated after remount');
             const sessionScope = JSON.stringify(['/repo', 'created-success']);
             type('Keep this newer draft');
             const newerContext = {...fixture.snapshot, capturedAt: '2026-01-02T00:00:00Z'};

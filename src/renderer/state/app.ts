@@ -124,6 +124,7 @@ export interface AppState {
     promptDrafts: ReadonlyMap<string, string>;
     contextDrafts: ReadonlyMap<string, FileContextSnapshot>;
     contextCollections: ReadonlyMap<string, symbol>;
+    composerSubmissions: ReadonlyMap<string, symbol>;
     commandProgress: ReadonlyMap<string, string>;
     eventStream: 'connecting' | 'open' | 'closed';
     /** Progress indicator shown in the status bar while an operation runs. */
@@ -218,6 +219,7 @@ export function initialState(): AppState {
         promptDrafts: new Map(),
         contextDrafts: new Map(),
         contextCollections: new Map(),
+        composerSubmissions: new Map(),
         commandProgress: new Map(),
         eventStream: 'connecting',
         busy: null,

@@ -4,7 +4,13 @@ import { workspaceName } from '../state/app';
 import { currentRunStop } from '../../shared/run-status';
 import type { SessionSummary } from '../../shared/protocol';
 import { pendingUserMessage } from '../lib/messages';
-import { contextScope, setContextDraft, setPromptDraft } from '../lib/file-context';
+import {
+    beginComposerSubmission,
+    contextScope,
+    finishComposerSubmission,
+    setContextDraft,
+    setPromptDraft,
+} from '../lib/file-context';
 import { SessionConnection } from '../hooks/useSession';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
@@ -169,11 +175,15 @@ function SessionPane({
     }, [connection]);
 
     useEffect(() => {
-        if (view.status === 'live') {
+        const scope = contextScope(session.workspacePath, session.id);
+        if (view.status === 'live' && !app.state.composerSubmissions.has(scope)) {
             const opening = app.takeOpeningPrompt(session.id);
             if (opening) {
+                const request = beginComposerSubmission(app, scope);
+                if (!request) {
+                    return;
+                }
                 const { content, draft } = opening;
-                const scope = contextScope(session.workspacePath, session.id);
                 const prompt = draft?.text;
                 const context = draft?.context;
                 connection
@@ -184,7 +194,8 @@ function SessionPane({
                             setContextDraft(app, scope);
                         }
                     })
-                    .catch((error: unknown) => app.fail(error, 'Sending the message'));
+                    .catch((error: unknown) => app.fail(error, 'Sending the message'))
+                    .finally(() => finishComposerSubmission(app, scope, request));
             }
         }
     }, [app, connection, openingMessage, session.id, session.workspacePath, view.status]);
