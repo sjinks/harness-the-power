@@ -60,7 +60,7 @@ function FileContextPicker({
     useEffect(() => {
         let cancelled = false;
         void app.api
-            .listDirectory(directory)
+            .listDirectory(directory, false)
             .then((result) => {
                 if (!cancelled) {
                     setEntries(result);
@@ -114,7 +114,19 @@ function FileContextPicker({
         }
     };
     return createPortal(
-        <dialog ref={dialog} className="htp-file-picker" aria-label="Files and folders" onCancel={() => onClose()}>
+        <dialog
+            ref={dialog}
+            className="htp-file-picker"
+            aria-label="Files and folders"
+            onCancel={() => onClose()}
+            onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onClose();
+                }
+            }}
+        >
             <h2>Files and folders</h2>
             <p>{FILE_CONTEXT_POLICY}</p>
             <p>
@@ -154,10 +166,11 @@ function FileContextPicker({
                                 <input
                                     type="checkbox"
                                     checked={paths.has(path)}
-                                    disabled={collecting}
+                                    disabled={collecting || entry.symlink}
                                     onChange={() => toggle(path)}
                                 />
                                 <Icon name={entry.type === 'directory' ? 'folder' : 'file'} /> {entry.name}
+                                {entry.symlink && ' (symlink not followed)'}
                             </label>
                             {entry.type === 'directory' && (
                                 <button

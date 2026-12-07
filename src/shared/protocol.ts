@@ -318,6 +318,8 @@ export interface FileEntryInfo {
     path: string;
     name: string;
     type: 'file' | 'directory';
+    /** Present for links in a no-follow directory listing. */
+    symlink?: boolean;
     size?: number;
 }
 

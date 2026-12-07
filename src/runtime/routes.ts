@@ -667,7 +667,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             if (!existsSync(directory) || !statSync(directory).isDirectory()) {
                 throw new RouteError('Folder not found', 404);
             }
-            return c.json(listDirectory(directory));
+            return c.json(listDirectory(directory, c.req.query('followSymlinks') !== 'false'));
         }),
         route('/htp/fs/read', 'GET', async (c) => {
             const file = editableFile(services, c.req.query('path') ?? '');

@@ -401,8 +401,8 @@ export class Api {
         return this.#request('POST', `/htp/fs/context${query({ workspace: workspacePath })}`, { paths });
     }
 
-    listDirectory(path: string): Promise<FileEntryInfo[]> {
-        return this.#request('GET', `/htp/fs/tree${query({ path })}`);
+    listDirectory(path: string, followSymlinks?: boolean): Promise<FileEntryInfo[]> {
+        return this.#request('GET', `/htp/fs/tree${query({ path, followSymlinks })}`);
     }
 
     readFile(path: string): Promise<FileContent> {

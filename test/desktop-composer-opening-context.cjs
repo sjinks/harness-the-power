@@ -1,5 +1,6 @@
 // Real welcome Composer, session creation, ChatView opening delivery, and retry; only service boundaries are faked.
 const assert = require('node:assert/strict');
+const { Buffer } = require('node:buffer');
 const console = require('node:console');
 const process = require('node:process');
 const { mkdtempSync, rmSync } = require('node:fs');
@@ -19,10 +20,11 @@ import { contextScope, setContextDraft } from '/src/renderer/lib/file-context.ts
 import '/src/renderer/app.css';
 
 const app = new AppController();
+const source = '<span>hello</span> ![image](https://example.invalid/image.png) ' + String.fromCharCode(10) + String.fromCharCode(96).repeat(3);
 const snapshot = {
     workspacePath: '/repo', capturedAt: '2026-01-01T00:00:00Z',
-    selections: ['source.ts'], files: [{ path: 'source.ts', content: 'original', bytes: 8 }],
-    excluded: [], bytes: 8,
+    selections: ['source.ts'], files: [{ path: 'source.ts', content: source, bytes: new TextEncoder().encode(source).length }],
+    excluded: [], bytes: new TextEncoder().encode(source).length,
 };
 const fixture = window.fixture = { app, snapshot, sent: [], attempts: 0, failCreate: true };
 let release;
@@ -32,7 +34,7 @@ const nativeSession = {
     state: async () => ({ tasks: [], modelId: 'mock/scripted' }),
     listMessages: async () => ({ messages: [] }),
     getPermissions: async () => ({}),
-    subscribe: async () => ({ unsubscribe() {} }),
+    subscribe: async (options) => { fixture.event = options.onEvent; return { unsubscribe() {} }; },
 };
 Object.defineProperty(app, 'api', { value: {
     createSession: async () => {
@@ -40,7 +42,12 @@ Object.defineProperty(app, 'api', { value: {
         return { id: fixture.sessionId ?? 'created', workspacePath: '/repo', title: 'Created session', status: 'idle' };
     },
     mastra: { getAgentController: () => ({ session: () => nativeSession }) },
-    resumeSession: async () => undefined,
+    resumeSession: async () => { if (fixture.holdConnect) await fixture.holdConnect; },
+    abortSession: async () => { fixture.aborts = (fixture.aborts ?? 0) + 1; },
+    listDirectory: async (path, followSymlinks) => {
+        if (followSymlinks !== false) throw new Error('Picker must request no-follow listing');
+        return [{name: 'nested', type: 'directory'}, {name: 'dangling', type: 'file', symlink: true}];
+    },
     goal: async () => null,
     sessionRouting: async () => ({ turns: [] }),
     contextWindow: async () => null,
@@ -135,6 +142,10 @@ async function run() {
             fixture.failCreate = false;
             submit();
             await wait(() => fixture.attempts === 1);
+            const code = document.querySelector('.htp-md pre code');
+            check(code, 'captured context must render as a literal JSON code block');
+            check(JSON.stringify(JSON.parse(code.textContent)) === JSON.stringify(fixture.snapshot), 'transcript changed captured source bytes');
+            check(!document.querySelector('.htp-md img'), 'captured Markdown image became an image element');
             check(fixture.app.state.activeSessionId === 'created', 'new session was not selected');
             check(document.querySelector('textarea').value === 'Explain this source', 'pending opening delivery lost editable prompt');
             check(document.querySelector('.htp-context-chip'), 'pending opening delivery lost snapshot chips');
@@ -171,23 +182,67 @@ async function run() {
             check(fixture.app.state.contextDrafts.get(sessionScope) === newerContext, 'successful opening erased newer context');
 
             fixture.app.selectSession();
+            fixture.sessionId = 'created-connecting';
+            fixture.app.set({contextDrafts: new Map([[welcomeScope, fixture.snapshot]])});
+            await wait(() => document.querySelector('.htp-composer--welcome .htp-context-chip'));
+            type('Original connecting opening');
+            let releaseConnect;
+            fixture.holdConnect = new Promise((resolve) => { releaseConnect = resolve; });
+            submit();
+            await wait(() => fixture.app.state.activeSessionId === 'created-connecting' && document.querySelector('.htp-composer textarea'));
+            const connectingScope = JSON.stringify(['/repo', 'created-connecting']);
+            const unsentContext = {...fixture.snapshot, capturedAt: '2026-01-03T00:00:00Z', selections: ['unsent.ts']};
+            type('Unsent connecting draft');
+            fixture.app.set({contextDrafts: new Map([[connectingScope, unsentContext]])});
+            releaseConnect();
+            fixture.holdConnect = undefined;
+            await wait(() => fixture.sent.length === 3);
+            check(fixture.app.state.contextDrafts.get(connectingScope) === unsentContext, 'opening delivery erased context collected while connecting');
+            check(document.querySelector('textarea').value === 'Unsent connecting draft', 'opening delivery erased text edited while connecting');
+            check(!fixture.sent[2].content.includes('unsent.ts'), 'new connecting context was not part of the queued opening message');
+
+            fixture.app.selectSession();
             fixture.sessionId = 'created-clean';
             fixture.app.set({contextDrafts: new Map([[welcomeScope, fixture.snapshot]])});
             await wait(() => document.querySelector('.htp-composer--welcome .htp-context-chip'));
             type('Clean opening');
             submit();
-            await wait(() => fixture.sent.length === 3 && !document.querySelector('.htp-context-chip'));
+            await wait(() => fixture.sent.length === 4 && !document.querySelector('.htp-context-chip'));
             check(document.querySelector('textarea').value === '', 'successful opening did not clear its own text');
-            check(fixture.attempts === 4, 'opening requests were duplicated');
+            check(fixture.attempts === 5, 'opening requests were duplicated');
+            fixture.event({type: 'agent_start'});
+            await wait(() => [...document.querySelectorAll('button')].some((button) => button.title?.includes('Stop')));
+            const add = [...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Add');
+            add.click();
+            await wait(() => document.querySelector('[role="menuitem"]'));
+            document.querySelector('[role="menuitem"]').click();
+            await wait(() => document.querySelector('[aria-label="Browse nested"]'));
+            const dangling = [...document.querySelectorAll('dialog label')].find((label) => label.textContent.includes('dangling'));
+            check(dangling.querySelector('input').disabled, 'picker must report symlink entries without making them selectable');
+            const browse = document.querySelector('[aria-label="Browse nested"]');
+            browse.focus();
+            const escape = new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true});
+            browse.dispatchEvent(escape);
+            check(escape.defaultPrevented, 'picker Escape was not consumed');
+            await wait(() => !document.querySelector('dialog'));
+            check(!fixture.aborts, 'dismissing the picker also aborted the running agent');
+            window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+            await wait(() => fixture.aborts === 1);
             return retried;
         })()`);
         assert.equal(result.threadId, 'created');
         assert.equal(result.workspacePath, '/repo');
         assert.ok(result.content.startsWith('Retry this source\n\n## Selected file context'));
-        const snapshot = JSON.parse(result.content.split('\n\n').at(-1));
-        assert.deepEqual(snapshot.files, [{ path: 'source.ts', content: 'original', bytes: 8 }]);
+        const snapshot = JSON.parse(
+            result.content
+                .split('\n\n')
+                .at(-1)
+                .replace(/^```json\n|\n```$/g, ''),
+        );
+        const source = '<span>hello</span> ![image](https://example.invalid/image.png) \n```';
+        assert.deepEqual(snapshot.files, [{ path: 'source.ts', content: source, bytes: Buffer.byteLength(source) }]);
         console.log(
-            'Opening draft: creation failure, pending ownership, delivery failure, editable retry, newer-draft preservation, and success cleanup passed.',
+            'Opening draft: failure/retry, connecting and in-flight draft ownership, literal Markdown rendering, no-follow picker and Escape isolation passed.',
         );
     } finally {
         window.destroy();

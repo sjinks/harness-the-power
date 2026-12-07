@@ -62,7 +62,7 @@ export class AppController {
     #classifierLoad = 0;
     #sessionLoad = 0;
     #customizationLoad = 0;
-    readonly #openingPrompts = new Map<string, string>();
+    readonly #openingPrompts = new Map<string, { content: string; draft?: ComposerDraft }>();
     #lastTerminalTabId: string | undefined;
     #terminalReturnTabId: string | undefined;
 
@@ -656,7 +656,7 @@ export class AppController {
                 permissions: draft.permissions,
             });
             if (openingPrompt) {
-                this.#openingPrompts.set(session.id, openingPrompt);
+                this.#openingPrompts.set(session.id, { content: openingPrompt, draft: openingDraft });
             }
             if (openingDraft) {
                 transferComposerDraft(this, session.workspacePath, session.id, openingDraft);
@@ -676,10 +676,10 @@ export class AppController {
     }
 
     openingPrompt(id: string): string | undefined {
-        return this.#openingPrompts.get(id);
+        return this.#openingPrompts.get(id)?.content;
     }
 
-    takeOpeningPrompt(id: string): string | undefined {
+    takeOpeningPrompt(id: string): { content: string; draft?: ComposerDraft } | undefined {
         const content = this.#openingPrompts.get(id);
         this.#openingPrompts.delete(id);
         return content;

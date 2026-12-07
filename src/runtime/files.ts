@@ -1,13 +1,13 @@
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { FileContent, FileEntryInfo } from '../shared/protocol.js';
 
 const MAX_TEXT_BYTES = 3 * 1024 * 1024;
 const HIDDEN_ENTRIES = new Set(['.git', 'node_modules']);
 
-function sizeOf(file: string): number {
+function sizeOf(file: string, followSymlinks: boolean): number {
     try {
-        return statSync(file).size;
+        return (followSymlinks ? statSync(file) : lstatSync(file)).size;
     } catch {
         return 0;
     }
@@ -21,19 +21,24 @@ export function isTextFile(file: string): boolean {
 }
 
 /** One directory level for the Files panel: folders first, ignoring VCS internals and installed dependencies. */
-export function listDirectory(directory: string): FileEntryInfo[] {
+export function listDirectory(directory: string, followSymlinks = true): FileEntryInfo[] {
     const entries: FileEntryInfo[] = [];
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
         if (HIDDEN_ENTRIES.has(entry.name)) {
             continue;
         }
         const isDirectory =
-            entry.isDirectory() || (entry.isSymbolicLink() && statSync(join(directory, entry.name)).isDirectory());
+            entry.isDirectory() ||
+            (followSymlinks && entry.isSymbolicLink() && statSync(join(directory, entry.name)).isDirectory());
         entries.push({
             path: entry.name,
             name: entry.name,
             type: isDirectory ? 'directory' : 'file',
-            size: isDirectory ? undefined : sizeOf(join(directory, entry.name)),
+            ...(!followSymlinks && entry.isSymbolicLink() ? { symlink: true } : {}),
+            size:
+                isDirectory || (!followSymlinks && entry.isSymbolicLink())
+                    ? undefined
+                    : sizeOf(join(directory, entry.name), followSymlinks),
         });
     }
     return entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));

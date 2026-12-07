@@ -217,7 +217,12 @@ async function run() {
         })()`);
         assert.equal(result.prompt, '');
         assert.ok(result.sent.startsWith('Explain these sources\n\n## Selected file context'));
-        const snapshot = JSON.parse(result.sent.split('\n\n').at(-1));
+        const snapshot = JSON.parse(
+            result.sent
+                .split('\n\n')
+                .at(-1)
+                .replace(/^```json\n|\n```$/g, ''),
+        );
         assert.deepEqual(snapshot.files.map(({ path, content }) => [path, content]).sort(), [
             ['nested/b.txt', 'nested source\n'],
             ['α.txt', 'alpha source\n'],

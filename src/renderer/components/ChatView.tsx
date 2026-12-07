@@ -170,11 +170,12 @@ function SessionPane({
 
     useEffect(() => {
         if (view.status === 'live') {
-            const content = app.takeOpeningPrompt(session.id);
-            if (content) {
+            const opening = app.takeOpeningPrompt(session.id);
+            if (opening) {
+                const { content, draft } = opening;
                 const scope = contextScope(session.workspacePath, session.id);
-                const prompt = app.state.promptDrafts.get(scope);
-                const context = app.state.contextDrafts.get(scope);
+                const prompt = draft?.text;
+                const context = draft?.context;
                 connection
                     .send(content, openingMessage)
                     .then(() => {
