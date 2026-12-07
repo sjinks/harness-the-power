@@ -134,6 +134,8 @@ test('continuation shows pending feedback, suppresses duplicate submissions, ret
     assert.equal(f.requests.length, 2);
     assert.equal(f.connection.view.state.continuing, false);
     assert.equal(f.connection.view.state.runStatus.stops.length, 1);
+    assert.match(f.markup(), /Earlier run paused/);
+    assert.doesNotMatch(f.markup(), /The run stopped|aria-label="Continue stopped session"/);
 });
 
 test('pending approvals and unrecoverable reasons explain why direct continuation is unavailable', async (t) => {
@@ -237,6 +239,8 @@ for (const terminal of [
                 'refreshing the stop must not mark native teardown idle',
             );
             assert.equal(f.markup().split(terminal.reason).length - 1, 1);
+            assert.match(f.markup(), /The run stopped/);
+            assert.doesNotMatch(f.markup(), /Earlier run/);
             assert.doesNotMatch(f.markup(), /aria-label="Continue stopped session"/);
             await f.connection.continueRun('active');
             assert.deepEqual(f.requests, [], 'continuation must not start before native execution settles');

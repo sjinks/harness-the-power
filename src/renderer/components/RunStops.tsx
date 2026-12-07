@@ -26,11 +26,12 @@ export function RunStops({
     return (
         <section aria-label="Run stop history" className="htp-run-stops">
             {stops.map((stop) => {
-                const active = current?.id === stop.id && !view.running;
+                const isCurrent = current?.id === stop.id;
+                const active = isCurrent && !view.running;
                 const tone = stop.kind === 'failed' ? 'error' : 'warning';
                 return (
                     <div key={stop.id} className="htp-run-stop" data-stop-id={stop.id}>
-                        <Alert tone={stop.kind === 'cancelled' ? 'info' : tone} title={stopTitle(stop, active)}>
+                        <Alert tone={stop.kind === 'cancelled' ? 'info' : tone} title={stopTitle(stop, isCurrent)}>
                             <p>
                                 <strong>{stop.kind}</strong> ·{' '}
                                 <time dateTime={stop.stoppedAt}>

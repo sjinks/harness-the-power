@@ -94,6 +94,47 @@ test('transient provider/tool failures do not falsely mark a successfully comple
     assert.deepEqual(saved.stops, []);
 });
 
+for (const lateEvent of [
+    { type: 'error', error: new Error('Late cleanup failed') },
+    { type: 'error', error: new Error('Late provider rejection'), retryable: false },
+    { type: 'error', error: new Error('Late guard failure'), finishReason: 'tripwire' },
+    { type: 'agent_end', reason: 'error' },
+]) {
+    test(`a completed run is unchanged by ${lateEvent.error?.message ?? 'a duplicate error end'}`, async () => {
+        const f = fixture();
+        await f.journal.begin(f.session);
+        f.journal.event(f.session, { type: 'agent_end', reason: 'complete' });
+        const completed = await f.journal.read(f.session);
+        assert.equal(completed.current.state, 'complete');
+        assert.deepEqual(completed.stops, []);
+
+        f.journal.event(f.session, lateEvent);
+        const saved = await f.journal.read(f.session);
+        assert.deepEqual(saved, completed, 'late events must not change the terminal lifecycle or add a stop');
+        assert.equal(currentRunStop(saved), undefined);
+        assert.deepEqual(f.errors, []);
+    });
+}
+
+test('a new lifecycle after completion can record its own terminal failure', async () => {
+    const f = fixture();
+    await f.journal.begin(f.session);
+    f.journal.event(f.session, { type: 'agent_end', reason: 'complete' });
+    const completed = await f.journal.read(f.session);
+
+    f.running(true);
+    f.journal.event(f.session, { type: 'agent_start' });
+    f.journal.event(f.session, { type: 'error', error: new Error('New provider rejection'), retryable: false });
+    const failed = await f.journal.read(f.session);
+    assert.notEqual(failed.current.id, completed.current.id);
+    assert.equal(failed.current.state, 'stopped');
+    assert.equal(failed.stops.length, 1);
+    assert.equal(failed.stops[0].id, failed.current.id);
+    assert.equal(failed.stops[0].reason, 'New provider rejection');
+    assert.equal(failed.stops[0].recoverable, false);
+    assert.deepEqual(f.errors, []);
+});
+
 test('explicit cancellation persists without needing a final assistant message and late events do not duplicate it', async () => {
     const f = fixture();
     await f.journal.begin(f.session);
