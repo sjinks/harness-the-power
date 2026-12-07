@@ -91,6 +91,23 @@ test('unchanged skill and reference loads produce one reusable, deduplicated sna
     const restored = await f.compute({ state: {}, lastSnapshot: snapshot });
     assert.equal(restored.cacheKey, snapshot.cacheKey);
     assert.equal(restored.contents, snapshot.contents);
+    // Snapshots saved by older versions have canonical identities but no fingerprints.
+    const legacy = {
+        ...snapshot,
+        metadata: {
+            loadedSkills: {
+                entries: snapshot.metadata.loadedSkills.entries.map(({ name, path, startLine, endLine }) => ({
+                    name,
+                    path,
+                    startLine,
+                    endLine,
+                })),
+            },
+        },
+    };
+    const migrated = await f.compute({ state: {}, lastSnapshot: legacy });
+    assert.equal(migrated.contents, snapshot.contents);
+    assert.equal(migrated.cacheKey, snapshot.cacheKey);
 });
 
 test('changed source text refreshes retained guidance and unavailable skills are removed', async () => {
@@ -154,6 +171,23 @@ test('reference ranges stay distinct and an unloaded thread gets no other thread
     assert.ok(snapshot.contents.includes('First boundary'));
     assert.ok(snapshot.contents.includes('Second boundary'));
     assert.ok(!snapshot.contents.includes('Failure boundary'));
+    const excerpts = snapshot.contents.split('\n\n### ').slice(1);
+    assert.ok(
+        excerpts.some(
+            (excerpt) =>
+                excerpt.includes('references/boundaries.md (lines 1-1)') &&
+                excerpt.includes('First boundary') &&
+                !excerpt.includes('Second boundary'),
+        ),
+    );
+    assert.ok(
+        excerpts.some(
+            (excerpt) =>
+                excerpt.includes('references/boundaries.md (lines 2-2)') &&
+                excerpt.includes('Second boundary') &&
+                !excerpt.includes('First boundary'),
+        ),
+    );
     assert.equal(snapshot.metadata.loadedSkills.entries.length, 2);
     assert.equal(await f.compute({ state: {} }), undefined);
 });
@@ -182,6 +216,15 @@ test('existing tool history seeds loaded guidance and newly required skills can 
                                 toolName: 'skill',
                                 args: { name: 'test-guide' },
                                 result,
+                            },
+                        },
+                        {
+                            type: 'tool-invocation',
+                            toolInvocation: {
+                                state: 'result',
+                                toolName: 'skill',
+                                args: { name: 'test-guide' },
+                                result: 'Denied by a preToolUse hook.',
                             },
                         },
                         {
@@ -285,13 +328,202 @@ test('retention is bounded and never presents a truncated skill as complete guid
     assert.ok(!snapshot.contents.includes('Rule 0.'));
     assert.ok(!snapshot.contents.includes('xxxx'));
     assert.ok(!snapshot.metadata.loadedSkills.entries.some((entry) => entry.name.includes('large-guide')));
+    assert.equal(
+        snapshot.metadata.loadedSkills.entries.length,
+        32,
+        'An oversized read must not consume a retention slot.',
+    );
+});
+
+test('a repeat read using a canonical location does not consume a second retention slot', async () => {
+    const inputs = Array.from({ length: 32 }, (_, index) =>
+        createSkill({ name: `guide-${index}`, description: 'Test guidance.', instructions: `Rule ${index}.` }),
+    );
+    const f = fixture(inputs);
+    for (const input of inputs) {
+        await f.call('skill', { name: input.name });
+    }
+    await f.call('skill', { name: 'inline/guide-31/SKILL.md' });
+    const snapshot = await f.compute();
+    assert.equal(snapshot.metadata.loadedSkills.entries.length, 32);
+    assert.match(snapshot.contents, /Rule 0\./, 'An alias repeat must not evict an unrelated loaded skill.');
+});
+
+function toolExchange(toolCallId, toolName, input, value, type = 'text') {
+    return [
+        { role: 'assistant', content: [{ type: 'tool-call', toolCallId, toolName, input }] },
+        { role: 'tool', content: [{ type: 'tool-result', toolCallId, toolName, output: { type, value } }] },
+    ];
+}
+
+const stateMessage = (snapshot) => ({
+    role: 'user',
+    content: [{ type: 'text', text: `<state>${snapshot.contents}</state>` }],
+});
+
+test('prompt compaction preserves unretained ranges, refusals, errors, and unrelated results', async () => {
+    const f = fixture();
+    const input = { skillName: 'test-guide', path: 'references/boundaries.md', startLine: 1, endLine: 1 };
+    const first = await f.call('skill_read', input);
+    const snapshot = await f.compute();
+    const read = toolExchange('read', 'skill_read', input, first);
+    const others = [
+        ...toolExchange('other-range', 'skill_read', { ...input, startLine: 2, endLine: 2 }, first),
+        ...toolExchange('refused', 'skill_read', input, 'Denied by preToolUse hook.'),
+        ...toolExchange('error', 'skill_read', input, first, 'error-text'),
+        ...toolExchange('other-tool', 'view', { path: 'references/boundaries.md' }, first),
+    ];
+    const prompt = [...read, ...others, stateMessage(snapshot)];
+    const result = await f.processor.processLLMRequest({ prompt, state: f.state });
+    assert.notEqual(result.prompt[1].content[0].output.value, first);
+    assert.deepEqual(result.prompt[0], read[0]);
+    assert.equal(result.prompt[1].content[0].toolCallId, 'read', 'Compaction must preserve tool-call pairing.');
+    assert.deepEqual(result.prompt.slice(2), prompt.slice(2));
+    assert.equal(prompt[1].content[0].output.value, first, 'The original prompt must not be mutated.');
+    assert.equal(
+        await f.processor.processLLMRequest({ prompt: [...read, ...others], state: f.state }),
+        undefined,
+        'Without the actual full snapshot, all original results must survive.',
+    );
+});
+
+test('prior verified skill versions can be compacted after refresh and recreation', async () => {
+    const f = fixture();
+    const input = { name: 'test-guide' };
+    const before = await f.call('skill', input);
+    const snapshot = await f.compute();
+    const revised = 'Revised independent expectations and observable outcomes.';
+    const recreated = fixture([
+        createSkill({ name: 'test-guide', description: 'Guidance for test selection.', instructions: revised }),
+    ]);
+    const updated = await recreated.compute({ lastSnapshot: snapshot });
+    const prompt = [...toolExchange('old-version', 'skill', input, before), stateMessage(updated)];
+    const projected = await recreated.processor.processLLMRequest({ prompt, state: recreated.state });
+    assert.ok(!JSON.stringify(projected.prompt).includes(before));
+    assert.ok(JSON.stringify(projected.prompt).includes(revised));
+});
+
+test('older versions remain compactable with active proof but unverified history stays intact', async () => {
+    const input = { name: 'test-guide' };
+    const f = fixture();
+    const original = await f.call('skill', input);
+    const messages = [
+        {
+            role: 'assistant',
+            content: {
+                parts: [
+                    {
+                        type: 'tool-invocation',
+                        toolInvocation: { state: 'result', toolName: 'skill', args: input, result: original },
+                    },
+                ],
+            },
+        },
+    ];
+    const first = await f.compute({ messages });
+    let latest = first;
+    const version = (index) =>
+        createSkill({ name: 'test-guide', description: 'Test guidance.', instructions: `Version ${index}.` });
+    for (let index = 1; index <= 5; index++) {
+        f.replace([version(index)]);
+        latest = await f.compute({ lastSnapshot: latest, messages });
+    }
+    const prompt = [...toolExchange('old', 'skill', input, original), stateMessage(latest)];
+    assert.ok(latest.metadata.loadedSkills.entries[0].digests.length <= 4);
+    const projected = await f.processor.processLLMRequest({ prompt, state: f.state });
+    assert.ok(
+        !JSON.stringify(projected.prompt).includes(original),
+        'The original proof stays available while its result is active.',
+    );
+
+    const recreated = fixture([version(5)]);
+    const restored = await recreated.compute({
+        lastSnapshot: latest,
+        messages,
+        threadId: 'test-thread',
+        activeStateSignals: [
+            {
+                id: 'old-snapshot',
+                metadata: {
+                    ...first.metadata,
+                    state: { id: 'htp-skills-guidance', threadId: 'test-thread', mode: 'snapshot' },
+                },
+            },
+        ],
+        messageList: { removeByIds() {} },
+    });
+    const restoredPrompt = [...toolExchange('old', 'skill', input, original), stateMessage(restored)];
+    const restoredProjection = await recreated.processor.processLLMRequest({
+        prompt: restoredPrompt,
+        state: recreated.state,
+    });
+    assert.ok(
+        !JSON.stringify(restoredProjection.prompt).includes(original),
+        'A native snapshot in reloaded history recovers the older proof.',
+    );
+
+    const noProof = fixture([version(5)]);
+    const current = await noProof.compute({ lastSnapshot: latest, messages });
+    const unprovenPrompt = [...toolExchange('old', 'skill', input, original), stateMessage(current)];
+    assert.equal(
+        await noProof.processor.processLLMRequest({ prompt: unprovenPrompt, state: noProof.state }),
+        undefined,
+        'Never guess that an old response was successful without proof.',
+    );
+});
+
+test('a refreshed supporting reference replaces its previously verified response', async () => {
+    const f = fixture();
+    const input = { skillName: 'test-guide', path: 'references/boundaries.md' };
+    const before = await f.call('skill_read', input);
+    const snapshot = await f.compute();
+    const revised = 'Revised boundary conditions.';
+    f.replace([
+        createSkill({
+            name: 'test-guide',
+            description: 'Guidance for test selection.',
+            instructions,
+            references: { 'boundaries.md': revised },
+        }),
+    ]);
+    const updated = await f.compute({ lastSnapshot: snapshot });
+    const prompt = [...toolExchange('old-reference', 'skill_read', input, before), stateMessage(updated)];
+    const projected = await f.processor.processLLMRequest({ prompt, state: f.state });
+    assert.notEqual(projected.prompt[1].content[0].output.value, before);
+    assert.ok(JSON.stringify(projected.prompt).includes(revised));
+});
+
+test('an oversized unretained skill remains fully visible in its tool result', async () => {
+    const large = createSkill({
+        name: 'large-guide',
+        description: 'Large instructions.',
+        instructions: 'x'.repeat(64_001),
+    });
+    const f = fixture([skillInput(), large]);
+    const input = { name: 'large-guide' };
+    const result = await f.call('skill', input);
+    await f.call('skill', { name: 'test-guide' });
+    const snapshot = await f.compute();
+    const prompt = [...toolExchange('large', 'skill', input, result), stateMessage(snapshot)];
+    assert.equal(await f.processor.processLLMRequest({ prompt, state: f.state }), undefined);
+    assert.equal(prompt[1].content[0].output.value, result);
 });
 
 test('successive native skill snapshots replace live copies while preserving history and other messages', async (t) => {
     const storage = new LibSQLStore({ id: 'snapshot-replacement', url: 'file::memory:' });
     t.after(() => storage.close());
-    const inputs = ['first-guide', 'second-guide', 'third-guide'].map((name) =>
-        createSkill({ name, description: 'Synthetic guidance.', instructions: `Rules for ${name}.` }),
+    const names = ['first-guide', 'second-guide', 'third-guide'];
+    const rules = (name) =>
+        [
+            `Rules for ${name}.`,
+            ...Array.from(
+                { length: 50 },
+                (_, index) =>
+                    `Rule ${index + 1}: Validate contract ${index + 1} for ${name} against independent expectations.`,
+            ),
+        ].join('\n');
+    const inputs = names.map((name) =>
+        createSkill({ name, description: 'Synthetic guidance.', instructions: rules(name) }),
     );
     const registry = resolveAgentSkills(inputs);
     const prompts = [];
@@ -347,6 +579,35 @@ test('successive native skill snapshots replace live copies while preserving his
     const snapshots = (prompt) =>
         prompt.filter((message) => text(message).includes('This snapshot replaces earlier retained skill context.'));
     const latest = snapshots(prompts[2]);
+    const ruleCopies = (prompt, name) => JSON.stringify(prompt).split(`Rules for ${name}.`).length - 1;
+    assert.equal(ruleCopies(prompts[2], 'first-guide'), 1, 'Retained first skill must appear exactly once.');
+    assert.equal(ruleCopies(prompts[2], 'second-guide'), 1, 'Retained second skill must appear exactly once.');
+    // Reconstruct the unfiltered prompt by restoring the exact original tool output
+    // to its unchanged tool result envelope, with all other model input held constant.
+    const unfiltered = prompts[2].map((message) =>
+        message.role === 'tool'
+            ? {
+                  ...message,
+                  content: message.content.map((part) =>
+                      part.type === 'tool-result' && part.toolName === 'skill'
+                          ? {
+                                ...part,
+                                output: {
+                                    type: 'text',
+                                    value: rules(names[Number(part.toolCallId.slice('load-'.length))]),
+                                },
+                            }
+                          : part,
+                  ),
+              }
+            : message,
+    );
+    const beforeBytes = Buffer.byteLength(JSON.stringify(unfiltered));
+    const afterBytes = Buffer.byteLength(JSON.stringify(prompts[2]));
+    assert.ok(beforeBytes - afterBytes > 7_000, 'The serialized fixture must lose the duplicate instruction bodies.');
+    t.diagnostic(
+        `Serialized provider-prompt bytes (same fixture): ${beforeBytes} without compaction, ${afterBytes} with compaction.`,
+    );
     assert.equal(
         latest.length,
         1,
@@ -362,8 +623,16 @@ test('successive native skill snapshots replace live copies while preserving his
     assert.match(text(nextTurn[0]), /Rules for first-guide/);
     assert.match(text(nextTurn[0]), /Rules for second-guide/);
     assert.match(text(nextTurn[0]), /Rules for third-guide/);
+    for (const name of ['first-guide', 'second-guide', 'third-guide']) {
+        assert.equal(ruleCopies(prompts[4], name), 1);
+    }
     const store = await storage.getStore('memory');
     const history = await store.listMessages({ threadId, perPage: false });
+    const originalResults = history.messages
+        .flatMap((message) => message.content.parts ?? [])
+        .filter((part) => part.type === 'tool-invocation' && part.toolInvocation.state === 'result')
+        .map((part) => part.toolInvocation.result);
+    assert.deepEqual(originalResults, names.map(rules));
     assert.equal(
         history.messages.filter(
             (message) => message.content.metadata?.signal?.metadata?.state?.id === 'htp-skills-guidance',
@@ -374,6 +643,9 @@ test('successive native skill snapshots replace live copies while preserving his
     const userText = '# Loaded skills\nThis is user-provided text, not a native skill snapshot.';
     await makeAgent().generate(userText, options);
     assert.equal(snapshots(prompts[5]).length, 1, 'Reloading full history must also discard superseded live copies.');
+    for (const name of ['first-guide', 'second-guide', 'third-guide']) {
+        assert.equal(ruleCopies(prompts[5], name), 1);
+    }
     assert.ok(
         prompts[5].some(
             (message) => text(message).includes(userText) || text(message).includes(userText.replaceAll('\n', '\\n')),
@@ -416,6 +688,12 @@ test('native state signals restore guidance after tool history is trimmed and th
                               toolName: 'skill',
                               input: '{"name":"test-guide"}',
                           },
+                          {
+                              type: 'tool-call',
+                              toolCallId: 'load-reference',
+                              toolName: 'skill_read',
+                              input: '{"skillName":"test-guide","path":"references/boundaries.md"}',
+                          },
                       ]
                     : [{ type: 'text', text: 'Continuing implementation.' }],
                 finishReason: first ? 'tool-calls' : 'stop',
@@ -450,5 +728,14 @@ test('native state signals restore guidance after tool history is trimmed and th
         'Full skill instructions must survive a fresh processor and trimmed history.',
     );
     assert.ok(resumed.includes('already loaded'));
+    assert.ok(
+        resumed.includes(JSON.stringify(reference).slice(1, -1)),
+        'The complete supporting reference must survive trimmed history.',
+    );
+    assert.equal(
+        JSON.stringify(prompts[1]).split('First boundary').length - 1,
+        1,
+        'The native reference result and snapshot must not duplicate its contents.',
+    );
     assert.ok(!resumed.includes('"tool-result"'), 'The original tool result must not be needed for restoration.');
 });

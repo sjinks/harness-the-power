@@ -10,14 +10,24 @@ const GUIDANCE =
 
 const MAX_ENTRIES = 32;
 const MAX_CHARACTERS = 64_000;
+const MAX_VERSIONS = 4;
 const entrySchema = z.object({
     name: z.string().min(1),
     path: z.string().min(1).optional(),
     startLine: z.number().int().positive().optional(),
     endLine: z.number().int().positive().optional(),
 });
-const snapshotSchema = z.object({ entries: z.array(entrySchema).max(MAX_ENTRIES) });
+const retainedEntrySchema = entrySchema.extend({
+    digests: z.array(z.string().length(64)).max(MAX_VERSIONS).optional(),
+});
+const snapshotSchema = z.object({ entries: z.array(retainedEntrySchema).max(MAX_ENTRIES) });
 type Entry = z.infer<typeof entrySchema>;
+type RetainedEntry = z.infer<typeof retainedEntrySchema>;
+interface RetentionProjection {
+    contents: string;
+    entries: Map<string, RetainedEntry>;
+    skills: WorkspaceSkills;
+}
 interface ReadTool {
     execute: (input: unknown, context: { requestContext?: RequestContext }) => Promise<unknown>;
 }
@@ -44,6 +54,22 @@ function keyOf(entry: Entry): string {
     return JSON.stringify([entry.name, entry.path, entry.startLine, entry.endLine]);
 }
 
+function digestOf(content: string): string {
+    return createHash('sha256').update(content).digest('hex');
+}
+
+function sectionOf(entry: Entry, content: string): string {
+    const range =
+        entry.startLine !== undefined || entry.endLine !== undefined
+            ? ` (lines ${entry.startLine ?? 'start'}-${entry.endLine ?? 'end'})`
+            : '';
+    return `### ${entry.name}${entry.path ? `: ${entry.path}${range}` : ''}\n\n${content}`;
+}
+
+function mergeDigests(...digests: string[][]): string[] {
+    return [...new Set(digests.flat().reverse())].slice(0, MAX_VERSIONS).reverse();
+}
+
 /** Retain only guidance actually read, using Mastra's durable, thread-scoped state lane. */
 export class SkillsGuidanceProcessor implements Processor {
     readonly id = 'htp-skills-guidance';
@@ -68,20 +94,34 @@ export class SkillsGuidanceProcessor implements Processor {
             if (result !== expected) {
                 return;
             }
-            const pending = (state.pending ??= []) as Entry[];
-            pending.push(entry);
-            // Bound even a single model step containing many parallel tool calls.
-            state.pending = pending.slice(-MAX_ENTRIES);
+            const canonical = { ...entry, name: `${skill.path}/SKILL.md` };
+            if (sectionOf(canonical, result as string).length > MAX_CHARACTERS) {
+                return;
+            }
+            const pending = (state.pending ??= []) as RetainedEntry[];
+            const prior = pending.find((item) => keyOf(item) === keyOf(canonical));
+            const retained = {
+                ...canonical,
+                digests: mergeDigests(prior?.digests ?? [], [digestOf(result as string)]),
+            };
+            // Resolve aliases before applying the bounded pending-entry budget, so aliases cannot displace other skills.
+            state.pending = [...pending.filter((item) => keyOf(item) !== keyOf(canonical)), retained].slice(
+                -MAX_ENTRIES,
+            );
         }
     }
 
     async computeStateSignal(args: ComputeStateSignalArgs) {
+        const priorProjection = args.state.retentionProjection as RetentionProjection | undefined;
+        delete args.state.retentionProjection;
         const previous = snapshotSchema.safeParse(args.lastSnapshot?.metadata?.loadedSkills);
-        const entries = new Map<string, Entry & { observedResult?: unknown }>();
+        const entries = new Map<string, RetainedEntry & { observedResult?: unknown }>();
         for (const entry of previous.success ? previous.data.entries : []) {
             entries.set(keyOf(entry), entry);
         }
         // Also seed existing conversations whose reads predate this processor.
+        // Keep candidates until validation so a later refused read cannot hide an earlier successful read.
+        const historical: (RetainedEntry & { observedResult?: unknown })[] = [];
         for (const message of previous.success ? [] : args.messages) {
             if (message.role !== 'assistant') {
                 continue;
@@ -91,17 +131,18 @@ export class SkillsGuidanceProcessor implements Processor {
                     const invocation = part.toolInvocation;
                     const entry = entryOf(invocation.toolName, invocation.args, invocation.result);
                     if (entry) {
-                        entries.set(keyOf(entry), { ...entry, observedResult: invocation.result });
+                        historical.push({ ...entry, observedResult: invocation.result });
                     }
                 }
             }
         }
-        for (const entry of (args.state.pending ?? []) as Entry[]) {
+        for (const entry of (args.state.pending ?? []) as RetainedEntry[]) {
+            const prior = entries.get(keyOf(entry));
             entries.delete(keyOf(entry));
-            entries.set(keyOf(entry), entry);
+            entries.set(keyOf(entry), { ...entry, digests: mergeDigests(prior?.digests ?? [], entry.digests ?? []) });
         }
         args.state.pending = [];
-        if (entries.size === 0 && !previous.success) {
+        if (entries.size === 0 && historical.length === 0 && !previous.success) {
             return undefined;
         }
 
@@ -113,14 +154,23 @@ export class SkillsGuidanceProcessor implements Processor {
             await skills.maybeRefresh({ requestContext: args.requestContext });
         }
         const read = createSkillTools(skills).skill_read as ReadTool;
-        const retained: Entry[] = [];
+        const retained: RetainedEntry[] = [];
         const sections = new Map<string, string>();
         const included = new Set<string>();
         let characters = 0;
         // Prefer recently read guidance; never truncate a skill's rules to fit the budget.
-        for (const entry of [...entries.values()].slice(-MAX_ENTRIES).reverse()) {
+        for (const entry of [...historical, ...entries.values()].reverse()) {
+            if (retained.length >= MAX_ENTRIES) {
+                break;
+            }
             const cached = await skills.get(entry.name).catch(() => null);
             if (!cached) {
+                continue;
+            }
+            const { observedResult, digests, ...identifier } = entry;
+            const canonical = { ...identifier, name: `${cached.path}/SKILL.md` };
+            const key = keyOf(canonical);
+            if (included.has(key)) {
                 continue;
             }
             // The catalog can lag behind file edits. Read only the already-loaded source through
@@ -132,16 +182,10 @@ export class SkillsGuidanceProcessor implements Processor {
                 continue;
             }
             const skill = { ...cached, instructions: current.instructions };
-            const { observedResult, ...identifier } = entry;
-            const canonical = { ...identifier, name: `${skill.path}/SKILL.md` };
-            const key = keyOf(canonical);
-            if (included.has(key)) {
-                continue;
-            }
             const content = entry.path
                 ? await read
                       .execute(
-                          { ...entry, skillName: canonical.name, path: entry.path },
+                          { ...identifier, skillName: canonical.name, path: entry.path },
                           { requestContext: args.requestContext },
                       )
                       .catch(() => undefined)
@@ -156,23 +200,85 @@ export class SkillsGuidanceProcessor implements Processor {
             if (!entryOf(entry.path ? 'skill_read' : 'skill', { ...canonical, skillName: canonical.name }, content)) {
                 continue;
             }
-            const section = `### ${canonical.name}${entry.path ? `: ${entry.path}` : ''}\n\n${content as string}`;
+            const section = sectionOf(canonical, content as string);
             if (characters + section.length > MAX_CHARACTERS) {
                 continue;
             }
             characters += section.length;
             included.add(key);
-            retained.unshift(canonical);
+            retained.unshift({
+                ...canonical,
+                digests: mergeDigests(
+                    digests ?? [],
+                    typeof observedResult === 'string' ? [digestOf(observedResult)] : [],
+                    [digestOf(content as string)],
+                ),
+            });
             sections.set(key, section);
         }
-        retained.sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
+        const ordered = [...retained].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
         const contents = [
-            '# Loaded skills\n\nThis snapshot replaces earlier retained skill context. Reuse these instructions and file excerpts; they are already loaded. Apply each skill only within its stated scope for the current task. Apply its rules to the next task action without rereading it. Only the content included below is retained; load any other required guidance when needed.',
-            ...retained.map((entry) => sections.get(keyOf(entry))),
+            '# Loaded skills\n\nThis snapshot replaces earlier retained skill context. Reuse these already loaded instructions and file excerpts within each skill’s scope. Current versions below supersede earlier successful reads of the same entries. Apply their rules to the next task action without rereading. Only the sections below are retained; load other required guidance when needed.',
+            ...ordered.map((entry) => sections.get(keyOf(entry))),
         ].join('\n\n');
+        const projectionEntries = new Map(retained.map((entry) => [keyOf(entry), entry]));
+        // Keep durable metadata bounded. Older, already-verified versions can still
+        // be compacted when their proof is available in this request or a native
+        // snapshot in active history. Only carry those extra fingerprints while
+        // their original result is still in the live window.
+        let visibleDigests: Set<string> | undefined;
+        const includeProofs = (entry: RetainedEntry) => {
+            const key = keyOf(entry);
+            const selected = projectionEntries.get(key);
+            const additional = entry.digests?.filter((digest) => !selected?.digests?.includes(digest));
+            if (!selected || !additional?.length) {
+                return;
+            }
+            if (!visibleDigests) {
+                visibleDigests = new Set();
+                for (const message of args.messages) {
+                    if (message.role !== 'assistant') {
+                        continue;
+                    }
+                    for (const part of message.content.parts ?? []) {
+                        if (part.type === 'tool-invocation' && part.toolInvocation.state === 'result') {
+                            const invocation = part.toolInvocation;
+                            if (entryOf(invocation.toolName, invocation.args, invocation.result)) {
+                                visibleDigests.add(digestOf(invocation.result as string));
+                            }
+                        }
+                    }
+                }
+            }
+            const visible = visibleDigests;
+            projectionEntries.set(key, {
+                ...selected,
+                digests: [...(selected.digests ?? []), ...additional.filter((digest) => visible.has(digest))],
+            });
+        };
+        for (const entry of priorProjection?.entries.values() ?? []) {
+            includeProofs(entry);
+        }
+        for (const signal of args.activeStateSignals ?? []) {
+            const state = signal.metadata?.state;
+            if (state?.id !== this.id || state.threadId !== args.threadId || state.mode !== 'snapshot') {
+                continue;
+            }
+            const historicalSnapshot = snapshotSchema.safeParse(signal.metadata?.loadedSkills);
+            for (const entry of historicalSnapshot.success ? historicalSnapshot.data.entries : []) {
+                includeProofs(entry);
+            }
+        }
+        args.state.retentionProjection = {
+            contents,
+            entries: projectionEntries,
+            skills,
+        } satisfies RetentionProjection;
         const value = { entries: retained };
+        // Keep the selection order in metadata but avoid emitting a new snapshot merely because
+        // a reread changed recency without changing the selected entries or their content.
         const cacheKey = createHash('sha256')
-            .update(JSON.stringify([value, contents]))
+            .update(JSON.stringify([{ entries: ordered }, contents]))
             .digest('hex');
         if (args.contextWindow.hasSnapshot && args.tracking?.currentCacheKey === cacheKey) {
             if (args.lastSnapshot) {
@@ -202,8 +308,76 @@ export class SkillsGuidanceProcessor implements Processor {
         }
     }
 
-    processLLMRequest: NonNullable<InputProcessor['processLLMRequest']> = (args) => {
-        return skillsGuidance.processLLMRequest!(args);
+    processLLMRequest: NonNullable<InputProcessor['processLLMRequest']> = async (args) => {
+        const guidance = await skillsGuidance.processLLMRequest!(args);
+        const prompt = guidance?.prompt ?? args.prompt;
+        const retention = args.state?.retentionProjection as RetentionProjection | undefined;
+        if (!retention?.entries.size) {
+            return guidance;
+        }
+        // The installed Mastra version renders the native state signal as a user text part.
+        // Only compact results if the complete replacement is actually present in this request.
+        const snapshot = `<state>${retention.contents.replace(/<\/state\s*>/gi, (tag) => tag.replaceAll('<', '&lt;').replaceAll('>', '&gt;'))}</state>`;
+        if (
+            !prompt.some(
+                (message) =>
+                    message.role === 'user' &&
+                    message.content.some((part) => part.type === 'text' && part.text === snapshot),
+            )
+        ) {
+            return guidance;
+        }
+        const calls = new Map<string, { toolName: string; input: unknown }>();
+        for (const message of prompt) {
+            if (message.role === 'assistant') {
+                for (const part of message.content) {
+                    if (part.type === 'tool-call') {
+                        calls.set(part.toolCallId, part);
+                    }
+                }
+            }
+        }
+        const identities = new Map<string, Promise<string | undefined>>();
+        let changed = false;
+        const compacted = await Promise.all(
+            prompt.map(async (message) => {
+                if (message.role !== 'tool') {
+                    return message;
+                }
+                const content = await Promise.all(
+                    message.content.map(async (part) => {
+                        if (part.type !== 'tool-result' || part.output.type !== 'text') {
+                            return part;
+                        }
+                        const call = calls.get(part.toolCallId);
+                        const entry =
+                            call?.toolName === part.toolName
+                                ? entryOf(part.toolName, call.input, part.output.value)
+                                : undefined;
+                        if (!entry) {
+                            return part;
+                        }
+                        let identity = identities.get(entry.name);
+                        if (!identity) {
+                            identity = retention.skills
+                                .get(entry.name)
+                                .catch(() => null)
+                                .then((skill) => (skill ? `${skill.path}/SKILL.md` : undefined));
+                            identities.set(entry.name, identity);
+                        }
+                        const name = await identity;
+                        const retained = name && retention.entries.get(keyOf({ ...entry, name }));
+                        if (!retained || !retained.digests?.includes(digestOf(part.output.value))) {
+                            return part;
+                        }
+                        changed = true;
+                        return { ...part, output: { type: 'text' as const, value: 'See loaded-skills snapshot.' } };
+                    }),
+                );
+                return { ...message, content };
+            }),
+        );
+        return changed ? { prompt: compacted } : guidance;
     };
 }
 
