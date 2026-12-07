@@ -110,19 +110,24 @@ test('the working budget bounds large models and refreshes thresholds without en
     const configuration = async () =>
         (await memory.forModel('fixture/large')).getMergedThreadConfig().observationalMemory;
     const defaults = await configuration();
-    assert.equal(defaults.observation.messageTokens, 38_400);
-    assert.equal(defaults.reflection.observationTokens, 12_000);
+    assert.equal(defaults.observation.messageTokens, 661_628, 'Auto uses the model budget without a fixed ceiling');
+    assert.equal(defaults.reflection.observationTokens, 16_000);
     await (await memory.forModel('fixture/large')).createThread({ threadId: 'working-budget', resourceId: 'working' });
     assert.equal(
         (await memory.contextWindow('working-budget', 'working', 'fixture/large')).workingContextTokens,
-        60_000,
+        843_036,
     );
+    settings.update({ workingContextTokens: 60_000 });
+    assert.equal((await configuration()).observation.messageTokens, 38_400);
+    assert.equal((await configuration()).reflection.observationTokens, 12_000);
     settings.update({ workingContextTokens: 40_000 });
     assert.equal((await configuration()).observation.messageTokens, 25_600);
     assert.equal(
         (await memory.contextWindow('working-budget', 'working', 'fixture/large')).workingContextTokens,
         40_000,
     );
+    settings.update({ workingContextTokens: null });
+    assert.equal((await configuration()).observation.messageTokens, 661_628, 'returning to Auto removes the ceiling');
     settings.update({ workingContextTokens: 60_000, compactionModelId: 'fixture/small' });
     assert.equal(
         (await configuration()).observation.messageTokens,
@@ -150,13 +155,13 @@ test('working budget settings migrate old files and reject invalid updates atomi
     const { settingsFile } = await fixture(context);
     await writeFile(settingsFile, JSON.stringify({ compactionThresholdPercent: 65 }));
     const settings = new SettingsStore(settingsFile);
-    assert.equal(settings.get().workingContextTokens, 60_000);
+    assert.equal(settings.get().workingContextTokens, null);
     assert.equal(settings.get().compactionThresholdPercent, 65);
-    for (const value of [1_024, 10_000_000, 45_000]) {
+    for (const value of [null, 1_024, 10_000_000, 45_000]) {
         settings.update({ workingContextTokens: value });
         assert.equal(new SettingsStore(settingsFile).get().workingContextTokens, value);
     }
-    for (const value of [1_023, 10_000_001, 40_000.5, null, '60000']) {
+    for (const value of [1_023, 10_000_001, 40_000.5, '60000']) {
         assert.throws(() => settings.update({ workingContextTokens: value, compactionThresholdPercent: 1 }), {
             status: 400,
         });
@@ -164,7 +169,7 @@ test('working budget settings migrate old files and reject invalid updates atomi
         assert.equal(new SettingsStore(settingsFile).get().compactionThresholdPercent, 65);
     }
     await writeFile(settingsFile, JSON.stringify({ workingContextTokens: -1 }));
-    assert.equal(new SettingsStore(settingsFile).get().workingContextTokens, 60_000);
+    assert.equal(new SettingsStore(settingsFile).get().workingContextTokens, null);
 });
 
 test('compaction settings persist and invalid settings leave the saved values intact', async (context) => {

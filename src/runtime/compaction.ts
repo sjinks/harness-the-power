@@ -15,7 +15,7 @@ const CATALOG_TTL_MS = 5 * 60_000;
 const CATALOG_RETRY_MS = 30_000;
 const MAX_MEMORY_CONFIGURATIONS = 32;
 const CONTINUATION_GUIDANCE =
-    'Preserve confirmed findings, relevant file paths and line ranges, completed inspection, remaining concrete uncertainties, and the next actionable task step. Retain small exact code excerpts needed for an outstanding edit. Distinguish already-inspected code from code still needed. Do not turn a completed investigation into a generic instruction to continue inspecting; when a fix is established, preserve that fix as the next action. Do not invent findings or advance work that has not actually been done.';
+    'Preserve a coding-task continuation checkpoint: the active user request and latest corrections, constraints and preferences, current progress and key decisions, confirmed findings, relevant file paths and line ranges, edits already made, completed validation and its outcomes, unresolved blockers, and concrete next actions. Retain small exact code excerpts needed for an outstanding edit. Distinguish completed inspection from code still needed and passing checks from failed or unrun checks. Do not turn a completed investigation into a generic instruction to continue inspecting; when a fix is established, preserve that fix as the next action. Do not invent findings or advance work that has not actually been done.';
 
 const tokens = z.number().int().positive();
 const modelLimits = z.object({
@@ -369,7 +369,11 @@ export class CompactionMemory {
             sessionLimits,
             summaryModel === modelId ? sessionLimits : this.#limits(summaryModel, fallback),
         ]);
-        const budget = Math.min(settings.workingContextTokens, conversationBudget(model), conversationBudget(summary));
+        const budget = Math.min(
+            settings.workingContextTokens ?? Infinity,
+            conversationBudget(model),
+            conversationBudget(summary),
+        );
         const observationTokens = Math.max(1, Math.min(16_000, Math.floor(budget / 5)));
         const messageTokens = Math.max(
             1,
