@@ -135,18 +135,25 @@ In **Settings → Agent → Git**, set **Commit co-author** to `Name <email>` to
 ### Context compaction
 
 Long conversations are automatically summarized while their original messages remain in the transcript. In
-**Settings → Agent → Context compaction**, choose a summarizing model, a fallback context window, and a trigger percentage.
+**Settings → Agent → Context compaction**, choose a summarizing model, a fallback context window, a working context budget,
+and a trigger percentage. The working budget defaults to 60,000 tokens, independent of the provider's maximum capacity.
 By default the session’s model summarizes, the fallback is 32,768 tokens, and summarization starts at 80% of the
 conversation budget. The runtime uses provider-specific limits from [models.dev](https://models.dev/) when available
 and accounts for a smaller window allocated by Ollama. ChatGPT model IDs use the matching OpenAI catalog entry;
 unknown models or an unavailable catalog use the configured fallback, not an assumed large context window. The
-smaller of the session model’s and summarizer’s budgets controls automatic compaction. The conversation budget
+smallest of the working budget and the session model’s and summarizer’s budgets controls automatic compaction. The conversation budget
 leaves room for instructions, tools, earlier summaries, and replies, so the trigger is below the selected percentage
 of the model’s advertised context window. Summaries preserve confirmed findings, completed inspection, and concrete
 next actions rather than restarting a generic investigation.
 
+For a large model, the defaults reserve 12,000 tokens for summaries and trigger observation at 38,400 message tokens,
+leaving 9,600 tokens of headroom within the working budget. This targets roughly 50,400 retained tokens before observation,
+balancing earlier summarization with room for task continuity. Smaller provider input limits and summarizer windows still win.
+This is a compaction trigger, not a hard cap on the full provider prompt: tool output, estimation differences, summaries,
+and a failed summarization can exceed it. Setting changes apply to the next run and context refresh; stored history is preserved.
+
 The chat shows compaction progress, completion, and failures. The **Retained context** indicator near the composer estimates
-retained messages and summaries against the model's context window; its tooltip identifies a configured fallback
+retained messages and summaries against the effective working budget; its tooltip also shows model capacity and a configured fallback
 when the model's limit is unknown. This estimate excludes agent instructions, tool definitions, and in-flight changes.
 
 Use **`/context`** (or click the indicator) to inspect retained context and copy its JSON. **`/context copy`** copies it

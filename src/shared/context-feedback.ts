@@ -51,8 +51,9 @@ export function compactionFeedback(
 
 /** Native memory counts are estimates of retained context, never accumulated billing usage. */
 export function contextWindowPercent(usage: ContextWindowUsage): number {
-    if (usage.contextWindowTokens <= 0) {
+    const budget = usage.workingContextTokens ?? usage.contextWindowTokens;
+    if (budget <= 0) {
         return 0;
     }
-    return Math.max(0, (usage.estimatedTokens / usage.contextWindowTokens) * 100);
+    return Math.max(0, (usage.estimatedTokens / budget) * 100);
 }

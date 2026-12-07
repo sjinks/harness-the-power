@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
     DEFAULT_COMPACTION_CONTEXT_TOKENS,
     DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+    DEFAULT_WORKING_CONTEXT_TOKENS,
     MAX_COMPACTION_CONTEXT_TOKENS,
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../shared/compaction.js';
@@ -38,6 +39,7 @@ const modelId = z
 const compactionPatch = z
     .object({
         compactionContextTokens: contextTokens,
+        workingContextTokens: contextTokens,
         compactionThresholdPercent: thresholdPercent,
         compactionModelId: modelId,
     })
@@ -62,6 +64,7 @@ const DEFAULTS: AppSettings = {
     gitCoAuthor: DEFAULT_GIT_CO_AUTHOR,
     systemPrompt: null,
     compactionContextTokens: DEFAULT_COMPACTION_CONTEXT_TOKENS,
+    workingContextTokens: DEFAULT_WORKING_CONTEXT_TOKENS,
     compactionThresholdPercent: DEFAULT_COMPACTION_THRESHOLD_PERCENT,
     codeMode: false,
     conversationTracing: false,
@@ -158,6 +161,7 @@ export class SettingsStore {
             compactionContextTokens: contextTokens
                 .catch(DEFAULTS.compactionContextTokens)
                 .parse(saved.compactionContextTokens),
+            workingContextTokens: contextTokens.catch(DEFAULTS.workingContextTokens).parse(saved.workingContextTokens),
             compactionThresholdPercent: thresholdPercent
                 .catch(DEFAULTS.compactionThresholdPercent)
                 .parse(saved.compactionThresholdPercent),

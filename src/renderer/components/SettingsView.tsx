@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 import {
     DEFAULT_COMPACTION_CONTEXT_TOKENS,
     DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+    DEFAULT_WORKING_CONTEXT_TOKENS,
     MAX_COMPACTION_CONTEXT_TOKENS,
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../../shared/compaction';
@@ -562,6 +563,18 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             min={MIN_COMPACTION_CONTEXT_TOKENS}
                             max={MAX_COMPACTION_CONTEXT_TOKENS}
                             onSave={(compactionContextTokens) => save({ compactionContextTokens })}
+                        />
+                    </Row>
+                    <Row
+                        label="Working context budget"
+                        hint="Preferred conversation tokens, including summaries. Smaller model limits still apply; compaction starts before this budget fills."
+                    >
+                        <NumberSetting
+                            label="Working context budget"
+                            value={settings?.workingContextTokens ?? DEFAULT_WORKING_CONTEXT_TOKENS}
+                            min={MIN_COMPACTION_CONTEXT_TOKENS}
+                            max={MAX_COMPACTION_CONTEXT_TOKENS}
+                            onSave={(workingContextTokens) => save({ workingContextTokens })}
                         />
                     </Row>
                     <Row

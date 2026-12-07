@@ -495,6 +495,8 @@ export interface AppSettings extends ExecutionSettings {
     /** Text that replaces the built-in base prompt. Null uses the built-in prompt. */
     systemPrompt: string | null;
     compactionContextTokens: number;
+    /** Preferred retained conversation budget, bounded further by both models' capacities. */
+    workingContextTokens: number;
     compactionThresholdPercent: number;
     /** Null or omitted follows the session's model. */
     compactionModelId?: string | null;
