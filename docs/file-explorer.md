@@ -29,6 +29,17 @@ Case-only staging is not a single atomic rename and can be interrupted by proces
 sibling left by an interrupted operation contains the original entry, not disposable scratch data.
 
 Open workspace roots, including roots registered beneath another workspace, must be closed before they or their
-ancestors can be renamed or deleted from the Explorer. This avoids leaving sessions, language servers and editors
-associated with a path that no longer exists. Ordinary renamed editor tabs retain their identities and unsaved state.
-Successful mutations refresh the file tree and schedule Git status refresh for the selected workspace.
+ancestors can be renamed or deleted from the Explorer. The runtime checks filesystem identity immediately before
+mutation, including entries reached through directory links and case aliases. Renaming or deleting a link itself does
+not protect or reconcile its target as though the target had moved.
+
+The renderer submits its current editor paths with the mutation. Before changing the filesystem, the runtime identifies
+affected directory entries and returns the editor IDs to close or remap, including workspace-relative paths. Distinct
+hardlink entries and distinct entries on case-sensitive volumes remain separate. Ordinary renamed editor tabs retain
+their identities, workspace associations and unsaved state. Editors whose paths changed while a request was pending
+are not overwritten by a stale response. Successful mutations refresh the file tree and schedule Git status refresh
+for the selected workspace.
+
+Identity capture, the workspace registry check and mutation run synchronously in the runtime. They are not a filesystem
+transaction against concurrent external processes: another process can still change directory entries between system
+calls. Identity read failures other than missing/stale editor paths stop the mutation and are shown to the user.

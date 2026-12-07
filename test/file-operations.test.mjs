@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createEntry, deleteEntry, renameEntry } from '../dist/runtime/files.js';
+import { mutateEntry } from '../dist/runtime/file-mutations.js';
 
 function fixture(t) {
     const root = fs.mkdtempSync(join(tmpdir(), 'htp-file-operations-'));
@@ -115,6 +116,80 @@ test('case-only staging succeeds and leaves no temporary entry', (t) => {
     renameEntry(source, target);
     assert.deepEqual(fs.readdirSync(root), ['Notes']);
     assert.equal(fs.readFileSync(target, 'utf8'), 'KEEP_FILE');
+});
+
+test('mutation identity distinguishes a separate hardlink entry from a directory-link alias', (t) => {
+    const root = fixture(t);
+    const source = join(root, 'source');
+    const target = join(root, 'target');
+    const hardlink = join(root, 'hardlink');
+    const alias = join(root, 'alias');
+    createEntry(source, 'file', 'KEEP_HARDLINK');
+    fs.linkSync(source, hardlink);
+    fs.symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const result = mutateEntry(
+        source,
+        target,
+        [],
+        [
+            { id: 'alias', path: join(alias, 'source'), workspacePath: root },
+            { id: 'hardlink', path: hardlink, workspacePath: root },
+        ],
+    );
+    const wire = (path) => (process.platform === 'win32' ? path.replaceAll('\\', '/') : path);
+    assert.deepEqual(result.affectedTabs, [
+        {
+            id: 'alias',
+            previousPath: join(alias, 'source'),
+            path: wire(join(fs.realpathSync(root), 'target')),
+            relativePath: 'target',
+        },
+    ]);
+    assert.equal(fs.readFileSync(hardlink, 'utf8'), 'KEEP_HARDLINK');
+    assert.equal(fs.readFileSync(target, 'utf8'), 'KEEP_HARDLINK');
+    assert.equal(fs.existsSync(source), false);
+});
+
+test('invalid editor snapshots and failed identity reads reject before mutation', (t) => {
+    const root = fixture(t);
+    const source = join(root, 'source');
+    const target = join(root, 'target');
+    createEntry(source, 'file', 'UNCHANGED');
+    for (const tabs of [
+        null,
+        {},
+        [{ id: 'bad', path: 'relative' }],
+        [{ id: 'bad', path: source, workspacePath: 42 }],
+    ]) {
+        assert.throws(() => mutateEntry(source, target, [], tabs), { status: 400 });
+        assert.equal(fs.readFileSync(source, 'utf8'), 'UNCHANGED');
+        assert.equal(fs.existsSync(target), false);
+    }
+    const lstatSync = fs.lstatSync;
+    // Permission bits are not a reliable failure fixture under privileged runners; inject only the failed metadata read.
+    const mocked = t.mock.method(fs, 'lstatSync', (path, options) => {
+        if (path === source) {
+            throw Object.assign(new Error('identity read denied'), { code: 'EACCES' });
+        }
+        return lstatSync(path, options);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+        mocked.mock.restore();
+        syncBuiltinESMExports();
+    });
+    assert.throws(() => mutateEntry(source, target, [root]), { code: 'EACCES' });
+    assert.equal(fs.readFileSync(source, 'utf8'), 'UNCHANGED');
+    assert.equal(fs.existsSync(target), false);
+});
+
+test('editor snapshot limit accepts the boundary and rejects one extra entry without filesystem effects', (t) => {
+    const root = fixture(t);
+    const source = join(root, 'already-missing');
+    const tabs = Array.from({ length: 10000 }, (_, index) => ({ id: String(index), path: source }));
+    assert.deepEqual(mutateEntry(source, undefined, [], tabs), { affectedTabs: [] });
+    assert.throws(() => mutateEntry(source, undefined, [], [...tabs, tabs[0]]), { status: 400 });
+    assert.deepEqual(fs.readdirSync(root), []);
 });
 
 test('a case-only collision restores the source without changing a distinct destination', (t) => {

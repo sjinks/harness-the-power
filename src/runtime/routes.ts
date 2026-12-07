@@ -21,7 +21,8 @@ import type {
     ToolListing,
 } from '../shared/protocol.js';
 import { collectFileContext } from './file-context.js';
-import { createEntry, deleteEntry, listDirectory, readFileContent, renameEntry, writeFileContent } from './files.js';
+import { createEntry, listDirectory, readFileContent, writeFileContent } from './files.js';
+import { mutateEntry } from './file-mutations.js';
 import { gitDiff, gitShow, gitStatus } from './git.js';
 import { isLspServerAvailable } from './lsp-config.js';
 import { runtimeEvents } from './events.js';
@@ -701,14 +702,24 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ ok: true });
         }),
         route('/htp/fs/delete', 'POST', async (c) => {
-            const { path } = await body<{ path: string }>(c);
-            deleteEntry(editableFile(services, path));
-            return c.json({ ok: true });
+            const { path, tabs } = await body<{ path: string; tabs?: unknown }>(c);
+            const result = mutateEntry(
+                editableFile(services, path),
+                undefined,
+                services.workspaces.list().flatMap((workspace) => (workspace.path ? [workspace.path] : [])),
+                tabs,
+            );
+            return c.json({ ok: true, ...result });
         }),
         route('/htp/fs/rename', 'POST', async (c) => {
-            const { path, newPath } = await body<{ path: string; newPath: string }>(c);
-            renameEntry(editableFile(services, path), editableFile(services, newPath));
-            return c.json({ ok: true });
+            const { path, newPath, tabs } = await body<{ path: string; newPath: string; tabs?: unknown }>(c);
+            const result = mutateEntry(
+                editableFile(services, path),
+                editableFile(services, newPath),
+                services.workspaces.list().flatMap((workspace) => (workspace.path ? [workspace.path] : [])),
+                tabs,
+            );
+            return c.json({ ok: true, ...result });
         }),
 
         route('/htp/git/status', 'GET', async (c) => {

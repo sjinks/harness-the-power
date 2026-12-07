@@ -1,4 +1,11 @@
+import type { FileMutationTab } from '../../shared/file-mutations';
 import type { AppController } from '../state/controller';
+
+function mutationTabs(app: AppController): FileMutationTab[] {
+    return app.state.tabs.flatMap((tab) =>
+        tab.path ? [{ id: tab.id, path: tab.path, workspacePath: tab.workspacePath }] : [],
+    );
+}
 
 export interface FileTarget {
     path: string;
@@ -153,17 +160,23 @@ export async function runFileCommand(app: AppController, target: FileTarget, com
             return;
         }
         requireMovableEntry(app, path);
-        await app.api.renameEntry(path, destination);
+        const result = await app.api.renameEntry(path, destination, mutationTabs(app));
+        const updates = result?.affectedTabs;
         app.set((state) => ({
             tabs: state.tabs.map((tab) => {
-                if (!tab.path || !containsPath(path, tab.path)) {
+                const update = updates?.find((entry) => entry.id === tab.id && entry.previousPath === tab.path);
+                // Older runtimes only acknowledge the mutation; retain lexical reconciliation for them.
+                if (updates && !update?.path) {
                     return tab;
                 }
-                const next = destination + normalizedPath(tab.path, windows).slice(path.length);
+                if (!updates && (!tab.path || !containsPath(path, tab.path))) {
+                    return tab;
+                }
+                const next = update?.path ?? destination + normalizedPath(tab.path!, windows).slice(path.length);
                 return {
                     ...tab,
                     path: next,
-                    relativePath: relativeFilePath(tab.workspacePath ?? workspacePath, next),
+                    relativePath: update?.relativePath ?? relativeFilePath(tab.workspacePath ?? workspacePath, next),
                     title: tab.kind === 'file' ? next.slice(next.lastIndexOf('/') + 1) : tab.title,
                 };
             }),
@@ -182,8 +195,15 @@ export async function runFileCommand(app: AppController, target: FileTarget, com
         return;
     }
     requireMovableEntry(app, path);
-    await app.api.deleteEntry(path);
-    for (const tab of app.state.tabs.filter((tab) => tab.path && containsPath(path, tab.path))) {
+    const result = await app.api.deleteEntry(path, mutationTabs(app));
+    const updates = result?.affectedTabs;
+    const affectedTabs = app.state.tabs.filter((tab) => {
+        if (updates) {
+            return updates.some((entry) => entry.id === tab.id && entry.previousPath === tab.path);
+        }
+        return tab.path && containsPath(path, tab.path);
+    });
+    for (const tab of affectedTabs) {
         app.closeTab(tab.id);
     }
     refreshAfterMutation(app, workspacePath);

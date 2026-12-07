@@ -1,4 +1,5 @@
 import { MastraClient } from '@mastra/client-js';
+import type { FileMutationResult, FileMutationTab } from '../../shared/file-mutations';
 import type { FileContextSnapshot } from '../../shared/file-context';
 import type { AgentMemoryView, MemoryOwner } from '../../shared/agent-memory';
 import type { RunStatusSnapshot } from '../../shared/run-status';
@@ -422,12 +423,12 @@ export class Api {
         return this.#request('POST', '/htp/fs/create', { path, type, content });
     }
 
-    deleteEntry(path: string): Promise<void> {
-        return this.#request('POST', '/htp/fs/delete', { path });
+    deleteEntry(path: string, tabs?: FileMutationTab[]): Promise<FileMutationResult> {
+        return this.#request('POST', '/htp/fs/delete', { path, tabs });
     }
 
-    renameEntry(path: string, newPath: string): Promise<void> {
-        return this.#request('POST', '/htp/fs/rename', { path, newPath });
+    renameEntry(path: string, newPath: string, tabs?: FileMutationTab[]): Promise<FileMutationResult> {
+        return this.#request('POST', '/htp/fs/rename', { path, newPath, tabs });
     }
 
     gitStatus(workspacePath: string): Promise<GitStatus> {
