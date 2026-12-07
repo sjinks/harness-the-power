@@ -10,7 +10,7 @@ import test from 'node:test';
 import { RuntimeStorage } from '../dist/runtime/storage.js';
 import { Memory } from '@mastra/memory';
 import { SpanType } from '@mastra/core/observability';
-import { exportSessionDiagnostics } from '../dist/runtime/session-diagnostics.js';
+import { exportSessionDiagnostics, initializeDiagnosticAttachmentRoot } from '../dist/runtime/session-diagnostics.js';
 
 const instant = new Date('2026-01-01T00:00:00.000Z');
 const traceId = '1'.repeat(32);
@@ -191,7 +191,12 @@ async function fixture(t) {
             otherThreadsContext: 'UNRELATED_CONTEXT_CONTENT',
         }),
     };
-    return { options, storage, memory, observability, directory, attachment, messages, span };
+    const protect = async (path) => {
+        const root = await initializeDiagnosticAttachmentRoot(path);
+        t.after(async () => root.handle?.close());
+        return root;
+    };
+    return { options, storage, memory, observability, directory, attachment, messages, span, protect };
 }
 
 test('portable diagnostics preserve native history, structured failures, traces, state and available attachment bytes', async (t) => {
@@ -583,6 +588,7 @@ for (const destination of ['outside', 'protected']) {
                 await f.memory.saveMessages({
                     messages: [message('racing-file', 12, 'user', [{ type: 'file', url: './race/payload.bin' }])],
                 });
+                const protection = await f.protect(target);
                 const open = fs.open;
                 let swapped = false;
                 // Interpose only at the OS-open boundary to deterministically schedule a
@@ -612,7 +618,7 @@ for (const destination of ['outside', 'protected']) {
                     mocked.mock.restore();
                     syncBuiltinESMExports();
                 });
-                const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [target] });
+                const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [protection] });
                 assert.equal(swapped, true, 'the race must occur at the intended file-system boundary');
                 const asset = bundle.assets.find((asset) => asset.messageId === 'racing-file');
                 if (phase === 'before-directory-open') {
@@ -645,6 +651,7 @@ test(
         await f.memory.saveMessages({
             messages: [message('directory-race', 13, 'user', [{ type: 'file', url: './race/payload.bin' }])],
         });
+        const protection = await f.protect(protectedRoot);
         const open = fs.open;
         let moved = false;
         // Only schedule real filesystem moves at the open boundary. Recreate the
@@ -663,7 +670,7 @@ test(
             mocked.mock.restore();
             syncBuiltinESMExports();
         });
-        const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [protectedRoot] });
+        const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [protection] });
         assert.equal(moved, true);
         assert.equal((await stat(ancestor, { bigint: true })).ino, identity.ino);
         assert.equal((await fs.lstat(ancestor)).isSymbolicLink(), false);
@@ -695,6 +702,7 @@ for (const relocated of ['directory', 'file', 'new-file']) {
             await f.memory.saveMessages({
                 messages: [message('descendant-race', 15, 'user', [{ type: 'file', url: './race/payload.bin' }])],
             });
+            const protection = await f.protect(protectedRoot);
             const open = fs.open;
             let moved = false;
             // Interpose only to schedule real renames after path validation and
@@ -726,7 +734,7 @@ for (const relocated of ['directory', 'file', 'new-file']) {
                 mocked.mock.restore();
                 syncBuiltinESMExports();
             });
-            const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [protectedRoot] });
+            const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [protection] });
             assert.equal(moved, true, 'the relocation must occur at the intended open boundary');
             assert.equal((await stat(protectedRoot, { bigint: true })).ino, rootIdentity.ino);
             assert.equal((await stat(join(ancestor, 'payload.bin'))).nlink, 1);
@@ -761,7 +769,10 @@ test(
         await f.memory.saveMessages({
             messages: [message('hard-link', 14, 'user', [{ type: 'file', url: './alias.db' }])],
         });
-        const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [protectedRoot] });
+        const bundle = await exportSessionDiagnostics({
+            ...f.options,
+            excludedAttachmentRoots: [await f.protect(protectedRoot)],
+        });
         const asset = bundle.assets.find((asset) => asset.messageId === 'hard-link');
         assert.equal(asset.status, 'missing');
         assert.equal(asset.data, undefined);
@@ -776,7 +787,7 @@ test('unavailable protected roots disable local embedding but preserve inline by
     const f = await fixture(t);
     const bundle = await exportSessionDiagnostics({
         ...f.options,
-        excludedAttachmentRoots: [join(f.directory, 'absent-runtime')],
+        excludedAttachmentRoots: [await f.protect(join(f.directory, 'absent-runtime'))],
     });
     assert.equal(bundle.sessions[0].messages.length, 3);
     assert.equal(bundle.assets.find((asset) => asset.source?.endsWith('attached.bin')).status, 'missing');
@@ -792,6 +803,7 @@ test(
         const root = join(f.options.workspace.path, '.runtime');
         await mkdir(join(root, 'credentials'), { recursive: true });
         await symlink(join(f.directory, 'unavailable'), join(root, 'credentials', 'linked-store'));
+        const protection = await f.protect(root);
         const open = fs.open;
         const handles = [];
         // Observe real descriptors only; the unsupported descendant is a real symlink.
@@ -805,7 +817,7 @@ test(
             mocked.mock.restore();
             syncBuiltinESMExports();
         });
-        const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [root] });
+        const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [protection] });
         assert.equal(bundle.assets.find((asset) => asset.source?.endsWith('attached.bin')).status, 'missing');
         assert.equal(bundle.assets.find((asset) => asset.source?.startsWith('data:')).data, 'AP8P');
         assert.equal(bundle.sessions[0].messages.length, 3);
@@ -827,6 +839,7 @@ test(
         const root = join(f.options.workspace.path, '.runtime');
         await mkdir(join(root, 'credentials'), { recursive: true });
         await writeFile(join(root, 'credentials', 'token'), 'PROTECTED_FIXTURE_TOKEN');
+        const protection = await f.protect(root);
         const open = fs.open;
         const handles = [];
         const mocked = t.mock.method(fs, 'open', async (...args) => {
@@ -843,7 +856,7 @@ test(
             throw new Error('History unavailable');
         });
         await assert.rejects(
-            exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [root] }),
+            exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [protection] }),
             /History unavailable/,
         );
         assert.ok(handles.length > 0);
@@ -858,7 +871,7 @@ test('attachment references cannot copy application stores even when the workspa
     const bundle = await exportSessionDiagnostics({
         ...f.options,
         workspace: { ...f.options.workspace, path: f.directory },
-        excludedAttachmentRoots: [f.directory],
+        excludedAttachmentRoots: [await f.protect(f.directory)],
     });
     const protectedAsset = bundle.assets.find((asset) => asset.source?.endsWith('excluded-settings.json'));
     assert.equal(protectedAsset.status, 'missing');
@@ -927,3 +940,122 @@ test('export rejects a session outside the requested workspace before reading it
         { status: 404 },
     );
 });
+
+for (const representation of ['data URI', 'inline data']) {
+    test(`base64 ${representation} validates grouping and padding while preserving empty and unpadded bytes`, async (t) => {
+        const f = await fixture(t);
+        const cases = [
+            ['', ''],
+            ['Zg==', 'Zg=='],
+            ['Zg', 'Zg=='],
+            ['Zm8=', 'Zm8='],
+            ['Zm8', 'Zm8='],
+            ['Zm9v', 'Zm9v'],
+            ['==', undefined],
+            ['=', undefined],
+            ['Zg=', undefined],
+            ['Zm8==', undefined],
+            ['Zm9v=', undefined],
+            ['Z', undefined],
+            ['Z===', undefined],
+            ['Z=g=', undefined],
+            ['Zh==', undefined],
+            ['Zm9=', undefined],
+        ];
+        await f.memory.saveMessages({
+            messages: [
+                message(
+                    'base64-padding',
+                    20,
+                    'user',
+                    cases.map(([encoded]) => ({
+                        type: 'file',
+                        mediaType: 'application/octet-stream',
+                        ...(representation === 'data URI'
+                            ? { url: `data:application/octet-stream;base64,${encoded}` }
+                            : { data: encoded }),
+                    })),
+                ),
+            ],
+        });
+        const bundle = await exportSessionDiagnostics(f.options);
+        const assets = bundle.assets.filter((asset) => asset.messageId === 'base64-padding');
+        assert.equal(assets.length, cases.length);
+        for (const [index, [encoded, expected]] of cases.entries()) {
+            assert.equal(assets[index].status, expected === undefined ? 'missing' : 'embedded', encoded);
+            assert.equal(assets[index].data, expected, encoded);
+            assert.equal(
+                assets[index].source,
+                representation === 'data URI' ? `data:application/octet-stream;base64,${encoded}` : encoded,
+            );
+        }
+    });
+}
+
+test('missing inference payload notices belong to the recorded descendant or fall back to the scanned thread', async (t) => {
+    const f = await fixture(t);
+    await f.span('4'.repeat(16), {
+        parentSpanId: '3'.repeat(16),
+        spanType: SpanType.MODEL_INFERENCE,
+        threadId: 'traced-child',
+        resourceId: 'child-resource',
+    });
+    await f.span('5'.repeat(16), {
+        parentSpanId: rootSpanId,
+        spanType: SpanType.MODEL_INFERENCE,
+        threadId: null,
+    });
+    const bundle = await exportSessionDiagnostics(f.options);
+    for (const code of ['missing-model-input', 'missing-model-output', 'unavailable-tool-definitions']) {
+        assert.deepEqual(
+            bundle.completeness
+                .filter((issue) => issue.code === code)
+                .map((issue) => issue.threadId)
+                .sort(),
+            ['root', 'traced-child'],
+            code,
+        );
+    }
+});
+
+test(
+    'runtime root replacement before protected pinning cannot embed credentials from the moved original',
+    { skip: process.platform !== 'linux' },
+    async (t) => {
+        const f = await fixture(t);
+        const workspace = f.options.workspace.path;
+        const root = join(workspace, '.runtime');
+        const moved = join(workspace, 'moved-runtime');
+        await mkdir(root);
+        await writeFile(join(root, 'credential'), 'DO_NOT_EXPORT_ORIGINAL_RUNTIME');
+        await f.memory.saveMessages({
+            messages: [message('root-substitution', 21, 'user', [{ type: 'file', url: './moved-runtime/credential' }])],
+        });
+        const originalIdentity = await stat(root, { bigint: true });
+        const protection = await f.protect(root);
+        const open = fs.open;
+        let swapped = false;
+        // Schedule a real rename/replacement after root realpath but before its descriptor is opened.
+        const mocked = t.mock.method(fs, 'open', async (path, ...args) => {
+            if (!swapped && String(path).endsWith('/.runtime')) {
+                swapped = true;
+                await rename(root, moved);
+                await mkdir(root);
+            }
+            return open(path, ...args);
+        });
+        syncBuiltinESMExports();
+        t.after(() => {
+            mocked.mock.restore();
+            syncBuiltinESMExports();
+        });
+        const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [protection] });
+        assert.equal(swapped, true);
+        assert.equal((await stat(moved, { bigint: true })).ino, originalIdentity.ino);
+        const asset = bundle.assets.find((asset) => asset.messageId === 'root-substitution');
+        assert.equal(asset.status, 'missing');
+        assert.equal(asset.data, undefined);
+        assert.equal(asset.source, './moved-runtime/credential');
+        assert.equal(bundle.assets.find((asset) => asset.source?.startsWith('data:')).data, 'AP8P');
+    },
+);

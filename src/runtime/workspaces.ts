@@ -61,7 +61,7 @@ import { REASONING_SETTING, reasoningEfforts, reasoningSelection, validateEffort
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
 import { DAYBREAK_SETTING } from './daybreak.js';
 import { providerApiKeyName } from './gateways/provider-api-keys.js';
-import { exportSessionDiagnostics } from './session-diagnostics.js';
+import { type DiagnosticAttachmentRoot, exportSessionDiagnostics } from './session-diagnostics.js';
 import { readLatestRecordedContext } from './recorded-context.js';
 import type { SettingsStore } from './settings.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
@@ -199,6 +199,7 @@ export interface WorkspaceManagerOptions {
     appRoot: string;
     /** Folder of the runtime's own data; quick chats keep their plans here, having no workspace. */
     dataDir: string;
+    diagnosticAttachmentRoot: DiagnosticAttachmentRoot;
     copilotHome: string;
     home: string;
     appVersion: string;
@@ -1918,7 +1919,7 @@ export class WorkspaceManager {
             threadId,
             workspace: { path: workspace.path, resourceId: workspace.resourceId, controllerId: workspace.controllerId },
             tracingEnabled: this.#options.settings.get().conversationTracing === true,
-            excludedAttachmentRoots: [this.#options.dataDir],
+            excludedAttachmentRoots: [this.#options.diagnosticAttachmentRoot],
             isRunning: async () => {
                 const live = await workspace.built.controller.getSession(threadId);
                 return this.#routingAborts.has(threadId) || Boolean(live && this.#hasActiveTurn(live, threadId));
