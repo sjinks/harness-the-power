@@ -2,29 +2,31 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FILE_CONTEXT_POLICY, type FileContextSnapshot } from '../../shared/file-context';
 import type { FileEntryInfo } from '../../shared/protocol';
-import { removeContextSelection, setContextDraft } from '../lib/file-context';
+import {
+    beginContextCollection,
+    finishContextCollection,
+    joinContextPath,
+    removeContextSelection,
+    setContextDraft,
+} from '../lib/file-context';
 import { errorMessage } from '../lib/format';
 import type { AppController } from '../state/controller';
 import { Dropdown, DropdownItem, Icon, Spinner } from './ui';
-
-function joinPath(parent: string, name: string): string {
-    return `${parent.endsWith('/') ? parent.slice(0, -1) : parent}/${name}`;
-}
 
 /** Workspace-local multi-picker avoids platform-specific mixed file/directory native-dialog restrictions. */
 function FileContextPicker({
     app,
     workspacePath,
+    scope,
     initial,
     onClose,
-    onPending,
     onCollected,
 }: {
     readonly app: AppController;
     readonly workspacePath: string;
+    readonly scope: string;
     readonly initial?: FileContextSnapshot;
     readonly onClose: () => void;
-    readonly onPending: (pending: boolean) => void;
     readonly onCollected: (snapshot: FileContextSnapshot) => void;
 }): React.ReactNode {
     const dialog = useRef<HTMLDialogElement>(null);
@@ -32,11 +34,14 @@ function FileContextPicker({
     const [entries, setEntries] = useState<FileEntryInfo[]>();
     const [paths, setPaths] = useState(
         () =>
-            new Set(initial?.selections.map((path) => (path === '.' ? workspacePath : joinPath(workspacePath, path)))),
+            new Set(
+                initial?.selections.map((path) =>
+                    path === '.' ? workspacePath : joinContextPath(workspacePath, path),
+                ),
+            ),
     );
     const [error, setError] = useState<string>();
     const [collecting, setCollecting] = useState(false);
-    const locked = useRef(false);
     const mounted = useRef(true);
     useEffect(() => {
         const element = dialog.current;
@@ -82,12 +87,14 @@ function FileContextPicker({
         });
     };
     const collect = async (): Promise<void> => {
-        if (locked.current || !paths.size) {
+        if (!paths.size) {
             return;
         }
-        locked.current = true;
+        const request = beginContextCollection(app, scope);
+        if (!request) {
+            return;
+        }
         setCollecting(true);
-        onPending(true);
         setError(undefined);
         try {
             const snapshot = await app.api.collectFileContext(workspacePath, [...paths]);
@@ -100,8 +107,7 @@ function FileContextPicker({
                 setError(errorMessage(cause));
             }
         } finally {
-            locked.current = false;
-            onPending(false);
+            finishContextCollection(app, scope, request);
             if (mounted.current) {
                 setCollecting(false);
             }
@@ -141,7 +147,7 @@ function FileContextPicker({
                     </p>
                 )}
                 {entries?.map((entry) => {
-                    const path = joinPath(directory, entry.name);
+                    const path = joinContextPath(directory, entry.name);
                     return (
                         <div key={path} className="htp-file-picker__entry">
                             <label>
@@ -204,13 +210,13 @@ export function ComposerFileContext({
     scope,
     workspacePath,
     snapshot,
-    onPending,
+    pending,
 }: {
     readonly app: AppController;
     readonly scope: string;
     readonly workspacePath?: string;
     readonly snapshot?: FileContextSnapshot;
-    readonly onPending: (pending: boolean) => void;
+    readonly pending: boolean;
 }): React.ReactNode {
     const [open, setOpen] = useState(false);
     return (
@@ -227,7 +233,7 @@ export function ComposerFileContext({
                 {(close) => (
                     <DropdownItem
                         icon="folder-open"
-                        disabled={!workspacePath}
+                        disabled={!workspacePath || pending}
                         detail={workspacePath ? 'Select workspace text snapshots' : 'Open a workspace first'}
                         onSelect={() => {
                             close();
@@ -244,7 +250,7 @@ export function ComposerFileContext({
                         <span
                             className="htp-context-chip"
                             key={selection}
-                            title={joinPath(snapshot.workspacePath, selection)}
+                            title={joinContextPath(snapshot.workspacePath, selection)}
                         >
                             <Icon name="file" /> {selection}
                             <button
@@ -284,8 +290,8 @@ export function ComposerFileContext({
                 <FileContextPicker
                     app={app}
                     workspacePath={workspacePath}
+                    scope={scope}
                     initial={snapshot}
-                    onPending={onPending}
                     onClose={() => setOpen(false)}
                     onCollected={(collected) => setContextDraft(app, scope, collected)}
                 />

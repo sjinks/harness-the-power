@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { withFileContext } from '../../shared/file-context';
-import { contextScope, setContextDraft } from '../lib/file-context';
+import { contextScope, setContextDraft, setPromptDraft } from '../lib/file-context';
 import { ComposerFileContext } from './ComposerFileContext';
 import { CHATGPT_USAGE_URL } from '../../shared/chatgpt';
 import { supportsDaybreakBlue } from '../../shared/daybreak';
@@ -109,8 +109,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const workspacePath = session ? session.connection.workspacePath : draft.workspacePath;
     const scope = contextScope(workspacePath, session?.connection.threadId);
     const contextSnapshot = state.contextDrafts.get(scope);
-    const [collectingScope, setCollectingScope] = useState<string>();
-    const collectingContext = collectingScope === scope;
+    const collectingContext = state.contextCollections.has(scope);
     const submitting = useRef(false);
     const selection = session ? session.view.routing.selection : draft.selection;
     const routerId = selection?.kind === 'router' ? selection.routerId : undefined;
@@ -118,7 +117,8 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const modelId = session
         ? session.view.modelId
         : (draft.modelId ?? state.modes.find((mode) => mode.id === draft.modeId)?.modelId ?? state.defaultModelId);
-    const [text, setText] = useState('');
+    const text = state.promptDrafts.get(scope) ?? '';
+    const setText = (update: string | ((current: string) => string)): void => setPromptDraft(app, scope, update);
     const [highlight, setHighlight] = useState(0);
     const [dismissed, setDismissed] = useState(false);
     const [savingReasoning, setSavingReasoning] = useState(false);
@@ -253,7 +253,9 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         }
         const content = withFileContext(expandSlash(raw, skills), contextSnapshot);
         submitting.current = true;
-        setText('');
+        if (session) {
+            setText('');
+        }
         setDismissed(false);
         try {
             if (session) {
@@ -265,10 +267,9 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     await session.connection.send(content);
                 }
             } else {
-                if (!(await app.newSession(undefined, content))) {
-                    setText((current) => current || raw);
-                    return;
-                }
+                await app.newSession({ workspacePath }, content, { text: input, context: contextSnapshot });
+                // Ownership moves to the new session; its opening request clears the draft on success.
+                return;
             }
             // Do not erase a newer selection added while the request was starting.
             if (app.state.contextDrafts.get(scope) === contextSnapshot) {
@@ -487,14 +488,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                 scope={scope}
                 workspacePath={workspacePath}
                 snapshot={contextSnapshot}
-                onPending={(pending) => {
-                    setCollectingScope((current) => {
-                        if (pending) {
-                            return scope;
-                        }
-                        return current === scope ? undefined : current;
-                    });
-                }}
+                pending={collectingContext}
             />
             {goal && (
                 <button

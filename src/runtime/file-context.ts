@@ -80,6 +80,14 @@ export async function collectFileContext(workspacePath: string, requested: unkno
             exclude(path, 'Symlink not followed');
             return;
         }
+        const directoryParts = relative(root, path).split(sep);
+        if (!info.isDirectory()) {
+            directoryParts.pop();
+        }
+        if (directoryParts.some((part) => EXCLUDED_DIRECTORIES.has(part))) {
+            exclude(path, 'Ignored/generated path');
+            return;
+        }
         const canonical = await realpath(path);
         if (!inside(canonicalRoot, canonical)) {
             throw new RouteError('A context path resolves outside the workspace.', 403);
@@ -168,11 +176,6 @@ export async function collectFileContext(workspacePath: string, requested: unkno
         snapshot.bytes += bytes.length;
     }
     for (const path of topLevelSelections) {
-        const parts = relative(root, path).split(sep);
-        if (parts.some((part) => EXCLUDED_DIRECTORIES.has(part))) {
-            exclude(path, 'Ignored/generated path');
-            continue;
-        }
         if (isRepo) {
             const result = await git(root, ['check-ignore', '-q', '--', path]);
             if (result.code === 0) {

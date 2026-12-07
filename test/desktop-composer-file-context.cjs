@@ -24,7 +24,14 @@ const root = ${JSON.stringify(workspace)};
 const app = new AppController();
 const fixture = window.fixture = {app, sent: [], attempts: 0, collects: 0, failSend: false, failCollect: false};
 Object.defineProperty(app, 'api', {value: {
-    listDirectory: async (path) => (await fetch('/tree?path=' + encodeURIComponent(path))).json(),
+    listDirectory: async (path) => {
+        if (path.startsWith('C:')) {
+            return path.endsWith('/nested')
+                ? [{name: 'b.txt', type: 'file'}]
+                : [{name: 'nested', type: 'directory'}];
+        }
+        return (await fetch('/tree?path=' + encodeURIComponent(path))).json();
+    },
     collectFileContext: async (workspacePath, paths) => {
         fixture.collects++;
         if (fixture.hold) await fixture.hold;
@@ -115,11 +122,11 @@ async function run() {
             });
             const button = (label) => [...document.querySelectorAll('button')].find((node) => node.textContent.trim() === label);
             const choose = (name) => [...document.querySelectorAll('dialog label')].find((node) => node.textContent.trim() === name)?.querySelector('input');
-            const open = async () => {
+            const open = async (readyName = 'α.txt') => {
                 button('Add').click();
                 await wait(() => document.querySelector('[role="menuitem"]'));
                 document.querySelector('[role="menuitem"]').click();
-                await wait(() => choose('α.txt'));
+                await wait(() => choose(readyName));
                 check(document.querySelector('dialog').contains(document.activeElement), 'picker lacks initial focus');
             };
             await wait(() => button('Add'));
@@ -151,7 +158,24 @@ async function run() {
             await wait(() => document.querySelector('dialog [disabled]') && button('Collecting context…'));
             check(fixture.collects === before + 1, 'duplicate collection submitted');
             check(document.body.innerText.includes('Collecting file context'), 'collection lacks pending feedback');
+            button('Cancel').click();
+            await wait(() => !document.querySelector('dialog'));
+            button('Add').click();
+            await wait(() => document.querySelector('[role="menuitem"]'));
+            const pendingItem = document.querySelector('[role="menuitem"]');
+            check(pendingItem.disabled, 'cancel allowed reopening while collection was pending');
+            pendingItem.click();
+            check(!document.querySelector('dialog'), 'pending collection reopened a fresh picker');
+            input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+            check(fixture.attempts === 0, 'cancel released the composer send guard before collection settled');
+            check(fixture.collects === before + 1, 'cancel/reopen duplicated collection');
+            button('Add').click();
             release(); fixture.hold = undefined;
+            await wait(() => !document.body.innerText.includes('Collecting file context'));
+            check(document.querySelectorAll('.htp-context-chip').length === 1, 'cancelled collection replaced prior context');
+            await open();
+            choose('nested').click();
+            button('Add context').click();
             await wait(() => !document.querySelector('dialog'));
             check(document.querySelectorAll('.htp-context-chip').length === 2, 'retry did not restore two selections');
             fixture.setWorkspace('/other workspace');
@@ -167,7 +191,29 @@ async function run() {
             input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles:true, cancelable:true}));
             await wait(() => !document.querySelector('.htp-context-chip'));
             check(fixture.sent.length === 1 && fixture.attempts === 2, 'send duplicated or retry failed');
-            return {sent: fixture.sent[0], prompt: input.value};
+            const submittedPrompt = input.value;
+            const backslash = String.fromCharCode(92);
+            const windowsRoot = 'C:' + backslash + 'repo';
+            const relative = 'nested' + backslash + 'b.txt';
+            const scope = JSON.stringify([windowsRoot, 'session-a']);
+            fixture.app.set({contextDrafts: new Map([[scope, {
+                workspacePath: windowsRoot,
+                capturedAt: '2026-01-01T00:00:00Z',
+                selections: [relative],
+                files: [{path: relative, content: 'snapshot', bytes: 8}],
+                excluded: [],
+                bytes: 8,
+            }]])});
+            fixture.setWorkspace(windowsRoot);
+            await wait(() => document.querySelector('.htp-context-chip'));
+            await open('nested');
+            document.querySelector('[aria-label="Browse nested"]').click();
+            await wait(() => choose('b.txt'));
+            check(choose('b.txt').checked, 'restored nested Windows selection appeared unchecked');
+            choose('b.txt').click();
+            await wait(() => document.querySelector('dialog summary').textContent.includes('0 selected paths'));
+            button('Cancel').click();
+            return {sent: fixture.sent[0], prompt: submittedPrompt};
         })()`);
         assert.equal(result.prompt, '');
         assert.ok(result.sent.startsWith('Explain these sources\n\n## Selected file context'));
