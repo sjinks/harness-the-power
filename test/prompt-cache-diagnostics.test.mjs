@@ -87,3 +87,68 @@ test('tool names without recorded schemas cannot establish schema stability', ()
     assert.equal(rows[2].changes.tools, 'unknown');
     assert.equal(rows[2].tools.fingerprint, rows[1].tools.fingerprint);
 });
+
+test('same-second inferences retain millisecond order for Date and ISO-string timestamps', () => {
+    const early = { ...span(0, [user]), startedAt: new Date('2026-01-01T00:00:00.100Z') };
+    const middle = { ...span(1, [user, state]), startedAt: '2026-01-01T00:00:00.500Z' };
+    const late = { ...span(2, [user, state, system]), startedAt: new Date('2026-01-01T00:00:00.900Z') };
+    const rows = promptCacheDiagnostics([
+        { traceId: 'late', spans: [late] },
+        { traceId: 'middle', spans: [middle] },
+        { traceId: 'early', spans: [early] },
+    ]);
+    assert.deepEqual(
+        rows.map((row) => row.spanId),
+        ['span-0', 'span-1', 'span-2'],
+    );
+    assert.deepEqual(
+        rows.map((row) => row.startedAt),
+        ['2026-01-01T00:00:00.100Z', '2026-01-01T00:00:00.500Z', '2026-01-01T00:00:00.900Z'],
+    );
+    assert.equal(rows[0].previous, undefined);
+    assert.deepEqual(rows[1].previous, { traceId: 'early', spanId: 'span-0' });
+    assert.deepEqual(rows[2].previous, { traceId: 'middle', spanId: 'span-1' });
+    assert.equal(rows[1].commonPrefix.messages, 1);
+    assert.equal(rows[2].commonPrefix.messages, 2);
+    assert.equal(rows[1].changes.stateSignalCandidates, 'changed');
+    assert.equal(rows[2].changes.stateSignalCandidates, 'unchanged');
+});
+
+test('serializer array markers do not count as common messages or partial-message bytes', () => {
+    // Each recorded message is exactly 29 UTF-8 bytes; array separators are not part of this metric.
+    const messages = Array.from({ length: 50 }, () => ({ role: 'user', content: 'x' }));
+    const rows = promptCacheDiagnostics([
+        {
+            traceId: 'trace',
+            spans: [
+                span(0, [...messages, '[…10 more items]']),
+                span(1, [...messages, '[…10 more items]']),
+                span(2, [...messages, '[…11 more items]']),
+            ],
+        },
+    ]);
+    assert.deepEqual(rows[1].commonPrefix, { messages: 50, messageBytes: 1450 });
+    assert.deepEqual(rows[2].commonPrefix, { messages: 50, messageBytes: 1450 });
+    assert.equal(rows[1].changes.input, 'unchanged');
+    assert.equal(rows[2].changes.input, 'changed', 'raw preview fingerprints still include serializer metadata');
+});
+
+test('unknown preview entries stop prefix evidence instead of bridging to later messages', () => {
+    const known = { role: 'user', content: 'x' };
+    for (const unknown of ['[…10 more items]', null, 0, {}, [], { role: 'user' }, { role: 'invalid', content: 'x' }]) {
+        const rows = promptCacheDiagnostics([
+            {
+                traceId: 'trace',
+                spans: [span(0, [known, unknown, known]), span(1, [known, unknown, known])],
+            },
+        ]);
+        assert.deepEqual(rows[1].commonPrefix, { messages: 1, messageBytes: 29 }, JSON.stringify(unknown));
+    }
+    const markerOnly = promptCacheDiagnostics([
+        {
+            traceId: 'trace',
+            spans: [span(0, ['[…10 more items]']), span(1, ['[…10 more items]'])],
+        },
+    ]);
+    assert.deepEqual(markerOnly[1].commonPrefix, { messages: 0, messageBytes: 0 });
+});

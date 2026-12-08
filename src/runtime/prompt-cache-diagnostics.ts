@@ -13,6 +13,23 @@ function count(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+function timestampMilliseconds(value: unknown): number {
+    return value instanceof Date ? value.getTime() : Date.parse(String(value));
+}
+
+const MESSAGE_ROLES = new Set(['system', 'user', 'assistant', 'tool']);
+
+/** Unknown entries, including serializer truncation markers, end the known message prefix. */
+function recordedMessagePrefix(input: unknown[]): unknown[] {
+    const end = input.findIndex((value) => {
+        const message = record(value);
+        return (
+            typeof message.role !== 'string' || !MESSAGE_ROLES.has(message.role) || !Object.hasOwn(message, 'content')
+        );
+    });
+    return end === -1 ? input : input.slice(0, end);
+}
+
 // Mastra renders state signals as XML-marked user messages in its normalized model input preview.
 // These markers are candidates, not authenticated signal metadata (ordinary messages can contain them too).
 const stateMarker =
@@ -35,7 +52,7 @@ export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']
             .filter((span) => span.spanType === 'model_inference')
             .map((span) => ({ traceId, span })),
     );
-    inferences.sort((a, b) => Date.parse(String(a.span.startedAt)) - Date.parse(String(b.span.startedAt)));
+    inferences.sort((a, b) => timestampMilliseconds(a.span.startedAt) - timestampMilliseconds(b.span.startedAt));
     const previous = new Map<
         string,
         { row: PromptCacheDiagnostic; messages?: PromptFingerprint[]; recordedMessages?: unknown[] }
@@ -46,6 +63,7 @@ export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']
         const inputTokens = count(usage.inputTokens);
         const cachedInputTokens = count(record(usage.inputDetails).cacheRead) ?? count(usage.cachedInputTokens);
         const messages = Array.isArray(span.input) ? span.input : undefined;
+        const recordedMessages = messages && recordedMessagePrefix(messages);
         const tools = Array.isArray(attributes.tools) ? attributes.tools : undefined;
         const toolSchemasComplete = tools?.every((tool) => {
             const { type, parameters, id } = record(tool);
@@ -53,7 +71,7 @@ export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']
                 ? typeof id === 'string'
                 : !!parameters && typeof parameters === 'object';
         });
-        const messageFingerprints = messages?.map((message) => fingerprint(message ?? null)!);
+        const messageFingerprints = recordedMessages?.map((message) => fingerprint(message)!);
         const row: PromptCacheDiagnostic = {
             source: 'mastra-inference-preview',
             traceId,
@@ -112,12 +130,12 @@ export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']
                     row.commonPrefix = { messages: common, messageBytes: bytes };
                     if (
                         common < Math.min(messageFingerprints.length, prior.messages.length) &&
-                        messages &&
+                        recordedMessages &&
                         prior.recordedMessages
                     ) {
                         // Count the shared bytes within the first differing recorded message as well. This is
                         // particularly useful when an otherwise stable, long system message changes near its end.
-                        const currentBytes = Buffer.from(JSON.stringify(messages[common] ?? null));
+                        const currentBytes = Buffer.from(JSON.stringify(recordedMessages[common]));
                         const previousBytes = Buffer.from(JSON.stringify(prior.recordedMessages[common] ?? null));
                         let commonBytes = 0;
                         while (
@@ -130,7 +148,7 @@ export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']
                     }
                 }
             }
-            previous.set(scope, { row, messages: messageFingerprints, recordedMessages: messages });
+            previous.set(scope, { row, messages: messageFingerprints, recordedMessages });
         }
         return row;
     });

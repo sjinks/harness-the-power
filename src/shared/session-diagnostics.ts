@@ -56,7 +56,7 @@ export interface PromptCacheDiagnostic {
     previous?: { traceId: string; spanId: string };
     /** Equality describes only the normalized recorded preview, not the provider request. */
     changes?: Record<string, 'unchanged' | 'changed' | 'unknown'>;
-    /** Complete matching messages in order; excludes JSON array separators and provider-specific serialization. */
+    /** Matching recorded messages before any unknown entry; excludes truncation markers, array separators and provider serialization. */
     commonPrefix?: { messages: number; messageBytes: number; firstDifferingMessagePrefixBytes?: number };
 }
 
