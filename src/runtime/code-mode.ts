@@ -435,6 +435,7 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
                     const outcome = await (
                         made.tool.execute as (input: { code: string }, context: CodeContext) => Promise<CodeOutcome>
                     )({ code: input.code }, context);
+                    // Keep retrieval metadata last; evidence comparisons recognize its paged JSON suffix.
                     return JSON.stringify(outcome).length > PREVIEW_CHARACTERS
                         ? { ...outcome, resultId: randomUUID() }
                         : outcome;
