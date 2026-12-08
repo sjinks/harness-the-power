@@ -25,6 +25,7 @@ export function ContextStatus({
     }, [
         connection,
         settings?.compactionContextTokens,
+        settings?.workingContextTokens,
         settings?.compactionThresholdPercent,
         settings?.compactionModelId,
     ]);
@@ -39,6 +40,9 @@ export function ContextStatus({
         ? [
               `Estimated retained context: ${usage.estimatedTokens.toLocaleString()} tokens`,
               `Model context window: ${usage.contextWindowTokens.toLocaleString()} tokens (${usage.limitSource === 'fallback' ? 'configured fallback' : usage.limitSource})`,
+              usage.workingContextTokens === null
+                  ? ''
+                  : `Effective working context budget: ${usage.workingContextTokens.toLocaleString()} tokens`,
               `Recent messages: ${usage.messageTokens.toLocaleString()} · Compaction summaries: ${usage.observationTokens.toLocaleString()}`,
               usage.compactionThresholdTokens === null
                   ? ''
@@ -49,7 +53,7 @@ export function ContextStatus({
               .join('\n')
         : 'Context usage unavailable. Click to retry and inspect retained context.';
     const label = usage
-        ? `Retained context ~${Math.round(percent)}% · ${formatTokens(usage.estimatedTokens)} / ${formatTokens(usage.contextWindowTokens)}`
+        ? `Retained context ~${Math.round(percent)}% · ${formatTokens(usage.estimatedTokens)} / ${formatTokens(usage.workingContextTokens ?? usage.contextWindowTokens)}`
         : 'Context unavailable';
     return (
         <div className="htp-context-status">

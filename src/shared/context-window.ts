@@ -2,6 +2,8 @@
 export interface ContextWindowUsage {
     modelId: string | null;
     contextWindowTokens: number;
+    /** Effective retained conversation budget; null without automatic compaction. */
+    workingContextTokens: number | null;
     limitSource: 'catalog' | 'ollama' | 'fallback';
     estimatedTokens: number;
     messageTokens: number;
