@@ -154,6 +154,13 @@ export class SkillsGuidanceProcessor implements Processor {
             await skills.maybeRefresh({ requestContext: args.requestContext });
         }
         const read = createSkillTools(skills).skill_read as ReadTool;
+        // A historical refusal is still a candidate: it must be compared with the
+        // expected result, not allowed to suppress an earlier successful read.
+        // Cache native lookups/reads (including misses) only for this compute so
+        // repeated refusals do not multiply I/O and later computes see edits.
+        const resolved = new Map<string, Awaited<ReturnType<WorkspaceSkills['get']>>>();
+        const sources = new Map<string, { currentActivation: string; cachedActivation: string } | null>();
+        const expectedReferences = new Map<string, string | undefined>();
         const retained: RetainedEntry[] = [];
         const sections = new Map<string, string>();
         const included = new Set<string>();
@@ -163,7 +170,11 @@ export class SkillsGuidanceProcessor implements Processor {
             if (retained.length >= MAX_ENTRIES) {
                 break;
             }
-            const cached = await skills.get(entry.name).catch(() => null);
+            let cached = resolved.get(entry.name);
+            if (cached === undefined) {
+                cached = await skills.get(entry.name).catch(() => null);
+                resolved.set(entry.name, cached);
+            }
             if (!cached) {
                 continue;
             }
@@ -175,25 +186,44 @@ export class SkillsGuidanceProcessor implements Processor {
             }
             // The catalog can lag behind file edits. Read only the already-loaded source through
             // the native registry, without another model/tool round trip or a full catalog scan.
-            const source = await skills.getAsset(`${cached.path}/SKILL.md`, 'SKILL.md').catch(() => null);
-            const current =
-                source && validateSkillContent({ content: source.toString('utf8'), directoryName: cached.name });
-            if (!current?.valid || current.instructions === undefined) {
+            let source = sources.get(canonical.name);
+            if (source === undefined) {
+                const bytes = await skills.getAsset(canonical.name, 'SKILL.md').catch(() => null);
+                const current =
+                    bytes && validateSkillContent({ content: bytes.toString('utf8'), directoryName: cached.name });
+                source =
+                    current?.valid && current.instructions !== undefined
+                        ? {
+                              currentActivation: formatSkillActivation({
+                                  ...cached,
+                                  instructions: current.instructions,
+                              }),
+                              cachedActivation: formatSkillActivation(cached),
+                          }
+                        : null;
+                sources.set(canonical.name, source);
+            }
+            if (!source) {
                 continue;
             }
-            const skill = { ...cached, instructions: current.instructions };
-            const content = entry.path
-                ? await read
-                      .execute(
-                          { ...identifier, skillName: canonical.name, path: entry.path },
-                          { requestContext: args.requestContext },
-                      )
-                      .catch(() => undefined)
-                : formatSkillActivation(skill);
+            let content: unknown = source.currentActivation;
+            if (entry.path) {
+                if (!expectedReferences.has(key)) {
+                    const result = await read
+                        .execute(
+                            { ...identifier, skillName: canonical.name, path: entry.path },
+                            { requestContext: args.requestContext },
+                        )
+                        .catch(() => undefined);
+                    // Media and other non-text results are not retained guidance.
+                    expectedReferences.set(key, typeof result === 'string' ? result : undefined);
+                }
+                content = expectedReferences.get(key);
+            }
             if (
                 observedResult !== undefined &&
                 observedResult !== content &&
-                (entry.path || observedResult !== formatSkillActivation(cached))
+                (entry.path || observedResult !== source.cachedActivation)
             ) {
                 continue;
             }
@@ -275,10 +305,12 @@ export class SkillsGuidanceProcessor implements Processor {
             skills,
         } satisfies RetentionProjection;
         const value = { entries: retained };
-        // Keep the selection order in metadata but avoid emitting a new snapshot merely because
-        // a reread changed recency without changing the selected entries or their content.
+        // Recency is durable selection state. Mastra skips *all* persistence for an
+        // unchanged cache key, including metadata, so a changed selection order
+        // must produce a new snapshot even when the sorted rendered body is identical.
+        // Rereading the most recent entry leaves both metadata and body unchanged.
         const cacheKey = createHash('sha256')
-            .update(JSON.stringify([{ entries: ordered }, contents]))
+            .update(JSON.stringify([value, contents]))
             .digest('hex');
         if (args.contextWindow.hasSnapshot && args.tracking?.currentCacheKey === cacheKey) {
             if (args.lastSnapshot) {
