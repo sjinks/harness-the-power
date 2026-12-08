@@ -14,6 +14,9 @@ const SUMMARY = 'Run one TypeScript program that combines the reading tools into
 
 const PREVIEW_CHARACTERS = 8_000;
 const PAGE_CHARACTERS = 6_000;
+const MAX_CACHED_RESULTS = 16;
+// Bound retained JSON text to 8 MiB in UTF-16, independently of the number of results.
+const MAX_CACHED_RESULT_CHARACTERS = 4 * 1024 * 1024;
 const codeInput = z.object({
     code: z
         .string()
@@ -56,6 +59,92 @@ interface CodeContext extends Record<string, unknown> {
     abortSignal?: AbortSignal;
 }
 
+/** Completed text only: failures and in-flight reads never occupy the cache. */
+class SerializedResultCache {
+    readonly #entries = new Map<string, string>();
+    readonly #runs = new WeakMap<RequestContext, string>();
+    #characters = 0;
+
+    key(context: CodeContext, resultId: string): string | undefined {
+        const requestContext = context.requestContext;
+        const threadId = requestContext?.get(MASTRA_THREAD_ID_KEY);
+        const resourceId = requestContext?.get(MASTRA_RESOURCE_ID_KEY);
+        if (typeof threadId === 'string' && threadId && typeof resourceId === 'string' && resourceId) {
+            return JSON.stringify(['thread', resourceId, threadId, resultId]);
+        }
+        // Fresh subagents receive a new RequestContext per invocation. Partial or absent
+        // identity has no shared cache: it can only read its own currently live messages.
+        if (!requestContext || threadId !== undefined || resourceId !== undefined) {
+            return undefined;
+        }
+        let run = this.#runs.get(requestContext);
+        if (!run) {
+            run = randomUUID();
+            this.#runs.set(requestContext, run);
+        }
+        return JSON.stringify(['run', run, resultId]);
+    }
+
+    get(key: string | undefined): string | undefined {
+        if (key === undefined) {
+            return undefined;
+        }
+        const text = this.#entries.get(key);
+        if (text !== undefined) {
+            this.#entries.delete(key);
+            this.#entries.set(key, text);
+        }
+        return text;
+    }
+
+    remember(key: string | undefined, text: string): void {
+        if (key === undefined) {
+            return;
+        }
+        const previous = this.#entries.get(key);
+        if (previous !== undefined) {
+            this.#entries.delete(key);
+            this.#characters -= previous.length;
+        }
+        if (text.length > MAX_CACHED_RESULT_CHARACTERS) {
+            return;
+        }
+        for (const [oldest, value] of this.#entries) {
+            if (
+                this.#entries.size < MAX_CACHED_RESULTS &&
+                this.#characters + text.length <= MAX_CACHED_RESULT_CHARACTERS
+            ) {
+                break;
+            }
+            this.#entries.delete(oldest);
+            this.#characters -= value.length;
+        }
+        this.#entries.set(key, text);
+        this.#characters += text.length;
+    }
+}
+
+function resultPage(resultId: string, offset: number, serialized: string): CodeOutcome {
+    if (offset > serialized.length) {
+        return { success: false, error: { message: 'Offset is beyond the complete result.' } };
+    }
+    // Offsets are UTF-16 character offsets into the JSON result. Avoid splitting a surrogate pair.
+    let end = Math.min(offset + PAGE_CHARACTERS, serialized.length);
+    if (end < serialized.length && /[\uD800-\uDBFF]/.test(serialized[end - 1])) {
+        end--;
+    }
+    return {
+        success: true,
+        resultId,
+        page: {
+            offset,
+            nextOffset: end < serialized.length ? end : undefined,
+            totalCharacters: serialized.length,
+            text: serialized.slice(offset, end),
+        },
+    };
+}
+
 /** The raw result is persisted by Mastra; only its model-facing projection is limited. */
 function codeModelOutput(output: unknown): { type: 'json' | 'text'; value: unknown } {
     const result = output as CodeOutcome;
@@ -79,7 +168,20 @@ async function readCodeResult(
     input: { resultId: string; offset: number },
     context: CodeContext,
     storage: MastraCompositeStore,
+    cache: SerializedResultCache,
 ): Promise<CodeOutcome> {
+    const unavailable = (): CodeOutcome => ({
+        success: false,
+        error: { message: 'Result is not available in this thread’s conversation history.' },
+    });
+    if (context.abortSignal?.aborted) {
+        return unavailable();
+    }
+    const key = cache.key(context, input.resultId);
+    const cached = cache.get(key);
+    if (cached !== undefined) {
+        return resultPage(input.resultId, input.offset, cached);
+    }
     const threadId = context.requestContext?.get(MASTRA_THREAD_ID_KEY);
     const resourceId = context.requestContext?.get(MASTRA_RESOURCE_ID_KEY);
     const scoped = typeof threadId === 'string' && !!threadId && typeof resourceId === 'string' && !!resourceId;
@@ -105,25 +207,10 @@ async function readCodeResult(
                 ) {
                     continue;
                 }
-                const serialized = JSON.stringify(outcome);
-                if (input.offset > serialized.length) {
-                    return { success: false, error: { message: 'Offset is beyond the complete result.' } };
-                }
-                // Offsets are UTF-16 character offsets into the JSON result. Avoid splitting a surrogate pair.
-                let end = Math.min(input.offset + PAGE_CHARACTERS, serialized.length);
-                if (end < serialized.length && /[\uD800-\uDBFF]/.test(serialized[end - 1])) {
-                    end--;
-                }
-                return {
-                    success: true,
-                    resultId: input.resultId,
-                    page: {
-                        offset: input.offset,
-                        nextOffset: end < serialized.length ? end : undefined,
-                        totalCharacters: serialized.length,
-                        text: serialized.slice(input.offset, end),
-                    },
-                };
+                // Another cold reader may have completed while this one awaited storage.
+                const serialized = cache.get(key) ?? JSON.stringify(outcome);
+                cache.remember(key, serialized);
+                return resultPage(input.resultId, input.offset, serialized);
             }
         }
         return undefined;
@@ -150,6 +237,9 @@ async function readCodeResult(
                     includeTotal: false,
                     orderBy: { field: 'createdAt', direction: 'DESC' },
                 });
+                if (context.abortSignal?.aborted) {
+                    return unavailable();
+                }
                 const found = resultFrom(result.messages);
                 if (found) {
                     return found;
@@ -160,12 +250,7 @@ async function readCodeResult(
             }
         }
     }
-    return {
-        success: false,
-        error: {
-            message: 'Result is not available in this thread’s conversation history.',
-        },
-    };
+    return unavailable();
 }
 
 /** A tool as the workspace defines it, of which a program's call needs the description, the schema and the run. */
@@ -293,6 +378,7 @@ let transport: QuickJsCodeModeTransport | undefined;
  */
 export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
     const tools = new Map<string, { allowed: readonly string[] | undefined; tool: CodeTool }>();
+    const resultCache = new SerializedResultCache();
     let prepared = false;
     let preparing: Promise<void> | undefined;
 
@@ -337,6 +423,7 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
                             { resultId: input.resultId, offset: input.offset ?? 0 },
                             context,
                             source.storage,
+                            resultCache,
                         );
                     }
                     if (input.code === undefined || input.resultId || input.offset !== undefined) {
