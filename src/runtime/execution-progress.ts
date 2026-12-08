@@ -300,7 +300,64 @@ function fingerprint(value: unknown): string {
     return createHash('sha256').update(canonical(value)).digest('hex');
 }
 
+/** Retrieval handles identify stored results, not new evidence. Leave user payload fields intact. */
+function codeModeEvidence(result: Record<string, unknown>): Record<string, unknown> {
+    const { resultId, ...outcome } = result;
+    const page = outcome.page;
+    if (typeof resultId !== 'string' || !page || typeof page !== 'object') {
+        return outcome;
+    }
+    const { offset, totalCharacters, text } = page as Record<string, unknown>;
+    if (
+        typeof offset !== 'number' ||
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        typeof totalCharacters !== 'number' ||
+        !Number.isSafeInteger(totalCharacters) ||
+        totalCharacters < offset ||
+        typeof text !== 'string' ||
+        text.length > totalCharacters - offset
+    ) {
+        return outcome;
+    }
+    // Code Mode appends resultId to the original outcome before paging its JSON.
+    // Normalize only that final metadata value, even when an offset splits it;
+    // replacing arbitrary occurrences would hide genuine changes in user data.
+    const encodedId = JSON.stringify(resultId).slice(1, -1);
+    const suffix = `,"resultId":"${encodedId}"}`;
+    const suffixStart = totalCharacters - suffix.length;
+    const overlapStart = Math.max(offset, suffixStart);
+    const overlapEnd = Math.min(offset + text.length, totalCharacters);
+    if (
+        suffixStart < 0 ||
+        overlapEnd <= overlapStart ||
+        text.slice(overlapStart - offset, overlapEnd - offset) !==
+            suffix.slice(overlapStart - suffixStart, overlapEnd - suffixStart)
+    ) {
+        return outcome;
+    }
+    const idStart = totalCharacters - encodedId.length - 2;
+    const start = Math.max(0, idStart - offset);
+    const end = Math.min(text.length, totalCharacters - 2 - offset);
+    if (end > start) {
+        outcome.page = {
+            ...page,
+            text: text.slice(0, start) + '0'.repeat(end - start) + text.slice(end),
+        };
+    }
+    return outcome;
+}
+
 function toolFingerprint(toolName: string, args: unknown, result: unknown): string {
+    if (toolName === TOOL.codeMode) {
+        if (args && typeof args === 'object') {
+            const { resultId: _resultId, ...inputs } = args as Record<string, unknown>;
+            args = inputs;
+        }
+        if (result && typeof result === 'object') {
+            result = codeModeEvidence(result as Record<string, unknown>);
+        }
+    }
     if (toolName === TOOL.executeCommand) {
         if (args && typeof args === 'object') {
             const { description: _description, ...inputs } = args as Record<string, unknown>;

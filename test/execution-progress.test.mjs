@@ -536,6 +536,184 @@ test('repeated verification warns, redirects, and pauses without suppressing too
     await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
 });
 
+test('Code Mode page retrieval pauses after repeated evidence despite changing retrieval IDs', async () => {
+    const f = fixture();
+    for (let index = 0; index < 4; index += 1) {
+        const resultId = `2af829a5-2348-4c91-aacd-${String(index).padStart(12, '0')}`;
+        await f.tool(
+            'execute_typescript',
+            { resultId, offset: 6000 },
+            {
+                success: true,
+                resultId,
+                page: { offset: 6000, nextOffset: 12000, totalCharacters: 18000, text: 'A'.repeat(6000) },
+            },
+        );
+    }
+    await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+});
+
+test('Code Mode page offsets and text remain distinct evidence', async () => {
+    const f = fixture();
+    const resultId = '2af829a5-2348-4c91-aacd-000000000000';
+    for (const [offset, text] of [
+        [0, 'A'],
+        [6000, 'A'],
+        [6000, 'B'],
+        [6000, 'C'],
+    ]) {
+        await f.input();
+        assert.equal(f.context.state.progress.stagnant, 0, 'the preceding distinct page is new evidence');
+        f.output(1);
+        f.result(
+            'execute_typescript',
+            { resultId, offset },
+            {
+                success: true,
+                resultId,
+                page: { offset, nextOffset: offset + 6000, totalCharacters: 18000, text: text.repeat(6000) },
+            },
+        );
+    }
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 0);
+    f.output(1);
+    f.result(
+        'execute_typescript',
+        { resultId, offset: 6000 },
+        {
+            success: true,
+            resultId,
+            page: { offset: 6000, nextOffset: 12000, totalCharacters: 18000, text: 'C'.repeat(6000) },
+        },
+    );
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 1, 'repeating the same page is not new evidence');
+});
+
+for (const portion of ['whole ID', 'leading ID fragment', 'trailing ID fragment']) {
+    test(`real Code Mode page repeats normalize the serialized ${portion}`, async () => {
+        const f = fixture();
+        const outcomes = [];
+        const codeMode = createCodeModeTools({
+            plainTools: async () => ({}),
+            hooks: { nestedTools: (tools) => tools },
+        });
+        const tool = codeMode.toolFor();
+        assert.equal(await codeMode.prepare(), true);
+        const context = {
+            requestContext: new RequestContext(),
+            observe: { span: async (_name, execute) => execute(), log() {} },
+            getMessages: () => [
+                {
+                    content: {
+                        parts: outcomes.map((result) => ({
+                            toolInvocation: { toolName: 'execute_typescript', state: 'result', result },
+                        })),
+                    },
+                },
+            ],
+        };
+        const pages = [];
+        for (let index = 0; index < 4; index += 1) {
+            const outcome = await tool.execute({ code: "return 'A'.repeat(12000);" }, context);
+            assert.equal(outcome.result, 'A'.repeat(12000));
+            assert.match(outcome.resultId, /^[0-9a-f-]{36}$/);
+            outcomes.push(outcome);
+            const serialized = JSON.stringify(outcome);
+            const start = serialized.lastIndexOf(outcome.resultId);
+            const offset =
+                portion === 'whole ID'
+                    ? start - 20
+                    : portion === 'leading ID fragment'
+                      ? start + 18 - 6000
+                      : start + 18;
+            const args = { resultId: outcome.resultId, offset };
+            const page = await tool.execute(args, context);
+            assert.equal(page.success, true);
+            assert.equal(
+                page.page.text,
+                serialized.slice(offset, offset + 6000),
+                'the real retrieval remains unchanged',
+            );
+            const idFragment =
+                portion === 'whole ID'
+                    ? outcome.resultId
+                    : portion === 'leading ID fragment'
+                      ? outcome.resultId.slice(0, 18)
+                      : outcome.resultId.slice(18);
+            assert.ok(page.page.text.includes(idFragment), 'the requested page contains serialized retrieval metadata');
+            pages.push(page.page.text);
+            await f.tool('execute_typescript', args, page);
+            assert.deepEqual(args, { resultId: outcome.resultId, offset });
+            assert.equal(page.resultId, outcome.resultId);
+            assert.equal(
+                page.page.text,
+                serialized.slice(offset, offset + 6000),
+                'the processor does not modify the page',
+            );
+        }
+        assert.equal(new Set(outcomes.map((value) => value.resultId)).size, 4);
+        assert.ok(new Set(pages).size > 1, 'serialized retrieval metadata differs in otherwise identical pages');
+        await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+    });
+}
+
+test('Code Mode pagination preserves user resultId text outside the serialized retrieval metadata', async () => {
+    const f = fixture();
+    for (let index = 0; index < 4; index += 1) {
+        const resultId = `2af829a5-2348-4c91-aacd-${String(index).padStart(12, '0')}`;
+        const serialized = JSON.stringify({
+            success: true,
+            result: { resultId, payload: 'A'.repeat(12000) },
+            resultId,
+        });
+        await f.tool(
+            'execute_typescript',
+            { resultId, offset: 0 },
+            {
+                success: true,
+                resultId,
+                page: {
+                    offset: 0,
+                    nextOffset: 6000,
+                    totalCharacters: serialized.length,
+                    text: serialized.slice(0, 6000),
+                },
+            },
+        );
+    }
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 0);
+});
+
+test('changed Code Mode program results retain user data named resultId', async () => {
+    const f = fixture();
+    const code = 'return { resultId: someValue, payload: somePayload };';
+    const resultId = '2af829a5-2348-4c91-aacd-000000000000';
+    for (let index = 0; index < 4; index += 1) {
+        await f.tool(
+            'execute_typescript',
+            { code },
+            { success: true, resultId, result: { resultId: `user-${index}`, payload: 'A'.repeat(12000) } },
+        );
+    }
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 0);
+});
+
+for (const location of ['argument', 'result']) {
+    test(`another tool's resultId ${location} remains distinct evidence`, async () => {
+        const f = fixture();
+        for (let index = 0; index < 4; index += 1) {
+            const variable = { resultId: `user-${index}` };
+            await f.tool('inspect', location === 'argument' ? variable : {}, location === 'result' ? variable : 'same');
+        }
+        await f.input();
+        assert.equal(f.context.state.progress.stagnant, 0);
+    });
+}
+
 test('new investigation evidence and changed arguments reset stagnation, including reordered object keys', async () => {
     const f = fixture();
     await f.tool('view', { path: 'a', start: 1 }, 'first');
@@ -1143,6 +1321,53 @@ test('the native loop pauses rewritten Code Mode batches instead of rereading fo
     assert.equal(executions, 4);
     assert.match(result.tripwire?.reason ?? '', /Execution stalled/);
     assert.equal((await agent.getObjective({ threadId: 'progress-thread' })).status, 'paused');
+});
+
+test('the native loop pauses identical oversized Code Mode executions despite fresh retrieval IDs', async (t) => {
+    const code = "return 'A'.repeat(12000);";
+    const codeMode = createCodeModeTools({
+        plainTools: async () => ({}),
+        hooks: { nestedTools: (tools) => tools },
+    });
+    const tool = codeMode.toolFor();
+    assert.equal(await codeMode.prepare(), true);
+    const execute = tool.execute;
+    const results = [];
+    tool.execute = async (...args) => {
+        const value = await execute(...args);
+        results.push(value);
+        return value;
+    };
+    let calls = 0;
+    // Only model output is scripted; actual Code Mode results, processing and goal persistence remain native.
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async () => ({
+            content: [
+                {
+                    type: 'tool-call',
+                    toolCallId: `large-${++calls}`,
+                    toolName: 'execute_typescript',
+                    input: JSON.stringify({ code }),
+                },
+            ],
+            finishReason: 'tool-calls',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            warnings: [],
+        }),
+    });
+    const { agent, run } = await agentFixture(t, { model, tools: { execute_typescript: tool }, maxSteps: 6 });
+    const result = await run();
+    for (const value of results) {
+        assert.equal(value.success, true);
+        assert.equal(value.result, 'A'.repeat(12000));
+        assert.match(value.resultId, /^[0-9a-f-]{36}$/);
+    }
+    assert.equal(new Set(results.map((value) => value.resultId)).size, results.length);
+    assert.equal(results.length, 4);
+    assert.match(result.tripwire?.reason ?? '', /Execution stalled: 3 evidence steps/);
+    const goal = await agent.getObjective({ threadId: 'progress-thread' });
+    assert.equal(goal.status, 'paused');
+    assert.match(goal.pausedReason, /Execution stalled: 3 evidence steps/);
 });
 
 test('zero goal budget survives native evaluation beyond both native defaults and still completes', async (t) => {
