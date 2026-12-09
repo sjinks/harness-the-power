@@ -1,4 +1,13 @@
 {
     "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-    "extends": ["local>sjinks/.github:renovate-config"]
+    "extends": ["local>sjinks/.github:renovate-config"],
+    "packageRules": [
+        {
+            "matchManagers": ["npm"],
+            "matchPackageNames": ["chat", "@chat-adapter/state-memory", "@chat-adapter/telegram"],
+            "groupName": "Chat SDK",
+            "groupSlug": "chat-sdk",
+            "separateMajorMinor": false
+        }
+    ]
 }
