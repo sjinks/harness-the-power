@@ -131,6 +131,78 @@ for (const failure of ['begin validation', 'stop validation', 'stop write']) {
     });
 }
 
+test('journal rejection is handled while asynchronous session abort is pending', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'htp-abort-journal-'));
+    const manager = new WorkspaceManager({
+        dataDir: dir,
+        settings: { get: () => ({}), onChange() {} },
+        mcp: { onToolsChanged: () => () => undefined },
+        log: { warn() {} },
+    });
+    const deferred = () => {
+        let resolve;
+        let reject;
+        const promise = new Promise((res, rej) => {
+            resolve = res;
+            reject = rej;
+        });
+        return { promise, resolve, reject };
+    };
+    const abort = deferred();
+    const persistenceStarted = deferred();
+    const persistence = deferred();
+    const unhandledRejections = [];
+    const onUnhandledRejection = (error) => unhandledRejections.push(error);
+    process.on('unhandledRejection', onUnhandledRejection);
+    t.after(async () => {
+        process.off('unhandledRejection', onUnhandledRejection);
+        await manager.shutdown();
+        await rm(dir, { recursive: true, force: true });
+    });
+
+    const session = {
+        identity: { getResourceId: () => 'workspace' },
+        run: { isRunning: () => true },
+        suspensions: { hasPending: () => false },
+        approval: { isArmed: () => false },
+        thread: { getId: () => 'thread' },
+        getMemory: async () => ({
+            getThreadById: async () => ({
+                resourceId: 'workspace',
+                metadata: {
+                    htpRunStatus: {
+                        version: 1,
+                        current: {
+                            id: 'run',
+                            runtimeId: 'runtime',
+                            startedAt: '2026-01-01T00:00:00Z',
+                            state: 'running',
+                        },
+                        stops: [],
+                    },
+                },
+            }),
+            updateThread: () => {
+                persistenceStarted.resolve();
+                return persistence.promise;
+            },
+        }),
+        abort: () => abort.promise,
+    };
+    strictSettingsFixture(session);
+    t.mock.method(WorkspaceManager, 'resume', async () => session);
+
+    const cancellation = manager.abortSession({}, 'thread');
+    const rejection = assert.rejects(cancellation, /Fixture persistence write failed/);
+    await persistenceStarted.promise;
+    persistence.reject(new Error('Fixture persistence write failed'));
+    await setImmediate();
+    assert.deepEqual(unhandledRejections, [], 'a pending abort must not leave the persistence rejection unhandled');
+
+    abort.resolve();
+    await rejection;
+});
+
 for (const action of ['pause', 'clear']) {
     for (const failure of ['invalid metadata', 'write failure']) {
         test(`goal ${action} aborts native execution despite journal ${failure}`, async (t) => {
