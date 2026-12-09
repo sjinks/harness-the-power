@@ -6,6 +6,7 @@ import type {
     ProcessToolResultArgs,
     Processor,
 } from '@mastra/core/processors';
+import { visibleCodeModeEvidence } from './code-mode-output.js';
 import { DEFAULT_EXECUTION_SETTINGS, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import { GOAL_RECOVERY_CONTEXT } from './goal-progress.js';
 import { scopeOf } from './hook-events.js';
@@ -103,7 +104,22 @@ function jsonContainer(text: string): object | undefined {
     }
 }
 
-function surfacedKeys(value: unknown, candidates: SurfacedEvidence, source?: string): string[] {
+function surfacedKeys(
+    value: unknown,
+    candidates: SurfacedEvidence,
+    source?: string,
+    partialStrings?: WeakSet<object>,
+): string[] {
+    if (value && typeof value === 'object' && partialStrings?.has(value)) {
+        const text = (value as { text: string }).text;
+        const end = text.lastIndexOf('\n');
+        if (end < 0) {
+            return [];
+        }
+        // A cut through a longer line may look exactly like an older, shorter
+        // source version. Only a delimiter proves that this line is complete.
+        value = text.slice(0, end + 1);
+    }
     if (value && typeof value === 'object' && 'path' in value && typeof value.path === 'string') {
         source = value.path;
     }
@@ -114,12 +130,12 @@ function surfacedKeys(value: unknown, candidates: SurfacedEvidence, source?: str
     if (typeof value === 'string') {
         const parsed = jsonContainer(value);
         if (parsed) {
-            keys.push(...surfacedKeys(parsed, candidates, source));
+            keys.push(...surfacedKeys(parsed, candidates, source, partialStrings));
         }
         for (const text of value.split('\n')) {
             const entry = text === value ? undefined : jsonContainer(text);
             if (entry) {
-                keys.push(...surfacedKeys(entry, candidates, source));
+                keys.push(...surfacedKeys(entry, candidates, source, partialStrings));
             }
             for (const fragment of candidates.fragments.get(fingerprint(text)) ?? []) {
                 if (!source || !fragment.source || fragment.source === source) {
@@ -140,19 +156,23 @@ function surfacedKeys(value: unknown, candidates: SurfacedEvidence, source?: str
             const paths = candidates.lines.get(signature);
             if (paths && (!source || paths.has(source))) {
                 // Headerless subsets have no reliable file identity; do not consume named-file evidence.
-                keys.push(fingerprint(['surfaced-line', source ?? null, signature]));
+                keys.push(
+                    fingerprint(
+                        source ? ['file-line', source, Number(line[1]), line[2]] : ['surfaced-line', null, signature],
+                    ),
+                );
             }
         }
         return keys;
     }
     if (Array.isArray(value)) {
-        return [...keys, ...value.flatMap((entry) => surfacedKeys(entry, candidates, source))];
+        return [...keys, ...value.flatMap((entry) => surfacedKeys(entry, candidates, source, partialStrings))];
     }
     if (value && typeof value === 'object') {
         return [
             ...keys,
             ...Object.entries(value).flatMap(([key, entry]) =>
-                surfacedKeys(entry, candidates, candidates.paths.has(key) ? key : source),
+                surfacedKeys(entry, candidates, candidates.paths.has(key) ? key : source, partialStrings),
             ),
         ];
     }
@@ -552,13 +572,23 @@ export class ExecutionProgressProcessor implements Processor {
             // Polling is bounded by the execution budgets, not the repetition heuristic.
             pending.polling = true;
         } else if (!PLANNING.has(args.toolName)) {
-            const keys =
-                args.toolName === TOOL.codeMode && pending.nested
-                    ? []
-                    : evidenceKeys(args.toolName, args.args, args.result);
+            const input =
+                args.args && typeof args.args === 'object'
+                    ? (args.args as { code?: unknown; resultId?: unknown })
+                    : undefined;
+            const pageRequest =
+                args.toolName === TOOL.codeMode && input?.code === undefined && typeof input?.resultId === 'string';
+            // nested is shared by the whole model step. A sibling program must
+            // not hide the evidence delivered by this independent page request.
+            const nestedProgram = args.toolName === TOOL.codeMode && pending.nested && !pageRequest;
+            const keys = nestedProgram ? [] : evidenceKeys(args.toolName, args.args, args.result);
             let novel = keys.length > 0 && rememberEvidence(state, keys);
-            if (args.toolName === TOOL.codeMode && pending.nested && args.result && typeof args.result === 'object') {
-                const output = args.result as { result?: unknown; error?: unknown; logs?: unknown };
+            if (args.toolName === TOOL.view) {
+                // Native views are already bounded before this processor receives them.
+                // A fetched Code Mode line may be reaching the model for the first time.
+                novel = (keys.length > 0 && rememberEvidence(state, keys, true)) || novel;
+            }
+            if (nestedProgram && args.result && typeof args.result === 'object') {
                 const candidates: SurfacedEvidence = { paths: new Set(), lines: new Map(), fragments: new Map() };
                 for (const fragment of pending.fragments ?? []) {
                     const matches = candidates.fragments.get(fragment.signature) ?? [];
@@ -574,7 +604,10 @@ export class ExecutionProgressProcessor implements Processor {
                     paths.add(path);
                     candidates.lines.set(signature, paths);
                 }
-                const surfaced = surfacedKeys([output.result, output.error, output.logs], candidates);
+                const visible = visibleCodeModeEvidence(args.result);
+                const surfaced = visible
+                    ? surfacedKeys(visible.value, candidates, undefined, visible.partialStrings)
+                    : [];
                 novel = (surfaced.length > 0 && rememberEvidence(state, surfaced, true)) || novel;
             }
             pending.novel ||= novel;

@@ -325,6 +325,13 @@ never waits for an approval, and nothing that writes or runs a command is given 
   the agent is told why.
 - A program ends after 30 seconds, which is Mastra's default.
 - Large program results have an 8,000-character model-facing preview. The complete result, including logs and errors, stays in conversation history. The agent can request 6,000-character pages by result ID and offset from the same thread, including after compaction; the full historical result is also available in the transcript and diagnostic export. Paging reuses serialized results in a controller-local LRU cache scoped to the thread and resource, or to a fresh memoryless subagent's own run. The cache retains at most 16 results and 4,194,304 UTF-16 characters (8 MiB of text); evicted or oversized results fall back to live messages or durable history, so those reads can repeat serialization. Return focused evidence instead of printing entire files.
+- Oversized arrays and objects include a section index within that same preview budget: up to 16 returned members,
+  with at most 2,400 characters of entries. Each entry gives an exact offset into the full JSON, its length, and a
+  short excerpt, so later file results can be retrieved directly without repeating the batch. Offsets count UTF-16
+  characters, not file bytes; a cached page can include following sections. The index describes only content the
+  reading tools actually returned, so a truncated nested file read still needs its missing lines fetched separately.
+- Reading previously hidden source lines counts as new evidence for the repetition guard. Stored full results are
+  distinguished from the bounded content already shown to the model; repeating visible evidence still counts as repetition.
 
 The native workspace text tools (`view`, `search_content`, `execute_command`, `get_process_output`) use Mastra's 2,000-token preview limit (per stream for commands). Read additional file ranges or narrower searches as needed. Before potentially verbose commands, preserve necessary full output in an authorized workspace log file and inspect focused ranges rather than relying on a truncated command preview. Native media responses follow their separate size limits.
 
