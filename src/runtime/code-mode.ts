@@ -8,12 +8,17 @@ import { type ZodType, z } from 'zod';
 import type { HookRuntime } from './hook-events.js';
 import { recordCodeModePage, recordNestedRead } from './execution-progress.js';
 import { CODE_MODE_TOOLS, TOOL } from './tools.js';
-import { type CodeOutcome, PREVIEW_CHARACTERS, codeModelOutput } from './code-mode-output.js';
+import {
+    type CodeOutcome,
+    CodePageEvidenceIndex,
+    PAGE_CHARACTERS,
+    PREVIEW_CHARACTERS,
+    codeModelOutput,
+} from './code-mode-output.js';
 
 /** What the tool says of itself until the tools a program may call are read; their declarations then follow. */
 const SUMMARY = 'Run one TypeScript program that combines the reading tools into a single result.';
 
-const PAGE_CHARACTERS = 6_000;
 const MAX_CACHED_RESULTS = 16;
 // Bound retained JSON text to 8 MiB in UTF-16, independently of the number of results.
 const MAX_CACHED_RESULT_CHARACTERS = 4 * 1024 * 1024;
@@ -55,8 +60,13 @@ interface CodeContext extends Record<string, unknown> {
 }
 
 /** Completed text only: failures and in-flight reads never occupy the cache. */
+interface SerializedResult {
+    text: string;
+    evidence: CodePageEvidenceIndex;
+}
+
 class SerializedResultCache {
-    readonly #entries = new Map<string, string>();
+    readonly #entries = new Map<string, SerializedResult>();
     readonly #runs = new WeakMap<RequestContext, string>();
     #characters = 0;
 
@@ -80,7 +90,7 @@ class SerializedResultCache {
         return JSON.stringify(['run', run, resultId]);
     }
 
-    get(key: string | undefined): string | undefined {
+    get(key: string | undefined): SerializedResult | undefined {
         if (key === undefined) {
             return undefined;
         }
@@ -92,17 +102,18 @@ class SerializedResultCache {
         return text;
     }
 
-    remember(key: string | undefined, text: string): void {
+    remember(key: string | undefined, text: string): SerializedResult {
+        const result = { text, evidence: new CodePageEvidenceIndex(text) };
         if (key === undefined) {
-            return;
+            return result;
         }
         const previous = this.#entries.get(key);
         if (previous !== undefined) {
             this.#entries.delete(key);
-            this.#characters -= previous.length;
+            this.#characters -= previous.text.length;
         }
         if (text.length > MAX_CACHED_RESULT_CHARACTERS) {
-            return;
+            return result;
         }
         for (const [oldest, value] of this.#entries) {
             if (
@@ -112,14 +123,16 @@ class SerializedResultCache {
                 break;
             }
             this.#entries.delete(oldest);
-            this.#characters -= value.length;
+            this.#characters -= value.text.length;
         }
-        this.#entries.set(key, text);
+        this.#entries.set(key, result);
         this.#characters += text.length;
+        return result;
     }
 }
 
-function resultPage(resultId: string, offset: number, serialized: string, context: CodeContext): CodeOutcome {
+function resultPage(resultId: string, offset: number, result: SerializedResult, context: CodeContext): CodeOutcome {
+    const serialized = result.text;
     if (offset > serialized.length) {
         return { success: false, error: { message: 'Offset is beyond the complete result.' } };
     }
@@ -138,7 +151,7 @@ function resultPage(resultId: string, offset: number, serialized: string, contex
             text: serialized.slice(offset, end),
         },
     };
-    recordCodeModePage(context.requestContext, outcome, serialized);
+    recordCodeModePage(context.requestContext, outcome, result.evidence);
     return outcome;
 }
 
@@ -186,8 +199,7 @@ async function readCodeResult(
                     continue;
                 }
                 // Another cold reader may have completed while this one awaited storage.
-                const serialized = cache.get(key) ?? JSON.stringify(outcome);
-                cache.remember(key, serialized);
+                const serialized = cache.get(key) ?? cache.remember(key, JSON.stringify(outcome));
                 return resultPage(input.resultId, input.offset, serialized, context);
             }
         }

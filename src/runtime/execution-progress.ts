@@ -6,7 +6,7 @@ import type {
     ProcessToolResultArgs,
     Processor,
 } from '@mastra/core/processors';
-import { type CodeOutcome, codePageEvidence, visibleCodeModeEvidence } from './code-mode-output.js';
+import { type CodeOutcome, type CodePageEvidenceIndex, visibleCodeModeEvidence } from './code-mode-output.js';
 import { DEFAULT_EXECUTION_SETTINGS, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import { GOAL_RECOVERY_CONTEXT } from './goal-progress.js';
 import { scopeOf } from './hook-events.js';
@@ -72,16 +72,17 @@ interface SurfacedEvidence {
 interface ReadFragment {
     signature: string;
     source?: string;
+    origin?: string;
     key: string;
 }
 
 const nestedReads = new WeakMap<object, (keys: string[], lines: ReadLine[], fragments: ReadFragment[]) => void>();
-const pagedReads = new WeakMap<object, (outcome: CodeOutcome, serialized: string) => void>();
+const pagedReads = new WeakMap<object, (outcome: CodeOutcome, index: CodePageEvidenceIndex) => void>();
 
 /** Called only by the pager after a scoped lookup; post-hook results must still match this proof. */
-export function recordCodeModePage(context: unknown, outcome: CodeOutcome, serialized: string): void {
+export function recordCodeModePage(context: unknown, outcome: CodeOutcome, index: CodePageEvidenceIndex): void {
     if (context && typeof context === 'object' && outcome.success && outcome.page) {
-        pagedReads.get(context)?.(outcome, serialized);
+        pagedReads.get(context)?.(outcome, index);
     }
 }
 
@@ -112,12 +113,29 @@ function jsonContainer(text: string): object | undefined {
     }
 }
 
+function matchingFragments(
+    value: unknown,
+    candidates: SurfacedEvidence,
+    source: string | undefined,
+    requireSource: boolean,
+): ReadFragment[] {
+    const matches = (candidates.fragments.get(fingerprint(value)) ?? []).filter(
+        (match) => (!requireSource && !source) || !match.source || match.source === source,
+    );
+    // Generic output cannot identify which query produced it.
+    if (requireSource && new Set(matches.map(({ origin, key }) => origin ?? key)).size > 1) {
+        return [];
+    }
+    return matches;
+}
+
 function surfacedKeys(
     value: unknown,
     candidates: SurfacedEvidence,
     source?: string,
     partialStrings?: WeakSet<object>,
     requireSource = false,
+    partialContainers?: WeakSet<object>,
 ): string[] {
     if (value && typeof value === 'object' && partialStrings?.has(value)) {
         const text = (value as { text: string }).text;
@@ -133,7 +151,8 @@ function surfacedKeys(
         source = value.path;
     }
     const parsed = typeof value === 'string' ? jsonContainer(value) : undefined;
-    if (requireSource && !source) {
+    const partial = value && typeof value === 'object' && partialContainers?.has(value);
+    if (requireSource && !source && !partial) {
         const structured = parsed ?? (value && typeof value === 'object' ? value : undefined);
         if (structured) {
             const sources = new Set(
@@ -146,13 +165,10 @@ function surfacedKeys(
             }
         }
     }
-    const matches = candidates.fragments.get(fingerprint(value)) ?? [];
-    const keys = matches
-        .filter((match) => (!requireSource && !source) || !match.source || match.source === source)
-        .map((match) => match.key);
+    const keys = partial ? [] : matchingFragments(value, candidates, source, requireSource).map(({ key }) => key);
     if (typeof value === 'string') {
         if (parsed) {
-            keys.push(...surfacedKeys(parsed, candidates, source, partialStrings, requireSource));
+            keys.push(...surfacedKeys(parsed, candidates, source, partialStrings, requireSource, partialContainers));
         }
         for (const text of value.split('\n')) {
             const header = [...candidates.paths].find(
@@ -161,13 +177,9 @@ function surfacedKeys(
             const fragmentSource = requireSource && header ? header : source;
             const entry = text === value ? undefined : jsonContainer(text);
             if (entry) {
-                keys.push(...surfacedKeys(entry, candidates, source, partialStrings, requireSource));
+                keys.push(...surfacedKeys(entry, candidates, source, partialStrings, requireSource, partialContainers));
             }
-            for (const fragment of candidates.fragments.get(fingerprint(text)) ?? []) {
-                if ((!requireSource && !fragmentSource) || !fragment.source || fragment.source === fragmentSource) {
-                    keys.push(fragment.key);
-                }
-            }
+            keys.push(...matchingFragments(text, candidates, fragmentSource, requireSource).map(({ key }) => key));
             if (header) {
                 source = header;
             }
@@ -191,7 +203,9 @@ function surfacedKeys(
     if (Array.isArray(value)) {
         return [
             ...keys,
-            ...value.flatMap((entry) => surfacedKeys(entry, candidates, source, partialStrings, requireSource)),
+            ...value.flatMap((entry) =>
+                surfacedKeys(entry, candidates, source, partialStrings, requireSource, partialContainers),
+            ),
         ];
     }
     if (value && typeof value === 'object') {
@@ -204,6 +218,7 @@ function surfacedKeys(
                     candidates.paths.has(key) ? key : source,
                     partialStrings,
                     requireSource,
+                    partialContainers,
                 ),
             ),
         ];
@@ -220,7 +235,12 @@ function readFragments(toolName: string, args: unknown, result: unknown): ReadFr
     const fragments: ReadFragment[] = [];
     const add = (value: unknown, source: string | undefined, location: string[]) => {
         const signature = fingerprint(value);
-        fragments.push({ signature, source, key: fingerprint(['read-fragment', origin, source, location, signature]) });
+        fragments.push({
+            signature,
+            source,
+            origin,
+            key: fingerprint(['read-fragment', origin, source, location, signature]),
+        });
     };
     const visit = (value: unknown, source: string | undefined, location: string[]): void => {
         if (fragments.length >= 16384) {
@@ -594,7 +614,7 @@ export class ExecutionProgressProcessor implements Processor {
                     }
                 }
             });
-            pagedReads.set(args.requestContext, (outcome, serialized) => {
+            pagedReads.set(args.requestContext, (outcome, index) => {
                 if (!state.pending || !outcome.page) {
                     return;
                 }
@@ -603,7 +623,7 @@ export class ExecutionProgressProcessor implements Processor {
                 }
                 const fetched = new Set(state.seen);
                 const paths = new Set(state.paths ?? []);
-                const page = codePageEvidence(serialized, outcome.page, paths);
+                const page = index.read(outcome.page, paths);
                 const keys = page.lines
                     .map(({ path, number, text }) => fingerprint(['file-line', path, number, text]))
                     .filter((key) => fetched.has(key));
@@ -678,7 +698,7 @@ export class ExecutionProgressProcessor implements Processor {
             if (pageRequest) {
                 const delivered = pending.pages?.find(({ signature }) => signature === fingerprint(args.result));
                 if (delivered?.keys.length) {
-                    rememberEvidence(state, delivered.keys, true);
+                    novel = rememberEvidence(state, delivered.keys, true) || novel;
                 }
             }
             if (nestedProgram && args.result && typeof args.result === 'object') {
@@ -699,7 +719,14 @@ export class ExecutionProgressProcessor implements Processor {
                 }
                 const visible = visibleCodeModeEvidence(args.result);
                 const surfaced = visible
-                    ? surfacedKeys(visible.value, candidates, undefined, visible.partialStrings)
+                    ? surfacedKeys(
+                          visible.value,
+                          candidates,
+                          undefined,
+                          visible.partialStrings,
+                          true,
+                          visible.partialContainers,
+                      )
                     : [];
                 novel = (surfaced.length > 0 && rememberEvidence(state, surfaced, true)) || novel;
             }

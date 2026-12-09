@@ -294,3 +294,172 @@ for (const mode of ['unique', 'ambiguous', 'header']) {
         } else await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
     });
 }
+
+for (const name of ['lsp_inspect', 'file_info']) {
+    test(`${name}: an unlabelled preview cannot consume identical results from two files`, async () => {
+        const value = { symbols: [{ name: 'SAME_FACT' }] };
+        const f = await fixture(name, { path: 'b.ts' }, async () => value);
+        await f.program(
+            `const a=await external_${name}({path:'a.ts'}); await external_${name}({path:'b.ts'}); return a;`,
+        );
+        await f.planning();
+        await f.planning();
+        await f.direct(value);
+        await f.input();
+        assert.equal(f.context.state.progress.stagnant, 0, 'the first identified delivery of b.ts must be admitted');
+        for (let i = 0; i < 3; i++) await f.direct(value);
+        await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+    });
+}
+
+for (const cut of ['key', 'value']) {
+    test(`a preview cut inside a container ${cut} does not consume an older complete value`, async () => {
+        const old = { path: 'a.ts', token: 'KNOWN' };
+        const expanded = { ...old, ['k'.repeat(150)]: 'hidden' };
+        if (cut === 'value') {
+            delete expanded['k'.repeat(150)];
+            expanded['p'.repeat(55)] = 123456789012345;
+            expanded.tail = 'x'.repeat(200);
+        }
+        let reads = 0;
+        const f = await fixture('lsp_inspect', { path: 'a.ts' }, async () => (reads++ === 0 ? old : expanded));
+        const outcome = await f.program(
+            "await external_lsp_inspect({path:'a.ts'}); const b=await external_lsp_inspect({path:'a.ts'}); return {padding:'p'.repeat(14000), target:b};",
+        );
+        assert.ok(JSON.stringify(f.tool.toModelOutput(outcome)).includes('KNOWN'));
+        await f.planning();
+        await f.planning();
+        await f.direct(old);
+        await f.input();
+        assert.equal(f.context.state.progress.stagnant, 0);
+    });
+}
+
+test('identical page payloads for distinct source files still count their new delivered lines', async () => {
+    const f = await fixture(
+        'view',
+        { path: 'a.ts' },
+        async ({ path }) => `${path}\n1→${'a'.repeat(9000)}\n2→SAME_PAGE_FACT\n3→${'b'.repeat(9000)}`,
+    );
+    const outcomes = [];
+    for (const path of ['a.ts', 'b.ts']) {
+        outcomes.push(
+            await f.program(`return {padding:'p'.repeat(14000), target: await external_view({path:'${path}'})};`),
+        );
+    }
+    const page = async (outcome) => {
+        await f.begin();
+        const args = { resultId: outcome.resultId, offset: JSON.stringify(outcome).indexOf('2→SAME_PAGE_FACT') };
+        const value = await f.tool.execute(args, f.execution);
+        f.result('execute_typescript', args, value);
+        return value.page;
+    };
+    const first = await page(outcomes[0]);
+    await f.planning();
+    await f.planning();
+    const second = await page(outcomes[1]);
+    assert.deepEqual(second, first, 'source headers and result IDs are absent from these identical page payloads');
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 0);
+    await f.planning();
+    await f.planning();
+    await page(outcomes[1]);
+    await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+});
+
+test('an incomplete preview container still delivers its complete child', async () => {
+    const value = { path: 'a.ts', token: 'KNOWN' };
+    const f = await fixture('lsp_inspect', { path: 'a.ts' }, async () => value);
+    await f.program(
+        "const a=await external_lsp_inspect({path:'a.ts'}); return {padding:'p'.repeat(14000), target:{child:a, ['k'.repeat(150)]:'hidden'}};",
+    );
+    await f.planning();
+    await f.planning();
+    await f.direct(value);
+    await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+});
+
+test('a labelled program preview consumes only the identified reader source', async () => {
+    const value = { symbols: [{ name: 'SAME_FACT' }] };
+    const f = await fixture('lsp_inspect', { path: 'a.ts' }, async () => value);
+    await f.program(
+        "const a=await external_lsp_inspect({path:'a.ts'}); await external_lsp_inspect({path:'b.ts'}); return {'a.ts':a};",
+    );
+    await f.planning();
+    await f.planning();
+    await f.direct(value);
+    await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+});
+
+test('cached reader pages avoid full-result rescans for sequential and random offsets', async (t) => {
+    const source =
+        'a.ts\n' + Array.from({ length: 1500 }, (_, i) => `${i + 1}→PAGE_FACT_${i + 1} ${'x'.repeat(70)}`).join('\n');
+    const f = await fixture('view', { path: 'a.ts' }, async () => source);
+    const outcome = await f.program("return {'a.ts':await external_view({path:'a.ts'})};");
+    const text = JSON.stringify(outcome);
+    let inspected = 0;
+    const observed = new Proxy(Object(text), {
+        get(target, key) {
+            if (typeof key === 'string' && /^\d+$/.test(key)) inspected++;
+            const value = Reflect.get(target, key);
+            return typeof value === 'function' ? value.bind(target) : value;
+        },
+    });
+    const stringify = JSON.stringify;
+    // Observe the actual cached string's character inspections. All JSON bytes
+    // and native String methods stay unchanged; no wall-clock threshold is used.
+    JSON.stringify = function (...args) {
+        return args.length === 1 && args[0] === outcome ? observed : Reflect.apply(stringify, JSON, args);
+    };
+    t.after(() => {
+        JSON.stringify = stringify;
+    });
+    const read = async (number) => {
+        const offset = text.indexOf(`${number}→PAGE_FACT_${number} `);
+        await f.begin();
+        const args = { resultId: outcome.resultId, offset };
+        const page = await f.tool.execute(args, f.execution);
+        assert.equal(page.page.text, text.slice(offset, offset + 6000));
+        f.result('execute_typescript', args, page);
+    };
+    await read(1);
+    const prepared = inspected;
+    assert.ok(prepared > text.length, 'the first page really inspected the serialized result');
+    const pages = [50, 100, 500, 900, 20, 1400];
+    for (const number of pages) await read(number);
+    assert.ok(
+        inspected - prepared <= pages.length * 12000,
+        'later cached pages may inspect page-sized data, not rescan the full result',
+    );
+});
+
+for (const projection of ['program', 'page']) {
+    test(`an ambiguous ${projection} result cannot consume another search query's evidence`, async () => {
+        const value = 'No matching files.';
+        const f = await fixture('search_content', { pattern: 'second' }, async () => value);
+        const result =
+            projection === 'page'
+                ? "{padding:'p'.repeat(14000), ...Object.fromEntries(Array.from({length:15},(_,i)=>['filler'+i,'filler'])), target:a}"
+                : 'a';
+        const outcome = await f.program(
+            `const a=await external_search_content({pattern:'first'}); await external_search_content({pattern:'second'}); return ${result};`,
+        );
+        if (projection === 'page') {
+            await f.begin();
+            const marker = '"target":';
+            const args = {
+                resultId: outcome.resultId,
+                offset: JSON.stringify(outcome).indexOf(marker) + marker.length,
+            };
+            const page = await f.tool.execute(args, f.execution);
+            f.result('execute_typescript', args, page);
+        }
+        await f.planning();
+        await f.planning();
+        await f.direct(value);
+        await f.input();
+        assert.equal(f.context.state.progress.stagnant, 0);
+        for (let i = 0; i < 3; i++) await f.direct(value);
+        await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+    });
+}
