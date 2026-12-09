@@ -324,6 +324,8 @@ never waits for an approval, and nothing that writes or runs a command is given 
   short excerpt, so later file results can be retrieved directly without repeating the batch. Offsets count UTF-16
   characters, not file bytes; a cached page can include following sections. The index describes only content the
   reading tools actually returned, so a truncated nested file read still needs its missing lines fetched separately.
+- Cached paging reuses a structural/evidence index that is evicted with the scoped result. The text-cache bound
+  excludes index metadata, which is bounded by retained text and the fetched-source catalog.
 - The first delivery of hidden results from any supported Code Mode reader counts as new evidence for the repetition
   guard. Complete reader fragments and source-identifiable lines delivered by paging are also tracked, excluding
   content cut at either page boundary. Stored full results are distinguished from the bounded content already shown to the model; repeating

@@ -1,4 +1,5 @@
 export const PREVIEW_CHARACTERS = 8_000;
+export const PAGE_CHARACTERS = 6_000;
 const INDEX_CHARACTERS = 2_400;
 const MAX_INDEX_SECTIONS = 16;
 
@@ -134,109 +135,173 @@ export function codeModelOutput(output: unknown): RenderedOutcome['modelOutput']
     return renderOutcome(output).modelOutput;
 }
 
-/** Locate complete encoded source lines without materializing full hidden values. */
-export function codePageEvidence(serialized: string, page: NonNullable<CodeOutcome['page']>, paths: Set<string>) {
-    const lines: { path: string; number: number; text: string }[] = [];
-    const fragments: { value: unknown; source?: string }[] = [];
-    if (!page.text.length) {
-        return { lines, fragments };
+interface EvidenceSpan {
+    start: number;
+    end: number;
+    contentEnd?: number;
+    source?: string;
+}
+
+/** Owned and evicted with one scoped serialized result. Indexes contain ranges, not copied file values. */
+export class CodePageEvidenceIndex {
+    readonly #text: string;
+    #ends: Map<number, number> | undefined;
+    #sources: Set<string> | undefined;
+    #spans: EvidenceSpan[] = [];
+
+    constructor(text: string) {
+        this.#text = text;
     }
-    const limit = page.offset + page.text.length;
-    const pending: { start: number; end: number; source?: string; fragments: boolean }[] = [
-        { start: 0, end: serialized.length, fragments: true },
-    ];
-    while (pending.length) {
-        const { start, end, source: inherited, fragments: collect } = pending.pop()!;
-        if (end <= page.offset || start >= limit) {
-            continue;
+
+    #prepare(paths: Set<string>): void {
+        if (paths.size === this.#sources?.size && [...paths].every((path) => this.#sources!.has(path))) {
+            return;
         }
-        const token = serialized[start];
-        if (token === '"') {
+        const text = this.#text;
+        if (!this.#ends) {
+            const ends = (this.#ends = new Map());
+            const stack: number[] = [];
+            for (let cursor = 0; cursor < text.length; cursor++) {
+                const token = text[cursor];
+                if (token === '"') {
+                    const start = cursor++;
+                    while (cursor < text.length && text[cursor] !== '"') {
+                        cursor += text[cursor] === '\\' ? 2 : 1;
+                    }
+                    ends.set(start, cursor + 1);
+                } else if (token === '{' || token === '[') {
+                    stack.push(cursor);
+                } else if (token === '}' || token === ']') {
+                    ends.set(stack.pop()!, cursor + 1);
+                }
+            }
+        }
+        const endOf = (start: number) => this.#ends!.get(start) ?? jsonValueEnd(text, start);
+        const spans: EvidenceSpan[] = [];
+        const pending: { start: number; end: number; source?: string }[] = [{ start: 0, end: text.length }];
+        while (pending.length) {
+            const { start, end, source: inherited } = pending.pop()!;
+            const token = text[start];
             let source = inherited;
-            let lineStart = start + 1;
-            const whole = start >= page.offset && end <= limit;
-            for (let cursor = lineStart; cursor < Math.min(end, limit); cursor++) {
-                const closing = cursor === end - 1;
-                const newline = serialized[cursor] === '\\' && serialized[cursor + 1] === 'n';
-                if (closing || newline) {
-                    const complete = lineStart >= page.offset && cursor + (newline ? 2 : 1) <= limit;
-                    // A short header can identify a later page of the same string,
-                    // but never expose any hidden content as delivered evidence.
-                    if (complete || (!source && cursor - lineStart <= 4096)) {
-                        const text = JSON.parse(`"${serialized.slice(lineStart, cursor)}"`) as string;
-                        const header = [...paths].find(
-                            (path) => text.trim() === path || text.trim().startsWith(`${path} (`),
-                        );
-                        source = header ?? source;
-                        if (collect && complete && !whole) {
-                            fragments.push({ value: text, source });
+            if (token === '"') {
+                let lineStart = start + 1;
+                for (let cursor = lineStart; cursor < end; cursor++) {
+                    const closing = cursor === end - 1;
+                    const newline = text[cursor] === '\\' && text[cursor + 1] === 'n';
+                    if (closing || newline) {
+                        if (cursor - lineStart <= 4096) {
+                            const line = JSON.parse(`"${text.slice(lineStart, cursor)}"`) as string;
+                            source =
+                                [...paths].find(
+                                    (path) => line.trim() === path || line.trim().startsWith(`${path} (`),
+                                ) ?? source;
                         }
-                        const line = complete && source ? /^(\d+)→(.*)$/.exec(text.trimStart()) : null;
-                        if (line) {
-                            lines.push({ path: source!, number: Number(line[1]), text: line[2] });
+                        const lineEnd = cursor + (newline ? 2 : 1);
+                        if (lineEnd - lineStart <= PAGE_CHARACTERS) {
+                            spans.push({ start: lineStart, end: lineEnd, contentEnd: cursor, source });
+                        }
+                        lineStart = lineEnd;
+                    }
+                    if (text[cursor] === '\\') {
+                        cursor += text[cursor + 1] === 'u' ? 5 : 1;
+                    }
+                }
+                if (end - start <= PAGE_CHARACTERS) {
+                    spans.push({ start, end, source });
+                }
+                continue;
+            }
+            if (token !== '{' && token !== '[') {
+                continue;
+            }
+            const object = token === '{';
+            if (object) {
+                for (let cursor = start + 1; cursor < end - 1;) {
+                    const keyEnd = endOf(cursor);
+                    const valueStart = keyEnd + 1;
+                    const valueEnd = endOf(valueStart);
+                    if (text.slice(cursor, keyEnd) === '"path"' && valueEnd - valueStart <= 4098) {
+                        const path: unknown = JSON.parse(text.slice(valueStart, valueEnd));
+                        if (typeof path === 'string' && paths.has(path)) {
+                            source = path;
                         }
                     }
-                    lineStart = cursor + (newline ? 2 : 1);
-                }
-                if (serialized[cursor] === '\\') {
-                    cursor += serialized[cursor + 1] === 'u' ? 5 : 1;
+                    cursor = valueEnd + 1;
                 }
             }
-            if (collect && whole) {
-                fragments.push({ value: JSON.parse(serialized.slice(start, end)) as unknown, source });
+            if (end - start <= PAGE_CHARACTERS) {
+                spans.push({ start, end, source });
             }
-            continue;
-        }
-        if (token !== '{' && token !== '[') {
-            continue;
-        }
-        const object = token === '{';
-        let source = inherited;
-        // path may follow the content field. Inspect shallow members first;
-        // jsonValueEnd skips their nested contents without materializing them.
-        if (object) {
             for (let cursor = start + 1; cursor < end - 1;) {
-                const keyEnd = jsonValueEnd(serialized, cursor);
-                const valueStart = keyEnd + 1;
-                const valueEnd = jsonValueEnd(serialized, valueStart);
-                if (serialized.slice(cursor, keyEnd) === '"path"' && valueEnd - valueStart <= 4098) {
-                    const path: unknown = JSON.parse(serialized.slice(valueStart, valueEnd));
-                    if (typeof path === 'string' && paths.has(path)) {
-                        source = path;
+                const keyEnd = object ? endOf(cursor) : cursor;
+                const valueStart = object ? keyEnd + 1 : cursor;
+                const valueEnd = endOf(valueStart);
+                let childSource = source;
+                if (object && keyEnd - cursor <= 4098) {
+                    const key = JSON.parse(text.slice(cursor, keyEnd)) as string;
+                    if (paths.has(key)) {
+                        childSource = key;
                     }
                 }
+                pending.push({ start: valueStart, end: valueEnd, source: childSource });
                 cursor = valueEnd + 1;
             }
         }
-        const whole = start >= page.offset && end <= limit;
-        if (collect && whole) {
-            fragments.push({ value: JSON.parse(serialized.slice(start, end)) as unknown, source });
+        this.#spans = spans.sort((a, b) => a.start - b.start || b.end - a.end);
+        this.#sources = new Set(paths);
+    }
+
+    read(page: NonNullable<CodeOutcome['page']>, paths: Set<string>) {
+        const lines: { path: string; number: number; text: string }[] = [];
+        const fragments: { value: unknown; source?: string }[] = [];
+        if (!page.text.length) {
+            return { lines, fragments };
         }
-        for (let cursor = start + 1; cursor < end - 1 && cursor < limit;) {
-            const keyEnd = object ? jsonValueEnd(serialized, cursor) : cursor;
-            const valueStart = object ? keyEnd + 1 : cursor;
-            const valueEnd = jsonValueEnd(serialized, valueStart);
-            let childSource = source;
-            if (object && keyEnd - cursor <= 4098) {
-                const key = JSON.parse(serialized.slice(cursor, keyEnd)) as string;
-                if (paths.has(key)) {
-                    childSource = key;
+        this.#prepare(paths);
+        const limit = page.offset + page.text.length;
+        let low = 0;
+        let high = this.#spans.length;
+        while (low < high) {
+            const middle = (low + high) >>> 1;
+            if (this.#spans[middle].start < page.offset) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let coveredUntil = page.offset;
+        for (let index = low; index < this.#spans.length; index++) {
+            const span = this.#spans[index];
+            if (span.start >= limit) {
+                break;
+            }
+            if (span.end > limit) {
+                continue;
+            }
+            const value: unknown =
+                span.contentEnd === undefined
+                    ? JSON.parse(this.#text.slice(span.start, span.end))
+                    : JSON.parse(`"${this.#text.slice(span.start, span.contentEnd)}"`);
+            if (span.contentEnd !== undefined && span.source) {
+                const line = /^(\d+)→(.*)$/.exec((value as string).trimStart());
+                if (line) {
+                    lines.push({ path: span.source, number: Number(line[1]), text: line[2] });
                 }
             }
-            if (valueEnd > page.offset && valueStart < limit) {
-                pending.push({ start: valueStart, end: valueEnd, source: childSource, fragments: collect && !whole });
+            if (span.start >= coveredUntil) {
+                fragments.push({ value, source: span.source });
+                coveredUntil = span.end;
             }
-            cursor = valueEnd + 1;
         }
+        return { lines, fragments };
     }
-    return { lines, fragments };
 }
 
 /** Decode only the displayed prefix of our own JSON, preserving object/file identity.
  * Missing keys and incomplete primitives stay absent; a partial string contributes
  * only complete encoded characters. Depth and work are bounded by the preview.
  */
-function readJsonPrefix(text: string, partialStrings: WeakSet<object>): unknown {
+function readJsonPrefix(text: string, partialStrings: WeakSet<object>, partialContainers: WeakSet<object>): unknown {
     const missing = Symbol('missing');
     let cursor = 0;
     let completeString = false;
@@ -353,6 +418,9 @@ function readJsonPrefix(text: string, partialStrings: WeakSet<object>): unknown 
             break;
         }
     }
+    for (const frame of stack) {
+        partialContainers.add(frame.value);
+    }
     return result;
 }
 
@@ -360,6 +428,7 @@ export interface VisibleCodeModeEvidence {
     value: unknown;
     // Only decoder-owned fragments can be partial; user payload fields cannot spoof this marker.
     partialStrings: WeakSet<object>;
+    partialContainers: WeakSet<object>;
 }
 
 /** Read-progress accounting must not consume source lines hidden by our preview. */
@@ -367,6 +436,7 @@ export function visibleCodeModeEvidence(output: unknown): VisibleCodeModeEvidenc
     try {
         const { modelOutput, jsonPrefixes, diagnostic, partialDiagnostic } = renderOutcome(output);
         const partialStrings = new WeakSet<object>();
+        const partialContainers = new WeakSet<object>();
         let shownDiagnostic: unknown = diagnostic;
         if (partialDiagnostic) {
             shownDiagnostic = { text: diagnostic };
@@ -376,8 +446,12 @@ export function visibleCodeModeEvidence(output: unknown): VisibleCodeModeEvidenc
             value:
                 jsonPrefixes === undefined
                     ? modelOutput.value
-                    : [...jsonPrefixes.map((prefix) => readJsonPrefix(prefix, partialStrings)), shownDiagnostic],
+                    : [
+                          ...jsonPrefixes.map((prefix) => readJsonPrefix(prefix, partialStrings, partialContainers)),
+                          shownDiagnostic,
+                      ],
             partialStrings,
+            partialContainers,
         };
     } catch {
         // Invalid post-hook values grant no extra delivered-evidence credit.

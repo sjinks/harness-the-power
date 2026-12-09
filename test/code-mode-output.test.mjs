@@ -142,3 +142,22 @@ test('a malformed post-hook value grants no additional delivered-evidence credit
     assert.equal(visibleCodeModeEvidence(circular), undefined);
     assert.equal(visibleCodeModeEvidence(null), undefined);
 });
+
+test('an open array is marked incomplete while its closed object child stays complete', () => {
+    const child = { path: 'a.ts', token: 'KNOWN', pad: 'p'.repeat(45) };
+    const outcome = { success: true, result: ['x'.repeat(20000), [child, 123456789012345, 'x'.repeat(500)]], resultId };
+    const evidence = visibleCodeModeEvidence(outcome);
+    const pending = [evidence.value];
+    let found = false;
+    while (pending.length) {
+        const value = pending.pop();
+        if (!value || typeof value !== 'object') continue;
+        if (Array.isArray(value) && value[0]?.path === 'a.ts') {
+            assert.equal(evidence.partialContainers.has(value), true);
+            assert.equal(evidence.partialContainers.has(value[0]), false);
+            found = true;
+        }
+        pending.push(...Object.values(value));
+    }
+    assert.equal(found, true);
+});
