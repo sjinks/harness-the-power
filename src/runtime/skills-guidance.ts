@@ -161,15 +161,11 @@ export class SkillsGuidanceProcessor implements Processor {
         const resolved = new Map<string, Awaited<ReturnType<WorkspaceSkills['get']>>>();
         const sources = new Map<string, { currentActivation: string; cachedActivation: string } | null>();
         const expectedReferences = new Map<string, string | undefined>();
-        const retained: RetainedEntry[] = [];
-        const sections = new Map<string, string>();
-        const included = new Set<string>();
-        let characters = 0;
-        // Prefer recently read guidance; never truncate a skill's rules to fit the budget.
+        const validated: { entry: RetainedEntry; section: string }[] = [];
+        const validatedKeys = new Set<string>();
+        // Validate before selection so a recently read reference can reserve its
+        // already-loaded main instructions even when the main was read much earlier.
         for (const entry of [...historical, ...entries.values()].reverse()) {
-            if (retained.length >= MAX_ENTRIES) {
-                break;
-            }
             let cached = resolved.get(entry.name);
             if (cached === undefined) {
                 cached = await skills.get(entry.name).catch(() => null);
@@ -181,7 +177,7 @@ export class SkillsGuidanceProcessor implements Processor {
             const { observedResult, digests, ...identifier } = entry;
             const canonical = { ...identifier, name: `${cached.path}/SKILL.md` };
             const key = keyOf(canonical);
-            if (included.has(key)) {
+            if (validatedKeys.has(key)) {
                 continue;
             }
             // The catalog can lag behind file edits. Read only the already-loaded source through
@@ -231,20 +227,49 @@ export class SkillsGuidanceProcessor implements Processor {
                 continue;
             }
             const section = sectionOf(canonical, content as string);
-            if (characters + section.length > MAX_CHARACTERS) {
+            if (section.length > MAX_CHARACTERS) {
                 continue;
             }
-            characters += section.length;
-            included.add(key);
-            retained.unshift({
-                ...canonical,
-                digests: mergeDigests(
-                    digests ?? [],
-                    typeof observedResult === 'string' ? [digestOf(observedResult)] : [],
-                    [digestOf(content as string)],
-                ),
+            validatedKeys.add(key);
+            validated.push({
+                entry: {
+                    ...canonical,
+                    digests: mergeDigests(
+                        digests ?? [],
+                        typeof observedResult === 'string' ? [digestOf(observedResult)] : [],
+                        [digestOf(content as string)],
+                    ),
+                },
+                section,
             });
-            sections.set(key, section);
+        }
+        const mains = new Map(
+            validated.filter(({ entry }) => !entry.path).map((candidate) => [candidate.entry.name, candidate]),
+        );
+        const retained: RetainedEntry[] = [];
+        const sections = new Map<string, string>();
+        const included = new Set<string>();
+        let characters = 0;
+        // Keep a reference usable with its known main. A reference loaded on its
+        // own remains independent: never activate a main that was not validated.
+        for (const candidate of validated) {
+            const { entry } = candidate;
+            if (included.has(keyOf(entry))) {
+                continue;
+            }
+            const main = entry.path ? mains.get(entry.name) : undefined;
+            const group = main && !included.has(keyOf(main.entry)) ? [main, candidate] : [candidate];
+            const requiredCharacters = group.reduce((sum, item) => sum + item.section.length, 0);
+            if (retained.length + group.length > MAX_ENTRIES || characters + requiredCharacters > MAX_CHARACTERS) {
+                continue;
+            }
+            characters += requiredCharacters;
+            retained.unshift(...group.map((item) => item.entry));
+            for (const item of group) {
+                const key = keyOf(item.entry);
+                included.add(key);
+                sections.set(key, item.section);
+            }
         }
         const ordered = [...retained].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
         const contents = [

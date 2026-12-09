@@ -493,6 +493,166 @@ function toolExchange(toolCallId, toolName, input, value, type = 'text') {
     ];
 }
 
+const familyInput = (mainSize = 12_000, referenceSize = 20_000) =>
+    createSkill({
+        name: 'required-guide',
+        description: 'Recurring task guidance.',
+        instructions: `REQUIRED_MAIN_CANARY\n${'m'.repeat(mainSize)}`,
+        references: { 'contract.md': `REQUIRED_REFERENCE_CANARY\n${'r'.repeat(referenceSize)}` },
+    });
+
+test('character pressure retains a loaded main with its newer reference and restores stable family recency', async () => {
+    const inputs = [
+        familyInput(),
+        createSkill({
+            name: 'old-audit',
+            description: 'Earlier audit.',
+            instructions: `OLD_AUDIT\n${'a'.repeat(40_000)}`,
+        }),
+    ];
+    const f = fixture(inputs);
+    await f.call('skill', { name: 'required-guide' });
+    await f.call('skill', { name: 'old-audit' });
+    await f.call('skill_read', { skillName: 'required-guide', path: 'references/contract.md' });
+    const selected = await f.compute();
+    assert.ok(selected.contents.includes(inputs[0].instructions));
+    assert.match(selected.contents, /REQUIRED_REFERENCE_CANARY/);
+    assert.doesNotMatch(selected.contents, /OLD_AUDIT/);
+    assert.equal(selected.metadata.loadedSkills.entries.length, 2);
+    const restored = await fixture(inputs).compute({ lastSnapshot: selected });
+    assert.equal(restored.cacheKey, selected.cacheKey, 'unchanged restoration must not churn recency or snapshots');
+    assert.equal(restored.contents, selected.contents);
+});
+
+test('entry pressure reserves a main slot for the most recently used reference', async () => {
+    const inputs = [
+        familyInput(100, 100),
+        ...Array.from({ length: 31 }, (_, i) =>
+            createSkill({ name: `older-${i}`, description: 'Earlier guidance.', instructions: `Earlier rule ${i}.` }),
+        ),
+    ];
+    const f = fixture(inputs);
+    await f.call('skill', { name: 'required-guide' });
+    const original = await f.compute();
+    for (const input of inputs.slice(1)) await f.call('skill', { name: input.name });
+    await f.call('skill_read', { skillName: 'required-guide', path: 'references/contract.md' });
+    const selected = await f.compute({ lastSnapshot: original });
+    assert.equal(selected.metadata.loadedSkills.entries.length, 32);
+    assert.match(selected.contents, /REQUIRED_MAIN_CANARY/);
+    assert.match(selected.contents, /REQUIRED_REFERENCE_CANARY/);
+    assert.doesNotMatch(selected.contents, /Earlier rule 0\./);
+    assert.match(selected.contents, /Earlier rule 30\./);
+});
+
+test('a refused main does not turn an independently loaded reference into an implicit activation', async () => {
+    const f = fixture([familyInput()]);
+    await f.processor.processToolResult({
+        toolName: 'skill',
+        args: { name: 'required-guide' },
+        result: 'Denied by a preToolUse hook.',
+        state: f.state,
+    });
+    await f.call('skill_read', { skillName: 'required-guide', path: 'references/contract.md' });
+    const selected = await f.compute();
+    assert.equal(selected.metadata.loadedSkills.entries.length, 1);
+    assert.match(selected.contents, /REQUIRED_REFERENCE_CANARY/);
+    assert.doesNotMatch(selected.contents, /REQUIRED_MAIN_CANARY/);
+});
+
+test('a family larger than the snapshot budget keeps its main and leaves the unretained reference result intact', async () => {
+    const f = fixture([familyInput(30_000, 40_000)]);
+    await f.call('skill', { name: 'required-guide' });
+    const args = { skillName: 'required-guide', path: 'references/contract.md' };
+    const result = await f.call('skill_read', args);
+    const selected = await f.compute();
+    assert.match(selected.contents, /REQUIRED_MAIN_CANARY/);
+    assert.doesNotMatch(selected.contents, /REQUIRED_REFERENCE_CANARY/);
+    assert.equal(selected.metadata.loadedSkills.entries.length, 1);
+    const prompt = [...toolExchange('large-reference', 'skill_read', args, result), stateMessage(selected)];
+    assert.equal(await f.processor.processLLMRequest({ prompt, state: f.state }), undefined);
+    assert.equal(prompt[1].content[0].output.value, result);
+});
+
+test('native trimmed-history restoration keeps a recently used reference with its loaded main', async (t) => {
+    const inputs = [
+        familyInput(),
+        createSkill({
+            name: 'old-audit',
+            description: 'Earlier audit.',
+            instructions: `OLD_AUDIT\n${'a'.repeat(40_000)}`,
+        }),
+    ];
+    const registry = resolveAgentSkills(inputs);
+    const storage = new LibSQLStore({ id: 'coherent-skill-family', url: 'file::memory:' });
+    t.after(() => storage.close());
+    const prompts = [];
+    const loads = [
+        { toolName: 'skill', input: { name: 'required-guide' } },
+        { toolName: 'skill', input: { name: 'old-audit' } },
+        { toolName: 'skill_read', input: { skillName: 'required-guide', path: 'references/contract.md' } },
+    ];
+    let calls = 0;
+    // Replace only the external model; native tools, source verification,
+    // snapshots, prompt projection and persistent restoration all run normally.
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async ({ prompt }) => {
+            prompts.push(prompt);
+            const index = calls++;
+            const load = loads[index];
+            return {
+                content: load
+                    ? [
+                          {
+                              type: 'tool-call',
+                              toolCallId: `family-load-${index}`,
+                              toolName: load.toolName,
+                              input: JSON.stringify(load.input),
+                          },
+                      ]
+                    : [{ type: 'text', text: 'Guidance loaded.' }],
+                finishReason: load ? 'tool-calls' : 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                warnings: [],
+            };
+        },
+    });
+    const makeAgent = (lastMessages) => {
+        const processor = new SkillsGuidanceProcessor(async () => registry);
+        return new Mastra({
+            storage,
+            agents: {
+                agent: new Agent({
+                    id: 'coherent-family-agent',
+                    name: 'Coherent family fixture',
+                    instructions: 'Apply the loaded guidance.',
+                    skills: inputs,
+                    model,
+                    memory: new Memory({ storage, options: { lastMessages, semanticRecall: false } }),
+                    inputProcessors: [processor],
+                    outputProcessors: [processor],
+                }),
+            },
+        }).getAgent('agent');
+    };
+    const options = { memory: { thread: 'family-thread', resource: 'family-resource' }, maxSteps: 4 };
+    await makeAgent(100).generate('Load the guidance.', options);
+    const text = (message) => (typeof message.content === 'string' ? message.content : JSON.stringify(message.content));
+    const snapshot = (prompt) =>
+        prompt.filter((message) => text(message).includes('This snapshot replaces earlier retained skill context.'));
+    const initial = snapshot(prompts[3]);
+    assert.equal(initial.length, 1);
+    assert.ok(text(initial[0]).includes('m'.repeat(12_000)));
+    assert.ok(text(initial[0]).includes('r'.repeat(20_000)));
+    assert.equal(text(initial[0]).includes('OLD_AUDIT'), false);
+
+    await makeAgent(1).generate('Apply the same contract.', options);
+    const restored = snapshot(prompts.at(-1));
+    assert.equal(restored.length, 1);
+    assert.ok(text(restored[0]).includes('m'.repeat(12_000)));
+    assert.ok(text(restored[0]).includes('r'.repeat(20_000)));
+    assert.equal(text(restored[0]).includes('OLD_AUDIT'), false);
+});
+
 const stateMessage = (snapshot) => ({
     role: 'user',
     content: [{ type: 'text', text: `<state>${snapshot.contents}</state>` }],
