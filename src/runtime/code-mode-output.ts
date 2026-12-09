@@ -134,6 +134,104 @@ export function codeModelOutput(output: unknown): RenderedOutcome['modelOutput']
     return renderOutcome(output).modelOutput;
 }
 
+/** Locate complete encoded source lines without materializing full hidden values. */
+export function codePageEvidence(serialized: string, page: NonNullable<CodeOutcome['page']>, paths: Set<string>) {
+    const lines: { path: string; number: number; text: string }[] = [];
+    const fragments: { value: unknown; source?: string }[] = [];
+    if (!page.text.length) {
+        return { lines, fragments };
+    }
+    const limit = page.offset + page.text.length;
+    const pending: { start: number; end: number; source?: string; fragments: boolean }[] = [
+        { start: 0, end: serialized.length, fragments: true },
+    ];
+    while (pending.length) {
+        const { start, end, source: inherited, fragments: collect } = pending.pop()!;
+        if (end <= page.offset || start >= limit) {
+            continue;
+        }
+        const token = serialized[start];
+        if (token === '"') {
+            let source = inherited;
+            let lineStart = start + 1;
+            const whole = start >= page.offset && end <= limit;
+            for (let cursor = lineStart; cursor < Math.min(end, limit); cursor++) {
+                const closing = cursor === end - 1;
+                const newline = serialized[cursor] === '\\' && serialized[cursor + 1] === 'n';
+                if (closing || newline) {
+                    const complete = lineStart >= page.offset && cursor + (newline ? 2 : 1) <= limit;
+                    // A short header can identify a later page of the same string,
+                    // but never expose any hidden content as delivered evidence.
+                    if (complete || (!source && cursor - lineStart <= 4096)) {
+                        const text = JSON.parse(`"${serialized.slice(lineStart, cursor)}"`) as string;
+                        const header = [...paths].find(
+                            (path) => text.trim() === path || text.trim().startsWith(`${path} (`),
+                        );
+                        source = header ?? source;
+                        if (collect && complete && !whole) {
+                            fragments.push({ value: text, source });
+                        }
+                        const line = complete && source ? /^(\d+)→(.*)$/.exec(text.trimStart()) : null;
+                        if (line) {
+                            lines.push({ path: source!, number: Number(line[1]), text: line[2] });
+                        }
+                    }
+                    lineStart = cursor + (newline ? 2 : 1);
+                }
+                if (serialized[cursor] === '\\') {
+                    cursor += serialized[cursor + 1] === 'u' ? 5 : 1;
+                }
+            }
+            if (collect && whole) {
+                fragments.push({ value: JSON.parse(serialized.slice(start, end)) as unknown, source });
+            }
+            continue;
+        }
+        if (token !== '{' && token !== '[') {
+            continue;
+        }
+        const object = token === '{';
+        let source = inherited;
+        // path may follow the content field. Inspect shallow members first;
+        // jsonValueEnd skips their nested contents without materializing them.
+        if (object) {
+            for (let cursor = start + 1; cursor < end - 1;) {
+                const keyEnd = jsonValueEnd(serialized, cursor);
+                const valueStart = keyEnd + 1;
+                const valueEnd = jsonValueEnd(serialized, valueStart);
+                if (serialized.slice(cursor, keyEnd) === '"path"' && valueEnd - valueStart <= 4098) {
+                    const path: unknown = JSON.parse(serialized.slice(valueStart, valueEnd));
+                    if (typeof path === 'string' && paths.has(path)) {
+                        source = path;
+                    }
+                }
+                cursor = valueEnd + 1;
+            }
+        }
+        const whole = start >= page.offset && end <= limit;
+        if (collect && whole) {
+            fragments.push({ value: JSON.parse(serialized.slice(start, end)) as unknown, source });
+        }
+        for (let cursor = start + 1; cursor < end - 1 && cursor < limit;) {
+            const keyEnd = object ? jsonValueEnd(serialized, cursor) : cursor;
+            const valueStart = object ? keyEnd + 1 : cursor;
+            const valueEnd = jsonValueEnd(serialized, valueStart);
+            let childSource = source;
+            if (object && keyEnd - cursor <= 4098) {
+                const key = JSON.parse(serialized.slice(cursor, keyEnd)) as string;
+                if (paths.has(key)) {
+                    childSource = key;
+                }
+            }
+            if (valueEnd > page.offset && valueStart < limit) {
+                pending.push({ start: valueStart, end: valueEnd, source: childSource, fragments: collect && !whole });
+            }
+            cursor = valueEnd + 1;
+        }
+    }
+    return { lines, fragments };
+}
+
 /** Decode only the displayed prefix of our own JSON, preserving object/file identity.
  * Missing keys and incomplete primitives stay absent; a partial string contributes
  * only complete encoded characters. Depth and work are bounded by the preview.

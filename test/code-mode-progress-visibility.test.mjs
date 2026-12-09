@@ -11,9 +11,9 @@ import { buildController } from '../dist/runtime/controller.js';
 import { HookRuntime, HookSessions } from '../dist/runtime/hook-events.js';
 import { DEFAULT_EXECUTION_SETTINGS } from '../dist/shared/execution-limits.js';
 
-for (const mode of ['hidden', 'body', 'index']) {
+for (const mode of ['hidden', 'body', 'index', 'page']) {
     const hidden = mode === 'hidden';
-    test(`native progress ${hidden ? 'admits a first delivery of hidden Code Mode lines' : `still pauses a reread of ${mode === 'index' ? 'indexed' : 'visible'} Code Mode lines`}`, async (t) => {
+    test(`native progress ${hidden ? 'admits a first delivery of hidden Code Mode lines' : `still pauses a reread of ${mode === 'index' ? 'indexed' : mode === 'page' ? 'paged' : 'visible'} Code Mode lines`}`, async (t) => {
         const directory = await mkdtemp(join(tmpdir(), 'htp-visible-progress-'));
         t.after(() => rm(directory, { recursive: true, force: true }));
         const fact = 'FIRST_HIDDEN_DELIVERY_FACT: preserve the deployment cooldown.';
@@ -63,9 +63,14 @@ for (const mode of ['hidden', 'body', 'index']) {
                 'view',
                 hidden
                     ? { path: 'hidden.ts', offset: 30, limit: 20 }
-                    : { path: mode === 'index' ? 'hidden.ts' : 'lead-a.ts', offset: 1, limit: 1 },
+                    : {
+                          path: mode === 'index' || mode === 'page' ? 'hidden.ts' : 'lead-a.ts',
+                          offset: mode === 'page' ? 42 : 1,
+                          limit: 1,
+                      },
             ],
         ];
+        if (mode === 'page') steps.splice(2, 0, ['execute_typescript', undefined]);
         let calls = 0;
         const prompts = [];
         const events = [];
@@ -90,6 +95,14 @@ for (const mode of ['hidden', 'body', 'index']) {
                     prompts.push(JSON.stringify(prompt));
                     const index = calls++;
                     const step = steps[index];
+                    if (mode === 'page' && index === 2) {
+                        const batch = events.find((event) => event.type === 'tool_end' && event.result?.resultId);
+                        assert.ok(batch);
+                        const serialized = JSON.stringify(batch.result);
+                        const line = serialized.indexOf(`42→${fact}`);
+                        assert.ok(line > 0);
+                        step[1] = { resultId: batch.result.resultId, offset: serialized.lastIndexOf('\\n', line) + 2 };
+                    }
                     return {
                         stream: new ReadableStream({
                             start(stream) {
@@ -192,7 +205,7 @@ for (const mode of ['hidden', 'body', 'index']) {
         if (mode === 'index') {
             assert.match(prompts[2], /1→const hidden0 = 0;/, 'the indexed source line was already delivered');
         }
-        for (const prompt of prompts.slice(0, 5))
+        for (const prompt of prompts.slice(0, mode === 'page' ? 3 : 5))
             assert.equal(
                 prompt.includes(fact),
                 false,
@@ -217,7 +230,12 @@ for (const mode of ['hidden', 'body', 'index']) {
             assert.ok(prompts[5].includes(fact));
             assert.equal(events.findLast((event) => event.type === 'agent_end').reason, 'complete');
         } else {
-            assert.equal(calls, 5, 'an already delivered range must not erase two preceding stagnant planning steps');
+            if (mode === 'page') assert.ok(prompts[3].includes(fact), 'the real pager delivered the source fact');
+            assert.equal(
+                calls,
+                mode === 'page' ? 6 : 5,
+                'an already delivered range must not erase two preceding stagnant planning steps',
+            );
             assert.equal(events.findLast((event) => event.type === 'agent_end').reason, 'error');
             assert.equal(events.findLast((event) => event.type === 'error').finishReason, 'tripwire');
         }
