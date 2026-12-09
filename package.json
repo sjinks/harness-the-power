@@ -54,7 +54,7 @@
         "@mastra/memory": "^1.41.3",
         "@mastra/observability": "^1.24.4",
         "@mastra/quickjs": "^0.2.0",
-        "@modelcontextprotocol/client": "2.4.0",
+        "@modelcontextprotocol/client": "2.5.0",
         "@types/react": "^19.3.3",
         "@types/react-dom": "^19.3.0",
         "@xterm/addon-fit": "^0.11.0",
