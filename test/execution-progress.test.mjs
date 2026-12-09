@@ -381,23 +381,72 @@ test('hook-rewritten Code Mode arguments are validated and receive schema defaul
     assert.deepEqual(valid.result, { path: 'rewritten.ts', limit: 100 });
 });
 
-test('reordered and duplicated oversized read batches cannot manufacture progress', async () => {
+test('reordered and duplicated hidden batch tails cannot manufacture progress', async () => {
     const f = fixture();
     f.context.requestContext = new RequestContext();
     const files = Array.from({ length: 41 }, (_, file) => ({
         path: `file-${file}.ts`,
         result: Array.from({ length: 100 }, (_, line) => `  ${line + 1}→file ${file} line ${line}`).join('\n'),
     }));
+    const render = createCodeModeTools({
+        plainTools: async () => ({}),
+        hooks: { nestedTools: (tools) => tools },
+    }).toolFor().toModelOutput;
+    let firstPreview;
     for (let pass = 0; pass < 4; pass += 1) {
         await f.input();
         f.output(1);
-        const rotated = [...files.slice(pass), ...files.slice(0, pass), files[pass]];
+        // Keep delivered evidence fixed while churning the full raw tail beyond
+        // the line cache. Rotating new files INTO the preview is real progress.
+        const tail = files.slice(4);
+        const rotated = [...files.slice(0, 4), ...tail.slice(pass), ...tail.slice(0, pass), tail[pass]];
         for (const file of rotated) {
             recordNestedRead(f.context.requestContext, 'view', { path: file.path }, file.result);
         }
-        f.result('execute_typescript', {}, { success: true, result: rotated.map((file) => file.result) });
+        const outcome = { success: true, result: rotated.map((file) => file.result) };
+        const preview = render(outcome).value;
+        firstPreview ??= preview;
+        assert.equal(preview, firstPreview, 'reordering the hidden tail must not deliver new evidence');
+        f.result('execute_typescript', {}, outcome);
     }
     await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+});
+
+test('a truncated Code Mode line is not consumed as a complete earlier source version', async () => {
+    const f = fixture();
+    f.context.requestContext = new RequestContext();
+    const earlier = `source.ts\n1→${'M'.repeat(86)}`;
+    const later = `source.ts\n1→${'M'.repeat(400)}`;
+    const outcome = {
+        success: true,
+        result: ['x'.repeat(20_000), later],
+        resultId: '2af829a5-2348-4c91-aacd-000000000000',
+    };
+    const render = createCodeModeTools({
+        plainTools: async () => ({}),
+        hooks: { nestedTools: (tools) => tools },
+    }).toolFor().toModelOutput;
+    const preview = render(outcome).value;
+    assert.ok(
+        preview.includes(JSON.stringify(earlier).slice(1, -1)),
+        'the excerpt ends at an ambiguous old-version prefix',
+    );
+    assert.equal(
+        preview.includes(JSON.stringify(earlier)),
+        false,
+        'that apparent whole line has no closing JSON string delimiter',
+    );
+    await f.input();
+    f.output(1);
+    // A file changes between two reads. Only the later, longer value is returned;
+    // its cut must not claim that the older complete line was already delivered.
+    for (const result of [earlier, later])
+        recordNestedRead(f.context.requestContext, 'view', { path: 'source.ts' }, result);
+    f.result('execute_typescript', { code: 'inspect two versions, return the later one' }, outcome);
+    await f.tool('task_complete', { id: 'inspect' }, 'done');
+    await f.tool('task_update', { id: 'fix', status: 'in_progress' }, 'updated');
+    await f.tool('view', { path: 'source.ts' }, earlier);
+    await assert.doesNotReject(f.input(), 'the first proven complete delivery must remain new evidence');
 });
 
 test('rewritten file paths, rather than changing original arguments, identify nested evidence', async () => {
@@ -589,6 +638,37 @@ test('Code Mode page offsets and text remain distinct evidence', async () => {
     );
     await f.input();
     assert.equal(f.context.state.progress.stagnant, 1, 'repeating the same page is not new evidence');
+});
+
+test('a new Code Mode page remains progress beside a repeated program in the same step', async () => {
+    const f = fixture();
+    f.context.requestContext = new RequestContext();
+    const source = 'source.ts\n  1→already delivered';
+    await f.tool('view', { path: 'source.ts' }, source);
+    await f.input();
+    const mixed = async (offset, resultId = '2af829a5-2348-4c91-aacd-000000000000') => {
+        f.output(2);
+        recordNestedRead(f.context.requestContext, 'view', { path: 'source.ts' }, source);
+        f.result('execute_typescript', { code: 'repeat source' }, { success: true, result: source });
+        f.result(
+            'execute_typescript',
+            { resultId, offset },
+            {
+                success: true,
+                resultId,
+                page: { offset, totalCharacters: 30_000, text: 'new page contents' },
+            },
+        );
+        await f.input();
+    };
+    for (const offset of [0, 6000, 12000, 18000]) {
+        await mixed(offset);
+        assert.equal(f.context.state.progress.stagnant, 0, 'another program cannot hide a newly delivered page');
+    }
+    for (let index = 1; index <= 2; index++) {
+        await mixed(18000, `2af829a5-2348-4c91-aacd-${String(index).padStart(12, '0')}`);
+    }
+    await assert.rejects(mixed(18000, '2af829a5-2348-4c91-aacd-000000000003'), /Execution stalled: 3 evidence steps/);
 });
 
 for (const portion of ['whole ID', 'leading ID fragment', 'trailing ID fragment']) {

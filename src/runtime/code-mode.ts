@@ -8,11 +8,11 @@ import { type ZodType, z } from 'zod';
 import type { HookRuntime } from './hook-events.js';
 import { recordNestedRead } from './execution-progress.js';
 import { CODE_MODE_TOOLS, TOOL } from './tools.js';
+import { type CodeOutcome, PREVIEW_CHARACTERS, codeModelOutput } from './code-mode-output.js';
 
 /** What the tool says of itself until the tools a program may call are read; their declarations then follow. */
 const SUMMARY = 'Run one TypeScript program that combines the reading tools into a single result.';
 
-const PREVIEW_CHARACTERS = 8_000;
 const PAGE_CHARACTERS = 6_000;
 const MAX_CACHED_RESULTS = 16;
 // Bound retained JSON text to 8 MiB in UTF-16, independently of the number of results.
@@ -27,24 +27,19 @@ const codeInput = z.object({
     resultId: z
         .uuid()
         .optional()
-        .describe('Instead of code, specify the ID of an oversized program result in this conversation.'),
+        .describe(
+            'Instead of code, specify the ID of an oversized program result in this conversation. Use an offset from its section index to read a hidden batch result without repeating the source reads.',
+        ),
     offset: z
         .number()
         .int()
         .nonnegative()
         .optional()
-        .describe('Character offset into the stored JSON result; defaults to zero.'),
+        .describe(
+            'UTF-16 character offset into the stored JSON result; use its section index or nextOffset. Defaults to zero.',
+        ),
 });
 type CodeInput = z.infer<typeof codeInput>;
-
-interface CodeOutcome {
-    success: boolean;
-    result?: unknown;
-    logs?: string[];
-    error?: { message: string; name?: string; line?: number };
-    resultId?: string;
-    page?: { offset: number; nextOffset?: number; totalCharacters: number; text: string };
-}
 
 interface CodeMessage {
     threadId?: string;
@@ -143,25 +138,6 @@ function resultPage(resultId: string, offset: number, serialized: string): CodeO
             text: serialized.slice(offset, end),
         },
     };
-}
-
-/** The raw result is persisted by Mastra; only its model-facing projection is limited. */
-function codeModelOutput(output: unknown): { type: 'json' | 'text'; value: unknown } {
-    const result = output as CodeOutcome;
-    if (result.page) {
-        const { offset, nextOffset, totalCharacters, text } = result.page;
-        return {
-            type: 'text',
-            value: `Result characters ${offset}-${offset + text.length} of ${totalCharacters}. ${nextOffset === undefined ? 'End of result.' : `Read resultId ${result.resultId} with offset ${nextOffset} for the next page.`}\n${text}`,
-        };
-    }
-    const serialized = JSON.stringify(result);
-    if (serialized.length <= PREVIEW_CHARACTERS) {
-        return { type: 'json', value: output };
-    }
-    const error = result.error ? `\nError: ${result.error.message.slice(0, 800)}` : '';
-    const header = `Code Mode ${result.success ? 'succeeded' : 'failed'}. Result truncated (${serialized.length} characters). ${result.resultId ? `Read resultId ${result.resultId} with offset 0 to retrieve the complete JSON result.` : 'Complete result is in conversation history.'}${error}\n`;
-    return { type: 'text', value: header + serialized.slice(0, Math.max(0, PREVIEW_CHARACTERS - header.length)) };
 }
 
 async function readCodeResult(
@@ -398,7 +374,7 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
                     Object.entries(hooked).map(([name, tool]) => [name, recorded(name, tool as RawTool)]),
                 ) as ToolsInput;
                 const made = createCodeMode({ tools: nested }, (transport ??= new QuickJsCodeModeTransport()));
-                entry.tool.description = `${SUMMARY}\n\nRead focused file ranges (start with at most 100 lines). Return only useful results; avoid logging whole files. If a nested read is truncated, request missing lines in a smaller range. Large program results are shown as bounded previews; use resultId and offset to page through results in this conversation without rerunning the program.\n\n${createCodeModeInstructions({ tools: nested })}`;
+                entry.tool.description = `${SUMMARY}\n\nRead focused file ranges (start with at most 100 lines). Return only useful results; avoid logging whole files. If a nested read is truncated, request missing lines in a smaller range. Large program results are shown as bounded previews with a section index for returned arrays and objects. Use resultId and a section offset to retrieve a hidden batch member, then nextOffset to continue, without rerunning the program or rereading the files.\n\n${createCodeModeInstructions({ tools: nested })}`;
                 // Keep the native execution and schema validation, with an additive page-result shape.
                 entry.tool.outputSchema = z.object({
                     success: z.boolean(),
