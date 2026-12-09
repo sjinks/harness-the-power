@@ -6,7 +6,7 @@ import type {
     ProcessToolResultArgs,
     Processor,
 } from '@mastra/core/processors';
-import { visibleCodeModeEvidence } from './code-mode-output.js';
+import { type CodeOutcome, codePageEvidence, visibleCodeModeEvidence } from './code-mode-output.js';
 import { DEFAULT_EXECUTION_SETTINGS, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import { GOAL_RECOVERY_CONTEXT } from './goal-progress.js';
 import { scopeOf } from './hook-events.js';
@@ -76,6 +76,14 @@ interface ReadFragment {
 }
 
 const nestedReads = new WeakMap<object, (keys: string[], lines: ReadLine[], fragments: ReadFragment[]) => void>();
+const pagedReads = new WeakMap<object, (outcome: CodeOutcome, serialized: string) => void>();
+
+/** Called only by the pager after a scoped lookup; post-hook results must still match this proof. */
+export function recordCodeModePage(context: unknown, outcome: CodeOutcome, serialized: string): void {
+    if (context && typeof context === 'object' && outcome.success && outcome.page) {
+        pagedReads.get(context)?.(outcome, serialized);
+    }
+}
 
 function rememberEvidence(state: ProgressState, keys: string[], surfaced = false): boolean {
     const reads = surfaced ? state.surfacedReads : state.reads;
@@ -109,6 +117,7 @@ function surfacedKeys(
     candidates: SurfacedEvidence,
     source?: string,
     partialStrings?: WeakSet<object>,
+    requireSource = false,
 ): string[] {
     if (value && typeof value === 'object' && partialStrings?.has(value)) {
         const text = (value as { text: string }).text;
@@ -123,28 +132,42 @@ function surfacedKeys(
     if (value && typeof value === 'object' && 'path' in value && typeof value.path === 'string') {
         source = value.path;
     }
+    const parsed = typeof value === 'string' ? jsonContainer(value) : undefined;
+    if (requireSource && !source) {
+        const structured = parsed ?? (value && typeof value === 'object' ? value : undefined);
+        if (structured) {
+            const sources = new Set(
+                (candidates.fragments.get(fingerprint(structured)) ?? []).map(({ source }) => source),
+            );
+            // Exact structured content can identify its fetched source, but
+            // identical objects from different files remain ambiguous.
+            if (sources.size === 1) {
+                source = [...sources][0];
+            }
+        }
+    }
     const matches = candidates.fragments.get(fingerprint(value)) ?? [];
     const keys = matches
-        .filter((match) => !source || !match.source || match.source === source)
+        .filter((match) => (!requireSource && !source) || !match.source || match.source === source)
         .map((match) => match.key);
     if (typeof value === 'string') {
-        const parsed = jsonContainer(value);
         if (parsed) {
-            keys.push(...surfacedKeys(parsed, candidates, source, partialStrings));
+            keys.push(...surfacedKeys(parsed, candidates, source, partialStrings, requireSource));
         }
         for (const text of value.split('\n')) {
-            const entry = text === value ? undefined : jsonContainer(text);
-            if (entry) {
-                keys.push(...surfacedKeys(entry, candidates, source, partialStrings));
-            }
-            for (const fragment of candidates.fragments.get(fingerprint(text)) ?? []) {
-                if (!source || !fragment.source || fragment.source === source) {
-                    keys.push(fragment.key);
-                }
-            }
             const header = [...candidates.paths].find(
                 (path) => text.trim() === path || text.trim().startsWith(`${path} (`),
             );
+            const fragmentSource = requireSource && header ? header : source;
+            const entry = text === value ? undefined : jsonContainer(text);
+            if (entry) {
+                keys.push(...surfacedKeys(entry, candidates, source, partialStrings, requireSource));
+            }
+            for (const fragment of candidates.fragments.get(fingerprint(text)) ?? []) {
+                if ((!requireSource && !fragmentSource) || !fragment.source || fragment.source === fragmentSource) {
+                    keys.push(fragment.key);
+                }
+            }
             if (header) {
                 source = header;
             }
@@ -166,13 +189,22 @@ function surfacedKeys(
         return keys;
     }
     if (Array.isArray(value)) {
-        return [...keys, ...value.flatMap((entry) => surfacedKeys(entry, candidates, source, partialStrings))];
+        return [
+            ...keys,
+            ...value.flatMap((entry) => surfacedKeys(entry, candidates, source, partialStrings, requireSource)),
+        ];
     }
     if (value && typeof value === 'object') {
         return [
             ...keys,
             ...Object.entries(value).flatMap(([key, entry]) =>
-                surfacedKeys(entry, candidates, candidates.paths.has(key) ? key : source, partialStrings),
+                surfacedKeys(
+                    entry,
+                    candidates,
+                    candidates.paths.has(key) ? key : source,
+                    partialStrings,
+                    requireSource,
+                ),
             ),
         ];
     }
@@ -272,6 +304,8 @@ interface ProgressState {
     reads: string[];
     surfaced: string[];
     surfacedReads: string[];
+    paths?: string[];
+    fragments?: ReadFragment[];
     invalidations: string[];
     stagnant: number;
     steps: number;
@@ -287,6 +321,7 @@ interface ProgressState {
         nested?: boolean;
         lines?: ReadLine[];
         fragments?: ReadFragment[];
+        pages?: { signature: string; keys: string[] }[];
     };
 }
 
@@ -465,6 +500,8 @@ export class ExecutionProgressProcessor implements Processor {
                 state.reads = [];
                 state.surfaced = [];
                 state.surfacedReads = [];
+                state.paths = [];
+                state.fragments = [];
                 state.invalidations = [];
                 state.stagnant = 0;
                 state.toolEvidence = false;
@@ -536,10 +573,55 @@ export class ExecutionProgressProcessor implements Processor {
             nestedReads.set(args.requestContext, (keys, lines, fragments) => {
                 if (state.pending) {
                     state.pending.nested = true;
-                    state.pending.novel = rememberEvidence(state, keys) || state.pending.novel;
+                    const fetched = rememberEvidence(state, keys);
+                    state.pending.novel = fetched || state.pending.novel;
                     state.pending.lines = [...(state.pending.lines ?? []), ...lines].slice(-16384);
                     state.pending.fragments = [...(state.pending.fragments ?? []), ...fragments].slice(-16384);
+                    for (const path of new Set(
+                        [...lines, ...fragments].flatMap((entry) => {
+                            const path = 'path' in entry ? entry.path : entry.source;
+                            return path ? [path] : [];
+                        }),
+                    )) {
+                        remember((state.paths ??= []), path);
+                    }
+                    if (fetched || !state.fragments) {
+                        const retained = new Map((state.fragments ?? []).map((entry) => [entry.key, entry]));
+                        for (const fragment of fragments) {
+                            retained.set(fragment.key, fragment);
+                        }
+                        state.fragments = [...retained.values()].slice(-4096);
+                    }
                 }
+            });
+            pagedReads.set(args.requestContext, (outcome, serialized) => {
+                if (!state.pending || !outcome.page) {
+                    return;
+                }
+                if (!state.paths?.length && !state.fragments?.length) {
+                    return;
+                }
+                const fetched = new Set(state.seen);
+                const paths = new Set(state.paths ?? []);
+                const page = codePageEvidence(serialized, outcome.page, paths);
+                const keys = page.lines
+                    .map(({ path, number, text }) => fingerprint(['file-line', path, number, text]))
+                    .filter((key) => fetched.has(key));
+                const candidates: SurfacedEvidence = { paths, lines: new Map(), fragments: new Map() };
+                for (const fragment of state.fragments ?? []) {
+                    const matches = candidates.fragments.get(fragment.signature) ?? [];
+                    matches.push(fragment);
+                    candidates.fragments.set(fragment.signature, matches);
+                }
+                keys.push(
+                    ...page.fragments.flatMap(({ value, source }) =>
+                        surfacedKeys(value, candidates, source, undefined, true),
+                    ),
+                );
+                state.pending.pages = [
+                    ...(state.pending.pages ?? []),
+                    { signature: fingerprint(outcome), keys: [...new Set(keys)] },
+                ].slice(-128);
             });
         }
         state.steps += 1;
@@ -583,10 +665,21 @@ export class ExecutionProgressProcessor implements Processor {
             const nestedProgram = args.toolName === TOOL.codeMode && pending.nested && !pageRequest;
             const keys = nestedProgram ? [] : evidenceKeys(args.toolName, args.args, args.result);
             let novel = keys.length > 0 && rememberEvidence(state, keys);
-            if (args.toolName === TOOL.view) {
-                // Native views are already bounded before this processor receives them.
-                // A fetched Code Mode line may be reaching the model for the first time.
-                novel = (keys.length > 0 && rememberEvidence(state, keys, true)) || novel;
+            if (CODE_MODE_TOOLS.includes(args.toolName)) {
+                // Native reader results have already crossed their output boundary.
+                // Reuse the same identities as the Code Mode projection, including
+                // structured/text fragments from readers other than view.
+                const delivered =
+                    args.toolName === TOOL.view
+                        ? keys
+                        : readFragments(args.toolName, args.args, args.result).map(({ key }) => key);
+                novel = (delivered.length > 0 && rememberEvidence(state, delivered, true)) || novel;
+            }
+            if (pageRequest) {
+                const delivered = pending.pages?.find(({ signature }) => signature === fingerprint(args.result));
+                if (delivered?.keys.length) {
+                    rememberEvidence(state, delivered.keys, true);
+                }
             }
             if (nestedProgram && args.result && typeof args.result === 'object') {
                 const candidates: SurfacedEvidence = { paths: new Set(), lines: new Map(), fragments: new Map() };
@@ -623,6 +716,8 @@ export class ExecutionProgressProcessor implements Processor {
                 state.reads = [];
                 state.surfaced = [];
                 state.surfacedReads = [];
+                state.paths = [];
+                state.fragments = [];
             }
         }
         return args.messageList;

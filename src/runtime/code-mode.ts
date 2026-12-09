@@ -6,7 +6,7 @@ import { createCodeMode, createCodeModeInstructions } from '@mastra/core/tools';
 import { QuickJsCodeModeTransport } from '@mastra/quickjs';
 import { type ZodType, z } from 'zod';
 import type { HookRuntime } from './hook-events.js';
-import { recordNestedRead } from './execution-progress.js';
+import { recordCodeModePage, recordNestedRead } from './execution-progress.js';
 import { CODE_MODE_TOOLS, TOOL } from './tools.js';
 import { type CodeOutcome, PREVIEW_CHARACTERS, codeModelOutput } from './code-mode-output.js';
 
@@ -119,7 +119,7 @@ class SerializedResultCache {
     }
 }
 
-function resultPage(resultId: string, offset: number, serialized: string): CodeOutcome {
+function resultPage(resultId: string, offset: number, serialized: string, context: CodeContext): CodeOutcome {
     if (offset > serialized.length) {
         return { success: false, error: { message: 'Offset is beyond the complete result.' } };
     }
@@ -128,7 +128,7 @@ function resultPage(resultId: string, offset: number, serialized: string): CodeO
     if (end < serialized.length && /[\uD800-\uDBFF]/.test(serialized[end - 1])) {
         end--;
     }
-    return {
+    const outcome: CodeOutcome = {
         success: true,
         resultId,
         page: {
@@ -138,6 +138,8 @@ function resultPage(resultId: string, offset: number, serialized: string): CodeO
             text: serialized.slice(offset, end),
         },
     };
+    recordCodeModePage(context.requestContext, outcome, serialized);
+    return outcome;
 }
 
 async function readCodeResult(
@@ -156,7 +158,7 @@ async function readCodeResult(
     const key = cache.key(context, input.resultId);
     const cached = cache.get(key);
     if (cached !== undefined) {
-        return resultPage(input.resultId, input.offset, cached);
+        return resultPage(input.resultId, input.offset, cached, context);
     }
     const threadId = context.requestContext?.get(MASTRA_THREAD_ID_KEY);
     const resourceId = context.requestContext?.get(MASTRA_RESOURCE_ID_KEY);
@@ -186,7 +188,7 @@ async function readCodeResult(
                 // Another cold reader may have completed while this one awaited storage.
                 const serialized = cache.get(key) ?? JSON.stringify(outcome);
                 cache.remember(key, serialized);
-                return resultPage(input.resultId, input.offset, serialized);
+                return resultPage(input.resultId, input.offset, serialized, context);
             }
         }
         return undefined;
