@@ -1079,7 +1079,7 @@ try {
         } finally {
             removeSmokeAgents();
             if (madeAgentsFolder) {
-                rmdirSync(smokeAgents, { recursive: true });
+                rmdirSync(smokeAgents);
             }
         }
     }
