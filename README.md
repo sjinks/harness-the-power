@@ -296,6 +296,12 @@ A fork uses the parent model.
 The skill tools (`skill`, `skill_read`, `skill_search`) are the one exception to a subagent's list: Mastra gives them
 to every agent of a folder that has skills.
 
+Successfully loaded guidance is retained in a thread-scoped snapshot of at most 32 complete sections and 64,000
+section characters. When a loaded main skill is also eligible for the snapshot, retaining its reference reserves
+space for the main instructions. A reference loaded independently does not activate its main skill. If an otherwise
+eligible pair cannot fit, the reference stays out of the snapshot; its original tool result remains intact. These bounds apply to retained
+guidance, not the entire model prompt, and do not truncate instructions or erase stored history.
+
 Type `/` in the prompt box to invoke a skill or switch to a custom agent.
 
 ### Code mode
