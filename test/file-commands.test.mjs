@@ -88,6 +88,41 @@ for (const selected of ['root', 'folder', 'file']) {
     }
 }
 
+for (const mutation of ['rename', 'delete']) {
+    for (const creation of ['new-file', 'new-folder']) {
+        test(`${creation} rejects a stale folder while ${mutation} is pending`, async (t) => {
+            const entered = Promise.withResolvers();
+            const release = Promise.withResolvers();
+            t.after(() => release.resolve());
+            const f = await fixture(t, async () => {
+                entered.resolve();
+                await release.promise;
+            });
+            const target = { path: f.folder, workspacePath: f.root, type: 'directory' };
+            const pending = runFileCommand(f.app, target, mutation);
+            f.app.answerDialog(mutation === 'rename' ? 'renamed' : true);
+            await entered.promise;
+
+            const create = runFileCommand(f.app, target, creation);
+            f.app.answerDialog('new-entry');
+            await assert.rejects(create, /file tree changed/i);
+            await assert.rejects(stat(f.folder), { code: 'ENOENT' });
+            release.resolve();
+            await pending;
+        });
+    }
+}
+
+test('creation rejects a destination selected before a completed mutation', async (t) => {
+    const f = await fixture(t);
+    const target = { path: f.folder, workspacePath: f.root, type: 'directory' };
+    const create = runFileCommand(f.app, target, 'new-file');
+    await f.app.runFileMutation(async () => {});
+    f.app.answerDialog('new-entry');
+    await assert.rejects(create, /file tree changed/i);
+    await assert.rejects(stat(join(f.folder, 'new-entry')), { code: 'ENOENT' });
+});
+
 test('renaming a folder preserves editor identities and reopening old/new paths cannot replace or duplicate tabs', async (t) => {
     const f = await fixture(t);
     await f.app.openFile(f.file, f.root, 'каталог/source file.ts');
