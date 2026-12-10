@@ -2028,11 +2028,10 @@ export class WorkspaceManager {
         }
         // Queue intent before abort emits terminal events, but never wait for storage to stop execution.
         writes.push(this.#runStatus.requestedStop(session, kind, reason));
-        const persisted = Promise.all(writes);
         try {
-            session.abort();
+            writes.push(session.abort());
         } finally {
-            await persisted;
+            await Promise.all(writes);
         }
     }
 
@@ -2216,7 +2215,7 @@ export class WorkspaceManager {
             if (!session) {
                 return;
             }
-            session.abort();
+            await session.abort();
             // Like `/clear` in Copilot CLI: the hooks run in the background and the session is not held for them.
             void workspace.hooks.sessionEnded(threadId, 'user_exit');
             await unlink(join(this.#options.dataDir, 'transcripts', `${threadId}.jsonl`)).catch(() => undefined);
