@@ -65,6 +65,26 @@ export class AppController {
     readonly #openingPrompts = new Map<string, { content: string; draft?: ComposerDraft }>();
     #lastTerminalTabId: string | undefined;
     #terminalReturnTabId: string | undefined;
+    #pendingFileMutations = 0;
+    #fileMutationGeneration = 0;
+
+    async runFileMutation<T>(operation: () => Promise<T>): Promise<T> {
+        this.#pendingFileMutations += 1;
+        this.#fileMutationGeneration += 1;
+        try {
+            return await operation();
+        } finally {
+            this.#pendingFileMutations -= 1;
+        }
+    }
+
+    #fileOpeningBlocked(): boolean {
+        if (this.#pendingFileMutations === 0) {
+            return false;
+        }
+        this.toast('warning', 'File operation in progress', 'Try opening the file again when the operation finishes.');
+        return true;
+    }
 
     get state() {
         return this.store.state;
@@ -897,11 +917,17 @@ export class AppController {
     }
 
     async openFile(path: string, workspacePath?: string, relativePath?: string): Promise<void> {
+        if (this.#fileOpeningBlocked()) {
+            return;
+        }
         this.openTab({ kind: 'file', title: path.slice(path.lastIndexOf('/') + 1), path, workspacePath, relativePath });
     }
 
     /** Opens a file at a 1-based line, e.g. from a tool call or a go-to-definition result. */
     async revealFile(path: string, line?: number, column?: number): Promise<void> {
+        if (this.#fileOpeningBlocked()) {
+            return;
+        }
         const file = path.startsWith('/') ? path : path.replaceAll('\\', '/');
         const workspace = this.state.workspaces.find((candidate) =>
             file.startsWith(
@@ -922,8 +948,16 @@ export class AppController {
     }
 
     async openDiff(workspacePath: string, path: string, previousPath?: string): Promise<void> {
+        if (this.#fileOpeningBlocked()) {
+            return;
+        }
+        const generation = this.#fileMutationGeneration;
         try {
             const diff = await this.api.gitDiff(workspacePath, path);
+            if (generation !== this.#fileMutationGeneration) {
+                this.toast('warning', 'File operation occurred', 'Try opening the diff again.');
+                return;
+            }
             this.openTab(
                 {
                     kind: 'diff',

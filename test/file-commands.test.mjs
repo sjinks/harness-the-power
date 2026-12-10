@@ -24,7 +24,7 @@ function join(...parts) {
     return process.platform === 'win32' ? path.replaceAll('\\', '/') : path;
 }
 
-async function fixture(t) {
+async function fixture(t, waitForMutationResponse = async () => {}, gitDiff = async () => ({})) {
     const home = await mkdtemp(join(tmpdir(), 'htp-file-commands-'));
     t.after(() => rm(home, { recursive: true, force: true }));
     const root = join(home, 'workspace with spaces');
@@ -37,21 +37,28 @@ async function fixture(t) {
     Object.defineProperty(app, 'api', {
         value: {
             createEntry: async (path, type) => createEntry(path, type),
-            renameEntry: async (from, to, tabs) =>
-                mutateEntry(
+            renameEntry: async (from, to, tabs) => {
+                const result = mutateEntry(
                     from,
                     to,
                     app.state.workspaces.map((workspace) => workspace.path),
                     tabs,
-                ),
-            deleteEntry: async (path, tabs) =>
-                mutateEntry(
+                );
+                await waitForMutationResponse();
+                return result;
+            },
+            deleteEntry: async (path, tabs) => {
+                const result = mutateEntry(
                     path,
                     undefined,
                     app.state.workspaces.map((workspace) => workspace.path),
                     tabs,
-                ),
+                );
+                await waitForMutationResponse();
+                return result;
+            },
             gitStatus: async () => ({ isRepo: false, files: [] }),
+            gitDiff,
         },
     });
     return { app, root, folder, file, home, target: { path: file, workspacePath: root, type: 'file' } };
@@ -125,6 +132,131 @@ test('delete identifies a nonempty folder, requires confirmation and closes only
     );
     assert.equal(f.app.state.fileRevision, 1);
 });
+
+for (const command of ['rename', 'delete']) {
+    test(`${command} prevents opening stale editors while its response is pending`, async (t) => {
+        let release;
+        let notifyStarted;
+        const response = new Promise((resolve) => {
+            release = resolve;
+        });
+        const started = new Promise((resolve) => {
+            notifyStarted = resolve;
+        });
+        const f = await fixture(t, () => {
+            notifyStarted();
+            return response;
+        });
+        await f.app.openFile(f.file, f.root);
+
+        const target = { path: f.folder, workspacePath: f.root, type: 'directory' };
+        const pending = runFileCommand(f.app, target, command);
+        f.app.answerDialog(command === 'rename' ? 'renamed' : true);
+        await started;
+        await f.app.openFile(join(f.folder, 'late.ts'), f.root);
+        await f.app.revealFile(join(f.folder, 'revealed.ts'));
+        await f.app.openDiff(f.root, 'каталог/late.ts');
+
+        assert.equal(f.app.state.tabs.length, 1);
+        assert.ok(f.app.state.toasts.some((toast) => toast.message === 'File operation in progress'));
+        release();
+        await pending;
+
+        if (command === 'rename') {
+            assert.equal(f.app.state.tabs[0].path, join(f.root, 'renamed/source file.ts'));
+        } else {
+            assert.equal(f.app.state.tabs.length, 0);
+        }
+        await f.app.openFile(join(f.folder, 'after.ts'), f.root);
+        assert.ok(f.app.state.tabs.some((tab) => tab.path === join(f.folder, 'after.ts')));
+    });
+}
+
+test('a diff requested before a mutation cannot open after the mutation completes', async (t) => {
+    let releaseDiff;
+    const diffResponse = new Promise((resolve) => {
+        releaseDiff = resolve;
+    });
+    const f = await fixture(
+        t,
+        async () => {},
+        () => diffResponse,
+    );
+    const diff = f.app.openDiff(f.root, 'каталог/source file.ts');
+    const rename = runFileCommand(f.app, f.target, 'rename');
+    f.app.answerDialog('renamed.ts');
+    await rename;
+    releaseDiff({ original: 'old', modified: 'new' });
+    await diff;
+
+    assert.equal(
+        f.app.state.tabs.some((tab) => tab.kind === 'diff'),
+        false,
+    );
+    assert.ok(f.app.state.toasts.some((toast) => toast.message === 'File operation occurred'));
+});
+
+test('file opening remains blocked until all concurrent mutations settle', async (t) => {
+    const f = await fixture(t);
+    let releaseFirst;
+    let releaseSecond;
+    const firstResponse = new Promise((resolve) => {
+        releaseFirst = resolve;
+    });
+    const secondResponse = new Promise((resolve) => {
+        releaseSecond = resolve;
+    });
+    const first = f.app.runFileMutation(() => firstResponse);
+    const second = f.app.runFileMutation(() => secondResponse);
+
+    releaseFirst();
+    await first;
+    await f.app.openFile(f.file, f.root);
+    assert.equal(f.app.state.tabs.length, 0);
+
+    releaseSecond();
+    await second;
+    await f.app.openFile(f.file, f.root);
+    assert.equal(f.app.state.tabs[0].path, f.file);
+});
+
+test('opening files is restored after a rejected mutation', async (t) => {
+    const f = await fixture(t);
+    await writeFile(join(f.folder, 'existing.ts'), 'existing');
+    const rename = runFileCommand(f.app, f.target, 'rename');
+    f.app.answerDialog('existing.ts');
+    await assert.rejects(rename, { status: 409 });
+    await f.app.openFile(f.file, f.root);
+    assert.equal(f.app.state.tabs[0].path, f.file);
+});
+
+for (const command of ['rename', 'delete']) {
+    test(`${command} ignores relative plan tabs when submitting filesystem editors`, async (t) => {
+        const f = await fixture(t);
+        f.app.openTab({ kind: 'plan', title: 'Plan', path: '.htp/plans/example.md', workspacePath: f.root });
+        await f.app.openFile(f.file, f.root);
+
+        const pending = runFileCommand(f.app, f.target, command);
+        f.app.answerDialog(command === 'rename' ? 'renamed.ts' : true);
+        await pending;
+
+        assert.equal(
+            f.app.state.tabs.some((tab) => tab.kind === 'plan'),
+            true,
+        );
+        if (command === 'rename') {
+            const renamed = join(f.folder, 'renamed.ts');
+            assert.equal(await readFile(renamed, 'utf8'), 'original');
+            assert.equal(f.app.state.tabs.find((tab) => tab.kind === 'file')?.path, renamed);
+        } else {
+            await assert.rejects(stat(f.file), { code: 'ENOENT' });
+            assert.equal(
+                f.app.state.tabs.some((tab) => tab.kind === 'file'),
+                false,
+            );
+        }
+    });
+}
 
 test('copy actions preserve absolute Unicode/spaced paths and produce workspace-relative paths', async (t) => {
     const f = await fixture(t);
