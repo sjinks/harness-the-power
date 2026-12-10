@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { projectObservationSkills } from '../dist/runtime/skills-guidance.js';
+import { projectObservationSkills as project, observationSkillsProjection } from '../dist/runtime/skills-guidance.js';
 
 const instructions = 'FULL_VERIFIED_SKILL_INSTRUCTIONS';
 const reference = 'FULL_VERIFIED_REFERENCE_CONTENT';
@@ -10,9 +10,15 @@ const metadata = {
     type: 'state',
     metadata: {
         state: { id: 'htp-skills-guidance', mode: 'snapshot' },
-        loadedSkills: { entries: [{ name: '/guide/SKILL.md', digests: [digest(instructions), digest(reference)] }] },
+        loadedSkills: {
+            entries: [
+                { name: '/guide/SKILL.md', digests: [digest(instructions)] },
+                { name: '/guide/SKILL.md', path: 'reference.md', digests: [digest(reference)] },
+            ],
+        },
     },
 };
+const projectObservationSkills = (input, selection = metadata.metadata.loadedSkills) => project(input, selection);
 function message(id, role, parts, signal) {
     return {
         id,
@@ -115,13 +121,19 @@ test('Observer projection requires retained digest proofs and never treats user/
         text('missing', 'signal', 'UNRECOGNIZED_STATE', { type: 'state', metadata: null }),
         message('unproven', 'assistant', [main(), ref()]),
     ];
-    assert.deepEqual(projectObservationSkills({ messages: input }).messages, input);
+    assert.deepEqual(project({ messages: input }).messages, input);
     const noProof = snapshot();
-    noProof.content.metadata.signal.metadata.loadedSkills.entries[0].digests = [];
-    assert.deepEqual(projectObservationSkills({ messages: [noProof, input.at(-1)] }).messages, [input.at(-1)]);
+    for (const entry of noProof.content.metadata.signal.metadata.loadedSkills.entries) entry.digests = [];
+    assert.deepEqual(
+        project({ messages: [noProof, input.at(-1)] }, noProof.content.metadata.signal.metadata.loadedSkills).messages,
+        [input.at(-1)],
+    );
     const invalid = snapshot();
     invalid.content.metadata.signal.metadata.loadedSkills.entries[0].digests = ['invalid'];
-    assert.deepEqual(projectObservationSkills({ messages: [invalid, input.at(-1)] }).messages, [invalid, input.at(-1)]);
+    assert.deepEqual(
+        project({ messages: [invalid, input.at(-1)] }, invalid.content.metadata.signal.metadata.loadedSkills).messages,
+        [invalid, input.at(-1)],
+    );
 });
 
 test('Observer projection is idempotent and handles empty and snapshot-only inputs', () => {
@@ -130,4 +142,91 @@ test('Observer projection is idempotent and handles empty and snapshot-only inpu
     assert.deepEqual(projectObservationSkills({ messages: once }).messages, once);
     assert.deepEqual(projectObservationSkills({ messages: [] }).messages, []);
     assert.deepEqual(projectObservationSkills({ messages: [snapshot()] }).messages, []);
+});
+
+test('current empty or evicted selections cannot reuse historical digest proofs', () => {
+    const removed = snapshot();
+    const empty = snapshot();
+    empty.id = 'empty';
+    empty.content.metadata.signal.metadata.loadedSkills.entries = [];
+    const input = [message('loads', 'assistant', [main()]), removed, empty];
+    const result = project({ messages: input }, { entries: [] }).messages;
+    assert.deepEqual(result, input.slice(0, -1), 'removed instructions and their results remain observable');
+    const different = { entries: [{ name: '/other/SKILL.md', digests: [digest('OTHER')] }] };
+    assert.deepEqual(project({ messages: input }, different).messages, input.slice(0, -1));
+    for (const selection of [undefined, null, { entries: 'invalid' }]) {
+        assert.deepEqual(project({ messages: input }, selection).messages, input, 'unknown selection is passthrough');
+    }
+});
+
+test('every present payload needs proof before a whole part is redacted', () => {
+    const cases = [
+        [instructions, 'UNRETAINED_PROVIDER_FACT'],
+        ['UNRETAINED_RESULT_FACT', instructions],
+        [instructions, { type: 'text', value: 'STRUCTURED_PROVIDER_FACT' }],
+        [instructions, null],
+    ];
+    for (const [result, modelOutput] of cases) {
+        const divergent = main();
+        divergent.toolInvocation.result = result;
+        divergent.providerMetadata.mastra.modelOutput = modelOutput;
+        const input = message('divergent', 'assistant', [divergent, main()]);
+        const output = projectObservationSkills({ messages: [snapshot(), input] }).messages[0];
+        assert.deepEqual(output.content.parts[0], divergent);
+        assert.equal(JSON.stringify(output.content.parts[1]).includes(instructions), false);
+    }
+});
+
+test('retaining a main does not retain the historical proof of an evicted reference', () => {
+    const loads = message('loads', 'assistant', [main(), ref()]);
+    const old = snapshot();
+    const selection = { entries: [metadata.metadata.loadedSkills.entries[0]] };
+    const result = project({ messages: [old, loads] }, selection).messages;
+    assert.deepEqual(result[0], old, 'a mixed historical snapshot still contains unretained instructions');
+    assert.equal(result[1].content.parts[0].toolInvocation.result, '[tool result omitted]');
+    assert.deepEqual(result[1].content.parts[1], loads.content.parts[1]);
+});
+
+test('durable selection lookup distinguishes absent tracking from a failed read', async () => {
+    const input = {
+        messages: [snapshot(), message('loads', 'assistant', [main()])],
+        threadId: 'projection',
+        resourceId: 'projection',
+    };
+    const absent = observationSkillsProjection({
+        getStore: async () => ({ getThreadById: async () => ({ metadata: {} }) }),
+    });
+    assert.deepEqual(await absent(input), { messages: input.messages });
+    const failed = observationSkillsProjection({
+        getStore: async () => {
+            throw new Error('storage unavailable');
+        },
+    });
+    await assert.rejects(failed(input), /storage unavailable/);
+});
+
+test('a changed durable selection or foreign snapshot cannot authorize redaction', async () => {
+    const input = {
+        messages: [snapshot(), message('loads', 'assistant', [main()])],
+        threadId: 'projection',
+        resourceId: 'projection',
+    };
+    const tracking = (id) => ({
+        metadata: {
+            mastra: { stateSignals: { 'htp-skills-guidance': { currentMode: 'snapshot', lastSnapshotSignalId: id } } },
+        },
+    });
+    for (const invalid of ['changed', 'missing', 'thread', 'resource']) {
+        let reads = 0;
+        const current = snapshot();
+        if (invalid === 'thread') current.threadId = 'other-thread';
+        if (invalid === 'resource') current.resourceId = 'other-resource';
+        const hook = observationSkillsProjection({
+            getStore: async () => ({
+                getThreadById: async () => tracking(++reads > 1 && invalid === 'changed' ? 'new-selection' : 'skills'),
+                listMessagesById: async () => ({ messages: invalid === 'missing' ? [] : [current] }),
+            }),
+        });
+        assert.deepEqual(await hook(input), { messages: input.messages }, invalid);
+    }
 });

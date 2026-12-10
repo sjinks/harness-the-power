@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Agent } from '@mastra/core/agent';
+import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
 import { LibSQLStore } from '@mastra/libsql';
 import { CompactionMemory } from '../dist/runtime/compaction.js';
 import { OllamaGateway } from '../dist/runtime/models.js';
@@ -92,7 +93,7 @@ function history() {
     ];
 }
 
-async function fixture(t) {
+async function fixture(t, { observerText } = {}) {
     const root = await mkdtemp(join(tmpdir(), 'htp-observer-projection-'));
     const storage = new LibSQLStore({ id: 'observer-projection-fixture', url: 'file::memory:' });
     const settings = new SettingsStore(join(root, 'settings.json'));
@@ -115,6 +116,7 @@ async function fixture(t) {
         },
         resolveLanguageModel({ modelId }) {
             const text =
+                observerText ??
                 '<observations>\nDate: Jan 1, 2026\n* 🔴 (00:00) Release approval remains required.\n</observations>';
             return {
                 specificationVersion: 'v2',
@@ -163,12 +165,25 @@ async function fixture(t) {
             await rm(root, { recursive: true, force: true });
         }
     });
-    return { memory, native, sampled, storage, gateway };
+    const select = (id = 'snapshot') =>
+        native.updateThreadMetadata({
+            threadId: 'projection-thread',
+            resourceId: 'projection-resource',
+            update: (thread) => ({
+                ...thread.metadata,
+                mastra: {
+                    ...thread.metadata?.mastra,
+                    stateSignals: { 'htp-skills-guidance': { currentMode: 'snapshot', lastSnapshotSignalId: id } },
+                },
+            }),
+        });
+    return { memory, native, sampled, storage, gateway, select };
 }
 
 test('manual native observation omits redundant skill bodies and preserves facts and history', async (t) => {
-    const { memory, native, sampled, storage } = await fixture(t);
+    const { memory, native, sampled, storage, select } = await fixture(t);
     await native.saveMessages({ messages: history() });
+    await select();
     const store = await storage.getStore('memory');
     const before = await store.listMessages({ threadId: 'projection-thread', perPage: false });
     const events = [];
@@ -203,13 +218,30 @@ test('manual native observation omits redundant skill bodies and preserves facts
 });
 
 test('a native cycle containing only a skill snapshot skips the external Observer', async (t) => {
-    const { native, sampled, storage } = await fixture(t);
+    const { native, sampled, storage, select } = await fixture(t);
     await native.saveMessages({ messages: [textMessage('snapshot', 'signal', instruction, snapshotMetadata)] });
+    await select();
+    const continuation = {
+        currentTask: 'Obtain signed approval',
+        suggestedResponse: 'Ask for approval',
+        threadTitle: 'Approval review',
+    };
+    await native.updateThreadMetadata({
+        threadId: 'projection-thread',
+        resourceId: 'projection-resource',
+        update: (thread) => setThreadOMMetadata(thread.metadata, continuation),
+    });
     const engine = await native.omEngine;
-    await engine.observe({ threadId: 'projection-thread', resourceId: 'projection-resource', force: true });
-    await engine.observe({ threadId: 'projection-thread', resourceId: 'projection-resource', force: true });
+    for (let cycle = 0; cycle < 2; cycle++) {
+        await engine.observe({ threadId: 'projection-thread', resourceId: 'projection-resource', force: true });
+        const saved = await native.getThreadById({ threadId: 'projection-thread' });
+        const metadata = getThreadOMMetadata(saved.metadata);
+        for (const [key, value] of Object.entries(continuation)) assert.equal(metadata[key], value, key);
+    }
     await native.settled();
     assert.equal(sampled.length, 0, 'a snapshot-only cycle needs no external model call');
+    const context = await native.getContext({ threadId: 'projection-thread', resourceId: 'projection-resource' });
+    assert.ok(context.omRecord.observedMessageIds.includes('snapshot'), 'the empty cycle still consumes its messages');
     const store = await storage.getStore('memory');
     assert.ok(
         JSON.stringify(await store.listMessages({ threadId: 'projection-thread', perPage: false })).includes(
@@ -218,9 +250,34 @@ test('a native cycle containing only a skill snapshot skips the external Observe
     );
 });
 
+test('ordinary observation can still replace continuation hints after the compatibility patch', async (t) => {
+    const { memory, native } = await fixture(t, {
+        observerText:
+            '<observations>\nDate: Jan 1, 2026\n* 🔴 New approval task.\n</observations>\n<current-task>Obtain the revised approval</current-task>\n<suggested-response>Ask about the revision</suggested-response>',
+    });
+    await native.updateThreadMetadata({
+        threadId: 'projection-thread',
+        resourceId: 'projection-resource',
+        update: (thread) =>
+            setThreadOMMetadata(thread.metadata, {
+                currentTask: 'Old task',
+                suggestedResponse: 'Old response',
+                threadTitle: 'Existing title',
+            }),
+    });
+    await native.saveMessages({ messages: [textMessage('new-task', 'user', 'The approval requirements changed.')] });
+    await memory.compact('projection-thread', 'projection-resource', 'mock/main');
+    const saved = await native.getThreadById({ threadId: 'projection-thread' });
+    const metadata = getThreadOMMetadata(saved.metadata);
+    assert.equal(metadata.currentTask, 'Obtain the revised approval');
+    assert.equal(metadata.suggestedResponse, 'Ask about the revision');
+    assert.equal(metadata.threadTitle, 'Existing title', 'an omitted title is carried forward');
+});
+
 test('automatic synchronous observation projects skill instructions before the first worker request', async (t) => {
-    const { native, sampled, storage, gateway } = await fixture(t);
+    const { native, sampled, storage, gateway, select } = await fixture(t);
     await native.saveMessages({ messages: history() });
+    await select();
     const agent = new Agent({
         id: 'sync-projection',
         name: 'Sync projection',
@@ -258,3 +315,22 @@ test('automatic synchronous observation projects skill instructions before the f
         ),
     );
 });
+
+for (const selection of ['empty', 'evicted', 'unknown']) {
+    test(`manual observation preserves reads outside the ${selection} durable selection`, async (t) => {
+        const { memory, native, sampled, select } = await fixture(t);
+        const current = structuredClone(snapshotMetadata);
+        current.metadata.loadedSkills.entries =
+            selection === 'evicted'
+                ? [{ name: '/other/SKILL.md', digests: [createHash('sha256').update('OTHER_CONTENT').digest('hex')] }]
+                : [];
+        await native.saveMessages({
+            messages: [...history(), textMessage('current', 'signal', 'CURRENT_SELECTION', current)],
+        });
+        if (selection !== 'unknown') await select('current');
+        await memory.compact('projection-thread', 'projection-resource', 'mock/main');
+        const prompt = JSON.stringify(sampled.find((call) => call.modelId === 'summary')?.prompt);
+        assert.ok(prompt.includes(`${instruction}-skill`), 'superseded snapshot cannot authorize removing a read');
+        assert.ok(prompt.includes(task));
+    });
+}

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ComputeStateSignalArgs, InputProcessor, ProcessToolResultArgs, Processor } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
+import type { MastraCompositeStore } from '@mastra/core/storage';
 import { validateSkillContent } from '@mastra/core/skills';
 import { type WorkspaceSkills, createSkillTools, formatSkillActivation } from '@mastra/core/workspace';
 import { type ObserverMessageTransform, skillResultRedactor } from '@mastra/memory/hooks';
@@ -33,16 +34,22 @@ const skillStateSchema = z.object({
 const redactSkillResults = skillResultRedactor({ toolNames: ['skill', 'skill_read'] });
 
 /** The worker retains instructions separately; observe task facts rather than duplicate skill text. */
-export const projectObservationSkills: ObserverMessageTransform = (input) => {
+export function projectObservationSkills(input: Parameters<ObserverMessageTransform>[0], selection?: unknown) {
+    const selected = snapshotSchema.safeParse(selection);
+    if (!selected.success) {
+        return { messages: input.messages };
+    }
+    const identities = new Set(selected.data.entries.map(keyOf));
     const snapshots = input.messages.map((message) =>
         message.role === 'signal' ? skillStateSchema.safeParse(message.content.metadata?.signal) : undefined,
     );
     const proofs = new Set(
-        snapshots.flatMap((snapshot) =>
-            snapshot?.success
-                ? snapshot.data.metadata.loadedSkills.entries.flatMap((entry) => entry.digests ?? [])
-                : [],
-        ),
+        [
+            ...selected.data.entries,
+            ...snapshots.flatMap((snapshot) => (snapshot?.success ? snapshot.data.metadata.loadedSkills.entries : [])),
+        ]
+            .filter((entry) => identities.has(keyOf(entry)))
+            .flatMap((entry) => entry.digests ?? []),
     );
     const eligible = (invocation: { toolName: string; args?: unknown; result?: unknown; state: string }) =>
         invocation.state === 'result' &&
@@ -53,15 +60,19 @@ export const projectObservationSkills: ObserverMessageTransform = (input) => {
             return false;
         }
         const stored = part.providerMetadata?.mastra;
-        const result =
-            part.toolInvocation.result === undefined && stored && typeof stored === 'object'
-                ? stored.modelOutput
-                : part.toolInvocation.result;
-        return eligible({ ...part.toolInvocation, result });
+        const payloads = [
+            part.toolInvocation.result,
+            stored && typeof stored === 'object' ? stored.modelOutput : undefined,
+        ].filter((value) => value !== undefined);
+        return payloads.length > 0 && payloads.every((result) => eligible({ ...part.toolInvocation, result }));
     };
     return {
         messages: input.messages.flatMap((message, index) => {
-            if (snapshots[index]?.success) {
+            const snapshot = snapshots[index];
+            if (
+                snapshot?.success &&
+                snapshot.data.metadata.loadedSkills.entries.every((entry) => identities.has(keyOf(entry)))
+            ) {
                 return [];
             }
             if (
@@ -95,7 +106,53 @@ export const projectObservationSkills: ObserverMessageTransform = (input) => {
             ];
         }),
     };
-};
+}
+
+const trackingSchema = z.object({
+    mastra: z.object({
+        stateSignals: z.object({
+            [SKILLS_GUIDANCE_ID]: z.object({
+                currentMode: z.literal('snapshot'),
+                lastSnapshotSignalId: z.string().min(1),
+            }),
+        }),
+    }),
+});
+
+/** Resolve the durable selection, never infer recency from reloaded observation history. */
+export function observationSkillsProjection(storage: MastraCompositeStore) {
+    return async (input: Parameters<ObserverMessageTransform>[0]) => {
+        if (!input.threadId) {
+            return { messages: input.messages };
+        }
+        const store = await storage.getStore('memory');
+        if (!store) {
+            return { messages: input.messages };
+        }
+        const thread = await store.getThreadById({ threadId: input.threadId, resourceId: input.resourceId });
+        const tracking = trackingSchema.safeParse(thread?.metadata);
+        if (!tracking.success) {
+            return { messages: input.messages };
+        }
+        const id = tracking.data.mastra.stateSignals[SKILLS_GUIDANCE_ID].lastSnapshotSignalId;
+        const { messages } = await store.listMessagesById({ messageIds: [id] });
+        const current = messages.find(
+            (message) =>
+                message.id === id &&
+                message.threadId === input.threadId &&
+                (!input.resourceId || message.resourceId === input.resourceId),
+        );
+        const snapshot =
+            current?.role === 'signal' ? skillStateSchema.safeParse(current.content.metadata?.signal) : undefined;
+        const latest = trackingSchema.safeParse(
+            (await store.getThreadById({ threadId: input.threadId, resourceId: input.resourceId }))?.metadata,
+        );
+        if (!latest.success || latest.data.mastra.stateSignals[SKILLS_GUIDANCE_ID].lastSnapshotSignalId !== id) {
+            return { messages: input.messages };
+        }
+        return projectObservationSkills(input, snapshot?.success ? snapshot.data.metadata.loadedSkills : undefined);
+    };
+}
 type Entry = z.infer<typeof entrySchema>;
 type RetainedEntry = z.infer<typeof retainedEntrySchema>;
 interface RetentionProjection {

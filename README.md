@@ -157,7 +157,8 @@ and a failed summarization can exceed it. Setting changes apply to the next run 
 Auto uses the existing provider-independent observational-memory checkpoints. OpenAI-native encrypted compaction is
 not enabled: it requires separate handling for provider/account changes, durable task and skill state, and manual compaction.
 
-The summarizer omits retained skill snapshots and proof-backed instruction results that are already kept separately
+The summarizer omits retained skill snapshots and proof-backed instruction results from the current durable skill selection,
+which is kept separately
 for the worker. User facts, other state, failed or unverified skill reads, and skill-search results remain available
 for summarization. Full skill instructions and original conversation history are preserved.
 
