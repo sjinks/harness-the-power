@@ -419,8 +419,8 @@ export class Api {
         return this.#request('PUT', '/htp/fs/write', { path, content });
     }
 
-    createEntry(path: string, type: 'file' | 'directory', content?: string): Promise<void> {
-        return this.#request('POST', '/htp/fs/create', { path, type, content });
+    createEntry(path: string, type: 'file' | 'directory', content?: string, createParents?: boolean): Promise<void> {
+        return this.#request('POST', '/htp/fs/create', { path, type, content, createParents });
     }
 
     deleteEntry(path: string, tabs?: FileMutationTab[]): Promise<FileMutationResult> {

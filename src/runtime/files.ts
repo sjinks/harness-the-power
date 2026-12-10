@@ -76,8 +76,11 @@ function requireAbsent(file: string): void {
 }
 
 /** Trusted-user Explorer operations intentionally follow directory symlinks; see docs/file-explorer.md. */
-export function createEntry(file: string, type: 'file' | 'directory', content = ''): void {
+export function createEntry(file: string, type: 'file' | 'directory', content = '', createParents = true): void {
     requireAbsent(file);
+    if (createParents) {
+        mkdirSync(dirname(file), { recursive: true });
+    }
     if (type === 'directory') {
         mkdirSync(file);
         return;

@@ -36,7 +36,7 @@ async function fixture(t, waitForMutationResponse = async () => {}, gitDiff = as
     // Replace HTTP transport with the real production filesystem operations in an isolated directory.
     Object.defineProperty(app, 'api', {
         value: {
-            createEntry: async (path, type) => createEntry(path, type),
+            createEntry: async (path, type, content, createParents) => createEntry(path, type, content, createParents),
             renameEntry: async (from, to, tabs) => {
                 const result = mutateEntry(
                     from,

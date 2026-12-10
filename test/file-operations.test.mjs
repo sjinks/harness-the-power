@@ -13,13 +13,20 @@ function fixture(t) {
     return root;
 }
 
-test('creating an entry never recreates a missing parent', (t) => {
+test('creation without parent creation never recreates a missing parent', (t) => {
     const root = fixture(t);
     const missing = join(root, 'missing');
     for (const type of ['file', 'directory']) {
-        assert.throws(() => createEntry(join(missing, type), type), { code: 'ENOENT' });
+        assert.throws(() => createEntry(join(missing, type), type, '', false), { code: 'ENOENT' });
         assert.equal(fs.existsSync(missing), false);
     }
+});
+
+test('creation preserves the default behavior of creating missing parents', (t) => {
+    const root = fixture(t);
+    const file = join(root, 'missing', 'nested', 'file.txt');
+    createEntry(file, 'file', 'contents');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'contents');
 });
 
 test('native Explorer create, rename and delete work for Unicode files and nonempty folders', (t) => {
