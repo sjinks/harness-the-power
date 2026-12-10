@@ -479,6 +479,13 @@ test('automatic and manual compaction use the configured summarizer and keep the
         'no messages remain to compact',
     );
     assert.equal(events.length, 2, 'a no-op does not report an observation cycle');
+    const sampledAfterCompaction = sampled.length;
+    assert.equal(
+        await memory.compact(threadId, thread.resourceId, 'mock/main'),
+        false,
+        'compaction without an event listener is also a no-op when no messages remain',
+    );
+    assert.equal(sampled.length, sampledAfterCompaction, 'repeated compaction does not invoke the summarizer');
     await manual.sendMessage({ content: next, untilIdle: true });
     const manualInput = JSON.stringify(sampled.findLast(({ modelId }) => modelId === 'main')?.prompt);
     assert.ok(manualInput.includes(observation));
@@ -499,6 +506,16 @@ test('automatic and manual compaction use the configured summarizer and keep the
     );
     const history = await controller.queryThreadMessages({ threadId, page: 0, perPage: 20 });
     assert.ok(JSON.stringify(history.messages).includes(first));
+    sampled.length = 0;
+    assert.equal(await memory.compact(threadId, thread.resourceId, 'mock/main'), true);
+    const freshSummary = sampled.find(({ modelId }) => modelId === 'summary');
+    assert.ok(freshSummary, 'new messages invoke the configured summarizer');
+    assert.ok(JSON.stringify(freshSummary.prompt).includes(next), 'new messages remain eligible for compaction');
+    assert.equal(
+        JSON.stringify(freshSummary.prompt).includes(first),
+        false,
+        'later compaction does not reprocess the previously summarized conversation',
+    );
 
     const failed = await controller.createSession({ id: 'failed-compaction-session', resourceId: 'failed-fixture' });
     await failed.sendMessage({ content: first, untilIdle: true });
