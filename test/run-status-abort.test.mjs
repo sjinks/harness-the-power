@@ -3,8 +3,82 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { WorkspaceManager } from '../dist/runtime/workspaces.js';
 import { strictSettingsFixture } from './helpers/run-status-persistence.mjs';
+
+for (const action of ['cancel', 'delete']) {
+    test(`${action} waits for native abort settlement before completing`, async (t) => {
+        const dir = await mkdtemp(join(tmpdir(), 'htp-abort-settlement-'));
+        const manager = new WorkspaceManager({
+            dataDir: dir,
+            settings: { get: () => ({}), onChange() {} },
+            mcp: { onToolsChanged: () => () => undefined },
+            log: { warn() {} },
+        });
+        const settlement = Promise.withResolvers();
+        const started = Promise.withResolvers();
+        let completed = false;
+        let deleted = false;
+        let settled = false;
+        let endedBeforeSettlement = false;
+        // Fake native abort settlement and storage; exercise the real manager's operation ordering.
+        const session = {
+            identity: { getResourceId: () => 'workspace' },
+            run: { isRunning: () => true },
+            suspensions: { hasPending: () => false },
+            approval: { isArmed: () => false },
+            thread: {
+                getId: () => 'thread',
+                delete: async () => {
+                    deleted = true;
+                },
+            },
+            getMemory: async () => ({
+                getThreadById: async () => ({ resourceId: 'workspace', metadata: {} }),
+                updateThread: async () => undefined,
+            }),
+            abort: () => {
+                started.resolve();
+                return settlement.promise;
+            },
+        };
+        const workspace = {
+            built: { controller: { getSession: async () => session, deleteSession: async () => undefined } },
+            hooks: {
+                sessionEnded: async () => {
+                    endedBeforeSettlement = !settled;
+                },
+            },
+        };
+        strictSettingsFixture(session);
+        t.mock.method(WorkspaceManager, 'resume', async () => session);
+        t.mock.method(manager, 'quick', () => workspace);
+        t.after(async () => {
+            settlement.resolve();
+            await manager.shutdown();
+            await rm(dir, { recursive: true, force: true });
+        });
+
+        const operation = (
+            action === 'cancel' ? manager.abortSession(workspace, 'thread') : manager.deleteSession(undefined, 'thread')
+        ).then(() => {
+            completed = true;
+        });
+        await started.promise;
+        // Let all immediately runnable work finish while native settlement remains explicitly blocked.
+        await setImmediate();
+        assert.equal(completed, false, 'the operation must wait for abort settlement');
+        assert.equal(deleted, false, 'thread storage must remain available during abort settlement');
+
+        settled = true;
+        settlement.resolve();
+        await operation;
+        assert.equal(completed, true);
+        assert.equal(deleted, action === 'delete');
+        assert.equal(endedBeforeSettlement, false, 'session-ended hooks must follow native abort settlement');
+    });
+}
 
 for (const failure of ['begin validation', 'stop validation', 'stop write']) {
     test(`cancellation aborts native execution despite journal ${failure} failure`, async (t) => {
