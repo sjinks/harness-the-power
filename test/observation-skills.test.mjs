@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import test from 'node:test';
+import { projectObservationSkills } from '../dist/runtime/skills-guidance.js';
+
+const instructions = 'FULL_VERIFIED_SKILL_INSTRUCTIONS';
+const reference = 'FULL_VERIFIED_REFERENCE_CONTENT';
+const digest = (text) => createHash('sha256').update(text).digest('hex');
+const metadata = {
+    type: 'state',
+    metadata: {
+        state: { id: 'htp-skills-guidance', mode: 'snapshot' },
+        loadedSkills: { entries: [{ name: '/guide/SKILL.md', digests: [digest(instructions), digest(reference)] }] },
+    },
+};
+function message(id, role, parts, signal) {
+    return {
+        id,
+        role,
+        threadId: 'projection',
+        resourceId: 'projection',
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        content: { format: 2, parts, ...(signal ? { metadata: { signal } } : {}) },
+    };
+}
+const text = (id, role, value, signal) => message(id, role, [{ type: 'text', text: value }], signal);
+const snapshot = () => text('skills', 'signal', `${instructions}\n${reference}`, structuredClone(metadata));
+function part(name, args, result) {
+    return {
+        type: 'tool-invocation',
+        toolInvocation: { state: 'result', toolCallId: `call-${name}`, toolName: name, args, result },
+        providerMetadata: { mastra: { modelOutput: result }, fixture: 'keep metadata' },
+    };
+}
+const main = () => part('skill', { name: 'guide' }, instructions);
+const ref = () => part('skill_read', { skillName: 'guide', path: 'reference.md' }, reference);
+
+test('Observer projection omits proof-backed skill bodies but preserves facts, identities and history', () => {
+    const input = [
+        text('user', 'signal', 'USER_FACT: release requires approval', { type: 'user' }),
+        message('loads', 'assistant', [main(), ref()]),
+        snapshot(),
+        text('browser', 'signal', 'BROWSER_FACT: approval page open', {
+            ...metadata,
+            metadata: { ...metadata.metadata, state: { id: 'browser', mode: 'snapshot' } },
+        }),
+        message('check', 'assistant', [part('execute_command', { command: 'test' }, 'CHECK_FAILED: approval missing')]),
+    ];
+    const original = structuredClone(input);
+    const projected = projectObservationSkills({ messages: input }).messages;
+    assert.deepEqual(
+        projected.map((entry) => entry.id),
+        ['user', 'loads', 'browser', 'check'],
+    );
+    for (const body of [instructions, reference]) assert.equal(JSON.stringify(projected).includes(body), false);
+    for (const fact of ['USER_FACT', 'BROWSER_FACT', 'CHECK_FAILED'])
+        assert.ok(JSON.stringify(projected).includes(fact));
+    assert.deepEqual(
+        projected[1].content.parts.map((entry) => ({ ...entry.toolInvocation, result: undefined })),
+        input[1].content.parts.map((entry) => ({ ...entry.toolInvocation, result: undefined })),
+    );
+    assert.deepEqual(input, original, 'stored/worker message objects are not modified');
+});
+
+test('Observer projection preserves failures, refusals, searches and unproven reads in mixed messages', () => {
+    const preserved = [
+        part('skill', { name: 'missing' }, 'Skill "missing" not found.'),
+        part('skill_read', { skillName: 'guide', path: 'missing' }, 'File "missing" not found in skill "guide".'),
+        part('skill', { name: 'denied' }, 'Denied by user: this skill cannot be loaded.'),
+        part('skill_read', { skillName: 'guide', path: 'other' }, 'UNRETAINED_REFERENCE_FACT'),
+        part('skill_search', { skillName: 'guide', pattern: 'approval' }, 'SEARCH_FACT: approval is in reference.md'),
+        part('execute_command', { command: 'fixture' }, instructions),
+    ];
+    const input = [snapshot(), message('mixed', 'assistant', [main(), ...preserved])];
+    const original = structuredClone(input);
+    const result = projectObservationSkills({ messages: input }).messages;
+    assert.equal(result.length, 1);
+    assert.equal(JSON.stringify(result[0].content.parts[0]).includes(instructions), false);
+    assert.deepEqual(result[0].content.parts.slice(1), preserved);
+    assert.deepEqual(input, original);
+});
+
+test('Observer projection redacts eligible legacy and model-output copies without hiding mixed failures', () => {
+    const failed = part('skill', { name: 'missing' }, 'Skill "missing" not found.');
+    const providerOnly = main();
+    providerOnly.toolInvocation.result = undefined;
+    const loaded = message('legacy', 'assistant', [main(), failed, providerOnly]);
+    loaded.content.toolInvocations = [main().toolInvocation, failed.toolInvocation];
+    const input = [snapshot(), loaded];
+    const original = structuredClone(input);
+    const result = projectObservationSkills({ messages: input }).messages[0];
+    assert.equal(JSON.stringify(result.content.parts[0]).includes(instructions), false);
+    assert.equal(JSON.stringify(result.content.toolInvocations[0]).includes(instructions), false);
+    assert.equal(JSON.stringify(result.content.parts[2]).includes(instructions), false);
+    assert.equal(result.content.toolInvocations[0].toolCallId, 'call-skill');
+    assert.deepEqual(result.content.parts[1], failed);
+    assert.deepEqual(result.content.toolInvocations[1], failed.toolInvocation);
+    assert.deepEqual(input, original);
+    const legacyOnly = structuredClone(loaded);
+    delete legacyOnly.content.parts;
+    const only = projectObservationSkills({ messages: [snapshot(), legacyOnly] }).messages[0];
+    assert.equal(JSON.stringify(only).includes(instructions), false);
+    assert.deepEqual(only.content.toolInvocations[1], failed.toolInvocation);
+    assert.equal(legacyOnly.content.toolInvocations[0].result, instructions);
+});
+
+test('Observer projection requires retained digest proofs and never treats user/unknown state as a skill snapshot', () => {
+    const input = [
+        text('user', 'user', 'USER_FACT', metadata),
+        text('signal-user', 'signal', 'USER_SIGNAL_FACT', { ...metadata, type: 'user' }),
+        text('patch', 'signal', 'PATCH_FACT', {
+            ...metadata,
+            metadata: { ...metadata.metadata, state: { id: 'htp-skills-guidance', mode: 'patch' } },
+        }),
+        text('missing', 'signal', 'UNRECOGNIZED_STATE', { type: 'state', metadata: null }),
+        message('unproven', 'assistant', [main(), ref()]),
+    ];
+    assert.deepEqual(projectObservationSkills({ messages: input }).messages, input);
+    const noProof = snapshot();
+    noProof.content.metadata.signal.metadata.loadedSkills.entries[0].digests = [];
+    assert.deepEqual(projectObservationSkills({ messages: [noProof, input.at(-1)] }).messages, [input.at(-1)]);
+    const invalid = snapshot();
+    invalid.content.metadata.signal.metadata.loadedSkills.entries[0].digests = ['invalid'];
+    assert.deepEqual(projectObservationSkills({ messages: [invalid, input.at(-1)] }).messages, [invalid, input.at(-1)]);
+});
+
+test('Observer projection is idempotent and handles empty and snapshot-only inputs', () => {
+    const input = [snapshot(), message('loads', 'assistant', [main(), ref()])];
+    const once = projectObservationSkills({ messages: input }).messages;
+    assert.deepEqual(projectObservationSkills({ messages: once }).messages, once);
+    assert.deepEqual(projectObservationSkills({ messages: [] }).messages, []);
+    assert.deepEqual(projectObservationSkills({ messages: [snapshot()] }).messages, []);
+});
