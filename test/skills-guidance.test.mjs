@@ -10,7 +10,7 @@ import { LocalFilesystem, Workspace, createSkillTools } from '@mastra/core/works
 import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
-import { SkillsGuidanceProcessor, skillsGuidance } from '../dist/runtime/skills-guidance.js';
+import { SkillsGuidanceProcessor, skillsGuidance, projectObservationSkills } from '../dist/runtime/skills-guidance.js';
 
 const instructions = 'Use independent expectations. Test the observable result.';
 const reference = 'First boundary\nSecond boundary\nFailure boundary';
@@ -98,7 +98,7 @@ test('unchanged skill and reference loads produce one reusable, deduplicated sna
     const restored = await f.compute({ state: {}, lastSnapshot: snapshot });
     assert.equal(restored.cacheKey, snapshot.cacheKey);
     assert.equal(restored.contents, snapshot.contents);
-    // Snapshots saved by older versions have canonical identities but no fingerprints.
+    // Snapshots saved by older versions have canonical identities but no fingerprints or alias proofs.
     const legacy = {
         ...snapshot,
         metadata: {
@@ -114,7 +114,43 @@ test('unchanged skill and reference loads produce one reusable, deduplicated sna
     };
     const migrated = await f.compute({ state: {}, lastSnapshot: legacy });
     assert.equal(migrated.contents, snapshot.contents);
-    assert.equal(migrated.cacheKey, snapshot.cacheKey);
+    const identityProofs = (entries) =>
+        entries.map(({ name, path, startLine, endLine, digests }) => ({
+            name,
+            path,
+            startLine,
+            endLine,
+            digests,
+        }));
+    assert.deepEqual(
+        identityProofs(migrated.metadata.loadedSkills.entries),
+        identityProofs(snapshot.metadata.loadedSkills.entries),
+    );
+    assert.ok(migrated.metadata.loadedSkills.entries.every((entry) => entry.aliases.length === 0));
+});
+
+test('verified skill aliases survive durable reload and authorize only their retained identity', async () => {
+    const f = fixture();
+    const result = await f.call('skill', { name: 'test-guide' });
+    const snapshot = await f.compute();
+    const restored = await f.compute({ state: {}, lastSnapshot: snapshot });
+    assert.deepEqual(restored.metadata.loadedSkills.entries[0].aliases, ['test-guide']);
+    const invocation = (name) => ({
+        type: 'tool-invocation',
+        toolInvocation: {
+            state: 'result',
+            toolName: 'skill',
+            toolCallId: name,
+            args: { name },
+            result,
+        },
+    });
+    const messages = [
+        { role: 'assistant', content: { format: 2, parts: [invocation('test-guide'), invocation('unknown-guide')] } },
+    ];
+    const projected = projectObservationSkills({ messages }, restored.metadata.loadedSkills).messages;
+    assert.equal(projected[0].content.parts[0].toolInvocation.result, '[tool result omitted]');
+    assert.equal(projected[0].content.parts[1].toolInvocation.result, result);
 });
 
 test('changed source text refreshes retained guidance and unavailable skills are removed', async () => {

@@ -21,6 +21,7 @@ const entrySchema = z.object({
     endLine: z.number().int().positive().optional(),
 });
 const retainedEntrySchema = entrySchema.extend({
+    aliases: z.array(z.string().min(1)).max(MAX_ENTRIES).optional(),
     digests: z.array(z.string().length(64)).max(MAX_VERSIONS).optional(),
 });
 const snapshotSchema = z.object({ entries: z.array(retainedEntrySchema).max(MAX_ENTRIES) });
@@ -43,18 +44,38 @@ export function projectObservationSkills(input: Parameters<ObserverMessageTransf
     const snapshots = input.messages.map((message) =>
         message.role === 'signal' ? skillStateSchema.safeParse(message.content.metadata?.signal) : undefined,
     );
-    const proofs = new Set(
-        [
-            ...selected.data.entries,
-            ...snapshots.flatMap((snapshot) => (snapshot?.success ? snapshot.data.metadata.loadedSkills.entries : [])),
-        ]
-            .filter((entry) => identities.has(keyOf(entry)))
-            .flatMap((entry) => entry.digests ?? []),
-    );
-    const eligible = (invocation: { toolName: string; args?: unknown; result?: unknown; state: string }) =>
-        invocation.state === 'result' &&
-        entryOf(invocation.toolName, invocation.args, invocation.result) !== undefined &&
-        proofs.has(digestOf(invocation.result as string));
+    const proofs = new Map<string, Set<string>>();
+    const aliases = new Map<string, Set<string>>();
+    for (const entry of [
+        ...selected.data.entries,
+        ...snapshots.flatMap((snapshot) => (snapshot?.success ? snapshot.data.metadata.loadedSkills.entries : [])),
+    ]) {
+        const key = keyOf(entry);
+        for (const name of [entry.name, ...(entry.aliases ?? [])]) {
+            const alias = keyOf({ ...entry, name });
+            const targets = aliases.get(alias) ?? new Set<string>();
+            targets.add(key);
+            aliases.set(alias, targets);
+        }
+        if (identities.has(key)) {
+            const digests = proofs.get(key) ?? new Set<string>();
+            for (const digest of entry.digests ?? []) {
+                digests.add(digest);
+            }
+            proofs.set(key, digests);
+        }
+    }
+    const eligible = (invocation: { toolName: string; args?: unknown; result?: unknown; state: string }) => {
+        const entry = entryOf(invocation.toolName, invocation.args, invocation.result);
+        const targets = entry && aliases.get(keyOf(entry));
+        // An alias must identify exactly one canonical skill/path/range. Matching
+        // bytes alone cannot prove that an evicted entry is retained elsewhere.
+        if (invocation.state !== 'result' || targets?.size !== 1) {
+            return false;
+        }
+        const [key] = targets;
+        return proofs.get(key)?.has(digestOf(invocation.result as string)) === true;
+    };
     const eligiblePart = (part: NonNullable<(typeof input.messages)[number]['content']['parts']>[number]) => {
         if (part.type !== 'tool-invocation') {
             return false;
@@ -202,6 +223,10 @@ function mergeDigests(...digests: string[][]): string[] {
     return [...new Set(digests.flat().reverse())].slice(0, MAX_VERSIONS).reverse();
 }
 
+function mergeAliases(...aliases: (string[] | undefined)[]): string[] {
+    return [...new Set(aliases.flatMap((names) => names ?? []).reverse())].slice(0, MAX_ENTRIES).reverse();
+}
+
 /** Retain only guidance actually read, using Mastra's durable, thread-scoped state lane. */
 export class SkillsGuidanceProcessor implements Processor {
     readonly id = SKILLS_GUIDANCE_ID;
@@ -234,6 +259,7 @@ export class SkillsGuidanceProcessor implements Processor {
             const prior = pending.find((item) => keyOf(item) === keyOf(canonical));
             const retained = {
                 ...canonical,
+                aliases: mergeAliases(prior?.aliases, [entry.name]).filter((name) => name !== canonical.name),
                 digests: mergeDigests(prior?.digests ?? [], [digestOf(result as string)]),
             };
             // Resolve aliases before applying the bounded pending-entry budget, so aliases cannot displace other skills.
@@ -271,7 +297,11 @@ export class SkillsGuidanceProcessor implements Processor {
         for (const entry of (args.state.pending ?? []) as RetainedEntry[]) {
             const prior = entries.get(keyOf(entry));
             entries.delete(keyOf(entry));
-            entries.set(keyOf(entry), { ...entry, digests: mergeDigests(prior?.digests ?? [], entry.digests ?? []) });
+            entries.set(keyOf(entry), {
+                ...entry,
+                aliases: mergeAliases(prior?.aliases, entry.aliases),
+                digests: mergeDigests(prior?.digests ?? [], entry.digests ?? []),
+            });
         }
         args.state.pending = [];
         if (entries.size === 0 && historical.length === 0 && !previous.success) {
@@ -306,7 +336,7 @@ export class SkillsGuidanceProcessor implements Processor {
             if (!cached) {
                 continue;
             }
-            const { observedResult, digests, ...identifier } = entry;
+            const { observedResult, digests, aliases, ...identifier } = entry;
             const canonical = { ...identifier, name: `${cached.path}/SKILL.md` };
             const key = keyOf(canonical);
             if (validatedKeys.has(key)) {
@@ -366,6 +396,9 @@ export class SkillsGuidanceProcessor implements Processor {
             validated.push({
                 entry: {
                     ...canonical,
+                    aliases: mergeAliases(aliases, observedResult !== undefined ? [entry.name] : []).filter(
+                        (name) => name !== canonical.name,
+                    ),
                     digests: mergeDigests(
                         digests ?? [],
                         typeof observedResult === 'string' ? [digestOf(observedResult)] : [],

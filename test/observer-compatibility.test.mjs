@@ -25,7 +25,62 @@ async function fixture(t, version = '1.44.0') {
     for (const file of files) await writeFile(file, source);
     const script = join(root, 'patch.mjs');
     await writeFile(script, await readFile(new URL('../scripts/patch-observer-continuation.mjs', import.meta.url)));
-    return { files, run: () => spawnSync(process.execPath, [script], { encoding: 'utf8' }) };
+    return { root, files, run: () => spawnSync(process.execPath, [script], { encoding: 'utf8' }) };
+}
+
+for (const mode of ['dev', 'dev-shell', 'dev:node']) {
+    test(`${mode} patches fresh SDK modules before startup and rejects an unsupported SDK`, async (t) => {
+        for (const version of ['1.44.0', '1.45.0']) {
+            const { root } = await fixture(t, version);
+            const scripts = join(root, 'scripts');
+            await mkdir(scripts);
+            for (const name of ['dev.mjs', 'patch-observer-continuation.mjs']) {
+                await writeFile(join(scripts, name), await readFile(new URL(`../scripts/${name}`, import.meta.url)));
+            }
+            const { scripts: commands } = JSON.parse(await readFile(new URL('../package.json', import.meta.url)));
+            await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: commands }));
+            // Stop at the external server/compiler boundary: no ports, watchers,
+            // Electron, or application processes are started by these probes.
+            const probe = `import { readFileSync } from 'node:fs';
+for (const file of ['src-a.js', 'src-b.cjs']) {
+    const source = readFileSync('node_modules/@mastra/memory/dist/' + file, 'utf8');
+    for (const field of ['currentTask', 'suggestedResponse', 'threadTitle']) {
+        if (!source.includes('?? previousOmMetadata?.' + field)) throw new Error('UNPATCHED_RUNTIME');
+    }
+}
+console.log('PATCHED_STARTUP_BOUNDARY');
+process.exit(0);
+`;
+            await mkdir(join(root, 'node_modules/vite'));
+            await writeFile(
+                join(root, 'node_modules/vite/package.json'),
+                JSON.stringify({ type: 'module', exports: './index.js' }),
+            );
+            await writeFile(
+                join(root, 'node_modules/vite/index.js'),
+                `export async function createServer() {\n${probe.replace("import { readFileSync } from 'node:fs';", '')}\n}\nimport { readFileSync } from 'node:fs';\n`,
+            );
+            await mkdir(join(root, 'node_modules/.bin'));
+            await writeFile(join(root, 'node_modules/.bin/tsc'), `#!/usr/bin/env node\n${probe}`, { mode: 0o755 });
+            const args = [
+                'run',
+                mode === 'dev-shell' ? 'dev' : mode,
+                ...(mode === 'dev-shell' ? ['--', '--shell'] : []),
+            ];
+            // Exercise the installed npm command, as in the documented workflow.
+            // eslint-disable-next-line sonarjs/no-os-command-from-path
+            const outcome = spawnSync('npm', args, { cwd: root, encoding: 'utf8', timeout: 30_000 });
+            assert.equal(outcome.error, undefined);
+            if (version === '1.44.0') {
+                assert.equal(outcome.status, 0, outcome.stderr);
+                assert.match(outcome.stdout, /PATCHED_STARTUP_BOUNDARY/);
+            } else {
+                assert.notEqual(outcome.status, 0);
+                assert.match(outcome.stderr, /Revalidate the Observer continuation compatibility patch/);
+                assert.doesNotMatch(outcome.stdout, /PATCHED_STARTUP_BOUNDARY/);
+            }
+        }
+    });
 }
 
 test('the compatibility patch updates both module formats and is idempotent', async (t) => {

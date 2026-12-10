@@ -12,8 +12,8 @@ const metadata = {
         state: { id: 'htp-skills-guidance', mode: 'snapshot' },
         loadedSkills: {
             entries: [
-                { name: '/guide/SKILL.md', digests: [digest(instructions)] },
-                { name: '/guide/SKILL.md', path: 'reference.md', digests: [digest(reference)] },
+                { name: '/guide/SKILL.md', aliases: ['guide'], digests: [digest(instructions)] },
+                { name: '/guide/SKILL.md', aliases: ['guide'], path: 'reference.md', digests: [digest(reference)] },
             ],
         },
     },
@@ -185,6 +185,53 @@ test('retaining a main does not retain the historical proof of an evicted refere
     assert.deepEqual(result[0], old, 'a mixed historical snapshot still contains unretained instructions');
     assert.equal(result[1].content.parts[0].toolInvocation.result, '[tool result omitted]');
     assert.deepEqual(result[1].content.parts[1], loads.content.parts[1]);
+});
+
+test('identical bytes cannot authorize redaction of an evicted skill, reference or range', () => {
+    const selected = {
+        name: '/guide/SKILL.md',
+        aliases: ['guide'],
+        path: 'kept.md',
+        startLine: 1,
+        endLine: 2,
+        digests: [digest(reference)],
+    };
+    const cases = [
+        { skillName: 'other', path: 'kept.md', startLine: 1, endLine: 2 },
+        { skillName: 'guide', path: 'evicted.md', startLine: 1, endLine: 2 },
+        { skillName: 'guide', path: 'kept.md', startLine: 3, endLine: 4 },
+        { skillName: 'guide', path: 'kept.md', startLine: 1 },
+        { skillName: 'unknown', path: 'kept.md', startLine: 1, endLine: 2 },
+    ];
+    const retained = part('skill_read', { skillName: 'guide', path: 'kept.md', startLine: 1, endLine: 2 }, reference);
+    for (const args of cases) {
+        const evicted = part('skill_read', args, reference);
+        const input = message('same-bytes', 'assistant', [retained, evicted]);
+        input.content.toolInvocations = [retained.toolInvocation, evicted.toolInvocation];
+        const output = project({ messages: [input] }, { entries: [selected] }).messages[0];
+        assert.equal(output.content.parts[0].toolInvocation.result, '[tool result omitted]');
+        assert.deepEqual(output.content.parts[1], evicted);
+        assert.deepEqual(output.content.toolInvocations[1], evicted.toolInvocation);
+    }
+});
+
+test('canonical reads remain provable without aliases and ambiguous aliases remain observable', () => {
+    const selected = { name: '/guide/SKILL.md', aliases: ['shared'], digests: [digest(instructions)] };
+    const old = snapshot();
+    old.content.metadata.signal.metadata.loadedSkills.entries = [{ ...selected, name: '/removed/SKILL.md' }];
+    const canonical = part('skill', { name: '/guide/SKILL.md' }, instructions);
+    const ambiguous = part('skill', { name: 'shared' }, instructions);
+    const unknown = part('skill', { name: 'unknown' }, instructions);
+    const input = message('aliases', 'assistant', [canonical, ambiguous, unknown]);
+    const result = project({ messages: [old, input] }, { entries: [selected] }).messages;
+    assert.equal(result[1].content.parts[0].toolInvocation.result, '[tool result omitted]');
+    assert.deepEqual(result[1].content.parts.slice(1), [ambiguous, unknown]);
+    const legacy = project(
+        { messages: [input] },
+        { entries: [{ name: selected.name, digests: selected.digests }] },
+    ).messages;
+    assert.equal(legacy[0].content.parts[0].toolInvocation.result, '[tool result omitted]');
+    assert.deepEqual(legacy[0].content.parts.slice(1), [ambiguous, unknown]);
 });
 
 test('durable selection lookup distinguishes absent tracking from a failed read', async () => {

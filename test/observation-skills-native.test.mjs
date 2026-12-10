@@ -24,9 +24,14 @@ const snapshotMetadata = {
             entries: [
                 {
                     name: '/fixture/guide/SKILL.md',
-                    digests: ['skill', 'skill_read'].map((name) =>
-                        createHash('sha256').update(`${instruction}-${name}`).digest('hex'),
-                    ),
+                    aliases: ['fixture-guide'],
+                    digests: [createHash('sha256').update(`${instruction}-skill`).digest('hex')],
+                },
+                {
+                    name: '/fixture/guide/SKILL.md',
+                    aliases: ['fixture-guide'],
+                    path: 'reference.md',
+                    digests: [createHash('sha256').update(`${instruction}-skill_read`).digest('hex')],
                 },
             ],
         },
