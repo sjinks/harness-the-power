@@ -3,8 +3,10 @@ import type { ComputeStateSignalArgs, InputProcessor, ProcessToolResultArgs, Pro
 import type { RequestContext } from '@mastra/core/request-context';
 import { validateSkillContent } from '@mastra/core/skills';
 import { type WorkspaceSkills, createSkillTools, formatSkillActivation } from '@mastra/core/workspace';
+import { type ObserverMessageTransform, skillResultRedactor } from '@mastra/memory/hooks';
 import { z } from 'zod';
 
+const SKILLS_GUIDANCE_ID = 'htp-skills-guidance';
 const GUIDANCE =
     'When a skill matches the task, load it with `skill` by name unless its instructions are already available in the current context or loaded-skills snapshot. If names collide, pass the listed location as the name. Use `skill_read` for supporting files that are not already available. Reuse unchanged loaded instructions while continuing a task, including after a summary or automatic continuation. Applying a skill to each operation means checking that operation against its rules; it does not mean loading the skill again. Reload when instructions are unavailable, the source changed, or the user explicitly requests a fresh read. After loading the required guidance, perform the next task action instead of repeating preparation.';
 
@@ -21,6 +23,79 @@ const retainedEntrySchema = entrySchema.extend({
     digests: z.array(z.string().length(64)).max(MAX_VERSIONS).optional(),
 });
 const snapshotSchema = z.object({ entries: z.array(retainedEntrySchema).max(MAX_ENTRIES) });
+const skillStateSchema = z.object({
+    type: z.literal('state'),
+    metadata: z.object({
+        state: z.object({ id: z.literal(SKILLS_GUIDANCE_ID), mode: z.literal('snapshot') }),
+        loadedSkills: snapshotSchema,
+    }),
+});
+const redactSkillResults = skillResultRedactor({ toolNames: ['skill', 'skill_read'] });
+
+/** The worker retains instructions separately; observe task facts rather than duplicate skill text. */
+export const projectObservationSkills: ObserverMessageTransform = (input) => {
+    const snapshots = input.messages.map((message) =>
+        message.role === 'signal' ? skillStateSchema.safeParse(message.content.metadata?.signal) : undefined,
+    );
+    const proofs = new Set(
+        snapshots.flatMap((snapshot) =>
+            snapshot?.success
+                ? snapshot.data.metadata.loadedSkills.entries.flatMap((entry) => entry.digests ?? [])
+                : [],
+        ),
+    );
+    const eligible = (invocation: { toolName: string; args?: unknown; result?: unknown; state: string }) =>
+        invocation.state === 'result' &&
+        entryOf(invocation.toolName, invocation.args, invocation.result) !== undefined &&
+        proofs.has(digestOf(invocation.result as string));
+    const eligiblePart = (part: NonNullable<(typeof input.messages)[number]['content']['parts']>[number]) => {
+        if (part.type !== 'tool-invocation') {
+            return false;
+        }
+        const stored = part.providerMetadata?.mastra;
+        const result =
+            part.toolInvocation.result === undefined && stored && typeof stored === 'object'
+                ? stored.modelOutput
+                : part.toolInvocation.result;
+        return eligible({ ...part.toolInvocation, result });
+    };
+    return {
+        messages: input.messages.flatMap((message, index) => {
+            if (snapshots[index]?.success) {
+                return [];
+            }
+            if (
+                message.role !== 'assistant' ||
+                (!message.content.parts?.some(eligiblePart) && !message.content.toolInvocations?.some(eligible))
+            ) {
+                return [message];
+            }
+            const projected = redactSkillResults({ ...input, messages: [message] })?.messages[0];
+            if (!projected) {
+                return [message];
+            }
+            // The native redactor handles stored modelOutput and legacy copies.
+            // Restore unverified reads, errors and refusals even in mixed messages.
+            return [
+                {
+                    ...projected,
+                    content: {
+                        ...projected.content,
+                        parts: projected.content.parts?.map((part, index) => {
+                            const original = message.content.parts[index];
+                            return eligiblePart(original) ? part : original;
+                        }),
+                        toolInvocations: projected.content.toolInvocations?.map((invocation, index) =>
+                            eligible(message.content.toolInvocations![index])
+                                ? invocation
+                                : message.content.toolInvocations![index],
+                        ),
+                    },
+                },
+            ];
+        }),
+    };
+};
 type Entry = z.infer<typeof entrySchema>;
 type RetainedEntry = z.infer<typeof retainedEntrySchema>;
 interface RetentionProjection {
@@ -72,7 +147,7 @@ function mergeDigests(...digests: string[][]): string[] {
 
 /** Retain only guidance actually read, using Mastra's durable, thread-scoped state lane. */
 export class SkillsGuidanceProcessor implements Processor {
-    readonly id = 'htp-skills-guidance';
+    readonly id = SKILLS_GUIDANCE_ID;
 
     constructor(private readonly skills: () => Promise<WorkspaceSkills>) {}
 
@@ -439,7 +514,7 @@ export class SkillsGuidanceProcessor implements Processor {
 }
 
 export const skillsGuidance: InputProcessor = {
-    id: 'htp-skills-guidance',
+    id: SKILLS_GUIDANCE_ID,
     processLLMRequest({ prompt }) {
         // Keep Mastra's catalog and file aliases. Replace only its guidance immediately after the catalog.
         const index = prompt.findIndex((message, index) => {

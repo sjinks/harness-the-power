@@ -8,6 +8,7 @@ import { z } from 'zod';
 import type { ContextMessage, ContextWindowSnapshot, ContextWindowUsage } from '../shared/context-window.js';
 import type { OllamaGateway } from './models.js';
 import type { SettingsStore } from './settings.js';
+import { projectObservationSkills } from './skills-guidance.js';
 import { RouteError } from './util.js';
 
 const CATALOG_URL = 'https://models.dev/api.json';
@@ -391,6 +392,7 @@ export class CompactionMemory {
             storage: this.storage,
             options: {
                 observationalMemory: {
+                    hooks: { beforeObservation: projectObservationSkills },
                     model: () => new ModelRouterLanguageModel(summaryModel, this.gateways),
                     observation: {
                         messageTokens,
