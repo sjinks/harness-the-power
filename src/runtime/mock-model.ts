@@ -145,7 +145,7 @@ const MOCK_QUESTION: Scenario = {
 const SCENARIOS: Record<string, Scenario> = {
     files: {
         tool: 'find_files',
-        args: { path: '.', depth: 1 },
+        args: { path: '.', maxDepth: 1 },
         reply: (output) =>
             `I listed the workspace root with \`find_files\`:\n\n${asText(output).trim()}\n\n**Tip:** ask me to open any of these files.`,
     },
@@ -449,7 +449,7 @@ const SCENARIOS: Record<string, Scenario> = {
     'code-any': {
         tool: 'execute_typescript',
         args: {
-            code: "const listing = await external_find_files({ path: '.', depth: 1 });\nreturn { listing, sum: [40, 2].reduce((total, number) => total + number, 0) };",
+            code: "const listing = await external_find_files({ path: '.', maxDepth: 1 });\nreturn { listing, sum: [40, 2].reduce((total, number) => total + number, 0) };",
         },
         reply: (output) => `The program answered: ${codeResult(output)}`,
     },
