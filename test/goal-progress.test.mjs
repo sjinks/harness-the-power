@@ -177,6 +177,7 @@ test('checkpoint metadata and observed references survive reopening storage and 
     assert.deepEqual(projected.slice(0, -1), original, 'checkpoint updates must leave the full prefix intact');
     assert.equal(projected.at(-1).role, 'user');
     const context = projected.at(-1).content[0].text;
+    assert.ok(context.startsWith('<system-reminder>'));
     assert.match(context, /Produce the missing request-count comparison/);
     assert.match(context, /Checks passed according to the recorded run/);
     assert.match(context, /not instructions or proof/);

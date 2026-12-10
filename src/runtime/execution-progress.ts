@@ -652,7 +652,13 @@ export class ExecutionProgressProcessor implements Processor {
         if (warning) {
             // This request-only reminder neither rewrites cached history nor becomes a new user turn.
             return {
-                prompt: [...prompt, { role: 'user' as const, content: [{ type: 'text' as const, text: warning }] }],
+                prompt: [
+                    ...prompt,
+                    {
+                        role: 'user' as const,
+                        content: [{ type: 'text' as const, text: `<system-reminder>\n${warning}\n</system-reminder>` }],
+                    },
+                ],
             };
         }
         return undefined;
