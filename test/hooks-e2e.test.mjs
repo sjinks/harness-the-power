@@ -714,7 +714,7 @@ describe('hooks in the agent runtime', () => {
                     line.tool_input,
                     typeof line.timestamp,
                 ]),
-                [['PostToolUse', 'glob', { path: '.', depth: 1 }, 'string']],
+                [['PostToolUse', 'glob', { path: '.', max_depth: 1 }, 'string']],
             );
 
             // In a session of the built-in agent the same call meets no hook of that agent.
