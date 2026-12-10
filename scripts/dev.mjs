@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import './patch-observer-continuation.mjs';
 import { createServer } from 'vite';
 
 const require = createRequire(import.meta.url);
