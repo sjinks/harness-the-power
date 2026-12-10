@@ -687,15 +687,21 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ ok: true });
         }),
         route('/htp/fs/create', 'POST', async (c) => {
-            const { path, type, content } = await body<{ path: string; type: 'file' | 'directory'; content?: string }>(
-                c,
-            );
+            const { path, type, content, createParents } = await body<{
+                path: string;
+                type: 'file' | 'directory';
+                content?: string;
+                createParents?: boolean;
+            }>(c);
             const file = editableFile(services, path);
             try {
-                createEntry(file, type, content);
+                createEntry(file, type, content, createParents);
             } catch (error) {
                 if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
                     throw new RouteError('A file or folder already exists at this path', 409);
+                }
+                if ((error as NodeJS.ErrnoException).code === 'ENOENT' && createParents === false) {
+                    throw new RouteError('The destination folder no longer exists', 404);
                 }
                 throw error;
             }

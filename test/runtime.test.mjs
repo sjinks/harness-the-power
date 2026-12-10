@@ -997,6 +997,18 @@ describe('agent runtime', () => {
         assert.equal(definition.locations[0]?.line, 1);
     });
 
+    it('rejects creation in a missing parent when parent creation is disabled', async () => {
+        const parent = file('missing-explorer-parent');
+        const response = await runtime.call(
+            'POST',
+            '/htp/fs/create',
+            { path: join(parent, 'entry.txt'), type: 'file', createParents: false },
+            { raw: true },
+        );
+        assert.equal(response.status, 404);
+        assert.equal(existsSync(parent), false);
+    });
+
     it('refreshes native global and workspace customizations with the correct scope and trust', async () => {
         const root = mkdtempSync(join(tmpdir(), 'htp-native-customizations-'));
         const global = runtime.dataDir;

@@ -141,7 +141,7 @@ export async function runFileCommand(app: AppController, target: FileTarget, com
         }
         const destination = treePath(directory, validName(answer));
         await app.runFileCreation(generation, async () => {
-            await app.api.createEntry(destination, folder ? 'directory' : 'file');
+            await app.api.createEntry(destination, folder ? 'directory' : 'file', undefined, false);
             refreshAfterMutation(app, workspacePath);
         });
         return;
