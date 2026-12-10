@@ -177,6 +177,23 @@ export class CodePageEvidenceIndex {
             }
         }
         const endOf = (start: number) => this.#ends!.get(start) ?? jsonValueEnd(text, start);
+        const headers = new Map([...paths].map((path, order) => [path, order]));
+        const sourceHeader = (line: string): string | undefined => {
+            const header = line.trim();
+            let order = headers.get(header) ?? Infinity;
+            let source = order < Infinity ? header : undefined;
+            // A metadata suffix starts with " (". Check only those prefixes,
+            // preserving the previous first-match preference in catalog order.
+            for (let suffix = header.indexOf(' ('); suffix !== -1; suffix = header.indexOf(' (', suffix + 2)) {
+                const path = header.slice(0, suffix);
+                const candidate = headers.get(path) ?? Infinity;
+                if (candidate < order) {
+                    source = path;
+                    order = candidate;
+                }
+            }
+            return source;
+        };
         const spans: EvidenceSpan[] = [];
         const pending: { start: number; end: number; source?: string }[] = [{ start: 0, end: text.length }];
         while (pending.length) {
@@ -191,10 +208,7 @@ export class CodePageEvidenceIndex {
                     if (closing || newline) {
                         if (cursor - lineStart <= 4096) {
                             const line = JSON.parse(`"${text.slice(lineStart, cursor)}"`) as string;
-                            source =
-                                [...paths].find(
-                                    (path) => line.trim() === path || line.trim().startsWith(`${path} (`),
-                                ) ?? source;
+                            source = sourceHeader(line) ?? source;
                         }
                         const lineEnd = cursor + (newline ? 2 : 1);
                         if (lineEnd - lineStart <= PAGE_CHARACTERS) {
@@ -276,6 +290,11 @@ export class CodePageEvidenceIndex {
                 break;
             }
             if (span.end > limit) {
+                continue;
+            }
+            // An enclosing complete value already supplies this fragment.
+            // Source-bearing line spans still need canonical line accounting.
+            if (span.start < coveredUntil && (span.contentEnd === undefined || !span.source)) {
                 continue;
             }
             const value: unknown =
