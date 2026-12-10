@@ -465,13 +465,26 @@ describe('agent runtime', () => {
     });
 
     it('runs a tool call and answers with its result', async () => {
-        const session = await newSession();
-        const { events, text } = await turn(session, 'List the files [mock:files]');
-        assert.deepEqual(toolsRun(events), ['call-files:ok']);
-        assert.ok(events.some((event) => event.type === 'tool_start' && event.toolName === 'find_files'));
-        assert.ok(events.some((event) => event.type === 'message_update' && event.event.type === 'text-delta'));
-        assert.match(text, /I listed the workspace root/);
-        assert.match(text, /README\.md/, 'the answer repeats what the tool returned');
+        const nested = file('root-listing-fixture');
+        mkdirSync(nested);
+        writeFileSync(join(nested, 'NESTED_LISTING_CANARY.txt'), 'Nested files are outside the root listing.');
+        try {
+            if (!controllerId) {
+                const info = await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root });
+                controllerId = info.controllerId;
+            }
+            const session = await newSession();
+            const { events, text } = await turn(session, 'List the files [mock:files]');
+            assert.deepEqual(toolsRun(events), ['call-files:ok']);
+            assert.ok(events.some((event) => event.type === 'tool_start' && event.toolName === 'find_files'));
+            assert.ok(events.some((event) => event.type === 'message_update' && event.event.type === 'text-delta'));
+            assert.match(text, /I listed the workspace root/);
+            assert.match(text, /README\.md/, 'the answer repeats what the tool returned');
+            assert.match(text, /root-listing-fixture/, 'root folders remain visible');
+            assert.doesNotMatch(text, /NESTED_LISTING_CANARY/, 'the root listing does not recurse into folders');
+        } finally {
+            rmSync(nested, { recursive: true, force: true });
+        }
     });
 
     it('steers an active turn and keeps its queued follow-up', async () => {
