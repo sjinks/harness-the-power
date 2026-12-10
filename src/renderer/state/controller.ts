@@ -67,15 +67,40 @@ export class AppController {
     #terminalReturnTabId: string | undefined;
     #pendingFileMutations = 0;
     #fileMutationGeneration = 0;
+    #fileOperations: Promise<void> = Promise.resolve();
+    readonly #closedTabVersions = new Map<string, number>();
+
+    #runFileOperation<T>(operation: () => Promise<T>): Promise<T> {
+        const result = this.#fileOperations.then(operation);
+        this.#fileOperations = result.then(
+            () => undefined,
+            () => undefined,
+        );
+        return result;
+    }
 
     async runFileMutation<T>(operation: () => Promise<T>): Promise<T> {
         this.#pendingFileMutations += 1;
         this.#fileMutationGeneration += 1;
         try {
-            return await operation();
+            return await this.#runFileOperation(operation);
         } finally {
             this.#pendingFileMutations -= 1;
         }
+    }
+
+    async saveFile(tabId: string, content: string): Promise<boolean> {
+        const version = this.#closedTabVersions.get(tabId) ?? 0;
+        return this.#runFileOperation(async () => {
+            const tab = this.state.tabs.find((open) => open.id === tabId && open.kind === 'file');
+            if (!tab?.path || (this.#closedTabVersions.get(tabId) ?? 0) !== version) {
+                return false;
+            }
+            await this.api.writeFile(tab.path, content);
+            this.filesChanged();
+            this.scheduleGitRefresh(tab.workspacePath);
+            return true;
+        });
     }
 
     #fileOpeningBlocked(): boolean {
@@ -804,12 +829,17 @@ export class AppController {
 
     openTab(tab: Omit<EditorTab, 'id'>, options: { activate?: boolean; id?: string } = {}): string {
         let id = options.id ?? (tab.kind === 'file' ? `file:${tab.path}` : `${tab.kind}:${tab.path ?? tab.title}`);
-        if (tab.kind === 'file') {
-            const existingFile = this.state.tabs.find((open) => open.kind === 'file' && open.path === tab.path);
-            if (existingFile) {
-                id = existingFile.id;
+        if (tab.kind === 'file' || tab.kind === 'diff') {
+            const existingTab = this.state.tabs.find(
+                (open) =>
+                    open.kind === tab.kind &&
+                    open.path === tab.path &&
+                    (tab.kind !== 'diff' || open.workspacePath === tab.workspacePath),
+            );
+            if (existingTab) {
+                id = existingTab.id;
             } else if (this.state.tabs.some((open) => open.id === id)) {
-                id = `file:${crypto.randomUUID()}`;
+                id = `${tab.kind}:${crypto.randomUUID()}`;
             }
         }
         this.set((state) => {
@@ -824,6 +854,7 @@ export class AppController {
     }
 
     closeTab(id: string): void {
+        this.#closedTabVersions.set(id, (this.#closedTabVersions.get(id) ?? 0) + 1);
         this.set((state) => {
             const index = state.tabs.findIndex((tab) => tab.id === id);
             if (index < 0) {

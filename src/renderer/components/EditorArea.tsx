@@ -107,10 +107,9 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
             return;
         }
         try {
-            await app.api.writeFile(path, text);
-            setSavedContent(text);
-            app.filesChanged();
-            app.scheduleGitRefresh(tab.workspacePath);
+            if (await app.saveFile(tab.id, text)) {
+                setSavedContent(text);
+            }
         } catch (cause) {
             app.fail(cause, 'Saving the file');
         }
