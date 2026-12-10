@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import type {
     ProcessInputStepArgs,
+    ProcessLLMRequestArgs,
     ProcessOutputStepArgs,
     ProcessToolResultArgs,
     Processor,
@@ -332,6 +333,7 @@ interface ProgressState {
     tokens: number;
     userMessage?: string;
     toolEvidence: boolean;
+    warning?: string;
     pending?: {
         calls: number;
         results: number;
@@ -547,7 +549,7 @@ export class ExecutionProgressProcessor implements Processor {
             }
             state.pending = undefined;
         }
-        args.messageList.clearSystemMessages(this.id);
+        state.warning = undefined;
         let reason: string | undefined;
         if (limits.maxSteps > 0 && state.steps >= limits.maxSteps) {
             reason = `Execution paused: the ${limits.maxSteps}-step budget was exhausted (${state.steps} observed steps since the latest user message).`;
@@ -574,20 +576,17 @@ export class ExecutionProgressProcessor implements Processor {
             });
         }
         if (limits.stagnantSteps > 0 && state.stagnant > 0) {
-            args.messageList.addSystem(
-                [
-                    `Execution progress warning (${state.stagnant}/${limits.stagnantSteps}).`,
-                    'Recent steps repeated the same evidence. Reuse established verification results unless relevant inputs changed.',
-                    'Address the first actionable outstanding requirement or resolve a specific new uncertainty.',
-                    state.stagnant > 1 && 'Change approach now; do not repeat the same checks or status report.',
-                    'Do not invent additional delivery prerequisites. If a mandatory requirement is genuinely blocked, identify the missing prerequisite and stop.',
-                    'This warning does not grant permissions or authorize delivery actions.',
-                    args.requestContext?.get<typeof GOAL_RECOVERY_CONTEXT, string | undefined>(GOAL_RECOVERY_CONTEXT),
-                ]
-                    .filter(Boolean)
-                    .join(' '),
-                this.id,
-            );
+            state.warning = [
+                `Execution progress warning (${state.stagnant}/${limits.stagnantSteps}).`,
+                'Recent steps repeated the same evidence. Reuse established verification results unless relevant inputs changed.',
+                'Address the first actionable outstanding requirement or resolve a specific new uncertainty.',
+                state.stagnant > 1 && 'Change approach now; do not repeat the same checks or status report.',
+                'Do not invent additional delivery prerequisites. If a mandatory requirement is genuinely blocked, identify the missing prerequisite and stop.',
+                'This warning does not grant permissions or authorize delivery actions.',
+                args.requestContext?.get<typeof GOAL_RECOVERY_CONTEXT, string | undefined>(GOAL_RECOVERY_CONTEXT),
+            ]
+                .filter(Boolean)
+                .join(' ');
         }
         if (args.requestContext) {
             nestedReads.set(args.requestContext, (keys, lines, fragments) => {
@@ -646,6 +645,17 @@ export class ExecutionProgressProcessor implements Processor {
         }
         state.steps += 1;
         return args.messageList;
+    }
+
+    processLLMRequest({ prompt, state }: ProcessLLMRequestArgs) {
+        const warning = (state.progress as ProgressState | undefined)?.warning;
+        if (warning) {
+            // This request-only reminder neither rewrites cached history nor becomes a new user turn.
+            return {
+                prompt: [...prompt, { role: 'user' as const, content: [{ type: 'text' as const, text: warning }] }],
+            };
+        }
+        return undefined;
     }
 
     processOutputStep(args: ProcessOutputStepArgs) {
