@@ -52,10 +52,9 @@ export function projectObservationSkills(input: Parameters<ObserverMessageTransf
     ]) {
         const key = keyOf(entry);
         for (const name of [entry.name, ...(entry.aliases ?? [])]) {
-            const alias = keyOf({ ...entry, name });
-            const targets = aliases.get(alias) ?? new Set<string>();
-            targets.add(key);
-            aliases.set(alias, targets);
+            const targets = aliases.get(name) ?? new Set<string>();
+            targets.add(entry.name);
+            aliases.set(name, targets);
         }
         if (identities.has(key)) {
             const digests = proofs.get(key) ?? new Set<string>();
@@ -67,13 +66,14 @@ export function projectObservationSkills(input: Parameters<ObserverMessageTransf
     }
     const eligible = (invocation: { toolName: string; args?: unknown; result?: unknown; state: string }) => {
         const entry = entryOf(invocation.toolName, invocation.args, invocation.result);
-        const targets = entry && aliases.get(keyOf(entry));
-        // An alias must identify exactly one canonical skill/path/range. Matching
-        // bytes alone cannot prove that an evicted entry is retained elsewhere.
-        if (invocation.state !== 'result' || targets?.size !== 1) {
+        const targets = entry && aliases.get(entry.name);
+        // Resolve the skill name independently of the file/range that supplied
+        // the alias evidence, then require proof for the exact selected read.
+        if (invocation.state !== 'result' || !entry || targets?.size !== 1) {
             return false;
         }
-        const [key] = targets;
+        const [name] = targets;
+        const key = keyOf({ ...entry, name });
         return proofs.get(key)?.has(digestOf(invocation.result as string)) === true;
     };
     const eligiblePart = (part: NonNullable<(typeof input.messages)[number]['content']['parts']>[number]) => {

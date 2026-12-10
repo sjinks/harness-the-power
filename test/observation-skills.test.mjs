@@ -234,6 +234,56 @@ test('canonical reads remain provable without aliases and ambiguous aliases rema
     assert.deepEqual(legacy[0].content.parts.slice(1), [ambiguous, unknown]);
 });
 
+test('alias ambiguity across mains, references and ranges preserves unretained equal-byte reads', () => {
+    for (const selectedScope of [{}, { path: 'reference.md', startLine: 1, endLine: 2 }]) {
+        const selected = {
+            name: '/a/SKILL.md',
+            aliases: ['shared', 'only-a'],
+            ...selectedScope,
+            digests: [digest(reference)],
+        };
+        const cases = [
+            {},
+            { path: 'other.md', startLine: 1, endLine: 2 },
+            { path: 'reference.md', startLine: 10, endLine: 20 },
+        ];
+        for (const scope of cases) {
+            const old = snapshot();
+            old.content.metadata.signal.metadata.loadedSkills.entries = [
+                { name: '/b/SKILL.md', aliases: ['shared'], ...scope, digests: [digest(instructions)] },
+            ];
+            const read = (name) => {
+                const loaded = selected.path
+                    ? part('skill_read', { skillName: name, ...selectedScope }, reference)
+                    : part('skill', { name }, reference);
+                loaded.toolInvocation.toolCallId = `load-${name}`;
+                return loaded;
+            };
+            const ambiguous = read('shared');
+            const providerOnly = read('shared');
+            providerOnly.toolInvocation.toolCallId = 'provider-only';
+            delete providerOnly.toolInvocation.result;
+            const input = message('cross-scope', 'assistant', [
+                ambiguous,
+                providerOnly,
+                read('/a/SKILL.md'),
+                read('only-a'),
+            ]);
+            input.content.toolInvocations = input.content.parts.map((entry) => entry.toolInvocation);
+            const original = structuredClone([old, input]);
+            const projected = project({ messages: [old, input] }, { entries: [selected] }).messages;
+            const output = projected.find((entry) => entry.id === 'cross-scope');
+            assert.deepEqual(output.content.parts.slice(0, 2), [ambiguous, providerOnly]);
+            assert.deepEqual(output.content.toolInvocations.slice(0, 2), input.content.toolInvocations.slice(0, 2));
+            for (const index of [2, 3]) {
+                assert.equal(output.content.parts[index].toolInvocation.result, '[tool result omitted]');
+                assert.equal(output.content.toolInvocations[index].result, '[tool result omitted]');
+            }
+            assert.deepEqual([old, input], original);
+        }
+    }
+});
+
 test('durable selection lookup distinguishes absent tracking from a failed read', async () => {
     const input = {
         messages: [snapshot(), message('loads', 'assistant', [main()])],
