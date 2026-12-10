@@ -256,6 +256,9 @@ export class CompactionMemory {
             .observe({
                 threadId,
                 resourceId,
+                // Supply Mastra's filtered history: the storage-backed observe path can reload
+                // already observed messages at its inclusive timestamp boundary.
+                messages: await engine.loadUnobservedMessages({ threadId, resourceId }),
                 force: true,
                 hooks: {
                     onObservationStart: () => {
