@@ -418,7 +418,12 @@ export class GoalProgressProcessor implements Processor {
             return {
                 prompt: [
                     ...prompt,
-                    { role: 'user' as const, content: [{ type: 'text' as const, text: state.context }] },
+                    {
+                        role: 'user' as const,
+                        content: [
+                            { type: 'text' as const, text: `<system-reminder>\n${state.context}\n</system-reminder>` },
+                        ],
+                    },
                 ],
             };
         }

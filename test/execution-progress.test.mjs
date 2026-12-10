@@ -23,6 +23,7 @@ import {
     recordNestedRead,
 } from '../dist/runtime/execution-progress.js';
 import { buildAgentPrompt } from '../dist/runtime/agent-prompt.js';
+import { ScriptedMockGateway } from '../dist/runtime/mock-model.js';
 
 function fixture(limits = {}) {
     const processor = new ExecutionProgressProcessor(limits);
@@ -1329,6 +1330,7 @@ test('native progress reminders preserve the request prefix and history through 
         if (expected[index]) {
             assert.equal(prompt.at(-1), reminders[0], 'current warning follows all conversation history');
             assert.equal(reminders[0].role, 'user', 'use the portable runtime-reminder role');
+            assert.ok(reminders[0].content[0].text.startsWith('<system-reminder>'));
             assert.ok(reminders[0].content[0].text.includes(`(${expected[index]})`));
             assert.match(reminders[0].content[0].text, /does not grant permissions/);
         }
@@ -1343,6 +1345,43 @@ test('native progress reminders preserve the request prefix and history through 
         'runtime reminders must not enter stored conversation history',
     );
     assert.equal((await agent.getObjective({ threadId: 'progress-thread' })).status, 'paused');
+});
+
+test('the scripted model continues the user plan scenario after a runtime reminder', async () => {
+    const guard = new ExecutionProgressProcessor();
+    const agent = new Agent({
+        id: 'reminder-scripted-model',
+        name: 'Reminder scripted model',
+        instructions: 'Complete the user request.',
+        model: await new ScriptedMockGateway().resolveLanguageModel(),
+        tools: {
+            write_plan: {
+                description: 'Submit the plan to the user',
+                inputSchema: {
+                    jsonSchema: {
+                        type: 'object',
+                        properties: { path: { type: 'string' }, content: { type: 'string' } },
+                        required: ['path', 'content'],
+                    },
+                },
+                execute: async () => ({ path: 'mock-plan.md' }),
+            },
+            submit_plan: {
+                description: 'Request plan approval',
+                inputSchema: {
+                    jsonSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+                },
+                // Only the plan IO/approval boundaries are replaced; model, hooks and tool loop are real.
+                execute: async () => 'Plan approved',
+            },
+        },
+        inputProcessors: [guard],
+        outputProcessors: [guard],
+    });
+    const result = await agent.stream('[mock:plan]', { maxSteps: 5 });
+    await result.consumeStream();
+    assert.equal(await result.text, 'The plan review answered: Plan approved');
+    assert.equal(await result.tripwire, undefined);
 });
 
 test('a native live user message renews the step budget and the guard persists the eventual pause', async (t) => {
