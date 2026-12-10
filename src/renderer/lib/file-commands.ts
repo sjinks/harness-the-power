@@ -130,6 +130,7 @@ export async function runFileCommand(app: AppController, target: FileTarget, com
     if (command === 'new-file' || command === 'new-folder') {
         const directory = type === 'directory' ? path : parent;
         const folder = command === 'new-folder';
+        const generation = app.fileMutationGeneration;
         const answer = await app.askText({
             title: folder ? 'New folder' : 'New file',
             label: folder ? 'Folder name' : 'File name',
@@ -139,8 +140,10 @@ export async function runFileCommand(app: AppController, target: FileTarget, com
             return;
         }
         const destination = treePath(directory, validName(answer));
-        await app.api.createEntry(destination, folder ? 'directory' : 'file');
-        refreshAfterMutation(app, workspacePath);
+        await app.runFileCreation(generation, async () => {
+            await app.api.createEntry(destination, folder ? 'directory' : 'file');
+            refreshAfterMutation(app, workspacePath);
+        });
         return;
     }
     if (comparisonPath(path) === comparisonPath(workspacePath)) {

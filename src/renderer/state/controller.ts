@@ -89,6 +89,17 @@ export class AppController {
         }
     }
 
+    get fileMutationGeneration(): number {
+        return this.#fileMutationGeneration;
+    }
+
+    async runFileCreation<T>(generation: number, operation: () => Promise<T>): Promise<T> {
+        if (this.#pendingFileMutations > 0 || generation !== this.#fileMutationGeneration) {
+            throw new Error('The file tree changed. Select the destination again and retry.');
+        }
+        return this.runFileMutation(operation);
+    }
+
     async saveFile(tabId: string, content: string): Promise<boolean> {
         const version = this.#closedTabVersions.get(tabId) ?? 0;
         return this.#runFileOperation(async () => {

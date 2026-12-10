@@ -13,6 +13,15 @@ function fixture(t) {
     return root;
 }
 
+test('creating an entry never recreates a missing parent', (t) => {
+    const root = fixture(t);
+    const missing = join(root, 'missing');
+    for (const type of ['file', 'directory']) {
+        assert.throws(() => createEntry(join(missing, type), type), { code: 'ENOENT' });
+        assert.equal(fs.existsSync(missing), false);
+    }
+});
+
 test('native Explorer create, rename and delete work for Unicode files and nonempty folders', (t) => {
     const root = fixture(t);
     const folder = join(root, 'каталог α');
