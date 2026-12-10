@@ -14,6 +14,7 @@ import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
 import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { RequestContext } from '@mastra/core/request-context';
+import { createOpenAI } from '@ai-sdk/openai';
 import { z } from 'zod';
 import { createCodeModeTools } from '../dist/runtime/code-mode.js';
 import {
@@ -36,17 +37,19 @@ function fixture(limits = {}) {
                 content: { format: 2, parts: [{ type: 'text', text: 'Implement the requirement.' }] },
             },
         ],
-        messageList: {
-            clearSystemMessages() {},
-            addSystem(text) {
-                warnings.push(text);
-            },
-        },
+        messageList: {},
         abort(reason) {
             throw new Error(reason);
         },
     };
-    const input = () => processor.processInputStep(context);
+    const input = async () => {
+        const result = await processor.processInputStep(context);
+        const request = processor.processLLMRequest({ ...context, prompt: [] });
+        if (request) {
+            warnings.push(request.prompt.at(-1).content[0].text);
+        }
+        return result;
+    };
     const output = (calls = 0, text = '', tokens = 1) =>
         processor.processOutputStep({
             ...context,
@@ -1241,6 +1244,7 @@ async function agentFixture(t, { model, tools, scorer, limits, maxSteps = 30 }) 
     const requestContext = new RequestContext([['controller', { sessionId: 'progress-thread' }]]);
     return {
         agent,
+        memory,
         async run(abortSignal) {
             const runId = randomUUID();
             runs.push(runId);
@@ -1254,6 +1258,92 @@ async function agentFixture(t, { model, tools, scorer, limits, maxSteps = 30 }) 
         },
     };
 }
+
+test('native progress reminders preserve the request prefix and history through escalation, recovery and pause', async (t) => {
+    const prompts = [];
+    const commands = ['check-a', 'check-a', 'check-a', 'check-b', 'check-b', 'check-b', 'check-b'];
+    const model = new MastraLanguageModelV2Mock({
+        // Only provider output is scripted; processor state, conversion, tools, memory and pause are native.
+        doGenerate: async ({ prompt }) => {
+            const index = prompts.length;
+            prompts.push(structuredClone(prompt));
+            assert.ok(index < commands.length, 'the guard must stop before another provider request');
+            return {
+                content: [
+                    {
+                        type: 'tool-call',
+                        toolCallId: `prefix-${index}`,
+                        toolName: 'execute_command',
+                        input: JSON.stringify({ command: commands[index] }),
+                    },
+                ],
+                finishReason: 'tool-calls',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                warnings: [],
+            };
+        },
+    });
+    const { run, agent, memory } = await agentFixture(t, {
+        model,
+        limits: { maxSteps: 0, maxTokens: 0, stagnantSteps: 3 },
+        tools: {
+            execute_command: {
+                description: 'Return deterministic check evidence',
+                inputSchema: {
+                    jsonSchema: {
+                        type: 'object',
+                        properties: { command: { type: 'string', enum: ['check-a', 'check-b'] } },
+                        required: ['command'],
+                    },
+                },
+                execute: async ({ command }) => `Passed ${command}`,
+            },
+        },
+    });
+    const result = await run();
+    assert.match(result.tripwire?.reason ?? '', /3 evidence steps/);
+    assert.equal(prompts.length, 7, 'prompt-only user-role reminders must not renew the execution budget');
+    const expected = [undefined, undefined, '1/3', '2/3', undefined, '1/3', '2/3'];
+    const requests = [];
+    // Serialize through the installed provider SDK: Mastra's internal timestamps are not wire prompt data.
+    const adapter = createOpenAI({
+        apiKey: 'synthetic-fixture',
+        fetch: async (_url, init) => {
+            requests.push(JSON.parse(init.body));
+            return new globalThis.Response('data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+        },
+    }).responses('gpt-6.1-sol');
+    for (const [index, prompt] of prompts.entries()) {
+        const response = await adapter.doStream({
+            prompt,
+            providerOptions: { openai: { systemMessageMode: 'developer', store: false } },
+        });
+        await response.stream.cancel();
+        assert.deepEqual(
+            requests[index].input.slice(0, requests[0].input.length),
+            requests[0].input,
+            'earlier serialized provider messages remain byte-for-byte stable',
+        );
+        const reminders = prompt.filter((message) => JSON.stringify(message).includes('Execution progress warning'));
+        assert.equal(reminders.length, expected[index] ? 1 : 0, `reminders at step ${index}`);
+        if (expected[index]) {
+            assert.equal(prompt.at(-1), reminders[0], 'current warning follows all conversation history');
+            assert.equal(reminders[0].role, 'user', 'use the portable runtime-reminder role');
+            assert.ok(reminders[0].content[0].text.includes(`(${expected[index]})`));
+            assert.match(reminders[0].content[0].text, /does not grant permissions/);
+        }
+    }
+    const recalled = await memory.recall({
+        threadId: 'progress-thread',
+        resourceId: 'progress-resource',
+        perPage: false,
+    });
+    assert.ok(
+        !JSON.stringify(recalled.messages).includes('Execution progress warning'),
+        'runtime reminders must not enter stored conversation history',
+    );
+    assert.equal((await agent.getObjective({ threadId: 'progress-thread' })).status, 'paused');
+});
 
 test('a native live user message renews the step budget and the guard persists the eventual pause', async (t) => {
     let calls = 0;

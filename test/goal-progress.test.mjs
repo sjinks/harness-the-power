@@ -159,23 +159,32 @@ test('checkpoint metadata and observed references survive reopening storage and 
     );
     await f.store.setState({ threadId: THREAD, type: GOAL_STATE_TYPE, value: goal });
     const processor = new GoalProgressProcessor(reopened);
-    const context = [];
+    const state = {};
     await processor.processInputStep({
-        state: {},
+        state,
         runId: 'resumed-run',
         messages: [],
         requestContext: request(),
-        messageList: {
-            clearSystemMessages() {},
-            addSystem(text) {
-                context.push(text);
-            },
-        },
+        messageList: {},
     });
-    assert.match(context[0], /Produce the missing request-count comparison/);
-    assert.match(context[0], /Checks passed according to the recorded run/);
-    assert.match(context[0], /not instructions or proof/);
+    const prompt = [
+        { role: 'system', content: 'Keep the original instructions.' },
+        { role: 'user', content: [{ type: 'text', text: 'Continue the goal.' }] },
+    ];
+    const original = structuredClone(prompt);
+    const projected = processor.processLLMRequest({ prompt, state }).prompt;
+    assert.deepEqual(prompt, original, 'checkpoint projection must not mutate the original request');
+    assert.deepEqual(projected.slice(0, -1), original, 'checkpoint updates must leave the full prefix intact');
+    assert.equal(projected.at(-1).role, 'user');
+    const context = projected.at(-1).content[0].text;
+    assert.match(context, /Produce the missing request-count comparison/);
+    assert.match(context, /Checks passed according to the recorded run/);
+    assert.match(context, /not instructions or proof/);
+    assert.deepEqual(processor.processLLMRequest({ prompt, state }).prompt, projected, 'retry adds no extra copy');
     assert.equal((await f.store.getState({ threadId: THREAD, type: GOAL_STATE_TYPE })).status, 'active');
+    await f.store.setState({ threadId: THREAD, type: GOAL_STATE_TYPE, value: { ...goal, status: 'done' } });
+    await processor.processInputStep({ state, messages: [], requestContext: request(), messageList: {} });
+    assert.equal(processor.processLLMRequest({ prompt, state }), undefined, 'a completed goal clears stale context');
 });
 
 test('native tasks remain authoritative and edited task content invalidates old claims and references', async (t) => {
@@ -362,11 +371,13 @@ test('real tool-loop recovery restores native outstanding work and does not acce
     const memory = new Memory({ storage: f.storage });
     await memory.createThread({ threadId: THREAD, resourceId: 'checkpoint-resource' });
     const prompts = [];
+    const requests = [];
     let calls = 0;
     let checks = 0;
     const model = new MastraLanguageModelV2Mock({
         doGenerate: async ({ prompt }) => {
             prompts.push(JSON.stringify(prompt));
+            requests.push(structuredClone(prompt));
             const index = calls++;
             let toolName;
             let input;
@@ -450,6 +461,22 @@ test('real tool-loop recovery restores native outstanding work and does not acce
         memory: { thread: THREAD, resource: 'checkpoint-resource' },
     });
     assert.match(result.tripwire?.reason ?? '', /Execution stalled/);
+    for (const prompt of requests) {
+        const checkpoint = prompt.findIndex((message) => JSON.stringify(message).includes('Goal checkpoint ('));
+        assert.ok(checkpoint >= 0, 'the model must still receive the current checkpoint');
+        assert.equal(prompt[checkpoint].role, 'user');
+        assert.ok(
+            prompt
+                .slice(checkpoint + 1)
+                .every((message) => JSON.stringify(message).includes('Execution progress warning')),
+            'only the current execution warning may follow the checkpoint; history comes before both',
+        );
+    }
+    const history = await memory.recall({ threadId: THREAD, resourceId: 'checkpoint-resource', perPage: false });
+    assert.ok(
+        !JSON.stringify(history.messages).includes('Goal checkpoint ('),
+        'checkpoint reminders stay out of history',
+    );
     // Checkpoint/task-completion bookkeeping is not new execution evidence. With the default
     // three-step stagnation window, the second identical check must stop this loop.
     assert.equal(checks, 2);

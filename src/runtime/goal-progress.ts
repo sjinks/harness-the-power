@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type {
     ProcessInputStepArgs,
+    ProcessLLMRequestArgs,
     ProcessOutputStepArgs,
     ProcessOutputStreamArgs,
     ProcessToolResultArgs,
@@ -392,7 +393,7 @@ export class GoalProgressProcessor implements Processor {
         if (args.runId) {
             args.state.runId = args.runId;
         }
-        args.messageList.clearSystemMessages(this.id);
+        args.state.context = undefined;
         args.requestContext?.delete(GOAL_RECOVERY_CONTEXT);
         const threadId = mainThread(args.requestContext);
         args.state.goalKey = undefined;
@@ -400,8 +401,7 @@ export class GoalProgressProcessor implements Processor {
             const checkpoint = await this.#progress.read(threadId);
             if (checkpoint && checkpoint.goalStatus !== 'done') {
                 args.state.goalKey = checkpoint.goalKey;
-                const context = checkpointContext(checkpoint);
-                args.messageList.addSystem(context, this.id);
+                args.state.context = checkpointContext(checkpoint);
                 args.requestContext?.set(GOAL_RECOVERY_CONTEXT, recoveryContext(checkpoint));
                 // A replacement may have cleared a task list carried by an earlier run's request context.
                 if (!checkpoint.criteria.length) {
@@ -410,6 +410,19 @@ export class GoalProgressProcessor implements Processor {
             }
         }
         return args.messageList;
+    }
+
+    processLLMRequest({ prompt, state }: ProcessLLMRequestArgs) {
+        if (typeof state.context === 'string') {
+            // Current-step context belongs after history, so updates do not invalidate its cached prefix.
+            return {
+                prompt: [
+                    ...prompt,
+                    { role: 'user' as const, content: [{ type: 'text' as const, text: state.context }] },
+                ],
+            };
+        }
+        return undefined;
     }
 
     // Some loop engines expose run identity on output chunks, not input-step arguments.
