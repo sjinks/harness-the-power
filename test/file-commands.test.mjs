@@ -58,6 +58,7 @@ async function fixture(t, waitForMutationResponse = async () => {}, gitDiff = as
                 return result;
             },
             gitStatus: async () => ({ isRepo: false, files: [] }),
+            writeFile: async (path, content) => writeFile(path, content),
             gitDiff,
         },
     });
@@ -218,6 +219,220 @@ test('file opening remains blocked until all concurrent mutations settle', async
     await second;
     await f.app.openFile(f.file, f.root);
     assert.equal(f.app.state.tabs[0].path, f.file);
+});
+
+test('overlapping child and parent renames reconcile in order', async (t) => {
+    let release;
+    let notifyStarted;
+    const response = new Promise((resolve) => {
+        release = resolve;
+    });
+    const started = new Promise((resolve) => {
+        notifyStarted = resolve;
+    });
+    let responses = 0;
+    const f = await fixture(t, () => {
+        responses += 1;
+        if (responses === 1) {
+            notifyStarted();
+            return response;
+        }
+    });
+    await f.app.openFile(f.file, f.root);
+    const child = runFileCommand(f.app, f.target, 'rename');
+    f.app.answerDialog('child.ts');
+    await started;
+
+    let notifyQueued;
+    const queued = new Promise((resolve) => {
+        notifyQueued = resolve;
+    });
+    const runMutation = f.app.runFileMutation.bind(f.app);
+    f.app.runFileMutation = (operation) => {
+        const result = runMutation(operation);
+        notifyQueued();
+        return result;
+    };
+    const parent = runFileCommand(f.app, { path: f.folder, workspacePath: f.root, type: 'directory' }, 'rename');
+    f.app.answerDialog('renamed');
+    await queued;
+    assert.equal(await readFile(join(f.folder, 'child.ts'), 'utf8'), 'original');
+    await assert.rejects(stat(join(f.root, 'renamed')), { code: 'ENOENT' });
+    release();
+    await Promise.all([child, parent]);
+
+    const expected = join(f.root, 'renamed/child.ts');
+    assert.equal(await readFile(expected, 'utf8'), 'original');
+    assert.equal(f.app.state.tabs[0].path, expected);
+    assert.equal(f.app.state.tabs[0].relativePath, 'renamed/child.ts');
+});
+
+for (const command of ['rename', 'delete']) {
+    test(`save queued during ${command} uses the reconciled editor state`, async (t) => {
+        let release;
+        let notifyStarted;
+        const response = new Promise((resolve) => {
+            release = resolve;
+        });
+        const started = new Promise((resolve) => {
+            notifyStarted = resolve;
+        });
+        const f = await fixture(t, () => {
+            notifyStarted();
+            return response;
+        });
+        await f.app.openFile(f.file, f.root);
+        const id = f.app.state.activeTabId;
+        const mutation = runFileCommand(f.app, f.target, command);
+        f.app.answerDialog(command === 'rename' ? 'renamed.ts' : true);
+        await started;
+        const save = f.app.saveFile(id, 'edited');
+        release();
+        await mutation;
+        assert.equal(await save, command === 'rename');
+        await assert.rejects(stat(f.file), { code: 'ENOENT' });
+        if (command === 'rename') {
+            assert.equal(await readFile(join(f.folder, 'renamed.ts'), 'utf8'), 'edited');
+        } else {
+            assert.equal(f.app.state.tabs.length, 0);
+        }
+    });
+}
+
+test('a mutation waits for an in-flight save before moving the file', async (t) => {
+    const f = await fixture(t);
+    let release;
+    let notifyStarted;
+    const response = new Promise((resolve) => {
+        release = resolve;
+    });
+    const started = new Promise((resolve) => {
+        notifyStarted = resolve;
+    });
+    const api = f.app.api;
+    api.writeFile = async (path, content) => {
+        notifyStarted();
+        await response;
+        await writeFile(path, content);
+    };
+    await f.app.openFile(f.file, f.root);
+    const save = f.app.saveFile(f.app.state.activeTabId, 'edited before rename');
+    await started;
+    let notifyQueued;
+    const queued = new Promise((resolve) => {
+        notifyQueued = resolve;
+    });
+    const runMutation = f.app.runFileMutation.bind(f.app);
+    f.app.runFileMutation = (operation) => {
+        const result = runMutation(operation);
+        notifyQueued();
+        return result;
+    };
+    const mutation = runFileCommand(f.app, f.target, 'rename');
+    f.app.answerDialog('renamed.ts');
+    await queued;
+    assert.equal(await readFile(f.file, 'utf8'), 'original');
+    await assert.rejects(stat(join(f.folder, 'renamed.ts')), { code: 'ENOENT' });
+    release();
+    await Promise.all([save, mutation]);
+    assert.equal(await readFile(join(f.folder, 'renamed.ts'), 'utf8'), 'edited before rename');
+    await assert.rejects(stat(f.file), { code: 'ENOENT' });
+});
+
+test('a queued save cannot write to a reopened tab with the same ID', async (t) => {
+    const f = await fixture(t);
+    let release;
+    let notifyStarted;
+    const response = new Promise((resolve) => {
+        release = resolve;
+    });
+    const started = new Promise((resolve) => {
+        notifyStarted = resolve;
+    });
+    f.app.api.writeFile = async (path, content) => {
+        notifyStarted();
+        await response;
+        await writeFile(path, content);
+    };
+    await f.app.openFile(f.file, f.root);
+    const id = f.app.state.activeTabId;
+    const firstSave = f.app.saveFile(id, 'first save');
+    await started;
+    const save = f.app.saveFile(id, 'stale editor content');
+    f.app.closeTab(id);
+    await f.app.openFile(f.file, f.root);
+    release();
+    await firstSave;
+    assert.equal(await save, false);
+    assert.equal(await readFile(f.file, 'utf8'), 'first save');
+});
+
+test('a failed save does not prevent a later mutation', async (t) => {
+    const f = await fixture(t);
+    await f.app.openFile(f.file, f.root);
+    f.app.api.writeFile = async () => {
+        throw new Error('write failed');
+    };
+    await assert.rejects(f.app.saveFile(f.app.state.activeTabId, 'edited'), /write failed/);
+    const rename = runFileCommand(f.app, f.target, 'rename');
+    f.app.answerDialog('renamed.ts');
+    await rename;
+    assert.equal(await readFile(join(f.folder, 'renamed.ts'), 'utf8'), 'original');
+});
+
+test('a save queued behind a rejected rename writes the original file', async (t) => {
+    const f = await fixture(t);
+    let release;
+    let notifyStarted;
+    const response = new Promise((resolve) => {
+        release = resolve;
+    });
+    const started = new Promise((resolve) => {
+        notifyStarted = resolve;
+    });
+    f.app.api.renameEntry = async () => {
+        notifyStarted();
+        await response;
+        throw new Error('rename failed');
+    };
+    await f.app.openFile(f.file, f.root);
+    const rename = runFileCommand(f.app, f.target, 'rename');
+    f.app.answerDialog('renamed.ts');
+    await started;
+    const failure = assert.rejects(rename, /rename failed/);
+    const save = f.app.saveFile(f.app.state.activeTabId, 'saved after failure');
+    release();
+    await failure;
+    assert.equal(await save, true);
+    assert.equal(await readFile(f.file, 'utf8'), 'saved after failure');
+    await assert.rejects(stat(join(f.folder, 'renamed.ts')), { code: 'ENOENT' });
+});
+
+test('renamed diffs reuse their identity without replacing old-path or other-workspace diffs', async (t) => {
+    const f = await fixture(
+        t,
+        async () => {},
+        async () => ({ original: 'old', modified: 'new' }),
+    );
+    await f.app.openDiff(f.root, 'каталог/source file.ts');
+    const originalId = f.app.state.activeTabId;
+    const rename = runFileCommand(f.app, { path: f.folder, workspacePath: f.root, type: 'directory' }, 'rename');
+    f.app.answerDialog('renamed');
+    await rename;
+    await f.app.openDiff(f.root, 'renamed/source file.ts');
+    assert.equal(f.app.state.tabs.length, 1);
+    assert.equal(f.app.state.activeTabId, originalId);
+    await f.app.openDiff(f.root, 'каталог/source file.ts');
+    assert.equal(f.app.state.tabs.length, 2);
+    assert.notEqual(f.app.state.activeTabId, originalId);
+    assert.equal(f.app.state.tabs.find((tab) => tab.id === originalId).path, join(f.root, 'renamed/source file.ts'));
+    f.app.openTab({
+        kind: 'diff',
+        path: join(f.root, 'renamed/source file.ts'),
+        workspacePath: '/another',
+        title: 'diff',
+    });
+    assert.equal(f.app.state.tabs.length, 3);
 });
 
 test('opening files is restored after a rejected mutation', async (t) => {
