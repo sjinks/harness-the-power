@@ -28,6 +28,16 @@ export function ContextStatus({
         settings?.workingContextTokens,
         settings?.compactionThresholdPercent,
         settings?.compactionModelId,
+        settings?.compactionStrategy,
+        settings?.compactionReflectorModelId,
+        settings?.compactionMessageTokens,
+        settings?.compactionObservationTokens,
+        settings?.compactionCaveman,
+        settings?.compactionObserveAttachments,
+        settings?.compactionReserveTokens,
+        settings?.compactionKeepRecentTokens,
+        settings?.compactionCodexMaxTokens,
+        settings?.compactionCodexKeepUserTokens,
     ]);
     const state = useStore(app.store);
     const contextProgress = SESSION_COMMANDS.find((command) => command.id === '/context')!.progress;
@@ -43,10 +53,11 @@ export function ContextStatus({
               usage.workingContextTokens === null
                   ? ''
                   : `Effective working context budget: ${usage.workingContextTokens.toLocaleString()} tokens`,
+              usage.compactionStrategy ? `Compaction strategy: ${usage.compactionStrategy}` : '',
               `Recent messages: ${usage.messageTokens.toLocaleString()} · Compaction summaries: ${usage.observationTokens.toLocaleString()}`,
               usage.compactionThresholdTokens === null
                   ? ''
-                  : `Automatic compaction threshold: ${usage.compactionThresholdTokens.toLocaleString()} message tokens`,
+                  : `Automatic compaction threshold: ${usage.compactionThresholdTokens.toLocaleString()} tokens`,
               'Excludes agent instructions, tool definitions, and in-flight changes. Click to inspect retained context.',
           ]
               .filter(Boolean)

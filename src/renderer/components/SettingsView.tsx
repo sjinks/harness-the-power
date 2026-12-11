@@ -1,8 +1,14 @@
 import { useId, useState } from 'react';
 import {
+    CODEX_CONTEXT_PERCENT,
+    DEFAULT_CODEX_KEEP_USER_TOKENS,
     DEFAULT_COMPACTION_CONTEXT_TOKENS,
     DEFAULT_COMPACTION_THRESHOLD_PERCENT,
     DEFAULT_CUSTOM_WORKING_CONTEXT_TOKENS,
+    DEFAULT_OBSERVATION_MESSAGE_TOKENS,
+    DEFAULT_PI_KEEP_RECENT_TOKENS,
+    DEFAULT_PI_RESERVE_TOKENS,
+    DEFAULT_REFLECTION_OBSERVATION_TOKENS,
     MAX_COMPACTION_CONTEXT_TOKENS,
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../../shared/compaction';
@@ -32,6 +38,7 @@ const THEMES: { id: string; label: string }[] = [
 
 const SETTINGS_TABS = [
     { id: 'agent', label: 'Agent' },
+    { id: 'compaction', label: 'Compaction' },
     { id: 'models', label: 'Models' },
     { id: 'telegram', label: 'Telegram' },
     { id: 'workspace', label: 'Workspace & data' },
@@ -178,7 +185,9 @@ function ExternalFolders({ app }: { readonly app: AppController }): React.ReactN
     const save = async (next: ExternalFolderGrant[]): Promise<boolean> => {
         setSaving(true);
         try {
-            app.set({ settings: await app.api.updateSettings({ externalFolderGrants: next }) });
+            app.set({
+                settings: await app.api.updateSettings({ externalFolderGrants: next }),
+            });
             return true;
         } catch (error) {
             app.fail(error, 'Saving external folders');
@@ -366,19 +375,129 @@ function SystemPromptSetting({
     );
 }
 
+function TokenThreshold({
+    label,
+    value,
+    fallback,
+    onSave,
+}: {
+    readonly label: string;
+    readonly value: number | null;
+    readonly fallback: number;
+    readonly onSave: (value: number | null) => void;
+}): React.ReactNode {
+    return (
+        <Row
+            label={label}
+            hint="Auto uses legacy model-aware thresholds. Custom uses this token target, capped to fit the model budget."
+        >
+            <select
+                className="cyber-select cyber-select--sm"
+                aria-label={`${label} mode`}
+                value={value === null ? 'auto' : 'custom'}
+                onChange={(event) => onSave(event.currentTarget.value === 'auto' ? null : fallback)}
+            >
+                <option value="auto">Auto (legacy)</option>
+                <option value="custom">Custom tokens</option>
+            </select>
+            {value !== null && (
+                <NumberSetting
+                    label={label}
+                    value={value}
+                    min={1}
+                    max={MAX_COMPACTION_CONTEXT_TOKENS}
+                    onSave={onSave}
+                />
+            )}
+        </Row>
+    );
+}
+
 export function SettingsView({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     const [theme, setTheme] = useState(loadTheme());
     const [activeTab, setActiveTab] = useState<(typeof SETTINGS_TABS)[number]['id']>('agent');
+    const [saveTracker] = useState(() => ({
+        versions: new Map<keyof AppSettings, number>(),
+        outcomes: new Map<
+            keyof AppSettings,
+            Map<number, { status: 'pending' | 'success' | 'failure'; value?: unknown }>
+        >(),
+    }));
     const tabsId = useId();
     const settings = state.settings;
     const coAuthor = settings?.gitCoAuthor ?? DEFAULT_GIT_CO_AUTHOR;
     const save = (patch: Partial<AppSettings>): void => {
+        const versions = new Map<keyof AppSettings, number>();
+        for (const key of Object.keys(patch) as (keyof AppSettings)[]) {
+            const version = (saveTracker.versions.get(key) ?? 0) + 1;
+            saveTracker.versions.set(key, version);
+            let outcomes = saveTracker.outcomes.get(key);
+            if (!outcomes) {
+                outcomes = new Map();
+                saveTracker.outcomes.set(key, outcomes);
+            }
+            outcomes.set(version, { status: 'pending' });
+            versions.set(key, version);
+        }
         void app.api.updateSettings(patch).then(
-            (next) => app.set({ settings: next }),
-            (error: unknown) => app.fail(error, 'Saving settings'),
+            (response) => {
+                for (const [key, version] of versions) {
+                    saveTracker.outcomes.get(key)?.set(version, { status: 'success', value: response[key] });
+                }
+                app.set((current) => {
+                    const updates: Partial<AppSettings> = {};
+                    for (const [key] of versions) {
+                        const outcomes = saveTracker.outcomes.get(key)!;
+                        const latestVersion = saveTracker.versions.get(key)!;
+                        const latest = outcomes.get(latestVersion)!;
+                        const acknowledged =
+                            latest.status === 'failure'
+                                ? [...outcomes.entries()]
+                                      .filter(
+                                          ([candidate, outcome]) =>
+                                              candidate < latestVersion && outcome.status === 'success',
+                                      )
+                                      .sort(([a], [b]) => b - a)[0]?.[1]
+                                : latest.status === 'success'
+                                  ? latest
+                                  : undefined;
+                        if (acknowledged) {
+                            Object.assign(updates, { [key]: acknowledged.value });
+                        }
+                    }
+                    return {
+                        settings: current.settings ? { ...current.settings, ...updates } : response,
+                    };
+                });
+            },
+            (error: unknown) => {
+                for (const [key, version] of versions) {
+                    saveTracker.outcomes.get(key)?.set(version, { status: 'failure' });
+                }
+                app.set((current) => {
+                    const updates: Partial<AppSettings> = {};
+                    for (const [key] of versions) {
+                        const latestVersion = saveTracker.versions.get(key)!;
+                        if (saveTracker.outcomes.get(key)?.get(latestVersion)?.status !== 'failure') {
+                            continue;
+                        }
+                        const acknowledged = [...saveTracker.outcomes.get(key)!.entries()]
+                            .filter(([candidate, outcome]) => candidate < latestVersion && outcome.status === 'success')
+                            .sort(([a], [b]) => b - a)[0]?.[1];
+                        if (acknowledged) {
+                            Object.assign(updates, { [key]: acknowledged.value });
+                        }
+                    }
+                    return current.settings && Object.keys(updates).length
+                        ? { settings: { ...current.settings, ...updates } }
+                        : {};
+                });
+                app.fail(error, 'Saving settings');
+            },
         );
     };
+
     const localWarning =
         state.runtime?.ollama.reachable &&
         state.models.some((model) => model.hasApiKey && model.id.startsWith('ollama/'));
@@ -532,10 +651,43 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                         </Row>
                     ))}
                 </Section>
+            </SettingsPanel>
+            <SettingsPanel id={`${tabsId}-compaction`} active={activeTab === 'compaction'}>
                 <Section title="Context compaction">
+                    <Row label="Compaction strategy" hint="Choose how older conversation turns are compressed.">
+                        <select
+                            className="cyber-select cyber-select--sm"
+                            aria-label="Compaction strategy"
+                            value={settings?.compactionStrategy ?? 'observational'}
+                            onChange={(event) =>
+                                save({
+                                    compactionStrategy: event.currentTarget.value as 'observational' | 'pi' | 'codex',
+                                })
+                            }
+                        >
+                            <option value="observational">Observational Memory</option>
+                            <option value="pi">Pi</option>
+                            <option value="codex">Codex</option>
+                        </select>
+                    </Row>
+                    <p className="htp-text-muted">
+                        {settings?.compactionStrategy === 'pi'
+                            ? 'Pi summarizes older conversation turns while keeping a recent raw tail.'
+                            : settings?.compactionStrategy === 'codex'
+                              ? 'Codex compaction summarizes the conversation and keeps recent user requests available.'
+                              : 'Observational Memory records observations and can reflect them into a shorter summary.'}
+                    </p>
                     <Row
-                        label="Summarizing model"
-                        hint="Summarizes older turns when the conversation fills its context budget."
+                        label={
+                            settings?.compactionStrategy === 'observational' || !settings?.compactionStrategy
+                                ? 'Observer model'
+                                : 'Summarizing model'
+                        }
+                        hint={
+                            settings?.compactionStrategy === 'observational' || !settings?.compactionStrategy
+                                ? 'Creates observations from older turns when the conversation fills its context budget.'
+                                : 'Summarizes older turns when the conversation fills its context budget.'
+                        }
                     >
                         <ModelPicker
                             models={state.models}
@@ -553,6 +705,191 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             </button>
                         )}
                     </Row>
+                    {(!settings?.compactionStrategy || settings.compactionStrategy === 'observational') && (
+                        <>
+                            <Row
+                                label="Reflector model"
+                                hint="Used to combine observations into a shorter summary. Empty follows the Observer model."
+                            >
+                                <ModelPicker
+                                    models={state.models}
+                                    value={settings?.compactionReflectorModelId ?? undefined}
+                                    emptyLabel={settings?.compactionReflectorModelId ?? 'Use Observer model'}
+                                    onSelect={(compactionReflectorModelId) => save({ compactionReflectorModelId })}
+                                />
+                                {settings?.compactionReflectorModelId && (
+                                    <button
+                                        type="button"
+                                        className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                                        onClick={() => save({ compactionReflectorModelId: null })}
+                                    >
+                                        Use Observer model
+                                    </button>
+                                )}
+                            </Row>
+                            <TokenThreshold
+                                label="Messages before observation tokens"
+                                value={settings?.compactionMessageTokens ?? null}
+                                fallback={DEFAULT_OBSERVATION_MESSAGE_TOKENS}
+                                onSave={(compactionMessageTokens) => save({ compactionMessageTokens })}
+                            />
+                            <TokenThreshold
+                                label="Observations before reflection tokens"
+                                value={settings?.compactionObservationTokens ?? null}
+                                fallback={DEFAULT_REFLECTION_OBSERVATION_TOKENS}
+                                onSave={(compactionObservationTokens) => save({ compactionObservationTokens })}
+                            />
+                            {(settings?.compactionMessageTokens === null ||
+                                settings?.compactionMessageTokens === undefined) && (
+                                <Row
+                                    label="Legacy threshold"
+                                    hint="Percentage used by automatic Observational Memory thresholds."
+                                >
+                                    <NumberSetting
+                                        label="Compaction threshold percentage"
+                                        value={
+                                            settings?.compactionThresholdPercent ?? DEFAULT_COMPACTION_THRESHOLD_PERCENT
+                                        }
+                                        min={1}
+                                        max={100}
+                                        onSave={(compactionThresholdPercent) => save({ compactionThresholdPercent })}
+                                    />
+                                    <span aria-hidden="true">%</span>
+                                </Row>
+                            )}
+                            <Row
+                                label="Caveman observations"
+                                hint="Use shorter, compressed phrasing for saved observations."
+                            >
+                                <label className="cyber-switch">
+                                    <input
+                                        type="checkbox"
+                                        role="switch"
+                                        aria-label="Caveman observations"
+                                        checked={settings?.compactionCaveman === true}
+                                        onChange={(event) => save({ compactionCaveman: event.currentTarget.checked })}
+                                    />
+                                    <span className="cyber-switch__track" />
+                                    <span className="cyber-switch__label">
+                                        {settings?.compactionCaveman ? 'On' : 'Off'}
+                                    </span>
+                                </label>
+                            </Row>
+                            <Row
+                                label="Observe attachments"
+                                hint="Auto follows attachment support for the Observer model."
+                            >
+                                <select
+                                    className="cyber-select cyber-select--sm"
+                                    aria-label="Observe attachments"
+                                    value={
+                                        settings?.compactionObserveAttachments === true
+                                            ? 'true'
+                                            : settings?.compactionObserveAttachments === false
+                                              ? 'false'
+                                              : 'auto'
+                                    }
+                                    onChange={(event) =>
+                                        save({
+                                            compactionObserveAttachments:
+                                                event.currentTarget.value === 'auto'
+                                                    ? 'auto'
+                                                    : event.currentTarget.value === 'true',
+                                        })
+                                    }
+                                >
+                                    <option value="auto">Auto</option>
+                                    <option value="true">On</option>
+                                    <option value="false">Off</option>
+                                </select>
+                            </Row>
+                        </>
+                    )}
+                    {settings?.compactionStrategy === 'pi' && (
+                        <>
+                            <Row
+                                label="Reserve tokens"
+                                hint="Reserve target before compaction starts; may be capped to fit the working context budget."
+                            >
+                                <NumberSetting
+                                    label="Compaction reserve tokens"
+                                    value={settings.compactionReserveTokens ?? DEFAULT_PI_RESERVE_TOKENS}
+                                    min={0}
+                                    max={MAX_COMPACTION_CONTEXT_TOKENS}
+                                    onSave={(compactionReserveTokens) => save({ compactionReserveTokens })}
+                                />
+                            </Row>
+                            <Row
+                                label="Keep recent tokens"
+                                hint="Target for recent raw conversation kept after compaction; may be capped for smaller model context windows."
+                            >
+                                <NumberSetting
+                                    label="Keep recent tokens"
+                                    value={settings.compactionKeepRecentTokens ?? DEFAULT_PI_KEEP_RECENT_TOKENS}
+                                    min={0}
+                                    max={MAX_COMPACTION_CONTEXT_TOKENS}
+                                    onSave={(compactionKeepRecentTokens) => save({ compactionKeepRecentTokens })}
+                                />
+                            </Row>
+                        </>
+                    )}
+                    {settings?.compactionStrategy === 'codex' && (
+                        <>
+                            <Row
+                                label="Compaction trigger"
+                                hint={
+                                    settings.compactionCodexMaxTokens === null ||
+                                    settings.compactionCodexMaxTokens === undefined
+                                        ? `Auto: ${CODEX_CONTEXT_PERCENT}% of the available context window.`
+                                        : 'Custom token cap for starting compaction.'
+                                }
+                            >
+                                <select
+                                    className="cyber-select cyber-select--sm"
+                                    aria-label="Codex compaction trigger mode"
+                                    value={
+                                        settings.compactionCodexMaxTokens === null ||
+                                        settings.compactionCodexMaxTokens === undefined
+                                            ? 'auto'
+                                            : 'custom'
+                                    }
+                                    onChange={(event) =>
+                                        save({
+                                            compactionCodexMaxTokens:
+                                                event.currentTarget.value === 'auto'
+                                                    ? null
+                                                    : DEFAULT_COMPACTION_CONTEXT_TOKENS,
+                                        })
+                                    }
+                                >
+                                    <option value="auto">Auto (90%)</option>
+                                    <option value="custom">Custom token cap</option>
+                                </select>
+                                {settings.compactionCodexMaxTokens !== null &&
+                                    settings.compactionCodexMaxTokens !== undefined && (
+                                        <NumberSetting
+                                            label="Codex compaction max tokens"
+                                            value={settings.compactionCodexMaxTokens}
+                                            min={1}
+                                            max={MAX_COMPACTION_CONTEXT_TOKENS}
+                                            onSave={(compactionCodexMaxTokens) => save({ compactionCodexMaxTokens })}
+                                        />
+                                    )}
+                            </Row>
+                            <Row
+                                label="Keep recent user tokens"
+                                hint="Retains recent user requests for future turns, without keeping the full recent raw conversation tail."
+                            >
+                                <NumberSetting
+                                    label="Keep recent user tokens"
+                                    value={settings.compactionCodexKeepUserTokens ?? DEFAULT_CODEX_KEEP_USER_TOKENS}
+                                    min={0}
+                                    max={MAX_COMPACTION_CONTEXT_TOKENS}
+                                    onSave={(compactionCodexKeepUserTokens) => save({ compactionCodexKeepUserTokens })}
+                                />
+                            </Row>
+                        </>
+                    )}
                     <Row
                         label="Fallback context window"
                         hint="Tokens to assume when models.dev has no limit for the selected model."
@@ -594,19 +931,6 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                                 onSave={(workingContextTokens) => save({ workingContextTokens })}
                             />
                         )}
-                    </Row>
-                    <Row
-                        label="Compaction threshold"
-                        hint="Percentage of the available conversation budget that triggers summarization."
-                    >
-                        <NumberSetting
-                            label="Compaction threshold percentage"
-                            value={settings?.compactionThresholdPercent ?? DEFAULT_COMPACTION_THRESHOLD_PERCENT}
-                            min={1}
-                            max={100}
-                            onSave={(compactionThresholdPercent) => save({ compactionThresholdPercent })}
-                        />
-                        <span aria-hidden="true">%</span>
                     </Row>
                 </Section>
             </SettingsPanel>
