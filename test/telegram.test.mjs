@@ -615,6 +615,112 @@ test(
     },
 );
 
+function pauseReplacementStartup(t, live) {
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const dispatches = [];
+    const buildStreamOptions = live.machinery.buildStreamOptions;
+    const sdkSteer = live.steer;
+    let paused = false;
+
+    // Gate only SDK startup scheduling, preserving its real abort-generation checks.
+    t.mock.method(live.machinery, 'buildStreamOptions', async function (...args) {
+        if (!paused) {
+            paused = true;
+            entered.resolve();
+            await release.promise;
+        }
+        return buildStreamOptions.apply(this, args);
+    });
+    t.mock.method(live, 'steer', function (input) {
+        const dispatch = sdkSteer.call(this, input);
+        dispatches.push(dispatch);
+        return dispatch;
+    });
+    t.after(() => release.resolve());
+    return { entered: entered.promise, release: () => release.resolve(), dispatches };
+}
+
+test(
+    'Telegram retains its task when steering supersedes a pending replacement startup',
+    { timeout: 30_000 },
+    async (t) => {
+        const { bot, live, steer } = await steeringTask(t);
+        const startup = pauseReplacementStartup(t, live);
+        await steer('Superseded redirect [mock:command]');
+        await startup.entered;
+        await steer('Latest redirect [mock:command]');
+        await waitFor(
+            () => bot.sent.filter((message) => message.reply_markup).length === 2,
+            'latest replacement approval',
+        );
+        startup.release();
+        await assert.rejects(startup.dispatches[0], { code: 'SESSION_STARTUP_CANCELLED' });
+
+        push(bot, 2, 'Must not start a concurrent Telegram job');
+        await waitFor(
+            () => bot.sent.some((message) => /Finish the current turn/.test(message.text)),
+            'retained job slot',
+        );
+        tap(bot, 3, bot.sent.filter((message) => message.reply_markup)[1], 0);
+        await waitFor(
+            () => bot.sent.some((message) => /The shell replied/.test(message.text)),
+            'latest replacement answer',
+        );
+        assert.equal(bot.sent.filter((message) => /The shell replied/.test(message.text)).length, 1);
+        assert.equal(
+            bot.sent.some((message) => /ended early/.test(message.text)),
+            false,
+        );
+
+        push(bot, 4, 'Next task after rapid steering');
+        await waitFor(
+            () => bot.sent.some((message) => /Next task after rapid steering/.test(message.text)),
+            'released job',
+        );
+    },
+);
+
+test('Telegram reports cancellation during an unsuperseded replacement startup', { timeout: 30_000 }, async (t) => {
+    const { bot, live, steer } = await steeringTask(t);
+    const startup = pauseReplacementStartup(t, live);
+    await steer('Cancel this pending redirect [mock:command]');
+    await startup.entered;
+    await live.abort();
+    startup.release();
+    await assert.rejects(startup.dispatches[0], { code: 'SESSION_STARTUP_CANCELLED' });
+    await waitFor(() => bot.sent.some((message) => /ended early/.test(message.text)), 'startup cancellation notice');
+    assert.equal(bot.sent.filter((message) => /ended early/.test(message.text)).length, 1);
+
+    push(bot, 2, 'Next task after startup cancellation');
+    await waitFor(
+        () => bot.sent.some((message) => /Next task after startup cancellation/.test(message.text)),
+        'released cancelled job',
+    );
+});
+
+test('Telegram reports lease loss during steering and releases its job', { timeout: 30_000 }, async (t) => {
+    const { bot, live, steer } = await steeringTask(t);
+    // Inject the unavailable lease-loss cause, retaining the real SDK terminal delivery.
+    const unsubscribe = live.onBeforeAgentEnd((event) => {
+        if (event.reason === 'aborted') {
+            event.abortReason = 'thread-lease-lost';
+        }
+    });
+    t.after(unsubscribe);
+    await steer('Redirect interrupted by lease loss [mock:command]');
+    await waitFor(() => bot.sent.some((message) => /ended early/.test(message.text)), 'lease-loss notice');
+    assert.equal(bot.sent.filter((message) => /ended early/.test(message.text)).length, 1);
+    unsubscribe();
+    await live.abort();
+
+    push(bot, 2, 'Next task after lease loss');
+    await waitFor(
+        () => bot.sent.some((message) => /Next task after lease loss/.test(message.text)),
+        'released lease-loss job',
+    );
+});
+
 for (const ending of ['cancel', 'error', 'replacement startup failure']) {
     test(`Telegram reports ${ending} after steering and releases its job`, { timeout: 30_000 }, async (t) => {
         const { bot, live, steer } = await steeringTask(t);
