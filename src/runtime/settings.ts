@@ -3,8 +3,11 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { z } from 'zod';
 import {
+    DEFAULT_CODEX_KEEP_USER_TOKENS,
     DEFAULT_COMPACTION_CONTEXT_TOKENS,
     DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+    DEFAULT_PI_KEEP_RECENT_TOKENS,
+    DEFAULT_PI_RESERVE_TOKENS,
     MAX_COMPACTION_CONTEXT_TOKENS,
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../shared/compaction.js';
@@ -35,12 +38,26 @@ const modelId = z
     .min(1)
     .regex(/^[^/\s]+\/[^/\s]\S*$/u)
     .nullable();
+const positiveCompactionTokens = z.number().int().positive().max(MAX_COMPACTION_CONTEXT_TOKENS).nullable();
+const compactionTokenLimit = z.number().int().min(0).max(MAX_COMPACTION_CONTEXT_TOKENS);
+const compactionStrategy = z.enum(['observational', 'pi', 'codex']);
+const compactionObserveAttachments = z.union([z.literal('auto'), z.boolean()]);
 const compactionPatch = z
     .object({
         compactionContextTokens: contextTokens,
         workingContextTokens: contextTokens.nullable(),
         compactionThresholdPercent: thresholdPercent,
         compactionModelId: modelId,
+        compactionStrategy,
+        compactionReflectorModelId: modelId,
+        compactionMessageTokens: positiveCompactionTokens,
+        compactionObservationTokens: positiveCompactionTokens,
+        compactionCaveman: z.boolean(),
+        compactionObserveAttachments,
+        compactionReserveTokens: compactionTokenLimit,
+        compactionKeepRecentTokens: compactionTokenLimit,
+        compactionCodexMaxTokens: positiveCompactionTokens,
+        compactionCodexKeepUserTokens: compactionTokenLimit,
     })
     .partial();
 
@@ -65,6 +82,16 @@ const DEFAULTS: AppSettings = {
     compactionContextTokens: DEFAULT_COMPACTION_CONTEXT_TOKENS,
     workingContextTokens: null,
     compactionThresholdPercent: DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+    compactionStrategy: 'observational',
+    compactionReflectorModelId: null,
+    compactionMessageTokens: null,
+    compactionObservationTokens: null,
+    compactionCaveman: false,
+    compactionObserveAttachments: 'auto',
+    compactionReserveTokens: DEFAULT_PI_RESERVE_TOKENS,
+    compactionKeepRecentTokens: DEFAULT_PI_KEEP_RECENT_TOKENS,
+    compactionCodexMaxTokens: null,
+    compactionCodexKeepUserTokens: DEFAULT_CODEX_KEEP_USER_TOKENS,
     codeMode: false,
     conversationTracing: false,
 };
@@ -165,6 +192,24 @@ export class SettingsStore {
                 .catch(DEFAULTS.compactionThresholdPercent)
                 .parse(saved.compactionThresholdPercent),
             compactionModelId: modelId.optional().catch(undefined).parse(saved.compactionModelId),
+            compactionStrategy: compactionStrategy.catch('observational').parse(saved.compactionStrategy),
+            compactionReflectorModelId: modelId.catch(null).parse(saved.compactionReflectorModelId),
+            compactionMessageTokens: positiveCompactionTokens.catch(null).parse(saved.compactionMessageTokens),
+            compactionObservationTokens: positiveCompactionTokens.catch(null).parse(saved.compactionObservationTokens),
+            compactionCaveman: z.boolean().catch(false).parse(saved.compactionCaveman),
+            compactionObserveAttachments: compactionObserveAttachments
+                .catch('auto')
+                .parse(saved.compactionObserveAttachments),
+            compactionReserveTokens: compactionTokenLimit
+                .catch(DEFAULT_PI_RESERVE_TOKENS)
+                .parse(saved.compactionReserveTokens),
+            compactionKeepRecentTokens: compactionTokenLimit
+                .catch(DEFAULT_PI_KEEP_RECENT_TOKENS)
+                .parse(saved.compactionKeepRecentTokens),
+            compactionCodexMaxTokens: positiveCompactionTokens.catch(null).parse(saved.compactionCodexMaxTokens),
+            compactionCodexKeepUserTokens: compactionTokenLimit
+                .catch(DEFAULT_CODEX_KEEP_USER_TOKENS)
+                .parse(saved.compactionCodexKeepUserTokens),
             classifierModelId: classifierModelId.optional().catch(undefined).parse(saved.classifierModelId),
             codeMode: z.boolean().catch(false).parse(saved.codeMode),
             conversationTracing: z.boolean().catch(false).parse(saved.conversationTracing),

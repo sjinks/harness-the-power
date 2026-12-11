@@ -1223,7 +1223,7 @@ try {
         ),
     );
     console.log('✓ Telegram settings save the Scratch workspace and a comma-separated allowlist');
-    await click(settingsTabs, 'Agent');
+    await click(settingsTabs, 'Compaction');
     const fallbackInput = '[aria-label="Fallback context window"]';
     const thresholdInput = '[aria-label="Compaction threshold percentage"]';
     const enterSetting = async (selector, value) => {
@@ -1273,7 +1273,7 @@ try {
         'automatic working context to be restored',
         async () => (await persistedSettings()).workingContextTokens === null,
     );
-    const compaction = `.htp-settings__section:has(${thresholdInput})`;
+    const compaction = '.htp-settings__section:has([aria-label="Compaction strategy"])';
     await searchModels(compaction, 'alternate', { choose: true });
     await waitFor(
         'the summarizing model to be saved',
@@ -1285,6 +1285,7 @@ try {
         async () => (await persistedSettings()).compactionModelId === null,
     );
     console.log('✓ Settings saves all compaction controls and can reset the summarizing model');
+    await click(settingsTabs, 'Agent');
     const coAuthorInput = '[aria-label="Commit co-author"]';
     const coAuthor = 'Desktop Fixture <desktop@example.test>';
     await enterSetting(coAuthorInput, coAuthor);

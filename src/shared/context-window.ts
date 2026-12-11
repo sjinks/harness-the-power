@@ -9,6 +9,7 @@ export interface ContextWindowUsage {
     messageTokens: number;
     observationTokens: number;
     compactionThresholdTokens: number | null;
+    compactionStrategy?: import('./compaction.js').CompactionStrategy | null;
     hasObservations: boolean;
     updatedAt: string;
 }

@@ -18,15 +18,18 @@ import {AppController} from '/src/renderer/state/controller.ts';
 import '/src/renderer/app.css';
 
 const root = createRoot(document.getElementById('root'));
-const fixture = window.fixture = {requests:[],saved:{workingContextTokens:null},generation:0};
+const fixture = window.fixture = {requests:[],saved:{workingContextTokens:null,compactionStrategy:'observational'},generation:0,hold:false,pending:[],failNext:false};
 // Fake only the settings transport and its persisted response. Keep the real
 // SettingsView, AppController, store, input validation and React event handling.
 fixture.mount = () => {
     const app = fixture.app = new AppController();
     Object.defineProperty(app,'api',{value:{async updateSettings(patch) {
         fixture.requests.push(structuredClone(patch));
+        if (fixture.failNext) { fixture.failNext = false; throw new Error('fixture save failure'); }
         fixture.saved = {...fixture.saved,...structuredClone(patch)};
-        return structuredClone(fixture.saved);
+        const snapshot = structuredClone(fixture.saved);
+        if (fixture.hold) return new Promise((resolve) => fixture.pending.push(() => resolve(snapshot)));
+        return snapshot;
     }}});
     app.set({settings:structuredClone(fixture.saved)});
     root.render(React.createElement('div',{'data-generation':++fixture.generation},React.createElement(SettingsView,{app,key:fixture.generation})));
@@ -91,16 +94,42 @@ async function run() {
             input.dispatchEvent(new Event('input',{bubbles:true}));
             input.blur();
         }`);
+    const openCompaction = () =>
+        evaluate(
+            `Array.from(document.querySelectorAll('[role="tab"]')).find((tab) => tab.textContent.trim() === 'Compaction').click()`,
+        );
+    const selectSetting = (label, value) =>
+        evaluate(
+            '(()=>{const select=document.querySelector(' +
+                JSON.stringify('[aria-label="' + label + '"]') +
+                ');select.value=' +
+                JSON.stringify(value) +
+                ';select.dispatchEvent(new Event("change",{bubbles:true}));})()',
+        );
+    const editNumber = (label, value) =>
+        evaluate(
+            '(()=>{const input=document.querySelector(' +
+                JSON.stringify('input[aria-label="' + label + '"]') +
+                ');input.focus();input.value=' +
+                JSON.stringify(value) +
+                ';input.dispatchEvent(new Event("input",{bubbles:true}));input.blur();})()',
+        );
 
     try {
         await server.listen();
         await window.loadURL(server.resolvedUrls.local[0]);
         window.webContents.debugger.attach('1.3');
         await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+        await openCompaction();
         await wait(`Boolean(${mode})`, 'initial settings');
         assert.equal(await evaluate(`${mode}.value`), 'auto');
         assert.equal(await evaluate(`Boolean(${budget})`), false);
         assert.deepEqual(await evaluate('fixture.requests'), []);
+        assert.equal(
+            await evaluate(`Boolean(document.querySelector('[aria-label="Compaction threshold percentage"]'))`),
+            true,
+        );
+        assert.equal(await evaluate('document.body.innerText.includes("Observer model")'), true);
 
         await selectMode('custom');
         await wait(`${mode}.value === 'custom' && ${budget}?.value === '60000'`, 'custom budget');
@@ -127,7 +156,8 @@ async function run() {
         }
 
         await evaluate('fixture.mount()');
-        await wait('Boolean(document.querySelector("[data-generation=\\"2\\"]"))', 'reopened settings');
+        await wait(`Boolean(document.querySelector('[data-generation="2"]'))`, 'reopened settings');
+        await openCompaction();
         assert.equal(await evaluate(`${mode}.value`), 'custom');
         assert.equal(await evaluate(`${budget}.value`), '45000');
         assert.equal(
@@ -145,6 +175,116 @@ async function run() {
             { workingContextTokens: 45000 },
             { workingContextTokens: null },
         ]);
+        await selectSetting('Compaction strategy', 'pi');
+        await wait('fixture.app.state.settings.compactionStrategy === "pi"', 'Pi strategy');
+        assert.equal(
+            await evaluate(`document.querySelector('[aria-label="Compaction reserve tokens"]').value`),
+            '16384',
+        );
+        assert.equal(await evaluate(`document.querySelector('[aria-label="Keep recent tokens"]').value`), '20000');
+        await editNumber('Compaction reserve tokens', '0');
+        await wait('fixture.app.state.settings.compactionReserveTokens === 0', 'zero reserve boundary');
+        await selectSetting('Compaction strategy', 'codex');
+        await wait('fixture.app.state.settings.compactionStrategy === "codex"', 'Codex strategy');
+        assert.equal(
+            await evaluate(`document.querySelector('[aria-label="Compaction reserve tokens"]') === null`),
+            true,
+        );
+        await selectSetting('Codex compaction trigger mode', 'custom');
+        await wait('fixture.app.state.settings.compactionCodexMaxTokens === 32768', 'custom Codex trigger');
+        await editNumber('Codex compaction max tokens', '25000');
+        await wait('fixture.app.state.settings.compactionCodexMaxTokens === 25000', 'saved Codex trigger');
+        await editNumber('Keep recent user tokens', '0');
+        await wait('fixture.app.state.settings.compactionCodexKeepUserTokens === 0', 'Codex user-token boundary');
+        await selectSetting('Codex compaction trigger mode', 'auto');
+        await wait('fixture.app.state.settings.compactionCodexMaxTokens === null', 'automatic Codex trigger');
+        await selectSetting('Compaction strategy', 'observational');
+        await wait(
+            'fixture.app.state.settings.compactionStrategy === "observational"',
+            'Observational Memory strategy',
+        );
+        assert.equal(await evaluate(`document.querySelector('[aria-label="Observe attachments"]').value`), 'auto');
+        await selectSetting('Observe attachments', 'true');
+        await wait('fixture.app.state.settings.compactionObserveAttachments === true', 'forced attachment observation');
+        await selectSetting('Observe attachments', 'false');
+        await wait(
+            'fixture.app.state.settings.compactionObserveAttachments === false',
+            'disabled attachment observation',
+        );
+        await selectSetting('Observe attachments', 'auto');
+        await wait(
+            'fixture.app.state.settings.compactionObserveAttachments === "auto"',
+            'automatic attachment observation',
+        );
+        await selectSetting('Messages before observation tokens mode', 'custom');
+        await wait('fixture.app.state.settings.compactionMessageTokens === 30000', 'custom observation threshold');
+        assert.equal(
+            await evaluate(`document.querySelector('[aria-label="Compaction threshold percentage"]') === null`),
+            true,
+        );
+        await editNumber('Messages before observation tokens', '31000');
+        await wait('fixture.app.state.settings.compactionMessageTokens === 31000', 'saved observation threshold');
+        await selectSetting('Messages before observation tokens mode', 'auto');
+        await wait('fixture.app.state.settings.compactionMessageTokens === null', 'automatic observation threshold');
+        assert.equal(
+            await evaluate(`document.querySelector('[aria-label="Compaction threshold percentage"]') !== null`),
+            true,
+        );
+        assert.equal(
+            await evaluate('fixture.app.state.settings.compactionReserveTokens'),
+            0,
+            'Inactive Pi values must be preserved',
+        );
+        assert.equal(
+            await evaluate('fixture.app.state.settings.compactionCodexKeepUserTokens'),
+            0,
+            'Inactive Codex values must be preserved',
+        );
+        await selectSetting('Compaction strategy', 'pi');
+        await wait('fixture.app.state.settings.compactionStrategy === "pi"', 'restored Pi strategy');
+        assert.equal(await evaluate(`document.querySelector('[aria-label="Compaction reserve tokens"]').value`), '0');
+
+        assert.equal(
+            await evaluate('fixture.app.state.toasts.some((toast) => toast.kind === "error")'),
+            false,
+            'Settings saves must not surface errors',
+        );
+        await selectSetting('Working context mode', 'custom');
+        await wait(
+            'fixture.app.state.settings.workingContextTokens === 60000',
+            'custom budget before concurrent writes',
+        );
+        await evaluate('fixture.hold = true');
+        await editNumber('Fallback context window', '18000');
+        await editNumber('Working context budget', '47000');
+        await wait('fixture.pending.length === 2', 'two delayed settings responses');
+        await evaluate('fixture.pending.splice(1,1)[0]()');
+        await evaluate('fixture.pending.splice(0,1)[0]()');
+        await wait(
+            'fixture.app.state.settings.compactionContextTokens === 18000 && fixture.app.state.settings.workingContextTokens === 47000',
+            'merged concurrent settings',
+        );
+        assert.equal(await evaluate('fixture.app.state.settings.compactionStrategy'), 'pi');
+        assert.equal(await evaluate('fixture.app.state.settings.compactionReserveTokens'), 0);
+        assert.equal(await evaluate('fixture.app.state.toasts.some((toast) => toast.kind === "error")'), false);
+        await evaluate('fixture.hold = true');
+        await editNumber('Fallback context window', '19000');
+        await wait('fixture.pending.length === 1', 'earlier pending save');
+        await evaluate('fixture.hold = false; fixture.failNext = true');
+        await editNumber('Fallback context window', '20000');
+        await wait('fixture.app.state.toasts.some((toast) => toast.kind === "error")', 'latest save failure');
+        assert.equal(
+            await evaluate('fixture.app.state.settings.compactionContextTokens'),
+            18000,
+            'A failed latest save must not appear persisted',
+        );
+        await evaluate('fixture.pending.splice(0,1)[0]()');
+        await wait(
+            'fixture.app.state.settings.compactionContextTokens === 19000',
+            'earlier acknowledged save reconciliation',
+        );
+        assert.equal(await evaluate('fixture.saved.compactionContextTokens'), 19000);
+
         console.log(
             'Working context settings: Auto, custom default and saved value, invalid edits, reopening and restoring Auto passed.',
         );
