@@ -1,4 +1,7 @@
+import { createAnthropic } from '@ai-sdk/anthropic';
+import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
+import { createTypeSafeAi } from '@ai-sdk/typesafe-ai';
 import { Classifier } from '@mastra/core/classifier';
 import {
     type ModelRouterDecision,
@@ -79,21 +82,41 @@ export function createRouterClassifier(
     if (!modelId) {
         return undefined;
     }
-    if (modelId !== ROUTER_CLASSIFIER_MODELS[0].id) {
+    const modelInfo = ROUTER_CLASSIFIER_MODELS.find((model) => model.id === modelId);
+    if (!modelInfo) {
         throw new RouteError('Select a supported model router decision model in Settings.', 400);
     }
-    // Saved keys take precedence over the provider's environment variable, as with ProviderApiKeyGateway.
-    // Force the published endpoint so workspace-provided base URLs cannot receive the saved key.
-    const apiKey = firstNonEmpty(savedKey('openai'), process.env.OPENAI_API_KEY);
+
+    const envKeys: Record<string, string> = {
+        'typesafe-ai': 'TYPESAFE_AI_API_KEY',
+        openai: 'OPENAI_API_KEY',
+        anthropic: 'ANTHROPIC_API_KEY',
+        google: 'GOOGLE_GENERATIVE_AI_API_KEY',
+    };
+    const providerLabel = modelInfo.provider === 'typesafe-ai' ? 'TypeSafe AI' : modelInfo.provider;
+    const apiKey = firstNonEmpty(
+        savedKey(modelInfo.provider),
+        ...(modelInfo.provider === 'google'
+            ? [process.env.GOOGLE_API_KEY, process.env.GOOGLE_GENERATIVE_AI_API_KEY]
+            : [process.env[envKeys[modelInfo.provider]]]),
+    );
     if (!apiKey?.trim()) {
         throw new RouteError(
-            'Configure an OpenAI API key in Settings or set OPENAI_API_KEY to use the model router.',
+            `Configure a ${providerLabel} API key in Settings or set ${envKeys[modelInfo.provider]} to use the model router.`,
             400,
         );
     }
+
+    const provider = {
+        'typesafe-ai': () => createTypeSafeAi({ apiKey, baseURL: 'https://api.typesafe.ai/v1' }),
+        openai: () => createOpenAI({ apiKey, baseURL: 'https://api.openai.com/v1' }),
+        anthropic: () => createAnthropic({ apiKey, baseURL: 'https://api.anthropic.com/v1' }),
+        google: () => createGoogleGenerativeAI({ apiKey, baseURL: 'https://generativelanguage.googleapis.com/v1beta' }),
+    }[modelInfo.provider]();
+    const decisionModel = provider.decisionModel(modelInfo.id.slice(modelInfo.provider.length + 1));
     const classifier = new Classifier({
         id: 'model-router',
-        model: createOpenAI({ apiKey, baseURL: 'https://api.openai.com/v1' }).decisionModel('gpt-6-luna'),
+        model: decisionModel,
     });
     return {
         modelId,

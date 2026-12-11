@@ -32,6 +32,14 @@ export function ProviderKeySettings({
         return 'Unlock or enable your system keyring to save API keys here.';
     }
     const providers = new Map<string, string>(status?.savedProviders.map((id) => [id, id]));
+    for (const [id, name] of [
+        ['typesafe-ai', 'TypeSafe AI'],
+        ['anthropic', 'Anthropic'],
+        ['google', 'Google'],
+        ['openai', 'OpenAI'],
+    ]) {
+        providers.set(id, name);
+    }
     for (const model of models) {
         if (model.apiKeyProviderName) {
             providers.set(model.provider, model.apiKeyProviderName);
@@ -39,6 +47,7 @@ export function ProviderKeySettings({
     }
     const saved = status?.savedProviders.includes(provider);
     const model = models.find((entry) => entry.provider === provider);
+    const providerName = providers.get(provider);
     const update = async (key: string | null): Promise<void> => {
         setBusy(true);
         setError('');
@@ -98,7 +107,7 @@ export function ProviderKeySettings({
             </div>
             {provider && (
                 <div className="htp-row">
-                    {model?.apiKeyProviderName && (
+                    {(model?.apiKeyProviderName ?? providerName) && (
                         <>
                             <input
                                 ref={input}

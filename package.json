@@ -36,8 +36,11 @@
         "copilot"
     ],
     "dependencies": {
+        "@ai-sdk/anthropic": "^4.0.119",
+        "@ai-sdk/google": "^4.0.138",
         "@ai-sdk/openai": "^4.0.125",
         "@ai-sdk/openai-compatible": "^3.0.96",
+        "@ai-sdk/typesafe-ai": "^3.0.50",
         "@chat-adapter/state-memory": "4.48.0",
         "@chat-adapter/telegram": "4.48.0",
         "@fontsource/exo-2": "^5.3.0",

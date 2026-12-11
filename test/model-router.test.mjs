@@ -366,16 +366,40 @@ test('a fixed route keeps its previous model when eligible, switches only within
     );
 });
 
-test('decision factory checks supported IDs and credentials without contacting any provider', (context) => {
-    const original = process.env.OPENAI_API_KEY;
-    delete process.env.OPENAI_API_KEY;
+test('decision factory validates each supported provider and required credentials without contacting them', (context) => {
+    const envKeys = ['TYPESAFE_AI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'];
+    const original = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+    for (const key of envKeys) delete process.env[key];
     context.after(() => {
-        if (original !== undefined) process.env.OPENAI_API_KEY = original;
+        for (const key of envKeys) {
+            if (original[key] === undefined) delete process.env[key];
+            else process.env[key] = original[key];
+        }
     });
     context.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected provider request'));
     assert.equal(createRouterClassifier(undefined), undefined);
     assert.throws(() => createRouterClassifier('chatgpt/gpt-6-luna'), /supported model router decision model/);
-    assert.throws(() => createRouterClassifier('openai/gpt-6-luna'), /Configure an OpenAI API key/);
+    for (const [id, provider] of [
+        ['typesafe-ai/jev-latest', 'typesafe-ai'],
+        ['openai/gpt-6-luna', 'openai'],
+        ['anthropic/claude-haiku-4-5-20251001', 'anthropic'],
+        ['google/gemini-decision-1', 'google'],
+    ]) {
+        assert.throws(
+            () => createRouterClassifier(id),
+            new RegExp(
+                provider === 'typesafe-ai' ? 'Configure a TypeSafe AI API key' : `Configure a ${provider} API key`,
+            ),
+        );
+    }
+    for (const id of [
+        'typesafe-ai/jev-latest',
+        'openai/gpt-6-luna',
+        'anthropic/claude-haiku-4-5-20251001',
+        'google/gemini-decision-1',
+    ]) {
+        assert.doesNotThrow(() => createRouterClassifier(id, () => 'fixture-saved-key'));
+    }
 });
 
 test('native Mastra classifier uses OpenAI Decisions with saved credentials, validates responses and handles refusals', async (context) => {
