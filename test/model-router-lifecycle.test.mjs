@@ -67,6 +67,10 @@ globalThis.fetch = async (input, init) => {
                 COPILOT_HOME: join(home, '.copilot'),
                 HTP_DATA_DIR: data,
                 OPENAI_API_KEY: decisionMock ? 'fixture-key' : '',
+                TYPESAFE_AI_API_KEY: '',
+                ANTHROPIC_API_KEY: '',
+                GOOGLE_API_KEY: '',
+                GOOGLE_GENERATIVE_AI_API_KEY: '',
             },
             nodeArgs: decisionMock ? ['--import', preload] : [],
         });
@@ -152,7 +156,20 @@ test('fixed routing persists the snapshotted definition and per-response history
     assert.ok(listed.issues.some((issue) => issue.modelId === 'mock/does-not-exist'));
     const classifiers = await env.runtime.call('GET', '/htp/classifier-models');
     assert.deepEqual(classifiers.models, [
+        { id: 'typesafe-ai/jev-latest', displayName: 'Jev', provider: 'typesafe-ai', configured: false },
         { id: 'openai/gpt-6-luna', displayName: 'GPT-6 Luna', provider: 'openai', configured: false },
+        {
+            id: 'anthropic/claude-haiku-4-5-20251001',
+            displayName: 'Claude Haiku 4.5',
+            provider: 'anthropic',
+            configured: false,
+        },
+        {
+            id: 'google/gemini-decision-1',
+            displayName: 'Gemini Decision 1',
+            provider: 'google',
+            configured: false,
+        },
     ]);
     const created = await env.runtime.call('POST', '/htp/sessions', { selection });
     assert.deepEqual(created.selection, selection);
