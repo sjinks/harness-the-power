@@ -39,6 +39,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     const reasoningModel = 'chatgpt/gpt-5';
     const otherModel = 'chatgpt/gpt-4o';
     const requests = [];
+    const sessionIds = [];
     const daybreakHeaders = [];
     await mkdir(join(dataDir, 'agents'));
     await writeFile(
@@ -72,6 +73,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         if (target.href === 'https://api.openai.com/v1/responses') {
             const request = JSON.parse(init.body);
             requests.push(request);
+            sessionIds.push(new Headers(init.headers).get('session-id'));
             daybreakHeaders.push(new Headers(init.headers).get('x-htp-daybreak-blue'));
             const last = request.input?.at(-1);
             const delegation =
@@ -297,6 +299,16 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             assert.equal(delegated?.reasoning?.effort, 'low');
             assert.equal(sent[0].reasoning?.effort, 'high');
             assert.equal(sent.at(-1).reasoning?.effort, 'high');
+            const rootAffinity = sessionIds[start];
+            const childAffinity = sessionIds[start + sent.indexOf(delegated)];
+            assert.match(rootAffinity, /^[a-f0-9]{64}$/);
+            assert.match(childAffinity, /^[a-f0-9]{64}$/);
+            assert.notEqual(
+                childAffinity,
+                rootAffinity,
+                'a fresh or forked delegate must not borrow root-thread affinity',
+            );
+            assert.equal(sessionIds[start + sent.length - 1], rootAffinity, 'the parent loop keeps its own affinity');
             const result = (await messages.listMessages(created.id))
                 .flatMap(({ content }) => content.parts)
                 .filter(({ type }) => type === 'tool-invocation')

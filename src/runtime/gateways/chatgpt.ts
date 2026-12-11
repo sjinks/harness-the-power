@@ -145,6 +145,18 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
                     topP: _topP,
                     ...streamOptions
                 } = options;
+                const affinity = options.providerOptions?.htp?.chatGptSessionId;
+                if (typeof affinity === 'string' && /^[a-f0-9]{64}$/.test(affinity)) {
+                    // Avoid duplicate case variants when the caller already supplied this header.
+                    streamOptions.headers = {
+                        ...Object.fromEntries(
+                            Object.entries(streamOptions.headers ?? {}).filter(
+                                ([name]) => name.toLowerCase() !== 'session-id',
+                            ),
+                        ),
+                        'session-id': affinity,
+                    };
+                }
                 const tools = options.tools?.map((tool) => {
                     if (tool.type !== 'function') {
                         return tool;
