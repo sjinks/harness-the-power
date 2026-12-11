@@ -8,10 +8,23 @@ export function isSteeringInterruption(event: AgentControllerEvent): boolean {
     return steeringInterruptions.has(event);
 }
 
+/** Suppress only startup cancellation caused by a later steering dispatch. */
+export async function guardSessionStartup(session: Session, dispatch: () => Promise<void>): Promise<void> {
+    const steering = latestSteering.get(session);
+    try {
+        await dispatch();
+    } catch (error) {
+        if (isSessionStartupCancelledError(error) && latestSteering.get(session) !== steering) {
+            return;
+        }
+        throw error;
+    }
+}
+
 export async function steerSession(session: Session, content: string): Promise<void> {
     const dispatch = {};
     latestSteering.set(session, dispatch);
-    const runId = session.run.getRunId();
+    const runId = session.getCurrentRunId();
     const unsubscribe = runId
         ? session.onBeforeAgentEnd((event, context) => {
               if (context.runId !== runId) {
