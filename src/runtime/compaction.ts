@@ -392,6 +392,11 @@ export class CompactionMemory {
             storage: this.storage,
             options: {
                 observationalMemory: {
+                    retrieval: {
+                        scope: 'thread',
+                        instructions:
+                            'Use recall to verify exact requirements, corrections, code excerpts, error messages, or validation results when observations omit detail or appear inconsistent. Start with a small low-detail page, then request only the relevant message or part at high detail. Historical results describe earlier checks; rerun verification when current state matters.',
+                    },
                     hooks: { beforeObservation: observationSkillsProjection(this.storage) },
                     model: () => new ModelRouterLanguageModel(summaryModel, this.gateways),
                     observation: {

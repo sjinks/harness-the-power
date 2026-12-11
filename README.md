@@ -185,6 +185,18 @@ which is kept separately
 for the worker. User facts, other state, failed or unverified skill reads, and skill-search results remain available
 for summarization. Full skill instructions and original conversation history are preserved.
 
+When a summary omits an exact requirement, correction, error, or validation result, the agent can use the native
+read-only `recall` tool to page through original messages in the current thread. It starts with a small overview
+and can request individual messages or parts at higher detail. Recall does not browse other threads or use vector
+search. It is available in Build, Ask, Plan, and custom modes that allow `read` or `recall`; custom exclusions and
+read permissions still apply. Historical validation results describe an earlier state and do not replace fresh checks.
+
+Observation remains synchronous. Native regression fixtures exercise exact-evidence recovery after observation,
+reflection and memory recreation, plus background observation with the same skill-projection hook. Background
+observers preserve existing continuation hints rather than generating new ones, so buffering is not enabled by
+this change. These scripted-model fixtures check integration and continuity mechanics; they do not establish
+real-model summary accuracy or a preferred model/budget combination.
+
 The chat shows compaction progress, completion, and failures. The **Retained context** indicator near the composer estimates
 retained messages and summaries against the effective working budget; its tooltip also shows model capacity and a configured fallback
 when the model's limit is unknown. This estimate excludes agent instructions, tool definitions, and in-flight changes.

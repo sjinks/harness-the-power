@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { Agent } from '@mastra/core/agent';
 import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
 import { LibSQLStore } from '@mastra/libsql';
+import { Memory } from '@mastra/memory';
 import { CompactionMemory } from '../dist/runtime/compaction.js';
 import { OllamaGateway } from '../dist/runtime/models.js';
 import { SettingsStore } from '../dist/runtime/settings.js';
@@ -98,7 +99,7 @@ function history() {
     ];
 }
 
-async function fixture(t, { observerText } = {}) {
+async function fixture(t, { observerText, buffered = false, threadId = 'projection-thread' } = {}) {
     const root = await mkdtemp(join(tmpdir(), 'htp-observer-projection-'));
     const storage = new LibSQLStore({ id: 'observer-projection-fixture', url: 'file::memory:' });
     const settings = new SettingsStore(join(root, 'settings.json'));
@@ -160,8 +161,37 @@ async function fixture(t, { observerText } = {}) {
         },
     };
     const memory = new CompactionMemory(storage, settings, new OllamaGateway(), [gateway]);
-    const native = await memory.forModel('mock/main');
-    await native.createThread({ threadId: 'projection-thread', resourceId: 'projection-resource' });
+    const configured = await memory.forModel('mock/main');
+    const config = configured.getMergedThreadConfig();
+    const projections = [];
+    // Evaluation only: keep production buffering disabled while exercising the
+    // installed async strategy with the same routing, hooks and instructions.
+    const native = buffered
+        ? new Memory({
+              storage,
+              options: {
+                  ...config,
+                  observationalMemory: {
+                      ...config.observationalMemory,
+                      hooks: {
+                          ...config.observationalMemory.hooks,
+                          beforeObservation: async (input) => {
+                              const result = await config.observationalMemory.hooks.beforeObservation(input);
+                              projections.push({
+                                  threadId: input.threadId,
+                                  resourceId: input.resourceId,
+                                  before: input.messages.map((message) => [message.id, message.role]),
+                                  after: result?.messages.map((message) => message.id),
+                              });
+                              return result;
+                          },
+                      },
+                      observation: { ...config.observationalMemory.observation, bufferTokens: 0.2 },
+                  },
+              },
+          })
+        : configured;
+    await native.createThread({ threadId, resourceId: 'projection-resource' });
     t.after(async () => {
         try {
             await native.settled();
@@ -172,7 +202,7 @@ async function fixture(t, { observerText } = {}) {
     });
     const select = (id = 'snapshot') =>
         native.updateThreadMetadata({
-            threadId: 'projection-thread',
+            threadId,
             resourceId: 'projection-resource',
             update: (thread) => ({
                 ...thread.metadata,
@@ -182,8 +212,73 @@ async function fixture(t, { observerText } = {}) {
                 },
             }),
         });
-    return { memory, native, sampled, storage, gateway, select };
+    return { memory, native, sampled, storage, gateway, select, projections };
 }
+
+test('buffered native observation applies skill projection and preserves existing continuation hints', async (t) => {
+    const threadId = 'buffered-projection';
+    const { native, sampled, select, projections } = await fixture(t, { buffered: true, threadId });
+    await native.saveMessages({
+        messages: [
+            ...history(),
+            textMessage('source-details', 'assistant', 'Relevant source evidence. '.repeat(100)),
+        ].map((message, index) => ({ ...message, threadId, createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)) })),
+    });
+    await select();
+    const continuation = { currentTask: 'CONTINUATION_TASK_CANARY', suggestedResponse: 'CONTINUATION_NEXT_CANARY' };
+    await native.updateThreadMetadata({
+        threadId,
+        resourceId: 'projection-resource',
+        update: (thread) => setThreadOMMetadata(thread.metadata, continuation),
+    });
+    const engine = await native.omEngine;
+    const result = await engine.buffer({ threadId, resourceId: 'projection-resource' });
+    assert.equal(result.buffered, true);
+    assert.equal(projections.length, 1, 'the native async cycle traversed the production projection hook');
+    const prompt = JSON.stringify(sampled.map((call) => call.prompt));
+    assert.ok(prompt.includes(task), JSON.stringify(projections));
+    assert.ok(prompt.includes('VALIDATION_ERROR_CANARY'));
+    assert.equal(prompt.includes(instruction), false, 'async observation uses the same proof-backed projection');
+    const metadata = getThreadOMMetadata((await native.getThreadById({ threadId })).metadata);
+    for (const [key, value] of Object.entries(continuation)) assert.equal(metadata[key], value);
+    const activation = await engine.activate({ threadId, resourceId: 'projection-resource' });
+    assert.equal(activation.activated, true);
+    const after = await native.getContext({ threadId, resourceId: 'projection-resource' });
+    assert.equal(after.hasObservations, true);
+    assert.match(after.omRecord.activeObservations, /Release approval remains required/);
+    const recalled = await native
+        .listTools()
+        .recall.execute(
+            { mode: 'messages', cursor: 'check', partIndex: 0 },
+            { memory: native, agent: { threadId, resourceId: 'projection-resource' } },
+        );
+    assert.ok(JSON.stringify(recalled).includes('VALIDATION_ERROR_CANARY'), JSON.stringify(recalled));
+});
+
+test('a buffered skill-snapshot-only cycle skips inference without clearing continuation hints', async (t) => {
+    const threadId = 'buffered-snapshot-only';
+    const { native, sampled, select, projections } = await fixture(t, { buffered: true, threadId });
+    await native.saveMessages({
+        messages: [{ ...textMessage('snapshot', 'signal', instruction.repeat(2048), snapshotMetadata), threadId }],
+    });
+    await select();
+    const continuation = { currentTask: 'SNAPSHOT_TASK_CANARY', suggestedResponse: 'SNAPSHOT_NEXT_CANARY' };
+    await native.updateThreadMetadata({
+        threadId,
+        resourceId: 'projection-resource',
+        update: (thread) => setThreadOMMetadata(thread.metadata, continuation),
+    });
+    const result = await (await native.omEngine).buffer({ threadId, resourceId: 'projection-resource' });
+    assert.equal(
+        result.record.bufferedObservationChunks?.length ?? 0,
+        0,
+        'an empty projection creates no observation chunk',
+    );
+    assert.equal(projections.length, 1, 'the snapshot reached projection instead of an earlier token-count shortcut');
+    assert.equal(sampled.length, 0);
+    const metadata = getThreadOMMetadata((await native.getThreadById({ threadId })).metadata);
+    for (const [key, value] of Object.entries(continuation)) assert.equal(metadata[key], value);
+});
 
 test('manual native observation omits redundant skill bodies and preserves facts and history', async (t) => {
     const { memory, native, sampled, storage, select } = await fixture(t);

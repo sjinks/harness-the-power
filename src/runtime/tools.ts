@@ -39,6 +39,7 @@ export const TOOL = {
     taskCheck: 'task_check',
     taskCheckpoint: 'task_checkpoint',
     readMemory: 'read_memory',
+    recall: 'recall',
     updateMemory: 'update_memory',
     codeMode: 'execute_typescript',
 } as const;
@@ -86,6 +87,7 @@ export const TOOL_SETS: Record<string, readonly string[]> = {
         TOOL.lspInspect,
         TOOL.lspDiagnostics,
         TOOL.readExternalFile,
+        TOOL.recall,
     ],
     search: [TOOL.searchContent, TOOL.findFiles],
     edit: [
@@ -134,6 +136,7 @@ const CATEGORIES: Record<string, ToolCategory> = {
     [TOOL.taskCheck]: 'other',
     [TOOL.taskCheckpoint]: 'other',
     [TOOL.readMemory]: 'read',
+    [TOOL.recall]: 'read',
     [TOOL.updateMemory]: 'edit',
     [TOOL.codeMode]: 'read',
 };
@@ -163,6 +166,7 @@ export const READ_ONLY_TOOLS: readonly string[] = [
     TOOL.skillSearch,
     TOOL.askUser,
     TOOL.readMemory,
+    TOOL.recall,
     TOOL.codeMode,
 ];
 
