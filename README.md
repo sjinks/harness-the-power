@@ -155,9 +155,13 @@ balancing earlier summarization with room for task continuity. This is an opt-in
 This is a compaction trigger, not a hard cap on the full provider prompt: tool output, estimation differences, summaries,
 and a failed summarization can exceed it. Setting changes apply to the next run and context refresh; stored history is preserved.
 
-The fallback context window is used only when the runtime cannot resolve a model's limits. It does not impose a
-32,768-token ceiling on a known large-window model. The custom working budget is the setting for that purpose.
-With sufficiently large worker and summarizer windows, the default 80% trigger gives these examples:
+The fallback context window supplies the model limit used for compaction when no catalog limit is available. Ollama's
+discovered allocation can lower that limit, but does not raise it: an uncatalogued model allocated 131,072 tokens
+still uses the default 32,768-token fallback for compaction, even with a 64,000-token custom working budget. The context
+indicator can separately report the larger discovered allocation. A model with a large catalog limit is not
+constrained by the fallback; use a custom working budget to request earlier compaction. A larger custom budget
+never raises a smaller effective model budget. With sufficiently large effective worker and summarizer budgets,
+the default 80% trigger gives these examples:
 
 | Custom working budget | Reserved observation budget | Message observation trigger |
 | --------------------- | --------------------------- | --------------------------- |
