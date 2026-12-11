@@ -155,6 +155,24 @@ balancing earlier summarization with room for task continuity. This is an opt-in
 This is a compaction trigger, not a hard cap on the full provider prompt: tool output, estimation differences, summaries,
 and a failed summarization can exceed it. Setting changes apply to the next run and context refresh; stored history is preserved.
 
+The fallback context window is used only when the runtime cannot resolve a model's limits. It does not impose a
+32,768-token ceiling on a known large-window model. The custom working budget is the setting for that purpose.
+With sufficiently large worker and summarizer windows, the default 80% trigger gives these examples:
+
+| Custom working budget | Reserved observation budget | Message observation trigger |
+| --------------------- | --------------------------- | --------------------------- |
+| 32,000 tokens         | 6,400 tokens                | 20,480 tokens               |
+| 64,000 tokens         | 12,800 tokens               | 40,960 tokens               |
+
+The reserve is `min(16,000, floor(working budget / 5))`; the trigger is
+`floor((working budget - reserve) * trigger percentage / 100)`. Smaller model budgets take precedence.
+These are retained conversation estimates, excluding model instructions and tool schemas. This budget causes
+summarization rather than pausing execution. The separate reported-token execution limit sums input and output
+across model calls, including cached input; many calls with a bounded context can still consume a large total.
+Earlier compaction reduces repeated history but adds Observer/Reflector calls, can replace a cached prefix, and can
+lose details through summarization. Choose a budget with room for the task's evidence and validate both continuity
+and total usage; a smaller number does not guarantee a cheaper or better run.
+
 Auto uses the existing provider-independent observational-memory checkpoints. OpenAI-native encrypted compaction is
 not enabled: it requires separate handling for provider/account changes, durable task and skill state, and manual compaction.
 
@@ -588,6 +606,14 @@ and changed file contents still count as fresh evidence. Fetched reads (includin
 and content surfaced by a Code Mode program have separate histories, so exposing a previously hidden subset remains
 progress. Bounded whole-read digests prevent repeated large batches from churning the line cache. Code Mode recommends
 small ranges and fetching only missing lines after truncation.
+Mixed batches also receive reuse guidance when a substantial portion of their visible read evidence was delivered
+earlier, even when other results are new. Hidden fetched results do not trigger that guidance on first delivery.
+For direct `view` calls, a later exact same-path text result can reference an earlier full result still present in
+the current user segment, when that reference is shorter. Fresh reads and hooks still execute; changed content,
+unknown formats, ambiguous call IDs, new user boundaries and missing references keep their full output. This
+projection affects only the outbound prompt; stored history is preserved. With unique call IDs, appending new
+results preserves the projected prefix. Overlapping ranges and Code Mode
+results receive evidence-based reuse guidance rather than a filesystem cache or automatic omission of new lines.
 Successful distinct file edits and new shell operations conservatively invalidate earlier verification evidence,
 once per equivalent operation so alternating old commands cannot continually reset the guard. Live user updates
 reset repetition evidence and replenish the step and token budgets. Rewriting an existing message does not reset them.
@@ -615,6 +641,14 @@ processed tokens, not unique conversation text or context-window occupancy.
 The token setting is not an aggregate cost cap for goal judges or subagents. These limits do not automatically approve
 anything. If an active goal stalls or exhausts an execution budget, its paused reason is saved; inspect the outstanding
 work before using `/goal resume`. Progress guidance also applies when the system prompt is overridden.
+
+Ordinary turns with newly updated native task lists also get one bounded completion review if the model stops
+normally while tasks remain open. The review asks it to compare the latest user request with those planning claims,
+continue remaining authorized work, or report a genuine blocker or scope change. It neither marks tasks complete
+nor treats their status as proof, renews budgets, or forces an unlimited continuation loop. A later normal stop is
+allowed after that one review. Completed/absent/stale task lists, cancellation, nonnormal finishes, subagents and
+active goal checkpoints do not trigger it. Explicit goals keep their existing judge. This is a guard against an
+unfinished current task plan, not a semantic proof that every user requirement has been satisfied.
 
 #### Durable goal checkpoints
 

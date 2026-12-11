@@ -224,10 +224,12 @@ for (const mode of ['hidden', 'body', 'index', 'page']) {
         if (hidden) {
             assert.equal(
                 calls,
-                6,
-                'the first delivery of the previously hidden source range must admit the next inference',
+                7,
+                'hidden source delivery admits inference, followed by one review of the still-open fix task',
             );
             assert.ok(prompts[5].includes(fact));
+            assert.match(prompts[6], /Completion review:/);
+            assert.match(prompts[6], /Apply the fix/);
             assert.equal(events.findLast((event) => event.type === 'agent_end').reason, 'complete');
         } else {
             if (mode === 'page') assert.ok(prompts[3].includes(fact), 'the real pager delivered the source fact');
