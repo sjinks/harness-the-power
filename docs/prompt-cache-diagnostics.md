@@ -34,6 +34,12 @@ inference. Existing conversation traces still contain their usual sensitive cont
 Stable wire fingerprints establish application-side continuity, not provider cache eligibility or a
 guaranteed hit. Provider routing, expiry and cache-affecting settings need separate evidence.
 
+ChatGPT worker requests also carry a scoped, opaque `session-id` cache-affinity hint, independently of
+tracing. It stays stable for a stored conversation; fresh/forked child runs use their own identities.
+It does not load earlier responses or change the stateless request body. Calls without trusted run
+context keep the existing behavior. The JSON body fingerprints do not cover this transport header.
+See the [GPT-6-Luna pilot](benchmarks/2026-12-11-chatgpt-cache.md) for measured reuse and limitations.
+
 ## Bounded comparison
 
 Build the Node output, then run the default offline fixture:

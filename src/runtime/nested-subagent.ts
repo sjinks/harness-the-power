@@ -11,6 +11,7 @@ import { type ToolExecuteContext, createTool } from '@mastra/core/tools';
 import { type Workspace, createWorkspaceTools } from '@mastra/core/workspace';
 import { z } from 'zod';
 import type { SubagentUsage } from '../shared/token-usage.js';
+import { createChatGptAffinity } from './chatgpt-affinity.js';
 import {
     type AgentScope,
     type CallScope,
@@ -25,6 +26,8 @@ import { contextWithin, mayDelegate } from './subagent-depth.js';
 import { SUBAGENT_USAGE, addModelUsage, subagentUsage } from './token-usage.js';
 import { GENERIC_SUBAGENT_ID, TOOL } from './tools.js';
 import { firstNonEmpty } from './util.js';
+
+const chatGptAffinity = createChatGptAffinity();
 
 /** What an agent that delegates needs from the controller to start another agent the controller's way. */
 export interface NestedSubagentHost {
@@ -176,7 +179,9 @@ async function runSubagent(
     if (reasoningEffort !== undefined) {
         validateEffort(modelId, reasoningEffort);
     }
-    const providerOptions = reasoningProviderOptions(modelId, { modelId, effort: reasoningEffort });
+    const reasoningOptions = reasoningProviderOptions(modelId, { modelId, effort: reasoningEffort });
+    const affinity = chatGptAffinity(modelId, requestContext);
+    const providerOptions = affinity ? { ...reasoningOptions, htp: { chatGptSessionId: affinity } } : reasoningOptions;
     const tools: ToolsInput = {
         ...pick(host.controllerTools(), new Set(definition.allowedControllerTools ?? [])),
         ...ownToolsOf(definition, requestContext),

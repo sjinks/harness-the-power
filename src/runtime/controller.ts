@@ -26,6 +26,7 @@ import { DAYBREAK_SETTING } from './daybreak.js';
 import { createExternalFileTools } from './external-file-tools.js';
 import type { AgentMemory } from './agent-memory.js';
 import { buildAgentPrompt } from './agent-prompt.js';
+import { createChatGptAffinity } from './chatgpt-affinity.js';
 import { ExecutionProgressProcessor, GOAL_MAX_RUNS, NATIVE_EXECUTION_MAX_STEPS } from './execution-progress.js';
 import { GoalProgress, GoalProgressProcessor } from './goal-progress.js';
 import { CompletionEvidence } from './completion-evidence.js';
@@ -755,6 +756,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         requestContext?.get('controller');
     const sessionOf = (requestContext?: RequestContext): ControllerSession | undefined =>
         controllerOf(requestContext)?.session;
+    const chatGptAffinity = createChatGptAffinity();
 
     const agent = createCodingAgent({
         id: `${inputs.controllerId}:agent`,
@@ -783,8 +785,18 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const daybreak =
                 supportsDaybreakBlue(modelId) && (await controller?.getThreadSetting?.(DAYBREAK_SETTING)) === modelId;
             const maxSteps = NATIVE_EXECUTION_MAX_STEPS;
-            if (daybreak) {
-                return { maxSteps, providerOptions: { ...providerOptions, htp: { daybreakBlue: true } } };
+            const affinity = chatGptAffinity(modelId, requestContext);
+            if (daybreak || affinity) {
+                return {
+                    maxSteps,
+                    providerOptions: {
+                        ...providerOptions,
+                        htp: {
+                            ...(daybreak ? { daybreakBlue: true } : {}),
+                            ...(affinity ? { chatGptSessionId: affinity } : {}),
+                        },
+                    },
+                };
             }
             return providerOptions ? { maxSteps, providerOptions } : { maxSteps };
         },

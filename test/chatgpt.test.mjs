@@ -175,10 +175,12 @@ test('the ChatGPT catalog exposes visible slugs and display names for the active
 
 test('ChatGPT inference sends a stateless streaming Responses request with namespaced local tools', async (context) => {
     let request;
+    let requestHeaders;
     context.mock.method(globalThis, 'fetch', async (url, init) => {
         assert.equal(url, `${RESOURCE}/responses`);
         assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fresh-access');
         request = JSON.parse(init.body);
+        requestHeaders = new Headers(init.headers);
         const events = [
             { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'rs_test' } },
             {
@@ -205,8 +207,10 @@ test('ChatGPT inference sends a stateless streaming Responses request with names
         ],
         maxOutputTokens: 20,
         temperature: 0.2,
+        headers: { 'SESSION-ID': 'stale-one', 'Session-Id': 'stale-two' },
         providerOptions: {
             openai: { store: true, metadata: { test: 'ignored' }, previousResponseId: 'prior-response' },
+            htp: { chatGptSessionId: 'a'.repeat(64), daybreakBlue: true },
         },
         tools: [{ type: 'function', name: 'read_file', inputSchema: { type: 'object', properties: {} } }],
     });
@@ -218,6 +222,10 @@ test('ChatGPT inference sends a stateless streaming Responses request with names
     assert.deepEqual(request.reasoning, { summary: 'auto' });
     assert.equal(request.stream, true);
     assert.equal(request.store, false);
+    assert.deepEqual(request.access_programs, { cyber: 'daybreak_blue' });
+    assert.equal(requestHeaders.get('session-id'), 'a'.repeat(64));
+    assert.equal(requestHeaders.get('session_id'), null);
+    assert.equal(requestHeaders.has('x-htp-daybreak-blue'), false, 'the private Daybreak marker is consumed');
     assert.deepEqual(
         request.input.map((item) => item.role),
         ['developer', 'user'],
@@ -226,7 +234,17 @@ test('ChatGPT inference sends a stateless streaming Responses request with names
         request.tools.map((tool) => [tool.type, tool.tools.map(({ name }) => name)]),
         [['namespace', ['read_file']]],
     );
-    for (const field of ['max_output_tokens', 'temperature', 'metadata', 'previous_response_id']) {
+    for (const field of [
+        'max_output_tokens',
+        'temperature',
+        'metadata',
+        'previous_response_id',
+        'session_id',
+        'session-id',
+        'chatGptSessionId',
+        'htp',
+        'daybreakBlue',
+    ]) {
         assert.equal(Object.hasOwn(request, field), false, `${field} is unsupported for ChatGPT plan usage`);
     }
 });
