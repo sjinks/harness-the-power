@@ -505,10 +505,25 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         }),
         route('/htp/classifier-models', 'GET', async (c) =>
             c.json({
-                models: ROUTER_CLASSIFIER_MODELS.map((model) => ({
-                    ...model,
-                    configured: Boolean(firstNonEmpty(services.providerApiKey?.('openai'), process.env.OPENAI_API_KEY)),
-                })),
+                models: ROUTER_CLASSIFIER_MODELS.map((model) => {
+                    const envKey = {
+                        'typesafe-ai': 'TYPESAFE_AI_API_KEY',
+                        openai: 'OPENAI_API_KEY',
+                        anthropic: 'ANTHROPIC_API_KEY',
+                        google: 'GOOGLE_GENERATIVE_AI_API_KEY',
+                    }[model.provider];
+                    return {
+                        ...model,
+                        configured: Boolean(
+                            firstNonEmpty(
+                                services.providerApiKey?.(model.provider),
+                                ...(model.provider === 'google'
+                                    ? [process.env.GOOGLE_API_KEY, process.env.GOOGLE_GENERATIVE_AI_API_KEY]
+                                    : [process.env[envKey]]),
+                            ),
+                        ),
+                    };
+                }),
             }),
         ),
         route('/htp/sessions/:threadId/selection', 'PUT', async (c) => {
