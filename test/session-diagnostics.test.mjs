@@ -199,6 +199,41 @@ async function fixture(t) {
     return { options, storage, memory, observability, directory, attachment, messages, span, protect };
 }
 
+test('portable diagnostics export persisted wire fingerprints separately from inference previews', async (t) => {
+    const f = await fixture(t);
+    const fingerprint = { bytes: 123, fingerprint: 'a'.repeat(64) };
+    const request = {
+        source: 'openai-responses-wire',
+        version: 1,
+        epoch: '00000000-0000-4000-8000-000000000000',
+        sequence: 1,
+        request: fingerprint,
+        input: fingerprint,
+        instructions: fingerprint,
+        tools: fingerprint,
+        settings: fingerprint,
+        inputItems: 80,
+    };
+    await f.span('4'.repeat(16), {
+        parentSpanId: '2'.repeat(16),
+        spanType: SpanType.GENERIC,
+        name: 'htp.responses-request',
+        isEvent: true,
+        output: request,
+    });
+    const bundle = await exportSessionDiagnostics(f.options);
+    assert.equal(bundle.responsesRequests.length, 1);
+    assert.deepEqual(bundle.responsesRequests[0], {
+        traceId,
+        spanId: '4'.repeat(16),
+        parentSpanId: '2'.repeat(16),
+        threadId: 'root',
+        startedAt: instant.toISOString(),
+        request,
+    });
+    assert.equal(bundle.promptCache.length, 1, 'wire events must not become overlapping inference usage rows');
+});
+
 test('portable diagnostics preserve native history, structured failures, traces, state and available attachment bytes', async (t) => {
     const f = await fixture(t);
     const bundle = await exportSessionDiagnostics(f.options);
