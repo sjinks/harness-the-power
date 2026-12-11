@@ -217,6 +217,7 @@ const BUILTIN_TOOL_NAMES = [
     TOOL.skillSearch,
     TOOL.lspDiagnostics,
     TOOL.readMemory,
+    TOOL.recall,
     TOOL.updateMemory,
     TOOL.codeMode,
 ] as const;

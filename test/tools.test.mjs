@@ -215,6 +215,7 @@ describe('the tools of the modes', () => {
             'lsp_diagnostics',
             'lsp_inspect',
             'read_external_file',
+            'recall',
             'search_content',
             'view',
         ]);
@@ -251,6 +252,7 @@ describe('the tools of the modes', () => {
             'lsp_diagnostics',
             'lsp_inspect',
             'read_external_file',
+            'recall',
             'search_content',
             'subagent',
             'view',
