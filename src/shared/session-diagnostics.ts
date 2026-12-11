@@ -31,9 +31,9 @@ export interface DiagnosticSession {
 }
 
 export interface PromptFingerprint {
-    /** Bytes in the JSON representation of the recorded preview, not provider tokens. */
+    /** Serialized bytes at the source named by the containing diagnostic, not provider tokens. */
     bytes: number;
-    /** Keyed fingerprint, comparable only within one export. */
+    /** Keyed fingerprint; comparison lifetime and scope are defined by the containing diagnostic. */
     fingerprint: string;
 }
 
@@ -60,6 +60,25 @@ export interface PromptCacheDiagnostic {
     commonPrefix?: { messages: number; messageBytes: number; firstDifferingMessagePrefixBytes?: number };
 }
 
+/** Complete final request fingerprints, captured before dispatch; not proof of provider receipt or cache eligibility. */
+export interface ResponsesRequestDiagnostic {
+    source: 'openai-responses-wire';
+    version: 1;
+    /** Comparison lifetime ends at process restart. Fingerprints are scoped to resource/thread and credential. */
+    epoch: string;
+    sequence: number;
+    request: PromptFingerprint;
+    input: PromptFingerprint;
+    instructions: PromptFingerprint;
+    tools: PromptFingerprint;
+    settings: PromptFingerprint;
+    inputItems: number;
+    previousSequence?: number;
+    changes?: Record<string, 'changed' | 'unchanged'>;
+    commonInputPrefix?: { items: number; bounded: boolean };
+    appendOnly?: boolean;
+}
+
 export interface SessionDiagnosticBundle {
     format: 'htp-session-diagnostics';
     version: 1;
@@ -76,6 +95,15 @@ export interface SessionDiagnosticBundle {
     traces: { traceId: string; spans: unknown[] }[];
     /** Derived from recorded inference previews, without copying any prompt content. */
     promptCache?: PromptCacheDiagnostic[];
+    /** Opt-in final transport observations, distinct from truncated inference previews. */
+    responsesRequests?: {
+        traceId: string;
+        spanId: string;
+        parentSpanId?: string;
+        threadId?: string;
+        startedAt: string;
+        request: ResponsesRequestDiagnostic;
+    }[];
     assets: DiagnosticAsset[];
     completeness: SessionDiagnosticIssue[];
 }

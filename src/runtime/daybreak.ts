@@ -1,4 +1,5 @@
 import type { createOpenAI } from '@ai-sdk/openai';
+import { recordResponsesRequest } from './responses-request-diagnostics.js';
 
 export const DAYBREAK_SETTING = 'htpDaybreakBlueModelId';
 const DAYBREAK_HEADER = 'x-htp-daybreak-blue';
@@ -18,6 +19,7 @@ export function daybreakCallOptions(options: OpenAICallOptions): OpenAICallOptio
 export const fetchWithDaybreak: typeof fetch = async (input, init) => {
     const headers = new Headers(init?.headers);
     if (headers.get(DAYBREAK_HEADER) !== '1') {
+        recordResponsesRequest(input, init);
         return fetch(input, init);
     }
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -29,10 +31,12 @@ export const fetchWithDaybreak: typeof fetch = async (input, init) => {
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
         throw new Error('Expected an OpenAI Responses request body.');
     }
-    return fetch(input, {
+    const request = {
         ...init,
         headers,
         body: JSON.stringify({ ...payload, access_programs: { cyber: 'daybreak_blue' } }),
-        redirect: 'error',
-    });
+        redirect: 'error' as const,
+    };
+    recordResponsesRequest(input, request);
+    return fetch(input, request);
 };
