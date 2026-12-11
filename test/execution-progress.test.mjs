@@ -110,6 +110,31 @@ test('mixed new and repeated direct reads get reuse guidance without losing nove
     );
 });
 
+test('large replayed reads retain reuse guidance with linear retained-evidence traversal', async () => {
+    const f = fixture();
+    const size = 4096;
+    const body = `large.ts\n${Array.from({ length: size }, (_, i) => `${i + 1}→source-${i}`).join('\n')}`;
+    await f.tool('view', { path: 'large.ts' }, body);
+    assert.equal(f.context.state.progress.surfaced.length, size);
+    let elementReads = 0;
+    // Measure retained-array traversal rather than timing or requiring a particular
+    // membership data structure. The proxy returns every real value unchanged.
+    f.context.state.progress.surfaced = new Proxy(f.context.state.progress.surfaced, {
+        get(target, property, receiver) {
+            if (typeof property === 'string' && /^(0|[1-9]\d*)$/.test(property)) elementReads++;
+            return Reflect.get(target, property, receiver);
+        },
+    });
+    await f.tool('view', { path: 'large.ts' }, body);
+    assert.ok(
+        elementReads <= 4 * size,
+        `a replay must traverse retained evidence only a bounded number of times; read ${elementReads} elements`,
+    );
+    await f.input();
+    assert.match(f.warnings.at(-1), /Read reuse:/);
+    assert.equal(f.context.state.progress.stagnant, 1, 'an exact replay is still not new evidence');
+});
+
 test('nested read guidance counts only content already delivered, including mixed batches', async () => {
     const f = fixture();
     f.context.requestContext = new RequestContext();
