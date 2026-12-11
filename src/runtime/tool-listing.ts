@@ -26,6 +26,7 @@ const HARNESS_TOOLS: Record<string, ToolSource> = {
     [TOOL.taskComplete]: 'controller',
     [TOOL.taskCheck]: 'controller',
     [TOOL.readMemory]: 'controller',
+    [TOOL.recall]: 'controller',
     [TOOL.updateMemory]: 'controller',
     [TOOL.lspDiagnostics]: 'controller',
     [TOOL.writePlan]: 'controller',

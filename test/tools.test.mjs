@@ -160,6 +160,11 @@ describe('the tools of the modes', () => {
             source: 'controller',
             category: 'other',
         });
+        assert.deepEqual(pick(tool('build', 'recall'), ['source', 'category', 'needsApproval']), {
+            source: 'controller',
+            category: 'read',
+            needsApproval: false,
+        });
         assert.deepEqual(pick(tool('build', 'lsp_diagnostics'), ['source']), { source: 'controller' });
         for (const name of ['read_external_file', 'write_external_file', 'edit_external_file']) {
             assert.deepEqual(pick(tool('build', name), ['source', 'needsApproval']), {
