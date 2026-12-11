@@ -88,6 +88,71 @@ test('overlapping reads reuse evidence while missing lines and changed contents 
     assert.equal(f.context.state.progress.stagnant, 0, 'externally changed content is new evidence');
 });
 
+test('mixed new and repeated direct reads get reuse guidance without losing novel progress', async () => {
+    const f = fixture();
+    const lines = (path, value = 'known') =>
+        `${path}\n${Array.from({ length: 12 }, (_, i) => `${i + 1}→${value}-${i}`).join('\n')}`;
+    await f.tool('view', { path: 'a.ts' }, lines('a.ts'));
+    await f.input();
+    f.output(2);
+    f.result('view', { path: 'a.ts' }, lines('a.ts'));
+    f.result('view', { path: 'b.ts' }, lines('b.ts'));
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 0, 'new evidence still resets stagnation');
+    assert.match(f.warnings.at(-1), /Read reuse:.*batch also found new evidence/);
+    f.output(1);
+    f.result('view', { path: 'a.ts' }, lines('a.ts', 'changed'));
+    await f.input();
+    assert.equal(
+        f.processor.processLLMRequest({ ...f.context, prompt: [] }),
+        undefined,
+        'changed bytes are not a redundant read',
+    );
+});
+
+test('nested read guidance counts only content already delivered, including mixed batches', async () => {
+    const f = fixture();
+    f.context.requestContext = new RequestContext();
+    const codeMode = createCodeModeTools({
+        plainTools: async () => ({
+            view: {
+                inputSchema: z.object({ path: z.string() }),
+                execute: async ({ path }) =>
+                    `${path}\n${Array.from({ length: 12 }, (_, i) => `${i + 1}→${path}-line-${i}`).join('\n')}`,
+            },
+        }),
+        hooks: { nestedTools: (tools) => tools },
+    });
+    const tool = codeMode.toolFor();
+    assert.equal(await codeMode.prepare(), true);
+    const call = async (code) => {
+        await f.input();
+        f.output(1);
+        const result = await tool.execute(
+            { code },
+            {
+                requestContext: f.context.requestContext,
+                observe: { span: async (_name, execute) => execute(), log() {} },
+            },
+        );
+        assert.equal(result.success, true, JSON.stringify(result));
+        f.result('execute_typescript', { code }, result);
+    };
+    await call("const a=await external_view({path:'a.ts'}); await external_view({path:'b.ts'}); return a;");
+    await call("return await external_view({path:'b.ts'});");
+    await f.input();
+    assert.equal(
+        f.processor.processLLMRequest({ ...f.context, prompt: [] }),
+        undefined,
+        'fetched but previously hidden content is a first delivery',
+    );
+    f.output(0);
+    await call("return await Promise.all([external_view({path:'b.ts'}),external_view({path:'c.ts'})]);");
+    await f.input();
+    assert.equal(f.context.state.progress.stagnant, 0);
+    assert.match(f.warnings.at(-1), /Read reuse:/);
+});
+
 test('Code Mode batch rewrites and concurrent reads cannot manufacture new evidence', async () => {
     const f = fixture();
     f.context.requestContext = new RequestContext();

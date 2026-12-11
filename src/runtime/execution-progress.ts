@@ -90,6 +90,10 @@ export function recordCodeModePage(context: unknown, outcome: CodeOutcome, index
 function rememberEvidence(state: ProgressState, keys: string[], surfaced = false): boolean {
     const reads = surfaced ? state.surfacedReads : state.reads;
     const lines = surfaced ? state.surfaced : state.seen;
+    if (surfaced && state.pending) {
+        const reused = [...new Set(keys)].filter((key) => state.surfaced.includes(key)).length;
+        state.pending.reusedReadUnits = (state.pending.reusedReadUnits ?? 0) + reused;
+    }
     // Whole-read digests prevent a replay from churning the finer-grained line cache.
     if (!remember(reads, fingerprint([...new Set(keys)].sort()))) {
         return false;
@@ -334,6 +338,7 @@ interface ProgressState {
     userMessage?: string;
     toolEvidence: boolean;
     warning?: string;
+    readReuseWarning?: string;
     pending?: {
         calls: number;
         results: number;
@@ -344,6 +349,7 @@ interface ProgressState {
         lines?: ReadLine[];
         fragments?: ReadFragment[];
         pages?: { signature: string; keys: string[] }[];
+        reusedReadUnits?: number;
     };
 }
 
@@ -532,6 +538,10 @@ export class ExecutionProgressProcessor implements Processor {
             state.userMessage = key;
         }
         const previous = state.pending;
+        state.readReuseWarning =
+            (previous?.reusedReadUnits ?? 0) >= 8
+                ? 'Read reuse: recent results included read content already delivered during this user turn, even if the batch also found new evidence. Reuse earlier results when they remain available; request only missing ranges. Reread when context is unavailable, inputs changed, verification needs a fresh check, or the user explicitly requests it. Previously delivered content is not proof that the source is still unchanged.'
+                : undefined;
         if (previous) {
             // Unfinished tool calls include approval and background work, not evidence of stagnation.
             if (previous.polling || previous.results < previous.calls) {
@@ -648,7 +658,8 @@ export class ExecutionProgressProcessor implements Processor {
     }
 
     processLLMRequest({ prompt, state }: ProcessLLMRequestArgs) {
-        const warning = (state.progress as ProgressState | undefined)?.warning;
+        const progress = state.progress as ProgressState | undefined;
+        const warning = [progress?.warning, progress?.readReuseWarning].filter(Boolean).join('\n');
         if (warning) {
             // This request-only reminder neither rewrites cached history nor becomes a new user turn.
             return {
@@ -761,6 +772,7 @@ export class ExecutionProgressProcessor implements Processor {
                 state.surfacedReads = [];
                 state.paths = [];
                 state.fragments = [];
+                pending.reusedReadUnits = 0;
             }
         }
         return args.messageList;

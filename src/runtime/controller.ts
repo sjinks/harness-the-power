@@ -50,6 +50,8 @@ import {
 } from './reasoning.js';
 import { sandboxEnvironment } from './sandbox-env.js';
 import { SkillsGuidanceProcessor } from './skills-guidance.js';
+import { ReadReuseProcessor } from './read-reuse.js';
+import { TaskCompletionProcessor } from './task-completion.js';
 import { FORKED_SUBAGENT } from './subagent-depth.js';
 import { SUBAGENT_USAGE, addModelUsage, subagentUsage } from './token-usage.js';
 import { firstNonEmpty } from './util.js';
@@ -738,7 +740,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             maxGoalRuns: settings.goalMaxRuns,
         };
     });
-    inputProcessorsList.push(goalProgressProcessor, executionProgress);
+    const taskCompletion = new TaskCompletionProcessor();
+    inputProcessorsList.push(goalProgressProcessor, executionProgress, new ReadReuseProcessor(), taskCompletion);
     // Last, so that what the other processors add to the conversation is there when the hooks see it.
     if (!inputs.hooks.empty) {
         inputProcessorsList.push(new HookToolsProcessor(inputs.hooks));
@@ -844,7 +847,13 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         skills: userSkillDirs,
         skillsFormat: 'markdown',
         inputProcessors: inputProcessorsList,
-        outputProcessors: [forkUsageProcessor, goalProgressProcessor, executionProgress, skillsGuidance],
+        outputProcessors: [
+            forkUsageProcessor,
+            goalProgressProcessor,
+            executionProgress,
+            skillsGuidance,
+            taskCompletion,
+        ],
     });
 
     const initialState: HarnessState = { permissionRules: inputs.defaultPermissions };
