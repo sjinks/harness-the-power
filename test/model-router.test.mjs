@@ -367,7 +367,13 @@ test('a fixed route keeps its previous model when eligible, switches only within
 });
 
 test('decision factory validates each supported provider and required credentials without contacting them', (context) => {
-    const envKeys = ['TYPESAFE_AI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'];
+    const envKeys = [
+        'TYPESAFE_AI_API_KEY',
+        'OPENAI_API_KEY',
+        'ANTHROPIC_API_KEY',
+        'GOOGLE_API_KEY',
+        'GOOGLE_GENERATIVE_AI_API_KEY',
+    ];
     const original = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
     for (const key of envKeys) delete process.env[key];
     context.after(() => {
