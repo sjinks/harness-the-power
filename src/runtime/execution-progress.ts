@@ -91,7 +91,8 @@ function rememberEvidence(state: ProgressState, keys: string[], surfaced = false
     const reads = surfaced ? state.surfacedReads : state.reads;
     const lines = surfaced ? state.surfaced : state.seen;
     if (surfaced && state.pending) {
-        const reused = [...new Set(keys)].filter((key) => state.surfaced.includes(key)).length;
+        const retained = new Set(state.surfaced);
+        const reused = [...new Set(keys)].filter((key) => retained.has(key)).length;
         state.pending.reusedReadUnits = (state.pending.reusedReadUnits ?? 0) + reused;
     }
     // Whole-read digests prevent a replay from churning the finer-grained line cache.
