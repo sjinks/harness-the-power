@@ -17,6 +17,7 @@ import type { MastraCompositeStore } from '@mastra/core/storage';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../shared/context-window.js';
 import { CONTINUATION_PROMPT, type RunStatusSnapshot, type RunStopKind, currentRunStop } from '../shared/run-status.js';
 import { RunStatusJournal } from './run-status.js';
+import { steerSession } from './steering.js';
 import { goalMaxRunsFromNative, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../shared/model-router.js';
 import type {
@@ -2150,7 +2151,7 @@ export class WorkspaceManager {
                     const count = (this.#dispatchedTurns.get(threadId)?.count ?? 0) + 1;
                     this.#dispatchedTurns.set(threadId, { count, workspace });
                     const turn = steer
-                        ? session.steer({ content })
+                        ? steerSession(session, content)
                         : queue
                           ? session.followUp({ content })
                           : session.sendMessage({

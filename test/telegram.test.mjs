@@ -542,6 +542,112 @@ test(
     },
 );
 
+async function steeringTask(t) {
+    const bot = await botApi(t);
+    const { dataDir, api, runtime } = await harness(t, bot);
+    const project = join(dataDir, 'project');
+    mkdirSync(project);
+    const workspace = await runtime.services.workspaces.open(project);
+    assert.equal(
+        (await api('/htp/settings/telegram', { ...settings, workspacePath: project, modeId: 'build' })).body.status,
+        'polling',
+    );
+    push(bot, 1, '[mock:command]');
+    await waitFor(() => bot.sent.some((message) => message.reply_markup), 'initial approval');
+    const sessions = (await api(`/htp/sessions?workspace=${encodeURIComponent(project)}`)).body;
+    const live = await workspace.built.controller.getSession(sessions[0].id);
+    const steer = async (content) => {
+        assert.equal(
+            (
+                await api(
+                    `/htp/sessions/${sessions[0].id}/messages`,
+                    { workspacePath: project, content, steer: true },
+                    'POST',
+                )
+            ).status,
+            200,
+        );
+    };
+    return { bot, live, steer };
+}
+
+test(
+    'Telegram retains its task across repeated steering and delivers the replacement answer once',
+    { timeout: 30_000 },
+    async (t) => {
+        const { bot, live, steer } = await steeringTask(t);
+        const cards = () => bot.sent.filter((message) => message.reply_markup);
+        const firstCard = cards()[0];
+        await steer('First redirect [mock:command]');
+        await waitFor(() => cards().length === 2, 'first replacement approval');
+        await steer('Second redirect [mock:command]');
+        await waitFor(() => cards().length === 3, 'second replacement approval');
+        assert.equal(
+            bot.sent.some((message) => /ended early/.test(message.text)),
+            false,
+        );
+
+        push(bot, 2, 'Must not start a concurrent Telegram job');
+        await waitFor(
+            () => bot.sent.some((message) => /Finish the current turn/.test(message.text)),
+            'retained job reservation',
+        );
+        tap(bot, 3, firstCard, 0);
+        await waitFor(() => bot.polls.some((offset) => offset > 3), 'stale approval acknowledged');
+        assert.equal(live.displayState.get().pendingApprovals.size, 1);
+        tap(bot, 4, cards()[2], 0);
+        await waitFor(
+            () => bot.sent.some((message) => /The shell replied/.test(message.text)),
+            'replacement final answer',
+        );
+        assert.equal(bot.sent.filter((message) => /The shell replied/.test(message.text)).length, 1);
+        assert.equal(
+            bot.sent.some((message) => /ended early/.test(message.text)),
+            false,
+        );
+        assert.equal(bot.sent.find((message) => /The shell replied/.test(message.text)).reply_parameters.message_id, 1);
+
+        push(bot, 5, 'The next task is accepted');
+        await waitFor(
+            () => bot.sent.some((message) => /The next task is accepted/.test(message.text)),
+            'released job slot',
+        );
+    },
+);
+
+for (const ending of ['cancel', 'error', 'replacement startup failure']) {
+    test(`Telegram reports ${ending} after steering and releases its job`, { timeout: 30_000 }, async (t) => {
+        const { bot, live, steer } = await steeringTask(t);
+        if (ending === 'replacement startup failure') {
+            // Inject only the SDK dispatch failure; retain real abort and watcher lifecycles.
+            t.mock.method(live, 'steer', async () => {
+                await live.abort();
+                throw new Error('Fixture replacement dispatch failed');
+            });
+            await steer('Cannot start this replacement');
+        } else {
+            await steer('Redirect to another approval [mock:command]');
+            await waitFor(
+                () => bot.sent.filter((message) => message.reply_markup).length === 2,
+                'replacement approval',
+            );
+            if (ending === 'cancel') {
+                await live.abort();
+            } else {
+                live.emit({ type: 'error', error: new Error('Fixture terminal error') });
+                await live.abort();
+            }
+        }
+        await waitFor(() => bot.sent.some((message) => /ended early/.test(message.text)), 'terminal failure notice');
+        assert.equal(bot.sent.filter((message) => /ended early/.test(message.text)).length, 1);
+        push(bot, 2, 'A new task after the terminal failure');
+        await waitFor(
+            () => bot.sent.some((message) => /A new task after the terminal failure/.test(message.text)),
+            'released failed job',
+        );
+    });
+}
+
 test(
     'Telegram rejects an empty allowlist and leaves an existing bot webhook in place',
     { timeout: 20_000 },
