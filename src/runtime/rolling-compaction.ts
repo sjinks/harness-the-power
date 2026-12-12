@@ -61,6 +61,13 @@ interface CompactOptions {
     retainedUserReferences?: MastraDBMessage[];
 }
 
+interface LiveProjection {
+    threadId: string;
+    resourceId: string;
+    /** Only rows removed by this projection, with their original live ownership. */
+    hidden: Map<string, 'memory' | 'response'>;
+}
+
 const threadLocks = new Map<string, Promise<void>>();
 
 async function withThreadLock<T>(key: string, run: () => Promise<T>): Promise<T> {
@@ -341,6 +348,7 @@ export class RollingMemory extends ContextMemory {
     readonly #config: RollingCompactionConfig;
     readonly #checkpointInputProcessor: InputProcessor;
     readonly #counter = this.createMemoryTokenCounter();
+    readonly #liveProjections = new WeakMap<MessageList, LiveProjection>();
     #historyProcessor: MessageHistory | undefined;
     #mastra: Mastra | undefined;
 
@@ -390,7 +398,7 @@ export class RollingMemory extends ContextMemory {
                     const resourceId = first.resourceId;
                     if (threadId && resourceId) {
                         await this.#historyProcessor?.persistMessages({
-                            messages: responseMessages,
+                            messages: messageList.transformMessagesForTranscript(responseMessages),
                             generatedMessageIds: responseMessages.map((message) => message.id),
                             threadId,
                             resourceId,
@@ -551,7 +559,10 @@ export class RollingMemory extends ContextMemory {
                     return emitFailed();
                 }
 
-                const summarizedIds = [...priorSummarized, ...newlySummarized.map((message) => message.id)];
+                const coveredIds = new Set([...priorSummarized, ...newlySummarized.map((message) => message.id)]);
+                const summarizedIds = messages
+                    .filter((message) => coveredIds.has(message.id))
+                    .map((message) => message.id);
                 const latestThread = await this.getThreadById({ threadId, resourceId });
                 const latest = await super.getContext({ threadId, resourceId });
                 const latestById = new Map(latest.messages.map((message) => [message.id, message]));
@@ -725,26 +736,38 @@ export class RollingMemory extends ContextMemory {
         messageList: MessageList,
         options: CompactOptions = {},
     ): Promise<MessageList> {
-        const source = messageList.makeMessageSourceChecker();
+        let source = messageList.makeMessageSourceChecker();
+        const priorProjection = this.#liveProjections.get(messageList);
         const stored = messages.filter((message) => source.getSource(message) === 'memory');
         const scopedMessages =
             stored.length > 0 ? stored : messages.filter((message) => source.getSource(message) === 'response');
-        if (scopedMessages.length === 0) {
-            return messageList;
-        }
-        const threadId = scopedMessages[0].threadId;
-        const resourceId = scopedMessages[0].resourceId;
+        const threadId = scopedMessages[0]?.threadId ?? priorProjection?.threadId;
+        const resourceId = scopedMessages[0]?.resourceId ?? priorProjection?.resourceId;
         if (!threadId || !resourceId) {
             return messageList;
         }
+        const projection = priorProjection ?? {
+            threadId,
+            resourceId,
+            hidden: new Map<string, 'memory' | 'response'>(),
+        };
+        this.#liveProjections.set(messageList, projection);
         const rawBefore = await super.getContext({ threadId, resourceId });
         const threadBefore = await this.getThreadById({ threadId, resourceId });
         const priorCheckpoint = checkpointFor(threadBefore?.metadata, this.#config.strategy);
         const validPrior = checkpointIsValid(rawBefore.messages, priorCheckpoint) ? priorCheckpoint : undefined;
+        if (!validPrior) {
+            this.#removeCheckpointContext(messageList);
+            RollingMemory.#restoreHiddenMessages(messageList, rawBefore.messages, projection);
+        }
         const hiddenBefore = new Set(validPrior?.summarizedMessageIds ?? []);
-        const projectedMessages = messages.filter(
-            (message) => !hiddenBefore.has(message.id) && message.content.metadata?.htpCompactionCheckpoint !== true,
-        );
+        const projectedMessages = messageList.get.all
+            .db()
+            .filter(
+                (message) =>
+                    (!hiddenBefore.has(message.id) || source.input.has(message.id)) &&
+                    message.content.metadata?.htpCompactionCheckpoint !== true,
+            );
         if (validPrior && !projectedMessages.some((message) => message.id === summaryId(validPrior))) {
             projectedMessages.push(
                 summaryMessage(
@@ -766,37 +789,34 @@ export class RollingMemory extends ContextMemory {
         }
         const raw = await super.getContext({ threadId, resourceId });
         const thread = await this.getThreadById({ threadId, resourceId });
-        if (!thread) {
-            return messageList;
-        }
-        const checkpoint = checkpointFor(thread.metadata, this.#config.strategy);
-        if (!checkpointIsValid(raw.messages, checkpoint)) {
+        const checkpoint = checkpointFor(thread?.metadata, this.#config.strategy);
+        if (!thread || !checkpointIsValid(raw.messages, checkpoint)) {
+            this.#removeCheckpointContext(messageList);
+            RollingMemory.#restoreHiddenMessages(messageList, raw.messages, projection);
             return messageList;
         }
         const hiddenIds = new Set(checkpoint!.summarizedMessageIds);
+        RollingMemory.#restoreHiddenMessages(messageList, raw.messages, projection, hiddenIds);
+        source = messageList.makeMessageSourceChecker();
         const toRemove = messageList.get.all.db().filter((message) => {
             const messageSource = source.getSource(message);
-            return hiddenIds.has(message.id) && (messageSource === 'memory' || messageSource === 'response');
+            return (
+                !source.input.has(message.id) &&
+                hiddenIds.has(message.id) &&
+                (messageSource === 'memory' || messageSource === 'response')
+            );
         });
         if (toRemove.length) {
+            for (const message of toRemove) {
+                projection.hidden.set(message.id, source.output.has(message.id) ? 'response' : 'memory');
+            }
             messageList.removeByIds(
                 toRemove.map((message) => message.id),
                 { pruned: true },
             );
         }
 
-        const scopedSummaryMessages = messageList.get.all.db().filter((message) => {
-            if (message.content.metadata?.htpCompactionCheckpoint !== true) {
-                return false;
-            }
-            return source.getSource(message) === 'context';
-        });
-        if (scopedSummaryMessages.length) {
-            messageList.removeByIds(
-                scopedSummaryMessages.map((message) => message.id),
-                { pruned: true },
-            );
-        }
+        this.#removeCheckpointContext(messageList);
         const id = summaryId(checkpoint!);
         if (!messageList.get.all.db().some((message) => message.id === id)) {
             const checkpointContext = summaryMessage(
@@ -810,6 +830,46 @@ export class RollingMemory extends ContextMemory {
             messageList.add([checkpointContext], 'context');
         }
         return messageList;
+    }
+
+    #removeCheckpointContext(messageList: MessageList): void {
+        const source = messageList.makeMessageSourceChecker();
+        const summaries = messageList.get.all
+            .db()
+            .filter(
+                (message) =>
+                    message.content.metadata?.htpCompactionCheckpoint === true &&
+                    message.content.metadata.strategy === this.#config.strategy &&
+                    source.context.has(message.id),
+            );
+        if (summaries.length > 0) {
+            messageList.removeByIds(
+                summaries.map((message) => message.id),
+                { pruned: true },
+            );
+        }
+    }
+
+    static #restoreHiddenMessages(
+        messageList: MessageList,
+        history: MastraDBMessage[],
+        projection: LiveProjection,
+        stillCovered = new Set<string>(),
+    ): void {
+        const authoritative = new Map(history.map((message) => [message.id, message]));
+        const visibleIds = new Set(messageList.get.all.db().map((message) => message.id));
+        for (const [id, source] of projection.hidden) {
+            if (stillCovered.has(id)) {
+                continue;
+            }
+            const message = authoritative.get(id);
+            // Never replace a live input/response or resurrect a row another
+            // processor removed: only this projection's missing rows are ours.
+            if (message && !visibleIds.has(id)) {
+                messageList.add([message], source, { merge: false });
+            }
+            projection.hidden.delete(id);
+        }
     }
 
     async #getValidCheckpoint(threadId: string, resourceId: string | undefined, messages: MastraDBMessage[]) {
