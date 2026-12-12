@@ -1,0 +1,136 @@
+const assert = require('node:assert/strict');
+const console = require('node:console');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { performance } = require('node:perf_hooks');
+const process = require('node:process');
+const { setTimeout: delay } = require('node:timers/promises');
+const { app, BrowserWindow } = require('electron');
+
+const profile = mkdtempSync(join(tmpdir(), 'htp-provider-keys-'));
+app.setPath('userData', profile);
+const entry = `
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {SettingsView} from '/src/renderer/components/SettingsView.tsx';
+import {AppController} from '/src/renderer/state/controller.ts';
+const fixture = window.fixture = {savedProviders:[]};
+// Fake the desktop credential transport only; render the real settings and store.
+window.htp = {
+    providerKeys: async () => ({available:true,savedProviders:fixture.savedProviders}),
+    chatGpt: async () => ({accounts:[]}),
+    onChatGptChanged: () => () => {},
+};
+fixture.app = new AppController();
+fixture.app.set({settings:{classifierModelId:null},models:[],classifierModels:[
+    {id:'typesafe-ai/jev-latest',displayName:'Jev',configured:true},
+]});
+createRoot(document.getElementById('root')).render(React.createElement(SettingsView,{app:fixture.app}));
+`;
+
+async function run() {
+    await app.whenReady();
+    const { createServer } = await import('vite');
+    const server = await createServer({
+        configFile: false,
+        appType: 'custom',
+        server: { host: '127.0.0.1', port: 0, hmr: false },
+        plugins: [
+            {
+                name: 'provider-keys-fixture',
+                resolveId(id) {
+                    if (id === '/__fixture.js') return '\0provider-keys-fixture.js';
+                },
+                load(id) {
+                    if (id === '\0provider-keys-fixture.js') return entry;
+                },
+                configureServer(server) {
+                    server.middlewares.use((req, res, next) => {
+                        if (req.url !== '/') return next();
+                        res.setHeader('Content-Type', 'text/html');
+                        res.end('<div id="root"></div><script type="module" src="/__fixture.js"></script>');
+                    });
+                },
+            },
+        ],
+    });
+    const window = new BrowserWindow({ show: false, webPreferences: { backgroundThrottling: false } });
+    const evaluate = (code) => window.webContents.executeJavaScript(code);
+    const wait = async (code, label) => {
+        const start = performance.now();
+        while (!(await evaluate(code))) {
+            if (performance.now() - start > 10000) throw new Error('Timed out waiting for ' + label);
+            await delay(10);
+        }
+    };
+    const select = 'document.querySelector(\'[aria-label="API key provider"]\')';
+    const label = 'document.querySelector(\'.htp-provider-keys [role="status"]\')?.textContent';
+    const selectProvider = async (provider) => {
+        await evaluate(`{
+            const select = ${select};
+            select.value = ${JSON.stringify(provider)};
+            select.dispatchEvent(new Event('change',{bubbles:true}));
+        }`);
+        await wait(`${select}.value === ${JSON.stringify(provider)}`, 'selected provider');
+    };
+    try {
+        await server.listen();
+        await window.loadURL(server.resolvedUrls.local[0]);
+        await wait('Boolean(document.querySelector(\'[role="tab"]\'))', 'settings');
+        await evaluate(`[...document.querySelectorAll('[role="tab"]')].find(tab=>tab.textContent==='Models').click()`);
+        await wait(`${select} && !${select}.disabled`, 'credential status');
+        await selectProvider('typesafe-ai');
+        await wait(`${label} === 'Using environment or .env'`, 'classifier-only credential label');
+        assert.equal(await evaluate(label), 'Using environment or .env');
+
+        await evaluate('fixture.app.set({classifierModels:[]})');
+        await wait(`${label} === 'No API key'`, 'missing classifier catalog');
+        assert.equal(await evaluate(label), 'No API key');
+        await evaluate(`fixture.app.set({classifierModels:[
+            {id:'typesafe-ai/jev-latest',displayName:'Jev',configured:false},
+            {id:'google/gemini-decision-1',displayName:'Gemini',configured:true},
+        ]})`);
+        await selectProvider('google');
+        await wait(`${label} === 'Using environment or .env'`, 'Google classifier credential');
+        await selectProvider('typesafe-ai');
+        await wait(`${label} === 'No API key'`, 'unconfigured provider isolation');
+        assert.equal(await evaluate(label), 'No API key');
+
+        // Availability is aggregated across chat entries; the first entry may lack credentials.
+        await evaluate(`fixture.app.set({models:[
+            {id:'openai/first',provider:'openai',hasApiKey:false},
+            {id:'openai/second',provider:'openai',hasApiKey:true},
+        ]})`);
+        await selectProvider('openai');
+        await wait(`${label} === 'Using environment or .env'`, 'chat credentials');
+        assert.equal(await evaluate(label), 'Using environment or .env');
+
+        await evaluate(`{
+            fixture.savedProviders = ['google'];
+            [...document.querySelectorAll('[role="tab"]')].find(tab=>tab.textContent==='Agent').click();
+        }`);
+        await wait(
+            'document.querySelector(\'[role="tab"][aria-selected="true"]\')?.textContent === "Agent"',
+            'Agent tab',
+        );
+        await evaluate(`[...document.querySelectorAll('[role="tab"]')].find(tab=>tab.textContent==='Models').click()`);
+        await selectProvider('google');
+        await wait(`${label} === 'Saved securely'`, 'saved credential precedence');
+        assert.equal(await evaluate(label), 'Saved securely');
+        console.log('Provider credentials: classifier-only, missing, unrelated, chat and saved-key labels passed.');
+    } finally {
+        window.destroy();
+        await server.close();
+    }
+}
+
+run()
+    .catch((error) => {
+        console.error(error);
+        process.exitCode = 1;
+    })
+    .finally(() => {
+        rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        app.exit(process.exitCode ?? 0);
+    });
