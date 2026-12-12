@@ -47,6 +47,8 @@ The original transcript remains available in storage after compaction. Observati
 
 If a rolling summary fails or is cancelled, the replacement checkpoint is not committed; the existing context remains available for a later attempt. The strategy change or a new threshold does not retroactively rewrite prior checkpoints.
 
+Incremental tool-result persistence honors the configured transcript payload transforms before the summarizer reads stored history. If covered history is edited or deleted during an agent loop, the stale checkpoint is removed from live context and surviving rows previously hidden by compaction are restored from storage. Current input/response ownership and unrelated processors' pruning are preserved.
+
 ## Reference behavior
 
 These links pin the upstream code used as behavioral references. This application's token counts are local estimates, and its strategies are adaptations rather than drop-in replicas.
