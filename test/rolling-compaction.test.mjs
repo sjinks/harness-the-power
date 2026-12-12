@@ -106,6 +106,141 @@ async function checkpointFixture(t, strategy, resolve, options = {}, MemoryType 
     return { storage, memory, modelGateway, threadId, resourceId, message, config };
 }
 
+for (const strategy of ['pi', 'codex']) {
+    for (const terminal of ['result', 'output-error', 'output-denied']) {
+        test(`${strategy} retains unfinished cross-row exchanges until every call reaches ${terminal}`, async (t) => {
+            const prompts = [];
+            const f = await checkpointFixture(t, strategy, () =>
+                streamedModel(async (prompt) => {
+                    prompts.push(JSON.stringify(prompt));
+                    return [text('Earlier work is complete.')];
+                }),
+            );
+            const invocation = (id, callId, state, second) => {
+                const row = f.message(id, 'assistant', '', second);
+                row.content.parts = [
+                    {
+                        type: 'tool-invocation',
+                        toolInvocation: {
+                            state,
+                            toolCallId: callId,
+                            toolName: 'inspect',
+                            args: {},
+                            ...(state === 'result' ? { result: 'done' } : {}),
+                            ...(state === 'output-error' ? { errorText: 'inspection failed' } : {}),
+                        },
+                    },
+                ];
+                return row;
+            };
+            const protectedRows = [
+                invocation('open-a', 'a', 'call', 2),
+                invocation('open-b', 'b', 'call', 3),
+                f.message('unrelated-signal', 'signal', 'UNFINISHED_SIGNAL_CANARY', 4),
+                invocation('closed-a', 'a', 'result', 5),
+                f.message('newer-user', 'user', 'UNFINISHED_USER_CANARY', 6),
+                f.message('newer-answer', 'assistant', 'UNFINISHED_ANSWER_CANARY', 7),
+            ];
+            await f.memory.saveMessages({
+                messages: [
+                    f.message('older-user', 'user', 'Older task.', 0),
+                    f.message('older-answer', 'assistant', 'Older completed work.', 1),
+                    ...protectedRows,
+                ],
+            });
+            assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
+            const context = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+            for (const row of protectedRows)
+                assert(
+                    context.messages.some((m) => m.id === row.id),
+                    row.id,
+                );
+            assert(!prompts[0].includes('UNFINISHED_SIGNAL_CANARY'));
+            // Retained user requests may appear as bounded summary references;
+            // they must never become covered checkpoint history.
+            const initialThread = await f.memory.getThreadById({ threadId: f.threadId, resourceId: f.resourceId });
+            const initialCovered = initialThread.metadata.htpCompactionCheckpoints[strategy].summarizedMessageIds;
+            for (const row of protectedRows) assert(!initialCovered.includes(row.id), row.id);
+            assert(!prompts[0].includes('UNFINISHED_ANSWER_CANARY'));
+
+            await f.memory.saveMessages({
+                messages: [
+                    invocation('closed-b', 'b', terminal, 8),
+                    f.message('final-user', 'user', 'Latest task.', 9),
+                    f.message('final-answer', 'assistant', 'Latest completed answer.', 10),
+                ],
+            });
+            assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
+            const thread = await f.memory.getThreadById({ threadId: f.threadId, resourceId: f.resourceId });
+            const covered = thread.metadata.htpCompactionCheckpoints[strategy].summarizedMessageIds;
+            for (const id of [...protectedRows.map((m) => m.id), 'closed-b']) assert(covered.includes(id), id);
+        });
+    }
+    for (const retainedSource of ['active', 'pinned']) {
+        test(`${strategy} retains the whole cross-row exchange when its result is ${retainedSource}`, async (t) => {
+            const f = await checkpointFixture(t, strategy, () => streamedModel(async () => [text('Earlier summary.')]));
+            const call = f.message('exchange-call', 'assistant', '', 2);
+            call.content.parts = [
+                {
+                    type: 'tool-invocation',
+                    toolInvocation: {
+                        state: 'call',
+                        toolCallId: 'exchange',
+                        toolName: 'inspect',
+                        args: {},
+                    },
+                },
+            ];
+            const result = f.message(
+                'exchange-result',
+                'assistant',
+                '',
+                4,
+                retainedSource === 'pinned' ? { pinned: true } : undefined,
+            );
+            result.content.parts = [
+                {
+                    type: 'tool-invocation',
+                    toolInvocation: {
+                        state: 'result',
+                        toolCallId: 'exchange',
+                        toolName: 'inspect',
+                        args: {},
+                        result: 'done',
+                    },
+                },
+            ];
+            await f.memory.saveMessages({
+                messages: [
+                    f.message('older-user', 'user', 'Older task.', 0),
+                    f.message('older-answer', 'assistant', 'Older answer.', 1),
+                    call,
+                    f.message('exchange-signal', 'signal', 'Interleaved event.', 3),
+                    result,
+                    f.message('latest-user', 'user', 'Latest task.', 5),
+                    f.message('latest-answer', 'assistant', 'Latest answer.', 6),
+                ],
+            });
+            assert.equal(
+                await f.memory.compact(
+                    f.threadId,
+                    f.resourceId,
+                    undefined,
+                    retainedSource === 'active' ? { activeMessageIds: [result.id] } : {},
+                ),
+                true,
+            );
+            const context = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+            for (const id of ['exchange-call', 'exchange-signal', 'exchange-result']) {
+                assert(
+                    context.messages.some((m) => m.id === id),
+                    id,
+                );
+            }
+        });
+    }
+}
+
 test('incremental compaction persistence honors transcript transforms without redacting the live worker result', async (t) => {
     const summaryPrompts = [];
     let workerCalls = 0;

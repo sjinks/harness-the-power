@@ -38,6 +38,8 @@ interface CompactionCheckpoint {
     summarizedMessageIds: string[];
     /** Detects edits, deletions, or branch changes in the summarized raw messages. */
     summaryDigest: string;
+    /** Absent on legacy checkpoints whose digest includes SDK estimator caches. */
+    digestVersion?: 2;
     summary: string;
     updatedAt: string;
 }
@@ -47,6 +49,8 @@ interface MessageGroup {
     start: number;
     end: number;
     messages: MastraDBMessage[];
+    unfinished: boolean;
+    hasToolInvocation: boolean;
 }
 interface CompactOptions {
     signal?: AbortSignal;
@@ -118,6 +122,7 @@ function checkpointFor(threadMetadata: unknown, strategy: RollingCompactionStrat
         !Array.isArray(value.summarizedMessageIds) ||
         !value.summarizedMessageIds.every((id) => typeof id === 'string') ||
         typeof value.summaryDigest !== 'string' ||
+        (value.digestVersion !== undefined && value.digestVersion !== 2) ||
         typeof value.summary !== 'string' ||
         value.summary.trim().length === 0 ||
         typeof value.updatedAt !== 'string'
@@ -205,14 +210,28 @@ function requiredStateSignalIds(messages: MastraDBMessage[]): Set<string> {
     return required;
 }
 
-/** A stored message is indivisible; tool calls and results in it are never split. */
+/** Keep cross-row tool exchanges indivisible until every invocation terminates. */
 function messageGroups(messages: MastraDBMessage[]): MessageGroup[] {
     const groups: MessageGroup[] = [];
     let start = 0;
+    const pending = new Set<string>();
+    let hasToolInvocation = false;
+    const close = (end: number) => {
+        groups.push({
+            start,
+            end,
+            messages: messages.slice(start, end),
+            unfinished: pending.size > 0,
+            hasToolInvocation,
+        });
+        start = end;
+        hasToolInvocation = false;
+    };
     for (let i = 0; i < messages.length; i++) {
+        if (isUserTurn(messages[i]) && i > start && pending.size === 0) {
+            close(i);
+        }
         const parts = messages[i].content.parts as unknown[];
-        const calls = new Set<string>();
-        const results = new Set<string>();
         for (const value of parts) {
             if (!isRecord(value) || value.type !== 'tool-invocation' || !isRecord(value.toolInvocation)) {
                 continue;
@@ -221,25 +240,99 @@ function messageGroups(messages: MastraDBMessage[]): MessageGroup[] {
             if (typeof invocation.toolCallId !== 'string') {
                 continue;
             }
-            (invocation.state === 'result' ? results : calls).add(invocation.toolCallId);
+            hasToolInvocation = true;
+            if (['result', 'output-error', 'output-denied'].includes(String(invocation.state))) {
+                pending.delete(invocation.toolCallId);
+            } else {
+                pending.add(invocation.toolCallId);
+            }
         }
-        const hasPendingCall = calls.size > 0 && [...calls].some((id) => !results.has(id));
-        if (!hasPendingCall && (calls.size > 0 || results.size > 0 || !isUserTurn(messages[i]))) {
-            groups.push({ start, end: i + 1, messages: messages.slice(start, i + 1) });
-            start = i + 1;
-        } else if (isUserTurn(messages[i]) && i > start) {
-            groups.push({ start, end: i, messages: messages.slice(start, i) });
-            start = i;
+        if (pending.size === 0 && (hasToolInvocation || !isUserTurn(messages[i]))) {
+            close(i + 1);
         }
     }
     if (start < messages.length) {
-        groups.push({ start, end: messages.length, messages: messages.slice(start) });
+        close(messages.length);
     }
     return groups;
 }
 
-function digestMessages(messages: MastraDBMessage[]): string {
-    return createHash('sha256').update(JSON.stringify(messages)).digest('hex');
+function isEstimateEntry(value: unknown): value is Record<string, unknown> & { key: string } {
+    return (
+        isRecord(value) &&
+        typeof value.v === 'number' &&
+        typeof value.source === 'string' &&
+        typeof value.key === 'string' &&
+        typeof value.tokens === 'number'
+    );
+}
+
+function isDerivedEstimate(value: unknown): boolean {
+    return (
+        isEstimateEntry(value) &&
+        /^v\d+:/.test(value.source as string) &&
+        Object.keys(value).every((key) => ['v', 'source', 'key', 'tokens'].includes(key))
+    );
+}
+
+/** Only the SDK-owned estimate slots are bookkeeping; similarly named application data is transcript. */
+function transcriptMetadata(value: unknown): unknown {
+    if (!isRecord(value)) {
+        return value;
+    }
+    const metadata = { ...value };
+    if (isRecord(metadata.mastra)) {
+        const mastra = { ...metadata.mastra };
+        const cache = mastra.tokenEstimate;
+        if (isDerivedEstimate(cache)) {
+            delete mastra.tokenEstimate;
+        } else if (isRecord(cache)) {
+            // The SDK converts a single entry into a keyed map when adding another model's estimate.
+            const entries = isEstimateEntry(cache) ? { [cache.key]: cache } : cache;
+            const retained = Object.fromEntries(
+                Object.entries(entries).filter(([, entry]) => !isDerivedEstimate(entry)),
+            );
+            if (Object.keys(retained).length > 0) {
+                mastra.tokenEstimate = retained;
+            } else {
+                delete mastra.tokenEstimate;
+            }
+        }
+        if (Object.keys(mastra).length > 0) {
+            metadata.mastra = mastra;
+        } else {
+            delete metadata.mastra;
+        }
+    }
+    return Object.keys(metadata).length > 0 ? metadata : undefined;
+}
+
+function digestMessages(messages: MastraDBMessage[], digestVersion: 2 | undefined): string {
+    if (digestVersion === undefined) {
+        return createHash('sha256').update(JSON.stringify(messages)).digest('hex');
+    }
+    const transcript = messages.map((message) => ({
+        ...message,
+        metadata: transcriptMetadata((message as unknown as Record<string, unknown>).metadata),
+        content: {
+            ...message.content,
+            metadata: transcriptMetadata(message.content.metadata),
+            parts: message.content.parts.map((part) => ({
+                ...part,
+                providerMetadata: transcriptMetadata((part as unknown as Record<string, unknown>).providerMetadata),
+            })),
+        },
+    }));
+    const serialized = JSON.stringify(transcript, (_key, value: unknown) =>
+        isRecord(value)
+            ? Object.fromEntries(
+                  Object.keys(value)
+                      .sort()
+                      .map((key) => [key, value[key]]),
+              )
+            : value,
+    );
+    return createHash('sha256').update(serialized).digest('hex');
 }
 
 function sanitizeSummaryValue(value: unknown): unknown {
@@ -287,7 +380,10 @@ function summarizedMessages(
     }
     const wanted = new Set(checkpoint.summarizedMessageIds);
     const summarized = messages.filter((message) => wanted.has(message.id));
-    if (summarized.length !== wanted.size || digestMessages(summarized) !== checkpoint.summaryDigest) {
+    if (
+        summarized.length !== wanted.size ||
+        digestMessages(summarized, checkpoint.digestVersion) !== checkpoint.summaryDigest
+    ) {
         return undefined;
     }
     const boundaryIndex = messages.findIndex((message) => message.id === checkpoint.boundaryMessageId);
@@ -578,16 +674,17 @@ export class RollingMemory extends ContextMemory {
                 }
                 const nextCheckpoint: CompactionCheckpoint = {
                     version: 1,
+                    digestVersion: 2,
                     strategy: this.#config.strategy,
                     boundaryMessageId: boundaryMessage.id,
                     summarizedMessageIds: summarizedIds,
-                    summaryDigest: digestMessages(currentSummarized),
+                    summaryDigest: digestMessages(currentSummarized, 2),
                     summary,
                     updatedAt: new Date().toISOString(),
                 };
                 // Reject a concurrent edit to any source covered while the model was running.
                 const originalSummarized = messages.filter((message) => summarizedIds.includes(message.id));
-                if (digestMessages(originalSummarized) !== nextCheckpoint.summaryDigest || options.signal?.aborted) {
+                if (digestMessages(originalSummarized, 2) !== nextCheckpoint.summaryDigest || options.signal?.aborted) {
                     return emitFailed();
                 }
                 const observationTokens = this.countMessages(
@@ -642,6 +739,19 @@ export class RollingMemory extends ContextMemory {
         for (const id of requiredStateSignalIds(messages)) {
             retained.add(id);
         }
+        // Group before filtering active rows: a retained result may complete a call
+        // stored in an older row, and an unfinished call survives every tail budget.
+        const exchanges = messageGroups(messages);
+        const retainExchanges = () => {
+            for (const group of exchanges) {
+                if (group.unfinished || (group.hasToolInvocation && group.messages.some((m) => retained.has(m.id)))) {
+                    for (const message of group.messages) {
+                        retained.add(message.id);
+                    }
+                }
+            }
+        };
+        retainExchanges();
         const activeMessages = messages.filter((message) => activeIds.has(message.id));
         const candidates = messages.filter((message) => !activeIds.has(message.id));
 
@@ -693,6 +803,7 @@ export class RollingMemory extends ContextMemory {
                     retained.add(message.id);
                 }
             }
+            retainExchanges();
             return retained;
         }
 
@@ -728,6 +839,7 @@ export class RollingMemory extends ContextMemory {
                 retained.add(message.id);
             }
         }
+        retainExchanges();
         return retained;
     }
 

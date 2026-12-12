@@ -49,6 +49,10 @@ If a rolling summary fails or is cancelled, the replacement checkpoint is not co
 
 Incremental tool-result persistence honors the configured transcript payload transforms before the summarizer reads stored history. If covered history is edited or deleted during an agent loop, the stale checkpoint is removed from live context and surviving rows previously hidden by compaction are restored from storage. Current input/response ownership and unrelated processors' pruning are preserved.
 
+Both rolling strategies retain unfinished tool exchanges across stored messages, including intervening events and newer turns, until every call has a result, error, or denial. A retained active or pinned result also retains its corresponding exchange, even with a zero-token tail target.
+
+New checkpoints validate a canonical transcript that excludes the SDK's derived token-estimate caches. Counting attachments or switching models therefore does not invalidate unchanged history. Attachment content, caller-supplied estimates and meaningful metadata still participate in validation. Existing checkpoints retain their original digest validation until a successful compaction writes the new digest format.
+
 ## Reference behavior
 
 These links pin the upstream code used as behavioral references. This application's token counts are local estimates, and its strategies are adaptations rather than drop-in replicas.
