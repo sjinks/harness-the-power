@@ -17,6 +17,7 @@ import type { MastraCompositeStore } from '@mastra/core/storage';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../shared/context-window.js';
 import { CONTINUATION_PROMPT, type RunStatusSnapshot, type RunStopKind, currentRunStop } from '../shared/run-status.js';
 import { RunStatusJournal } from './run-status.js';
+import { guardSessionStartup, steerSession } from './steering.js';
 import { goalMaxRunsFromNative, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../shared/model-router.js';
 import type {
@@ -2150,13 +2151,16 @@ export class WorkspaceManager {
                     const count = (this.#dispatchedTurns.get(threadId)?.count ?? 0) + 1;
                     this.#dispatchedTurns.set(threadId, { count, workspace });
                     const turn = steer
-                        ? session.steer({ content })
-                        : queue
-                          ? session.followUp({ content })
-                          : session.sendMessage({
-                                content,
-                                ...(decision ? { tracingOptions: { metadata: { routerDecision: decision } } } : {}),
-                            });
+                        ? steerSession(session, content)
+                        : guardSessionStartup(session, () => {
+                              if (queue) {
+                                  return session.followUp({ content });
+                              }
+                              return session.sendMessage({
+                                  content,
+                                  ...(decision ? { tracingOptions: { metadata: { routerDecision: decision } } } : {}),
+                              });
+                          });
                     // The turn runs on the session event stream, without delaying the HTTP acknowledgement.
                     void turn
                         .catch((error: unknown) => {
