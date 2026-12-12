@@ -398,15 +398,130 @@ test('decision factory validates each supported provider and required credential
             ),
         );
     }
-    for (const id of [
-        'typesafe-ai/jev-latest',
-        'openai/gpt-6-luna',
-        'anthropic/claude-haiku-4-5-20251001',
-        'google/gemini-decision-1',
-    ]) {
-        assert.doesNotThrow(() => createRouterClassifier(id, () => 'fixture-saved-key'));
-    }
 });
+
+for (const { provider, model, endpoint, header, envKeys, response } of [
+    {
+        provider: 'typesafe-ai',
+        model: 'jev-latest',
+        endpoint: 'https://api.typesafe.ai/v1/systemone',
+        header: 'authorization',
+        envKeys: ['TYPESAFE_AI_API_KEY'],
+        response: (choice) => ({
+            model: 'jev-latest',
+            answers: {
+                route: { type: 'choice', choice, probabilities: { quick: 1, implementation: 0, __no_match__: 0 } },
+            },
+            usage: { input_tokens: 20, output_tokens: 3 },
+        }),
+    },
+    {
+        provider: 'anthropic',
+        model: 'claude-haiku-4-5-20251001',
+        endpoint: 'https://api.anthropic.com/v1/messages',
+        header: 'x-api-key',
+        envKeys: ['ANTHROPIC_API_KEY'],
+        response: (choice) => ({
+            id: 'fixture-message',
+            type: 'message',
+            role: 'assistant',
+            model: 'claude-haiku-4-5-20251001',
+            content: [{ type: 'text', text: JSON.stringify({ q0: choice === 'quick' ? 'c1' : 'unknown' }) }],
+            stop_reason: 'end_turn',
+            stop_sequence: null,
+            usage: { input_tokens: 20, output_tokens: 3 },
+        }),
+    },
+    {
+        provider: 'google',
+        model: 'gemini-decision-1',
+        endpoint: 'https://generativelanguage.googleapis.com/v1beta/decisions',
+        header: 'x-goog-api-key',
+        envKeys: ['GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
+        response: (choice) => ({
+            answers: {
+                route: { type: 'choice', choice, probabilities: { quick: 1, implementation: 0, __no_match__: 0 } },
+            },
+            usage: { total_input_tokens: 20, total_output_tokens: 3 },
+        }),
+    },
+]) {
+    test(`${provider} classifier uses provider-specific saved and environment credentials at its published endpoint`, async (context) => {
+        const keys = [
+            'TYPESAFE_AI_API_KEY',
+            'OPENAI_API_KEY',
+            'ANTHROPIC_API_KEY',
+            'GOOGLE_API_KEY',
+            'GOOGLE_GENERATIVE_AI_API_KEY',
+        ];
+        const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+        for (const key of keys) delete process.env[key];
+        context.after(() => {
+            for (const key of keys) {
+                if (original[key] === undefined) delete process.env[key];
+                else process.env[key] = original[key];
+            }
+        });
+        const requests = [];
+        let choice = 'quick';
+        let failed = false;
+        // Mock only HTTP; the installed provider adapter and Mastra validation run unchanged.
+        context.mock.method(globalThis, 'fetch', async (url, init) => {
+            requests.push({ url: String(url), headers: new Headers(init.headers), body: JSON.parse(init.body) });
+            return failed
+                ? Response.json(
+                      { error: { type: 'authentication_error', message: 'Invalid fixture key' } },
+                      { status: 401 },
+                  )
+                : Response.json(response(choice));
+        });
+        const resolve = (savedKey) =>
+            resolveModelRouter({
+                router,
+                models: allModels,
+                message: 'Explain a word',
+                classifier: () => createRouterClassifier(`${provider}/${model}`, savedKey),
+            });
+        const assertRequest = (key) => {
+            const request = requests.at(-1);
+            assert.equal(request.url, endpoint);
+            assert.equal(request.headers.get(header), header === 'authorization' ? `Bearer ${key}` : key);
+            assert.equal(request.body.model, model);
+        };
+        const assertSelection = (result) => {
+            assert.equal(result.routeName, 'quick');
+            assert.equal(result.modelId, 'openai/gpt-4o');
+            assert.equal(result.fallbackReason, undefined);
+            assert.equal(result.classification.usage.totalTokens, 23);
+        };
+        // Distinct environment values prove saved credentials take precedence.
+        for (const key of envKeys) process.env[key] = 'fixture-env-shadowed';
+        assertSelection(
+            await resolve((requested) => {
+                assert.equal(requested, provider);
+                return requested === provider ? 'fixture-saved-key' : undefined;
+            }),
+        );
+        assertRequest('fixture-saved-key');
+        for (const key of envKeys) delete process.env[key];
+        // Exercise each documented alias independently, including Google's fallback variable.
+        for (const key of envKeys) {
+            process.env[key] = `fixture-${key}`;
+            assertSelection(await resolve(() => undefined));
+            assertRequest(`fixture-${key}`);
+            delete process.env[key];
+        }
+        const savedKey = (requested) => (requested === provider ? 'fixture-saved-key' : undefined);
+        choice = 'unknown';
+        const invalid = await resolve(savedKey);
+        assert.equal(invalid.routeName, 'implementation');
+        assert.equal(invalid.fallbackReason, 'invalid-response');
+        failed = true;
+        const failure = await resolve(savedKey);
+        assert.equal(failure.routeName, 'implementation');
+        assert.equal(failure.fallbackReason, 'provider-error');
+    });
+}
 
 test('native Mastra classifier uses OpenAI Decisions with saved credentials, validates responses and handles refusals', async (context) => {
     const requests = [];

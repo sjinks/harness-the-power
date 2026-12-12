@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProviderKeyStatus } from '../../shared/bridge';
 import type { ModelInfo } from '../../shared/protocol';
+import type { ClassifierModelInfo } from '../api/client';
 import { Alert } from './ui';
 
 export function ProviderKeySettings({
     models,
+    classifierModels,
     active,
 }: {
     readonly models: ModelInfo[];
+    readonly classifierModels: ClassifierModelInfo[];
     readonly active: boolean;
 }): React.ReactNode {
     const bridge = window.htp;
@@ -47,6 +50,9 @@ export function ProviderKeySettings({
     }
     const saved = status?.savedProviders.includes(provider);
     const model = models.find((entry) => entry.provider === provider);
+    const configured =
+        models.some((entry) => entry.provider === provider && entry.hasApiKey) ||
+        classifierModels.some((entry) => entry.id.startsWith(`${provider}/`) && entry.configured);
     const providerName = providers.get(provider);
     const update = async (key: string | null): Promise<void> => {
         setBusy(true);
@@ -101,7 +107,7 @@ export function ProviderKeySettings({
                 </select>
                 {provider && (
                     <span role="status" className="htp-text-muted">
-                        {saved ? 'Saved securely' : model?.hasApiKey ? 'Using environment or .env' : 'No API key'}
+                        {saved ? 'Saved securely' : configured ? 'Using environment or .env' : 'No API key'}
                     </span>
                 )}
             </div>

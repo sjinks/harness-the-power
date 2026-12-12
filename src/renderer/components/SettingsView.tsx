@@ -646,7 +646,11 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                         label="API keys"
                         hint="Saved keys use your system keyring. Environment variables and .env files work as a fallback."
                     >
-                        <ProviderKeySettings models={state.models} active={activeTab === 'models'} />
+                        <ProviderKeySettings
+                            models={state.models}
+                            classifierModels={state.classifierModels}
+                            active={activeTab === 'models'}
+                        />
                     </Row>
                     <Row label="Available providers">
                         {availableProviders.size > 0 ? (
