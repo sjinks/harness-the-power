@@ -7,6 +7,82 @@ const server = await createServer({ configFile: false, server: { middlewareMode:
 after(() => server.close());
 const { SessionConnection } = await server.ssrLoadModule('/src/renderer/hooks/useSession.ts');
 
+function invocationMessage(id, state, result) {
+    return {
+        id,
+        role: 'assistant',
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        content: {
+            format: 2,
+            parts: [
+                {
+                    type: 'tool-invocation',
+                    toolInvocation: {
+                        state,
+                        toolCallId: 'question-1',
+                        toolName: 'ask_user',
+                        args: { question: 'Color?' },
+                        result,
+                    },
+                },
+            ],
+        },
+    };
+}
+
+test('answering a question refreshes its saved invocation state', async (t) => {
+    const question = invocationMessage('assistant-question', 'call');
+    const answered = invocationMessage('assistant-question', 'result', 'User answered: Amber');
+    let onEvent;
+    const messages = [];
+    const session = {
+        state: async () => ({}),
+        listMessages: async () => ({ messages: structuredClone(messages) }),
+        getPermissions: async () => ({}),
+        subscribe: async (options) => {
+            onEvent = options.onEvent;
+            return { unsubscribe() {} };
+        },
+    };
+    const api = {
+        mastra: { getAgentController: () => ({ session: () => session }) },
+        resumeSession: async () => undefined,
+        runStatus: async () => ({ version: 1, current: null, stops: [] }),
+        goal: async () => null,
+        sessionRouting: async () => ({ turns: [] }),
+        contextWindow: async () => null,
+    };
+    session.respondToToolSuspension = async () => {
+        messages[0] = answered;
+    };
+    const connection = new SessionConnection(api, {
+        controllerId: 'controller',
+        threadId: 'thread',
+        onChanged() {},
+        onError(error) {
+            assert.fail(error);
+        },
+    });
+    t.after(() => connection.close());
+    await connection.open();
+    messages.push(question);
+    onEvent({ type: 'message_start', message: question });
+    assert.equal(connection.view.state.liveMessages[0].content.parts[0].toolInvocation.state, 'call');
+
+    await connection.respond('question-1', 'Amber');
+
+    assert.equal(
+        connection.view.state.messages[0].content.parts[0].toolInvocation.state,
+        'result',
+        'the saved invocation reaches its terminal result after the answer is accepted',
+    );
+    assert.equal(
+        connection.view.state.liveMessages[0].content.parts[0].toolInvocation.state,
+        'result',
+        'the matching live copy no longer renders as running',
+    );
+});
+
 test(
     'end-of-turn reload prevents an older context refresh from replacing newer usage',
     { timeout: 10000 },

@@ -63,6 +63,12 @@ export interface SessionViewState {
 
 type MessageUpdate = Extract<KnownAgentControllerEvent, { type: 'message_update' }>['event'];
 
+function isRunningInvocation(state: string): boolean {
+    return (
+        state === 'partial-call' || state === 'call' || state === 'approval-requested' || state === 'approval-responded'
+    );
+}
+
 /** Applies a compact stream delta to its message, as described by the Agent Controller event contract. */
 export function applyMessageUpdate(message: MastraDBMessage, update: MessageUpdate): MastraDBMessage {
     const parts = [...message.content.parts] as MastraDBMessage['content']['parts'];
@@ -609,6 +615,38 @@ export class SessionConnection {
 
     async respond(toolCallId: string, resumeData: SuspensionResume): Promise<void> {
         await this.#session.respondToToolSuspension(toolCallId, resumeData);
+        const history = await this.history();
+        this.view.set((current) => {
+            const settled = history.flatMap((message) =>
+                message.content.parts.flatMap((part) =>
+                    part.type === 'tool-invocation' &&
+                    part.toolInvocation.toolCallId === toolCallId &&
+                    !isRunningInvocation(part.toolInvocation.state)
+                        ? [part.toolInvocation]
+                        : [],
+                ),
+            );
+            if (settled.length === 0) {
+                return {};
+            }
+            const completed = new Map(settled.map((invocation) => [invocation.toolCallId, invocation]));
+            const liveMessages = current.liveMessages.map((message) => {
+                let changed = false;
+                const parts = message.content.parts.map((part) => {
+                    if (part.type !== 'tool-invocation') {
+                        return part;
+                    }
+                    const invocation = completed.get(part.toolInvocation.toolCallId);
+                    if (!invocation) {
+                        return part;
+                    }
+                    changed = true;
+                    return { ...part, toolInvocation: invocation };
+                });
+                return changed ? { ...message, content: { ...message.content, parts } } : message;
+            });
+            return { messages: history, liveMessages };
+        });
     }
 
     /** Switches the agent, adopting its named model only when the user did not explicitly select a model or router. */
