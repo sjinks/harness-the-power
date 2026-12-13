@@ -292,6 +292,10 @@ try {
         'the saved theme to restore before the app starts',
         async () => (await evaluate('document.documentElement.dataset.theme')) === 'amber',
     );
+    await waitFor('the welcome screen after restoring the saved theme', async () => {
+        const body = await text();
+        return body.includes("what's the move") && body.includes('runtime online');
+    });
     console.log('✓ the saved interface theme is restored at startup');
 
     await evaluate("document.querySelector('.htp-composer__input').focus()");
