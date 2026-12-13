@@ -481,7 +481,7 @@ const SCENARIOS: Record<string, Scenario> = {
     },
     slow: {
         chunkDelayInMs: 150,
-        initialDelayInMs: 15_000,
+        initialDelayInMs: 5_000,
         reply: () =>
             `${Array.from(
                 { length: 60 },
