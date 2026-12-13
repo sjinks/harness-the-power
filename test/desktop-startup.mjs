@@ -285,6 +285,15 @@ try {
     await delay(800);
     console.log('✓ the app starts with no folder and shows the welcome screen');
 
+    const initialTheme = await evaluate('document.documentElement.dataset.theme');
+    if (initialTheme !== 'cyan') throw new Error(`Expected the default cyan theme, got ${initialTheme}.`);
+    await evaluate("localStorage.setItem('htp.theme', 'amber'); location.reload()");
+    await waitFor(
+        'the saved theme to restore before the app starts',
+        async () => (await evaluate('document.documentElement.dataset.theme')) === 'amber',
+    );
+    console.log('✓ the saved interface theme is restored at startup');
+
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('/');
     for (const name of ['/compact', '/recap', '/copy', '/export']) {
