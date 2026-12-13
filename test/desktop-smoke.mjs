@@ -501,7 +501,6 @@ try {
             const make = (className) => { const button = document.createElement('button'); button.type = 'button'; button.className = className; button.textContent = 'label'; document.body.append(button); return button; };
             const filled = make('cyber-btn cyber-btn--sm cyber-btn--filled');
             const outlined = make('cyber-btn cyber-btn--sm');
-            const newSession = document.querySelector('.htp-new-session');
             const facts = {
                 filledOnAccent: contrast(getComputedStyle(filled).color, cssColor(getComputedStyle(filled).getPropertyValue('--btn-color'))),
                 accentOnPage: contrast(cssColor(getComputedStyle(outlined).getPropertyValue('--btn-color')), cssColor(getComputedStyle(document.querySelector('.htp-root') ?? document.body).backgroundColor)),
@@ -523,7 +522,7 @@ try {
     const newSessionHoverContrast = await evaluate(`(() => {
         const button = document.querySelector('.htp-new-session');
         const luminance = (color) => color.match(/[\\d.]+/g).slice(0, 3).map(Number).map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; }).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-        const [hi, lo] = [luminance(getComputedStyle(button).color), luminance(getComputedStyle(button, '::before').backgroundColor)].sort((a, b) => b - a);
+        const [hi, lo] = [luminance(getComputedStyle(button).color), luminance(getComputedStyle(button).getPropertyValue('--btn-color'))].sort((a, b) => b - a);
         return { hovered: button.matches(':hover'), ratio: (hi + 0.05) / (lo + 0.05) };
     })()`);
     if (!newSessionHoverContrast.hovered || newSessionHoverContrast.ratio < 4.5) {
