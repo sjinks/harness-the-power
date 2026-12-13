@@ -288,10 +288,14 @@ try {
     const initialTheme = await evaluate('document.documentElement.dataset.theme');
     if (initialTheme !== 'cyan') throw new Error(`Expected the default cyan theme, got ${initialTheme}.`);
     await evaluate("localStorage.setItem('htp.theme', 'amber'); location.reload()");
-    await waitFor(
-        'the saved theme to restore before the app starts',
-        async () => (await evaluate('document.documentElement.dataset.theme')) === 'amber',
-    );
+    await waitFor('the saved theme to restore before the app starts', async () => {
+        try {
+            return (await evaluate('document.documentElement.dataset.theme')) === 'amber';
+        } catch {
+            // Reload briefly leaves DevTools without a document execution context.
+            return false;
+        }
+    });
     await waitFor('the welcome screen after restoring the saved theme', async () => {
         const body = await text();
         return body.includes("what's the move") && body.includes('runtime online');
