@@ -120,13 +120,21 @@ for (const strategy of ['pi', 'codex']) {
         test(`${strategy} splits dense ${kind} by the complete prompt budget without losing source text`, async (t) => {
             const requests = [];
             const counter = new TokenCounter();
+            const denseMeasurements = [];
+            const countString = TokenCounter.prototype.countString;
+            const measure = t.mock.method(TokenCounter.prototype, 'countString', function (text) {
+                if (text.includes('[Message dense-output (assistant), text segment ')) denseMeasurements.push(text);
+                return countString.call(this, text);
+            });
             const f = await fixture(t, strategy, async (_modelId, options) => {
                 requests.push(options.prompt);
-                // A generated checkpoint changes the fixed cost of every later segment.
-                return { text: 'Goal: preserve every exact identifier and unresolved failure. '.repeat(8) };
+                // Both growing and shrinking checkpoints change later fixed costs.
+                const repetitions = [1, 8, 2, 10][Math.min(requests.length - 1, 3)];
+                return { text: 'Goal: preserve every exact identifier and unresolved failure. '.repeat(repetitions) };
             });
             await f.seed(payload);
             assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
+            measure.mock.restore();
             const segments = requests.flatMap((prompt) => {
                 const combined = prompt
                     .map((message) => (message.role === 'system' ? message.content : promptText([message])))
@@ -142,6 +150,14 @@ for (const strategy of ['pi', 'codex']) {
                 return match ? [match[1]] : [];
             });
             assert.ok(segments.length > 1, 'dense output requires more than one model request');
+            assert.ok(
+                denseMeasurements.length <= segments.length + 16,
+                'after the short first message, dense segments reuse measured bounds instead of repeating large probes',
+            );
+            assert.ok(
+                segments.length < 100,
+                'the short first message or final chunk never limits later segments to its remaining length',
+            );
             assert.equal(
                 segments.join(''),
                 JSON.stringify({ id: 'dense-output', role: 'assistant', content: [payload] }),
@@ -152,6 +168,72 @@ for (const strategy of ['pi', 'codex']) {
             assert.ok(!context.messages.some((message) => message.id === 'dense-output'));
         });
     }
+
+    for (const [budget, cap, target] of [
+        [800, 128, 96],
+        [2_000, 300, 225],
+        [40_000, 4096, 3072],
+    ]) {
+        test(`${strategy} gives every summary segment a ${target}-token target below its ${cap}-token cap`, async (t) => {
+            const requests = [];
+            const f = await fixture(
+                t,
+                strategy,
+                async (_modelId, options) => {
+                    requests.push(options);
+                    return { text: 'Prior output inspected; continue the latest request.' };
+                },
+                { budget },
+            );
+            await f.seed('Historical evidence.');
+            assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
+            assert.ok(requests.length > 0);
+            for (const request of requests) {
+                assert.equal(request.maxOutputTokens, cap);
+                assert.ok(promptText(request.prompt).includes(`target at most ${target} tokens`));
+                assert.ok(promptText(request.prompt).includes(`hard output cap of ${cap} tokens`));
+            }
+        });
+    }
+
+    test(`${strategy} rejects capped partial output and preserves the completed checkpoint and raw history`, async (t) => {
+        let truncate = false;
+        let calls = 0;
+        const f = await fixture(t, strategy, async (_modelId, options) => {
+            calls += 1;
+            assert.equal(options.maxOutputTokens, 300);
+            return truncate
+                ? { text: 'PARTIAL_CHECKPOINT_MUST_NOT_COMMIT', reason: 'length' }
+                : { text: 'Completed checkpoint of historical work.' };
+        });
+        await f.seed('Historical evidence.');
+        assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
+        const previous = (await f.memory.getThreadById({ threadId: f.threadId, resourceId: f.resourceId })).metadata
+            .htpCompactionCheckpoints[strategy];
+        await f.memory.saveMessages({
+            messages: [
+                f.message('next-user', 'user', 'Continue the next task.', 4),
+                f.message('next-answer', 'assistant', 'Next task remains active.', 5),
+            ],
+        });
+        const before = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
+        const beforeContext = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+        truncate = true;
+        const callsBefore = calls;
+        assert.equal(await f.memory.compact(f.threadId, f.resourceId), false);
+        assert.equal(
+            calls - callsBefore,
+            1,
+            'truncation stops with bounded work and never accepts a partial checkpoint',
+        );
+        const thread = await f.memory.getThreadById({ threadId: f.threadId, resourceId: f.resourceId });
+        assert.deepEqual(thread.metadata.htpCompactionCheckpoints[strategy], previous);
+        const after = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
+        assert.deepEqual(after.messages, before.messages);
+        const context = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+        assert.deepEqual(context.messages, beforeContext.messages);
+        assert.ok(!JSON.stringify(context.messages).includes('PARTIAL_CHECKPOINT_MUST_NOT_COMMIT'));
+    });
 
     test(`${strategy} bounds an oversized active request reference and leaves its full text live`, async (t) => {
         const requests = [];

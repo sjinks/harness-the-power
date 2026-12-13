@@ -184,8 +184,10 @@ for (const strategy of ['pi', 'codex']) {
                     f.message('older-user', 'user', 'Older task.', 0),
                     f.message('older-answer', 'assistant', 'Older completed work.', 1),
                     ...protectedRows,
-                    f.message('newer-user', 'user', 'Later independent request.', 6),
-                    f.message('newer-answer', 'assistant', 'Later independent answer.', 7),
+                    f.message('middle-user', 'user', 'First independent request.', 6),
+                    f.message('middle-answer', 'assistant', 'First independent answer.', 7),
+                    f.message('newer-user', 'user', 'Later independent request.', 8),
+                    f.message('newer-answer', 'assistant', 'Later independent answer.', 9),
                 ],
             });
             assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
@@ -201,12 +203,13 @@ for (const strategy of ['pi', 'codex']) {
             const initialThread = await f.memory.getThreadById({ threadId: f.threadId, resourceId: f.resourceId });
             const initialCovered = initialThread.metadata.htpCompactionCheckpoints[strategy].summarizedMessageIds;
             for (const row of protectedRows) assert(!initialCovered.includes(row.id), row.id);
+            assert(initialCovered.includes('middle-answer'), 'an intervening completed turn can compact independently');
 
             await f.memory.saveMessages({
                 messages: [
-                    invocation('closed-b', 'b', terminal, 8),
-                    f.message('final-user', 'user', 'Latest task.', 9),
-                    f.message('final-answer', 'assistant', 'Latest completed answer.', 10),
+                    invocation('closed-b', 'b', terminal, 10),
+                    f.message('final-user', 'user', 'Latest task.', 11),
+                    f.message('final-answer', 'assistant', 'Latest completed answer.', 12),
                 ],
             });
             assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);

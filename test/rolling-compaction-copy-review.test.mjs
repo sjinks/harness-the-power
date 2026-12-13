@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { ReadableStream } from 'node:stream/web';
 import test from 'node:test';
 import { MessageList } from '@mastra/core/agent';
 import { LibSQLStore } from '@mastra/libsql';
 import { RollingMemory } from '../dist/runtime/rolling-compaction.js';
 
-async function fixture(t, strategy) {
+async function fixture(t, strategy, tiedCoveredTimestamps = false) {
     const storage = new LibSQLStore({ id: randomUUID(), url: 'file::memory:' });
     await storage.init();
     t.after(() => storage.close());
@@ -70,7 +70,7 @@ async function fixture(t, strategy) {
         threadId,
         resourceId,
         role,
-        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)),
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, tiedCoveredTimestamps && i < 2 ? 0 : i)),
         content: {
             format: 2,
             parts: [{ type: 'text', text: i < 2 ? 'OLD_CONTEXT_CANARY '.repeat(30) : 'Recent request.' }],
@@ -83,7 +83,44 @@ async function fixture(t, strategy) {
     return { memory, storage, config, gateway, threadId, resourceId, messages, checkpoint, summaries: () => summaries };
 }
 
+test('copy retains raw history when covered timestamps have no authoritative tie order', async (t) => {
+    const f = await fixture(t, 'pi', true);
+    assert.equal(f.checkpoint.summarizedMessageIds.length, 2);
+    const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
+    assert.equal(copied.thread.metadata.htpCompactionCheckpoints, undefined);
+    const context = await f.memory.getContext({ threadId: copied.thread.id, resourceId: f.resourceId });
+    assert.equal(context.hasObservations, false);
+    assert.equal(context.messages.length, f.messages.length);
+});
+
 for (const strategy of ['pi', 'codex']) {
+    test(`${strategy} checkpoint transfer reads only covered destination rows and the boundary`, async (t) => {
+        const f = await fixture(t, strategy);
+        const store = await f.memory.getMemoryStore();
+        const list = store.listMessages.bind(store);
+        const bulk = store.listMessagesById.bind(store);
+        const reads = [];
+        store.listMessages = async () => assert.fail('copy must not load either full history');
+        store.listMessagesById = async (args) => {
+            reads.push([...args.messageIds]);
+            const result = await bulk(args);
+            // The public bulk API does not promise transcript order.
+            return { messages: result.messages.toReversed() };
+        };
+        const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
+        assert.deepEqual(reads, [
+            [
+                ...f.checkpoint.summarizedMessageIds.map((id) => copied.messageIdMap[id]),
+                copied.messageIdMap[f.checkpoint.boundaryMessageId],
+            ],
+        ]);
+        store.listMessages = list;
+        store.listMessagesById = bulk;
+        const context = await f.memory.getContext({ threadId: copied.thread.id, resourceId: f.resourceId });
+        assert.equal(context.hasObservations, true);
+        assert.doesNotMatch(JSON.stringify(context.messages), /OLD_CONTEXT_CANARY/);
+    });
+
     test(`${strategy} copies and clones preserve checkpoints across new message and resource identities`, async (t) => {
         const f = await fixture(t, strategy);
         const summariesBefore = f.summaries();
@@ -163,7 +200,7 @@ for (const strategy of ['pi', 'codex']) {
         const f = await fixture(t, strategy);
         const store = await f.memory.getMemoryStore();
         const copyThread = store.copyThread.bind(store);
-        // Inject an edit at the storage boundary after source validation and
+        // Inject an edit at the storage boundary after checkpoint metadata is read and
         // before the actual copy; the copy itself still runs through libsql.
         store.copyThread = async (args) => {
             const original = f.messages.find((message) => message.id === f.checkpoint.summarizedMessageIds[0]);
@@ -179,6 +216,108 @@ for (const strategy of ['pi', 'codex']) {
         const context = await f.memory.getContext({ threadId: copied.thread.id, resourceId: copied.thread.resourceId });
         assert.equal(context.hasObservations, false);
         assert.match(JSON.stringify(context.messages), /RACING_EDIT_CANARY/);
+    });
+}
+
+for (const corruption of [
+    'missing-map',
+    'duplicate-map',
+    'deleted-covered',
+    'deleted-boundary',
+    'wrong-owner',
+    'duplicate-row',
+    'reordered-covered',
+    'duplicate-covered-id',
+    'empty-covered-ids',
+    'boundary-overlaps-covered',
+]) {
+    test(`copy omits the checkpoint for ${corruption}`, async (t) => {
+        const f = await fixture(t, 'pi');
+        const store = await f.memory.getMemoryStore();
+        const copy = store.copyThread.bind(store);
+        const bulk = store.listMessagesById.bind(store);
+        if (['duplicate-covered-id', 'empty-covered-ids', 'boundary-overlaps-covered'].includes(corruption)) {
+            const checkpoint = structuredClone(f.checkpoint);
+            if (corruption === 'duplicate-covered-id')
+                checkpoint.summarizedMessageIds.push(checkpoint.summarizedMessageIds[0]);
+            if (corruption === 'empty-covered-ids') checkpoint.summarizedMessageIds = [];
+            if (corruption === 'boundary-overlaps-covered')
+                checkpoint.boundaryMessageId = checkpoint.summarizedMessageIds[0];
+            await f.memory.updateThreadMetadata({
+                threadId: f.threadId,
+                resourceId: f.resourceId,
+                update: () => ({ htpCompactionCheckpoints: { pi: checkpoint } }),
+            });
+        }
+        let copiedIds;
+        store.copyThread = async (args) => {
+            const result = await copy(args);
+            copiedIds = f.checkpoint.summarizedMessageIds.map((id) => result.messageIdMap[id]);
+            if (corruption === 'missing-map') delete result.messageIdMap[f.checkpoint.summarizedMessageIds[0]];
+            if (corruption === 'duplicate-map') result.messageIdMap[f.checkpoint.boundaryMessageId] = copiedIds[0];
+            if (corruption === 'deleted-covered' || corruption === 'deleted-boundary') {
+                await f.memory.deleteMessages([
+                    corruption === 'deleted-covered'
+                        ? copiedIds[0]
+                        : result.messageIdMap[f.checkpoint.boundaryMessageId],
+                ]);
+            }
+            return result;
+        };
+        store.listMessagesById = async (args) => {
+            const result = await bulk(args);
+            if (corruption === 'wrong-owner')
+                result.messages.find((row) => row.id === copiedIds[0]).threadId = f.threadId;
+            if (corruption === 'duplicate-row')
+                result.messages.push(result.messages.find((row) => row.id === copiedIds[0]));
+            if (corruption === 'reordered-covered') {
+                const row = result.messages.find((item) => item.id === copiedIds[0]);
+                row.createdAt = new Date('2027-01-01');
+            }
+            return result;
+        };
+        const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
+        assert.equal(copied.thread.metadata.htpCompactionCheckpoints, undefined);
+        assert.ok(
+            await f.memory.getThreadById({ threadId: copied.thread.id }),
+            'invalid checkpoint keeps the raw copy',
+        );
+    });
+}
+
+for (const changed of [false, true]) {
+    test(`legacy strict digests ${changed ? 'reject estimator metadata changes' : 'transfer unchanged rows'}`, async (t) => {
+        const f = await fixture(t, 'pi');
+        const store = await f.memory.getMemoryStore();
+        const { messages } = await store.listMessages({ threadId: f.threadId, perPage: false });
+        const covered = messages.filter((message) => f.checkpoint.summarizedMessageIds.includes(message.id));
+        const legacy = { ...f.checkpoint };
+        delete legacy.digestVersion;
+        legacy.summaryDigest = createHash('sha256').update(JSON.stringify(covered)).digest('hex');
+        await f.memory.updateThreadMetadata({
+            threadId: f.threadId,
+            resourceId: f.resourceId,
+            update: () => ({ htpCompactionCheckpoints: { pi: legacy } }),
+        });
+        if (changed) {
+            const row = covered[0];
+            await f.memory.saveMessages({
+                messages: [
+                    {
+                        ...row,
+                        content: {
+                            ...row.content,
+                            metadata: {
+                                mastra: { tokenEstimate: { v: 1, source: 'v1:fixture', key: 'fixture', tokens: 1 } },
+                            },
+                        },
+                    },
+                ],
+            });
+        }
+        const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
+        assert.equal(Boolean(copied.thread.metadata.htpCompactionCheckpoints), !changed);
+        if (!changed) assert.equal(copied.thread.metadata.htpCompactionCheckpoints.pi.digestVersion, 2);
     });
 }
 
@@ -218,11 +357,10 @@ for (const failure of ['write-rejected', 'write-missing', 'read-rejected']) {
         const destination = randomUUID();
         const injected = new Error(`Injected ${failure}`);
         const update = f.memory.updateThreadMetadata.bind(f.memory);
-        const list = store.listMessages.bind(store);
+        const list = store.listMessagesById.bind(store);
         if (failure === 'read-rejected') {
-            store.listMessages = async (args) => {
-                if (args.threadId === destination) throw injected;
-                return list(args);
+            store.listMessagesById = async () => {
+                throw injected;
             };
         } else {
             f.memory.updateThreadMetadata = async (args) => {
@@ -235,7 +373,7 @@ for (const failure of ['write-rejected', 'write-missing', 'read-rejected']) {
             f.memory.copyThread({ sourceThreadId: f.threadId, newThreadId: destination }),
             failure === 'write-missing' ? /could not retain its compaction checkpoint/ : (error) => error === injected,
         );
-        store.listMessages = list;
+        store.listMessagesById = list;
         f.memory.updateThreadMetadata = update;
         assert.equal(await store.getThreadById({ threadId: destination }), null);
         assert.equal((await store.listMessages({ threadId: destination, perPage: false })).messages.length, 0);
@@ -247,6 +385,18 @@ for (const failure of ['write-rejected', 'write-missing', 'read-rejected']) {
         );
     });
 }
+
+test('a rejected native copy never removes a pre-existing destination', async (t) => {
+    const f = await fixture(t, 'pi');
+    const destination = randomUUID();
+    await f.memory.createThread({ threadId: destination, resourceId: f.resourceId, metadata: { keep: true } });
+    const before = await f.memory.getThreadById({ threadId: destination });
+    await assert.rejects(
+        f.memory.copyThread({ sourceThreadId: f.threadId, newThreadId: destination }),
+        /already exists/,
+    );
+    assert.deepEqual(await f.memory.getThreadById({ threadId: destination }), before);
+});
 
 test('copy cleanup failure preserves both transfer and cleanup errors', async (t) => {
     const f = await fixture(t, 'pi');
