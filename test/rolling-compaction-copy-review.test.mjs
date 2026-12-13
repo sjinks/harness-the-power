@@ -85,12 +85,133 @@ async function fixture(t, strategy, tiedCoveredTimestamps = false) {
 
 test('copy retains raw history when covered timestamps have no authoritative tie order', async (t) => {
     const f = await fixture(t, 'pi', true);
+    const diagnostics = [];
+    t.mock.method(f.memory.logger, 'debug', (_message, context) => diagnostics.push(context));
     assert.equal(f.checkpoint.summarizedMessageIds.length, 2);
     const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
     assert.equal(copied.thread.metadata.htpCompactionCheckpoints, undefined);
     const context = await f.memory.getContext({ threadId: copied.thread.id, resourceId: f.resourceId });
     assert.equal(context.hasObservations, false);
     assert.equal(context.messages.length, f.messages.length);
+    assert.deepEqual(diagnostics, [
+        {
+            strategy: 'pi',
+            sourceThreadId: f.threadId,
+            threadId: copied.thread.id,
+            reason: 'ambiguous covered timestamp order',
+        },
+    ]);
+});
+
+test('a throwing skip diagnostic keeps the raw copied thread usable', async (t) => {
+    const f = await fixture(t, 'pi', true);
+    // Only the diagnostic sink fails; the copy and its retained rows use libsql.
+    t.mock.method(f.memory.logger, 'debug', () => {
+        throw new Error('Diagnostic sink unavailable');
+    });
+    const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
+    assert.equal(copied.thread.metadata.htpCompactionCheckpoints, undefined);
+    assert.ok(await f.memory.getThreadById({ threadId: copied.thread.id }));
+    const context = await f.memory.getContext({ threadId: copied.thread.id, resourceId: f.resourceId });
+    assert.equal(context.hasObservations, false);
+    assert.equal(context.messages.length, 4);
+    assert.match(JSON.stringify(context.messages), /OLD_CONTEXT_CANARY/);
+});
+
+for (const duplicate of [false, true]) {
+    test(`copy reads more than 500 covered rows and ${duplicate ? 'rejects cross-batch duplicates' : 'transfers the checkpoint'}`, async (t) => {
+        const f = await fixture(t, 'pi');
+        await f.memory.deleteMessages(f.messages.map((message) => message.id));
+        const messages = Array.from({ length: 503 }, (_, index) => ({
+            ...f.messages[index % 2],
+            id: `batch-${index}`,
+            createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)),
+        }));
+        await f.memory.saveMessages({ messages });
+        const store = await f.memory.getMemoryStore();
+        const stored = await store.listMessages({ threadId: f.threadId, perPage: false });
+        const covered = stored.messages.slice(0, 501);
+        await f.memory.updateThreadMetadata({
+            threadId: f.threadId,
+            resourceId: f.resourceId,
+            update: () => ({
+                htpCompactionCheckpoints: {
+                    pi: {
+                        ...f.checkpoint,
+                        digestVersion: undefined,
+                        summarizedMessageIds: covered.map((message) => message.id),
+                        boundaryMessageId: 'batch-501',
+                        summaryDigest: createHash('sha256').update(JSON.stringify(covered)).digest('hex'),
+                    },
+                },
+            }),
+        });
+        const bulk = store.listMessagesById.bind(store);
+        const reads = [];
+        let firstRow;
+        // Inject a backend duplicate across batches; all actual rows and the copy
+        // still come from libsql. The public bulk API has no ordering contract.
+        store.listMessagesById = async (args) => {
+            reads.push([...args.messageIds]);
+            const result = await bulk(args);
+            if (!firstRow) firstRow = result.messages[0];
+            else if (duplicate) result.messages.push(firstRow);
+            return { messages: result.messages.toReversed() };
+        };
+        const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
+        store.listMessagesById = bulk;
+        assert.deepEqual(
+            reads.map((ids) => ids.length),
+            [500, 2],
+        );
+        assert.deepEqual(
+            reads.flat(),
+            messages.slice(0, 502).map((message) => copied.messageIdMap[message.id]),
+        );
+        const context = await f.memory.getContext({ threadId: copied.thread.id, resourceId: f.resourceId });
+        assert.equal(context.hasObservations, !duplicate);
+        assert.equal(context.messages.length, duplicate ? 503 : 2);
+        if (duplicate) assert.equal(copied.thread.metadata.htpCompactionCheckpoints, undefined);
+        else assert.equal(copied.thread.metadata.htpCompactionCheckpoints.pi.summarizedMessageIds.length, 501);
+        const raw = await store.listMessages({ threadId: copied.thread.id, perPage: false });
+        assert.equal(raw.messages.length, 503, 'transfer never removes raw history');
+    });
+}
+
+test('copy transfers codex independently when only the pi checkpoint has tied covered timestamps', async (t) => {
+    const f = await fixture(t, 'pi', true);
+    const store = await f.memory.getMemoryStore();
+    const { messages } = await store.listMessages({ threadId: f.threadId, perPage: false });
+    const first = messages.find((message) => message.id === f.checkpoint.summarizedMessageIds[0]);
+    await f.memory.updateThreadMetadata({
+        threadId: f.threadId,
+        resourceId: f.resourceId,
+        update: () => ({
+            htpCompactionCheckpoints: {
+                pi: f.checkpoint,
+                codex: {
+                    ...f.checkpoint,
+                    strategy: 'codex',
+                    digestVersion: undefined,
+                    summarizedMessageIds: [first.id],
+                    boundaryMessageId: f.checkpoint.summarizedMessageIds[1],
+                    summaryDigest: createHash('sha256')
+                        .update(JSON.stringify([first]))
+                        .digest('hex'),
+                },
+            },
+        }),
+    });
+    const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
+    assert.equal(copied.thread.metadata.htpCompactionCheckpoints.pi, undefined);
+    assert.deepEqual(copied.thread.metadata.htpCompactionCheckpoints.codex.summarizedMessageIds, [
+        copied.messageIdMap[first.id],
+    ]);
+    const codex = new RollingMemory(f.storage, [f.gateway], { ...f.config, strategy: 'codex' });
+    const context = await codex.getContext({ threadId: copied.thread.id, resourceId: f.resourceId });
+    assert.equal(context.hasObservations, true);
+    assert.equal(context.messages.length, 3);
+    assert.equal((await store.listMessages({ threadId: copied.thread.id, perPage: false })).messages.length, 4);
 });
 
 for (const strategy of ['pi', 'codex']) {
@@ -220,6 +341,7 @@ for (const strategy of ['pi', 'codex']) {
 }
 
 for (const corruption of [
+    'missing-map-object',
     'missing-map',
     'duplicate-map',
     'deleted-covered',
@@ -233,6 +355,8 @@ for (const corruption of [
 ]) {
     test(`copy omits the checkpoint for ${corruption}`, async (t) => {
         const f = await fixture(t, 'pi');
+        const diagnostics = [];
+        t.mock.method(f.memory.logger, 'debug', (_message, context) => diagnostics.push(context));
         const store = await f.memory.getMemoryStore();
         const copy = store.copyThread.bind(store);
         const bulk = store.listMessagesById.bind(store);
@@ -253,6 +377,7 @@ for (const corruption of [
         store.copyThread = async (args) => {
             const result = await copy(args);
             copiedIds = f.checkpoint.summarizedMessageIds.map((id) => result.messageIdMap[id]);
+            if (corruption === 'missing-map-object') delete result.messageIdMap;
             if (corruption === 'missing-map') delete result.messageIdMap[f.checkpoint.summarizedMessageIds[0]];
             if (corruption === 'duplicate-map') result.messageIdMap[f.checkpoint.boundaryMessageId] = copiedIds[0];
             if (corruption === 'deleted-covered' || corruption === 'deleted-boundary') {
@@ -278,6 +403,27 @@ for (const corruption of [
         };
         const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
         assert.equal(copied.thread.metadata.htpCompactionCheckpoints, undefined);
+        const expectedReasons = {
+            'missing-map-object': 'missing message ID map',
+            'missing-map': 'incomplete or ambiguous message ID map',
+            'duplicate-map': 'incomplete or ambiguous message ID map',
+            'deleted-covered': 'missing, duplicate or foreign destination row',
+            'deleted-boundary': 'missing, duplicate or foreign destination row',
+            'wrong-owner': 'missing, duplicate or foreign destination row',
+            'duplicate-row': 'missing, duplicate or foreign destination row',
+            'reordered-covered': 'source digest mismatch',
+            'duplicate-covered-id': 'incomplete or ambiguous message ID map',
+            'empty-covered-ids': 'incomplete or ambiguous message ID map',
+            'boundary-overlaps-covered': 'incomplete or ambiguous message ID map',
+        };
+        assert.deepEqual(diagnostics, [
+            {
+                strategy: 'pi',
+                sourceThreadId: f.threadId,
+                threadId: copied.thread.id,
+                reason: expectedReasons[corruption],
+            },
+        ]);
         assert.ok(
             await f.memory.getThreadById({ threadId: copied.thread.id }),
             'invalid checkpoint keeps the raw copy',

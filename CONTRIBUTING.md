@@ -63,7 +63,8 @@ against the installed implementation before accepting the update:
 - Token-estimator bookkeeping locations and entry shapes remain compatible with canonical checkpoint digests;
   meaningful attachment content and caller metadata must still invalidate edited history.
 
-Run the rolling compaction, lifecycle, summary, copy, cache and controller fixtures, along with the native
+Run the rolling compaction, lifecycle, summary, copy, cache, persistence
+(`test/rolling-compaction-persistence-review.test.mjs`) and controller fixtures, along with the native
 observation fixture and full repository checks above. These tests exercise real SDK/storage/controller paths;
 keep their assertions when adapting to an API change rather than disabling the affected compaction behavior.
 

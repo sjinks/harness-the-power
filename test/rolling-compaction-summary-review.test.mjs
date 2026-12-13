@@ -196,6 +196,123 @@ for (const strategy of ['pi', 'codex']) {
         });
     }
 
+    test(`${strategy} retries only the truncated segment with a smaller target and commits completed output`, async (t) => {
+        const requests = [];
+        const counter = new TokenCounter();
+        const f = await fixture(t, strategy, async (_modelId, options) => {
+            requests.push(promptText(options.prompt));
+            assert.equal(options.maxOutputTokens, 300);
+            const completePrompt = options.prompt
+                .map((message) => (message.role === 'system' ? message.content : promptText([message])))
+                .join('\n');
+            assert.ok(counter.countString(completePrompt) <= 1_000, 'each attempt fits the complete input budget');
+            return requests.length === 2
+                ? { text: 'PARTIAL_MUST_NOT_COMMIT', reason: 'length' }
+                : { text: 'Complete summary preserving earlier facts.' };
+        });
+        await f.seed('Historical evidence.');
+        const rawBefore = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
+        assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
+        assert.equal(requests.length, strategy === 'pi' ? 3 : 4, 'completed first segment is not generated again');
+        assert.match(requests[1], /target at most 225 tokens/);
+        assert.match(requests[2], /target at most 112 tokens/);
+        assert.equal(
+            requests[2].replace('target at most 112 tokens', 'target at most 225 tokens'),
+            requests[1],
+            'retry preserves the same segment, previous checkpoint and references',
+        );
+        const thread = await f.memory.getThreadById({ threadId: f.threadId });
+        assert.equal(
+            thread.metadata.htpCompactionCheckpoints[strategy].summary,
+            'Complete summary preserving earlier facts.',
+        );
+        const context = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+        assert.equal(context.hasObservations, true);
+        assert.doesNotMatch(JSON.stringify(context), /PARTIAL_MUST_NOT_COMMIT/);
+        const rawAfter = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
+        assert.deepEqual(rawAfter.messages, rawBefore.messages);
+    });
+
+    for (const failure of ['cancelled', 'error', 'content-filter', 'empty']) {
+        test(`${strategy} does not retry a ${failure} summary`, async (t) => {
+            const abort = new AbortController();
+            let calls = 0;
+            const f = await fixture(t, strategy, async () => {
+                calls++;
+                if (failure === 'error') throw new Error('Provider unavailable');
+                if (failure === 'cancelled') abort.abort();
+                return {
+                    text: failure === 'empty' ? '' : 'Incomplete summary',
+                    reason:
+                        failure === 'cancelled' ? 'length' : failure === 'content-filter' ? 'content-filter' : 'stop',
+                };
+            });
+            await f.seed('Historical evidence.');
+            assert.equal(await f.memory.compact(f.threadId, f.resourceId, undefined, { signal: abort.signal }), false);
+            assert.equal(calls, 1);
+            assert.equal(
+                (await f.memory.getThreadById({ threadId: f.threadId })).metadata?.htpCompactionCheckpoints,
+                undefined,
+            );
+            assert.equal(
+                (await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId })).messages.length,
+                4,
+            );
+        });
+    }
+
+    test(`${strategy} rejects length-truncated tool calls without retrying or changing history`, async (t) => {
+        let calls = 0;
+        const f = await fixture(t, strategy, async () => {
+            calls++;
+            return { call: true, reason: 'length' };
+        });
+        await f.seed('Historical evidence.');
+        const before = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
+        const beforeContext = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+        assert.equal(await f.memory.compact(f.threadId, f.resourceId), false);
+        assert.equal(calls, 1, 'a tool call makes length-truncated output ineligible for retry');
+        assert.equal(
+            (await f.memory.getThreadById({ threadId: f.threadId })).metadata?.htpCompactionCheckpoints,
+            undefined,
+        );
+        const after = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
+        assert.deepEqual(after.messages, before.messages);
+        const context = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+        assert.deepEqual(context.messages, beforeContext.messages);
+    });
+
+    test(`${strategy} cancellation between summary attempts prevents retry and preserves history`, async (t) => {
+        const abort = new AbortController();
+        let calls = 0;
+        const f = await fixture(t, strategy, async () => {
+            calls++;
+            return { text: 'TRUNCATED_INTERNAL_SUMMARY', reason: 'length' };
+        });
+        f.memory.__setLogger({
+            debug(message) {
+                if (message === 'Retrying truncated compaction summary with a smaller target') abort.abort();
+            },
+            info() {},
+            warn() {},
+            error() {},
+        });
+        await f.seed('Historical evidence.');
+        const before = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
+        const beforeContext = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+        assert.equal(await f.memory.compact(f.threadId, f.resourceId, undefined, { signal: abort.signal }), false);
+        assert.equal(abort.signal.aborted, true, 'cancellation happens after the first truncation is recognized');
+        assert.equal(calls, 1, 'cancellation before the retry prevents a second provider request');
+        assert.equal(
+            (await f.memory.getThreadById({ threadId: f.threadId })).metadata?.htpCompactionCheckpoints,
+            undefined,
+        );
+        const after = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
+        assert.deepEqual(after.messages, before.messages);
+        const context = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+        assert.deepEqual(context.messages, beforeContext.messages);
+    });
+
     test(`${strategy} rejects capped partial output and preserves the completed checkpoint and raw history`, async (t) => {
         let truncate = false;
         let calls = 0;
@@ -223,7 +340,7 @@ for (const strategy of ['pi', 'codex']) {
         assert.equal(await f.memory.compact(f.threadId, f.resourceId), false);
         assert.equal(
             calls - callsBefore,
-            1,
+            2,
             'truncation stops with bounded work and never accepts a partial checkpoint',
         );
         const thread = await f.memory.getThreadById({ threadId: f.threadId, resourceId: f.resourceId });
@@ -325,7 +442,7 @@ test('an input budget below required summary overhead fails explicitly without c
 });
 
 test(
-    'summary uses a distinct native run while the parent registration and tracing remain alive',
+    'summary retries use distinct native runs while the parent registration and tracing remain alive',
     { timeout: 10_000 },
     async (t) => {
         const events = [];
@@ -346,13 +463,19 @@ test(
             await observability.shutdown();
         });
         let workerSteps = 0;
+        let summaryCalls = 0;
         let parentContext;
         let contextAfterSummary;
         let compacted;
         const parentRunId = randomUUID();
         const requestContext = new RequestContext();
         const f = await fixture(t, 'pi', async (modelId) => {
-            if (modelId === 'summary') return { text: 'Historical work inspected.' };
+            if (modelId === 'summary') {
+                summaryCalls++;
+                return summaryCalls === 1
+                    ? { text: 'TRUNCATED_INTERNAL_SUMMARY', reason: 'length' }
+                    : { text: 'Historical work inspected.' };
+            }
             workerSteps += 1;
             if (workerSteps === 1) {
                 parentContext = mastra.__getRunTracingContext(parentRunId);
@@ -391,7 +514,8 @@ test(
             .getAgent('worker')
             .stream('Checkpoint then finish.', { runId: parentRunId, maxSteps: 3, requestContext });
         await output.consumeStream();
-        assert.match(await output.text, /Parent completed after compaction/);
+        assert.equal(await output.text, 'Parent completed after compaction.');
+        assert.ok(summaryCalls >= 2, 'native compaction completes after retrying the truncated first segment');
         assert.equal(compacted, true);
         assert.equal(
             requestContext.get(MASTRA_THREAD_ID_KEY),
@@ -417,5 +541,14 @@ test(
             'summary tracing stays linked to the parent trace',
         );
         assert.ok(summaries.every((span) => span.metadata.parentRunId === parentRunId));
+        const summaryRuns = [
+            ...new Map(summaries.filter((span) => span.type === 'agent_run').map((span) => [span.id, span])).values(),
+        ];
+        assert.equal(summaryRuns.length, summaryCalls, 'every summary attempt has its own native agent span');
+        assert.equal(new Set(summaryRuns.map((span) => span.metadata.runId)).size, summaryCalls);
+        assert.ok(
+            summaryRuns.every((span) => typeof span.metadata.runId === 'string' && span.metadata.runId !== parentRunId),
+            'neither summary attempt reuses the live parent run identity',
+        );
     },
 );
