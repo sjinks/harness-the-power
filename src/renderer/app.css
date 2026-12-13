@@ -364,6 +364,25 @@ button {
     max-width: 60rem;
 }
 
+.htp-router-editor__fields.htp-stack {
+    gap: var(--space-md);
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.htp-router-editor .htp-router-editor__route.htp-stack {
+    gap: var(--space-md);
+    margin: 0;
+    padding: var(--space-md);
+    border: 1px solid var(--htp-line);
+}
+
+.htp-router-editor__route > legend {
+    padding-inline: var(--space-xs);
+    color: var(--color-text-secondary);
+}
+
 .htp-row--wrap {
     flex-wrap: wrap;
     row-gap: var(--space-2xs);
