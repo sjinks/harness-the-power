@@ -500,6 +500,20 @@ export interface AppSettings extends ExecutionSettings {
     compactionThresholdPercent: number;
     /** Null or omitted follows the session's model. */
     compactionModelId?: string | null;
+    /** Omitted settings retain the existing Observational Memory behavior. */
+    compactionStrategy?: import('./compaction.js').CompactionStrategy;
+    /** Null follows the Observer model. */
+    compactionReflectorModelId?: string | null;
+    /** Null preserves the model-aware legacy threshold calculation. Values count tokens. */
+    compactionMessageTokens?: number | null;
+    compactionObservationTokens?: number | null;
+    compactionCaveman?: boolean;
+    compactionObserveAttachments?: import('./compaction.js').ObserveAttachments;
+    compactionReserveTokens?: number;
+    compactionKeepRecentTokens?: number;
+    /** Null uses the Codex-style 90% trigger; a number caps that trigger. */
+    compactionCodexMaxTokens?: number | null;
+    compactionCodexKeepUserTokens?: number;
     /**
      * Whether the agent has Code Mode: one tool through which it writes a TypeScript program that combines the
      * reading tools. Off when omitted.
