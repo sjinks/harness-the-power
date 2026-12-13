@@ -387,6 +387,13 @@ try {
         await type(needle);
         await delay(400);
         const rows = await menuRows();
+        facts.modelSearch = {
+            needle,
+            rows,
+            input: await evaluate(
+                "(() => { const input = document.querySelector('.htp-menu--floating input[type=search]'); return { value: input?.value, focused: document.activeElement === input }; })()",
+            ),
+        };
         if (choose) {
             if (typeof choose === 'string') {
                 await waitFor(`the ${choose} model option`, () =>
@@ -418,14 +425,14 @@ try {
     console.log('✓ without a project the prompt box offers models');
 
     const reasoningPicker = '.htp-composer [title="Reasoning effort"]';
-    await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    await searchModels('.htp-composer', 'openai/gpt-5.4', { choose: 'gpt-5.4' });
     await click(reasoningPicker, 'Default');
     const efforts = await menuRows();
-    if (efforts.join() !== 'Default,Minimal,Low,Medium,High') {
-        throw new Error(`The reasoning picker should show the levels GPT-5 accepts: ${JSON.stringify(efforts)}`);
+    if (efforts.join() !== 'Default,None,Low,Medium,High,Extra high') {
+        throw new Error(`The reasoning picker should show the levels GPT-5.4 accepts: ${JSON.stringify(efforts)}`);
     }
-    await click('.htp-menu--floating [role=menuitem]', 'Minimal');
-    await waitFor('the draft reasoning effort to update', () => centerOf(reasoningPicker, 'Minimal'));
+    await click('.htp-menu--floating [role=menuitem]', 'None');
+    await waitFor('the draft reasoning effort to update', () => centerOf(reasoningPicker, 'None'));
     await searchModels('.htp-composer', 'scripted', { choose: true });
     if (await centerOf(reasoningPicker)) {
         throw new Error('The scripted model should not show a reasoning effort picker.');
@@ -724,7 +731,7 @@ try {
     await setTracing(false);
     console.log('✓ /export jsonl includes recorded system messages and one record per text message');
 
-    await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    await searchModels('.htp-composer', 'openai/gpt-5.4', { choose: 'gpt-5.4' });
     await click(reasoningPicker, 'Default');
     await click('.htp-menu--floating [role=menuitem]', 'Medium');
     await waitFor('the live reasoning effort to update', () => centerOf(reasoningPicker, 'Medium'));
@@ -763,7 +770,7 @@ try {
         centerOf('.htp-composer span.htp-chip', 'Reasoning · Default'),
     );
     await waitFor('the routed turn to finish', () => centerOf('.htp-composer .htp-send', 'Send'));
-    await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    await searchModels('.htp-composer', 'openai/gpt-5.4', { choose: 'gpt-5.4' });
     await waitFor('a concrete model to restore the editable reasoning picker', () =>
         centerOf(reasoningPicker, 'Default'),
     );

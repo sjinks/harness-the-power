@@ -323,8 +323,14 @@ try {
             }
         }
         await shot('99-failure');
+        const composerFacts = await evaluate(`Array.from(document.querySelectorAll('.htp-composer')).map((composer) => {
+            const input = composer.querySelector('.htp-composer__input');
+            const send = composer.querySelector('.htp-send');
+            return { className: composer.className, visible: composer.getBoundingClientRect().height > 0,
+                value: input?.value, disabled: input?.disabled, focused: document.activeElement === input, sendDisabled: send?.disabled };
+        })`);
         throw new Error(
-            `Timed out waiting for: ${label}\nPage text: ${(await text()).slice(0, 1200)}\nProblems: ${problems.join('\n')}`,
+            `Timed out waiting for: ${label}\nComposers: ${JSON.stringify(composerFacts)}\nPage text: ${(await text()).slice(0, 1200)}\nProblems: ${problems.join('\n')}`,
         );
     };
     const press = async (key, code, keyCode, modifiers = 0) => {
@@ -383,7 +389,7 @@ try {
     /** Centre and edges of the first element matching `selector`, or `null` when there is none. */
     const placeOf = (selector) =>
         evaluate(
-            `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
+            `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
         );
     /** The open menu: where it is, whether it is inside the window, and whether a pointer reaches its first row. */
     const menuFacts = () =>
@@ -677,7 +683,11 @@ try {
     // A checkout with provider keys in its `.env` lists their models as well, once the workspace is trusted above:
     // that menu is taller than the room under the picker and opens over it, as it should. So the search of the menu,
     // which has the keyboard from the start, narrows the list to the scripted model first.
-    const welcomePicker = await openMenu('.htp-model-picker .cyber-dropdown__trigger');
+    const welcomePicker = await openMenu('.htp-composer--welcome .htp-model-picker .cyber-dropdown__trigger');
+    welcomePicker.menu = await waitFor('the workspace draft model catalog and its reachable first option', async () => {
+        const menu = await menuFacts();
+        return menu?.firstRowReachable ? menu : false;
+    });
     if (!(welcomePicker.menu.inside && welcomePicker.menu.firstRowReachable)) {
         throw new Error(`The model menu is not shown where it can be pointed at: ${JSON.stringify(welcomePicker)}`);
     }
@@ -686,7 +696,13 @@ try {
         'the narrowed model menu under its picker',
         async () => {
             const menu = await menuFacts();
-            return menu && menu.top >= welcomePicker.trigger.bottom && menu.top <= welcomePicker.trigger.bottom + 12
+            // Filtering changes intrinsic width before the placement frame
+            // realigns this end-aligned menu. Wait for both axes before clicking.
+            return menu &&
+                menu.top >= welcomePicker.trigger.bottom &&
+                menu.top <= welcomePicker.trigger.bottom + 12 &&
+                Math.abs(menu.right - welcomePicker.trigger.right) < 1 &&
+                menu.firstRowReachable
                 ? menu
                 : false;
         },
@@ -699,13 +715,22 @@ try {
     const row = await placeOf('.htp-menu--floating [role=menuitem]');
     await clickAt(row.x, row.y);
     await waitFor('the model menu to close after a choice', menuIsClosed, 5000);
-    const chosen = await evaluate("document.querySelector('.htp-model-picker .cyber-dropdown__trigger').innerText");
-    if (!/scripted/i.test(chosen ?? '')) {
-        throw new Error(`A click on a row did not choose that model: ${chosen}`);
-    }
+    await waitFor(
+        'the selected model to appear after saving the draft selection',
+        async () => {
+            const label = await evaluate(
+                "document.querySelector('.htp-composer--welcome .htp-model-picker .cyber-dropdown__trigger')?.innerText",
+            );
+            return /scripted/i.test(label ?? '') ? label : false;
+        },
+        5000,
+    );
     console.log('✓ on the welcome screen the model menu opens under its picker, and a click on a row chooses it');
 
-    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await waitFor('the composer to accept input after saving the draft model', () =>
+        evaluate("Boolean(document.querySelector('.htp-composer--welcome .htp-composer__input:not(:disabled)'))"),
+    );
+    await evaluate("document.querySelector('.htp-composer--welcome .htp-composer__input').focus()");
     await type('List the root files [mock:files]');
     await waitFor('the opening message to be ready to send after model selection', () =>
         evaluate(`(() => {
