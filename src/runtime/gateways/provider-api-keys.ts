@@ -56,11 +56,17 @@ export class ProviderApiKeyGateway extends ModelsDevGateway {
     #catalogLoad: Promise<Record<string, ProviderConfig>> | undefined;
     #nextCatalogLoad = 0;
 
-    constructor(private readonly savedKey: (provider: string) => string | undefined) {
+    constructor(
+        private readonly savedKey: (provider: string) => string | undefined,
+        private readonly providerCatalog?: Record<string, ProviderConfig>,
+    ) {
         super(bundledProviders);
     }
 
     override async fetchProviders(): Promise<Record<string, ProviderConfig>> {
+        if (this.providerCatalog) {
+            return this.providerCatalog;
+        }
         // Mastra treats a supplied gateway as local. Keep the public catalog cached across credential changes.
         if (!this.#catalogLoad && Date.now() >= this.#nextCatalogLoad) {
             this.#catalogLoad = super
