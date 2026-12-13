@@ -26,6 +26,8 @@ interface Scenario {
     reply: (output: unknown, context: string, userText: string) => string;
     /** Pause between the parts of the reply. The `slow` scenario streams for a while, so that a test finds the agent busy. */
     chunkDelayInMs?: number;
+    /** Hold the first response chunk so lifecycle checks can observe a running turn before it finishes. */
+    initialDelayInMs?: number;
     /** Bounded repeated tool calls for stagnation-guard integration fixtures. */
     repeatSteps?: number;
 }
@@ -479,6 +481,7 @@ const SCENARIOS: Record<string, Scenario> = {
     },
     slow: {
         chunkDelayInMs: 150,
+        initialDelayInMs: 15_000,
         reply: () =>
             `${Array.from(
                 { length: 60 },
@@ -738,7 +741,7 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                 stream: simulateReadableStream({
                     chunks: chunks as never,
                     chunkDelayInMs: scenario?.chunkDelayInMs ?? 40,
-                    initialDelayInMs: 0,
+                    initialDelayInMs: scenario?.initialDelayInMs ?? 0,
                 }),
             };
         };
