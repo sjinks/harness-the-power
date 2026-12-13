@@ -2957,3 +2957,19 @@ button {
 .htp-tools__excluded td {
     opacity: 0.5;
 }
+
+.htp-router-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.htp-router-link:hover .htp-truncate,
+.htp-router-link:focus-visible .htp-truncate {
+    color: var(--cyber-cyan);
+    text-decoration: underline;
+}

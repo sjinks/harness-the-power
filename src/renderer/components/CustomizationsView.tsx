@@ -196,25 +196,13 @@ function ModelRoutersTable({
                     {view.modelRouters.map((router) => (
                         <tr key={router.id}>
                             <td>
-                                <NameCell name={router.displayName} detail={router.description ?? router.id} />
+                                <button type="button" className="htp-router-link" onClick={() => onEdit(router)}>
+                                    <NameCell name={router.displayName} detail={router.description ?? router.id} />
+                                </button>
                             </td>
-                            <td>
-                                {router.routes.map((route) => (
-                                    <div key={route.name} title={route.when}>
-                                        <strong>{route.name}</strong> · {route.models.join(' → ')} ·{' '}
-                                        {route.effort ?? 'Default effort'}
-                                    </div>
-                                ))}
-                            </td>
+                            <td>{router.routes.length}</td>
                             <td>
                                 <FileLink path={router.path} home={home} onOpen={open} />
-                                <button
-                                    type="button"
-                                    className="cyber-btn cyber-btn--sm"
-                                    onClick={() => onEdit(router)}
-                                >
-                                    Edit router
-                                </button>
                             </td>
                         </tr>
                     ))}
