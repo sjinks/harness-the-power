@@ -4,9 +4,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { Agent } from '@mastra/core/agent';
+import { Agent, MessageList } from '@mastra/core/agent';
 import { ModelRouterLanguageModel } from '@mastra/core/llm';
 import { LibSQLStore } from '@mastra/libsql';
+import { Memory } from '@mastra/memory';
 import { RollingMemory } from '../dist/runtime/rolling-compaction.js';
 import { CompactionMemory } from '../dist/runtime/compaction.js';
 import { OllamaGateway } from '../dist/runtime/models.js';
@@ -100,6 +101,21 @@ async function fixture(t) {
     return { storage, state, gateway, config, memory, threadId, resourceId, originals, message };
 }
 
+test('rolling persistence explicitly rejects a missing native history processor', async (t) => {
+    const f = await fixture(t);
+    // Simulate a missing SDK dependency, retaining a real live MessageList so
+    // the assertion covers the processor's observable failure boundary.
+    t.mock.method(Memory.prototype, 'getInputProcessors', async () => []);
+    const [projection] = await f.memory.getInputProcessors();
+    const messageList = new MessageList({ threadId: f.threadId, resourceId: f.resourceId });
+    messageList.add([f.message('sealed-response', 'assistant', 'Completed tool output.', 8)], 'response');
+    await assert.rejects(
+        projection.processInputStep({ messageList, stepNumber: 1 }),
+        /requires the message-history persistence processor/,
+    );
+    assert(messageList.get.response.db().some((m) => m.id === 'sealed-response'));
+});
+
 test('rolling checkpoints survive reload and switching modes without replacing unrelated metadata or the transcript', async (t) => {
     const f = await fixture(t);
     assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
@@ -157,6 +173,8 @@ for (const outcome of ['outage', 'empty', 'length', 'tool-calls']) {
         if (outcome === 'length') f.state.reason = 'length';
         if (outcome === 'tool-calls') f.state.reason = 'tool-calls';
         const events = [];
+        const diagnostics = [];
+        f.memory.__setLogger({ debug() {}, info() {}, error() {}, warn: (...args) => diagnostics.push(args) });
         const callsBefore = f.state.calls.filter((call) => call.modelId === 'summary').length;
         assert.equal(await f.memory.compact(f.threadId, f.resourceId, (event) => events.push(event)), false);
         assert(f.state.calls.filter((call) => call.modelId === 'summary').length > callsBefore);
@@ -167,6 +185,10 @@ for (const outcome of ['outage', 'empty', 'length', 'tool-calls']) {
         assert.deepEqual(await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId }), context);
         assert(events.some((event) => event.type === 'om_observation_failed'));
         assert(!events.some((event) => event.type === 'om_observation_end'));
+        assert.equal(diagnostics.length, 1, 'a rejected summary has one actionable diagnostic');
+        assert.equal(diagnostics[0][1].strategy, 'pi');
+        assert.equal(diagnostics[0][1].threadId, f.threadId);
+        assert(diagnostics[0][1].error instanceof Error);
     });
 }
 
@@ -176,6 +198,13 @@ test('cancellation during summary sampling leaves raw history and checkpoint sta
     const abort = new AbortController();
     f.state.onSummary = () => abort.abort();
     const events = [];
+    const diagnostics = [];
+    f.memory.__setLogger({
+        warn: (...args) => diagnostics.push(['warn', ...args]),
+        debug: (...args) => diagnostics.push(['debug', ...args]),
+        info() {},
+        error() {},
+    });
     try {
         await f.memory.compact(f.threadId, f.resourceId, (event) => events.push(event), { signal: abort.signal });
     } catch {
@@ -199,6 +228,12 @@ test('cancellation during summary sampling leaves raw history and checkpoint sta
         f.originals.map((m) => [m.id, m.content]),
     );
     assert(!events.some((event) => event.type === 'om_observation_end'));
+    assert.equal(
+        events.find((event) => event.type === 'om_observation_failed')?.error,
+        'Conversation compaction was cancelled.',
+    );
+    assert.equal(diagnostics.length, 1);
+    assert.equal(diagnostics[0][0], 'debug', 'user cancellation is not logged as a provider failure');
 });
 
 test('editing covered history invalidates the checkpoint instead of hiding the correction', async (t) => {

@@ -107,6 +107,46 @@ async function checkpointFixture(t, strategy, resolve, options = {}, MemoryType 
 }
 
 for (const strategy of ['pi', 'codex']) {
+    test(`${strategy} compacts later turns while an earlier invocation never terminates`, async (t) => {
+        const f = await checkpointFixture(t, strategy, () =>
+            streamedModel(async () => [text('Independent work summary.')]),
+        );
+        const open = f.message('abandoned-call', 'assistant', '', 0);
+        open.content.parts = [
+            {
+                type: 'tool-invocation',
+                toolInvocation: {
+                    state: 'call',
+                    toolCallId: 'abandoned',
+                    toolName: 'inspect',
+                    args: {},
+                },
+            },
+        ];
+        await f.memory.saveMessages({
+            messages: [
+                open,
+                f.message('independent-user', 'user', 'A later independent task.', 1),
+                f.message('independent-answer', 'assistant', 'A later independent result.', 2),
+                f.message('latest-user', 'user', 'Current task.', 3),
+                f.message('latest-answer', 'assistant', 'Current result.', 4),
+            ],
+        });
+        assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
+        let context = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+        assert(context.messages.some((m) => m.id === open.id));
+        assert(!context.messages.some((m) => m.id === 'independent-answer'));
+        await f.memory.saveMessages({
+            messages: [
+                f.message('next-user', 'user', 'Another independent task.', 5),
+                f.message('next-answer', 'assistant', 'Another independent result.', 6),
+            ],
+        });
+        assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
+        context = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+        assert(context.messages.some((m) => m.id === open.id));
+        assert(!context.messages.some((m) => m.id === 'latest-answer'));
+    });
     for (const terminal of ['result', 'output-error', 'output-denied']) {
         test(`${strategy} retains unfinished cross-row exchanges until every call reaches ${terminal}`, async (t) => {
             const prompts = [];
@@ -138,14 +178,14 @@ for (const strategy of ['pi', 'codex']) {
                 invocation('open-b', 'b', 'call', 3),
                 f.message('unrelated-signal', 'signal', 'UNFINISHED_SIGNAL_CANARY', 4),
                 invocation('closed-a', 'a', 'result', 5),
-                f.message('newer-user', 'user', 'UNFINISHED_USER_CANARY', 6),
-                f.message('newer-answer', 'assistant', 'UNFINISHED_ANSWER_CANARY', 7),
             ];
             await f.memory.saveMessages({
                 messages: [
                     f.message('older-user', 'user', 'Older task.', 0),
                     f.message('older-answer', 'assistant', 'Older completed work.', 1),
                     ...protectedRows,
+                    f.message('newer-user', 'user', 'Later independent request.', 6),
+                    f.message('newer-answer', 'assistant', 'Later independent answer.', 7),
                 ],
             });
             assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
@@ -161,7 +201,6 @@ for (const strategy of ['pi', 'codex']) {
             const initialThread = await f.memory.getThreadById({ threadId: f.threadId, resourceId: f.resourceId });
             const initialCovered = initialThread.metadata.htpCompactionCheckpoints[strategy].summarizedMessageIds;
             for (const row of protectedRows) assert(!initialCovered.includes(row.id), row.id);
-            assert(!prompts[0].includes('UNFINISHED_ANSWER_CANARY'));
 
             await f.memory.saveMessages({
                 messages: [
