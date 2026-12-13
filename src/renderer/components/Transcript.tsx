@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MastraDBMessage, MastraMessagePart } from '@mastra/client-js';
 import type { PermissionPolicyView } from '../../shared/protocol';
+import { currentRunStop, orderRunTimeline } from '../../shared/run-status';
 import { EXTERNAL_FILE_TOOLS } from '../../shared/external-file-tools';
 import { fileLinkLocation, parseFileLink, resolveFileLinkPath } from '../../shared/file-links';
 import type { SubagentUsage, TokenBreakdown } from '../../shared/token-usage';
@@ -8,7 +9,7 @@ import type { DisplayState, SessionConnection, SessionViewState } from '../hooks
 import { truncate } from '../lib/format';
 import { isUserMessage, userMessageTextParts } from '../lib/messages';
 import type { AppController } from '../state/controller';
-import { RunStops } from './RunStops';
+import { RunStopNotice, RunStops } from './RunStops';
 import { Markdown } from './Markdown';
 import { Alert, Badge, Icon, IconButton, Spinner } from './ui';
 
@@ -792,6 +793,10 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
         // A message being streamed is not stored yet; once the run ends the reloaded history replaces it.
         return [...view.messages.filter((message) => !liveIds.has(message.id)), ...view.liveMessages];
     }, [view.messages, view.liveMessages, liveIds]);
+    const timeline = useMemo(
+        () => orderRunTimeline(messages, view.runStatus?.stops ?? []),
+        [messages, view.runStatus?.stops],
+    );
     const approvals = Object.values(display?.pendingApprovals ?? {}) as Approval[];
     const suspensions = Object.values(display?.pendingSuspensions ?? {}) as Suspension[];
     const suspendedIds = new Set(suspensions.map((suspension) => suspension.toolCallId));
@@ -829,7 +834,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
     }, []);
 
     // Apply after React commits, including when the opening indicator gives way to loaded history.
-    useLayoutEffect(follow, [follow, messages, view.status]);
+    useLayoutEffect(follow, [follow, timeline, view.status]);
 
     useLayoutEffect(() => {
         const viewport = transcript.current;
@@ -893,7 +898,20 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                         <p>Describe a task. The agent reads, edits and runs commands in {workspaceName}.</p>
                     </div>
                 )}
-                {messages.map((message) => {
+                {timeline.map((item) => {
+                    if (item.kind === 'stop') {
+                        return (
+                            <RunStopNotice
+                                key={`stop:${item.stop.id}`}
+                                stop={item.stop}
+                                current={currentRunStop(view.runStatus)?.id === item.stop.id}
+                                connection={connection}
+                                view={view}
+                                blocked={approvals.length > 0 || suspensions.length > 0}
+                            />
+                        );
+                    }
+                    const { message } = item;
                     if (isUserMessage(message)) {
                         return (
                             <div key={message.id} className="htp-msg htp-msg--user">
@@ -936,6 +954,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                     connection={connection}
                     view={view}
                     blocked={approvals.length > 0 || suspensions.length > 0}
+                    showStops={false}
                 />
                 {approvals.map((approval) => (
                     <ApprovalCard
