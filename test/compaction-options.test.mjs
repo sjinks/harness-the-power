@@ -45,7 +45,7 @@ function imageBytes(part) {
     return undefined;
 }
 
-async function fixture(t) {
+async function fixture(t, { legacy = false } = {}) {
     const root = await mkdtemp(join(tmpdir(), 'htp-compaction-options-'));
     const storage = new LibSQLStore({ id: 'compaction-options-fixture', url: 'file::memory:' });
     const settings = new SettingsStore(join(root, 'settings.json'));
@@ -56,7 +56,7 @@ async function fixture(t) {
         compactionMessageTokens: 1,
         compactionObservationTokens: 1,
         compactionCaveman: true,
-        compactionObserveAttachments: false,
+        ...(!legacy && { compactionObserveAttachments: false }),
     });
 
     const sampled = [];
@@ -126,7 +126,7 @@ async function fixture(t) {
     return { memory, sampled, settings, storage };
 }
 
-async function compactWithAttachment(memory, storage, sampled, threadId) {
+async function compactWithAttachment(memory, storage, sampled, threadId, parts = attachmentParts) {
     const resourceId = `${threadId}-resource`;
     const native = await memory.forModel('mock/main');
     await native.createThread({ threadId, resourceId });
@@ -138,7 +138,7 @@ async function compactWithAttachment(memory, storage, sampled, threadId) {
                 threadId,
                 resourceId,
                 createdAt: new Date('2026-12-11T09:00:00.000Z'),
-                content: { format: 2, parts: attachmentParts },
+                content: { format: 2, parts },
             },
         ],
     });
@@ -198,4 +198,68 @@ test('attachment policy filters Observer input while preserving the stored trans
     );
     assert.ok(sampled.some(({ modelId }) => modelId === 'observer'));
     assert.ok(sampled.some(({ modelId }) => modelId === 'reflector'));
+});
+
+test('legacy attachment defaults retain the SDK image/PDF allowlist while explicit auto remains permissive', async (t) => {
+    const { memory, sampled, settings, storage } = await fixture(t, { legacy: true });
+    const parts = [
+        ...attachmentParts,
+        {
+            type: 'file',
+            mimeType: 'application/pdf',
+            data: 'data:application/pdf;base64,JVBERi0xLjQ=',
+            filename: 'tiny.pdf',
+        },
+        {
+            type: 'file',
+            mimeType: 'application/zip',
+            data: 'data:application/zip;base64,UEsDBA==',
+            filename: 'tiny.zip',
+        },
+    ];
+    const first = await compactWithAttachment(memory, storage, sampled, 'legacy-attachments', parts);
+    const attachmentTypes = (prompt) =>
+        prompt
+            .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+            .filter((part) => part.type === 'file')
+            .map((part) => part.mimeType ?? part.mediaType);
+    assert.ok(imageParts(first.observerPrompt).length > 0, 'the legacy default forwards images');
+    assert.deepEqual(
+        attachmentTypes(first.observerPrompt),
+        ['image/png', 'application/pdf'],
+        'the legacy allowlist excludes ZIP payloads',
+    );
+    assert.deepEqual(first.original.content.parts, parts, 'filtering preserves all original attachments');
+
+    sampled.length = 0;
+    settings.update({ compactionObserveAttachments: 'auto' });
+    const automatic = await compactWithAttachment(memory, storage, sampled, 'automatic-attachments', parts);
+    assert.deepEqual(
+        attachmentTypes(automatic.observerPrompt),
+        ['image/png', 'application/pdf', 'application/zip'],
+        'explicit auto keeps the SDK permissive fallback for this unknown fixture model',
+    );
+});
+
+test('Pi reserve leaves half of small working budgets available and honors zero reserve', async (t) => {
+    const { memory, settings } = await fixture(t);
+    settings.update({ compactionStrategy: 'pi', compactionContextTokens: 128_000 });
+    await (await memory.forModel('mock/main')).createThread({ threadId: 'pi-budgets', resourceId: 'pi' });
+    for (const [budget, reserve, expected] of [
+        [1_024, 16_384, 512],
+        [1_025, 16_384, 513],
+        [5_222, 16_384, 2_611],
+        [10_444, 16_384, 5_222],
+        [4_000, 10_000_000, 2_000],
+        [4_000, 0, 4_000],
+        [4_000, 500, 3_500],
+        [32_768, 16_384, 16_384],
+        [32_769, 16_384, 16_385],
+        [60_000, 16_384, 43_616],
+    ]) {
+        settings.update({ workingContextTokens: budget, compactionReserveTokens: reserve });
+        const usage = await memory.contextWindow('pi-budgets', 'pi', 'mock/main');
+        assert.equal(usage.workingContextTokens, budget);
+        assert.equal(usage.compactionThresholdTokens, expected, `budget ${budget}, reserve ${reserve}`);
+    }
 });

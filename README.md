@@ -136,11 +136,12 @@ In **Settings → Agent → Git**, set **Commit co-author** to `Name <email>` to
 ### Context compaction
 
 Long conversations are automatically summarized while their original messages remain in the transcript. In
-**Settings → Agent → Context compaction**, choose a summarizing model, a fallback context window, a working context budget,
-and a trigger percentage. The working budget defaults to **Auto (model-aware)**, using the session and summarizing
+**Settings → Compaction**, choose Observational Memory, Pi, or Codex and configure its summarizing model and token limits.
+See [Compaction strategies](docs/compaction-strategies.md) for strategy settings, defaults, and retention behavior.
+The working budget defaults to **Auto (model-aware)**, using the session and summarizing
 models' available capacities. Choose **Custom budget** only when you want earlier compaction to reduce repeated input costs.
-By default the session’s model summarizes, the fallback is 32,768 tokens, and summarization starts at 80% of the
-conversation budget. The runtime uses provider-specific limits from [models.dev](https://models.dev/) when available
+By default Observational Memory uses the session’s model, a 32,768-token fallback, and an 80% observation trigger
+after reserving summary space. The runtime uses provider-specific limits from [models.dev](https://models.dev/) when available
 and accounts for a smaller window allocated by Ollama. ChatGPT model IDs use the matching OpenAI catalog entry;
 unknown models or an unavailable catalog use the configured fallback, not an assumed large context window. The
 smallest of the session model’s and summarizer’s budgets, and an optional custom budget, controls automatic compaction. The conversation budget

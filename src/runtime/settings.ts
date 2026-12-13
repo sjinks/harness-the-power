@@ -41,7 +41,7 @@ const modelId = z
 const positiveCompactionTokens = z.number().int().positive().max(MAX_COMPACTION_CONTEXT_TOKENS).nullable();
 const compactionTokenLimit = z.number().int().min(0).max(MAX_COMPACTION_CONTEXT_TOKENS);
 const compactionStrategy = z.enum(['observational', 'pi', 'codex']);
-const compactionObserveAttachments = z.union([z.literal('auto'), z.boolean()]);
+const compactionObserveAttachments = z.union([z.literal('sdk-default'), z.literal('auto'), z.boolean()]);
 const compactionPatch = z
     .object({
         compactionContextTokens: contextTokens,
@@ -87,7 +87,7 @@ const DEFAULTS: AppSettings = {
     compactionMessageTokens: null,
     compactionObservationTokens: null,
     compactionCaveman: false,
-    compactionObserveAttachments: 'auto',
+    compactionObserveAttachments: 'sdk-default',
     compactionReserveTokens: DEFAULT_PI_RESERVE_TOKENS,
     compactionKeepRecentTokens: DEFAULT_PI_KEEP_RECENT_TOKENS,
     compactionCodexMaxTokens: null,
@@ -198,7 +198,7 @@ export class SettingsStore {
             compactionObservationTokens: positiveCompactionTokens.catch(null).parse(saved.compactionObservationTokens),
             compactionCaveman: z.boolean().catch(false).parse(saved.compactionCaveman),
             compactionObserveAttachments: compactionObserveAttachments
-                .catch('auto')
+                .catch('sdk-default')
                 .parse(saved.compactionObserveAttachments),
             compactionReserveTokens: compactionTokenLimit
                 .catch(DEFAULT_PI_RESERVE_TOKENS)

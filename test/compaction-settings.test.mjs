@@ -41,7 +41,7 @@ test('strategy settings expose documented defaults and preserve legacy defaults'
     assert.equal(settings.compactionMessageTokens, null);
     assert.equal(settings.compactionObservationTokens, null);
     assert.equal(settings.compactionCaveman, false);
-    assert.equal(settings.compactionObserveAttachments, 'auto');
+    assert.equal(settings.compactionObserveAttachments, 'sdk-default');
     assert.equal(settings.compactionReserveTokens, 16_384);
     assert.equal(settings.compactionKeepRecentTokens, 20_000);
     assert.equal(settings.compactionCodexMaxTokens, null);
@@ -161,7 +161,7 @@ test('invalid saved strategy fields fall back individually while legacy fields s
     assert.equal(settings.compactionMessageTokens, null);
     assert.equal(settings.compactionObservationTokens, null);
     assert.equal(settings.compactionCaveman, false);
-    assert.equal(settings.compactionObserveAttachments, 'auto');
+    assert.equal(settings.compactionObserveAttachments, 'sdk-default');
     assert.equal(settings.compactionReserveTokens, 16_384);
     assert.equal(settings.compactionKeepRecentTokens, 20_000);
     assert.equal(settings.compactionCodexMaxTokens, null);
@@ -191,5 +191,14 @@ test('legacy saved compaction settings gain strategy defaults without losing the
     assert.equal(settings.compactionMessageTokens, null);
     assert.equal(settings.compactionObservationTokens, null);
     assert.equal(settings.compactionCaveman, false);
-    assert.equal(settings.compactionObserveAttachments, 'auto');
+    assert.equal(settings.compactionObserveAttachments, 'sdk-default');
+});
+
+test('explicit attachment choices survive reload separately from the legacy default', async (t) => {
+    const file = await settingsFile(t);
+    const settings = new SettingsStore(file);
+    for (const policy of ['auto', true, false, 'sdk-default']) {
+        settings.update({ compactionObserveAttachments: policy });
+        assert.equal(new SettingsStore(file).get().compactionObserveAttachments, policy);
+    }
 });

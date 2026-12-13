@@ -385,7 +385,11 @@ export class CompactionMemory {
             conversationBudget(summary),
         );
         if (strategy !== 'observational') {
-            const reserve = Math.min(settings.compactionReserveTokens ?? DEFAULT_PI_RESERVE_TOKENS, budget - 1);
+            // Small models must retain useful raw context rather than triggering at one token.
+            const reserve = Math.min(
+                settings.compactionReserveTokens ?? DEFAULT_PI_RESERVE_TOKENS,
+                Math.floor(budget / 2),
+            );
             const threshold =
                 strategy === 'pi'
                     ? Math.max(1, budget - reserve)
@@ -434,7 +438,7 @@ export class CompactionMemory {
                 budget - observationTokens,
             ),
         );
-        const attachments = settings.compactionObserveAttachments ?? 'auto';
+        const attachments = settings.compactionObserveAttachments ?? 'sdk-default';
         const caveman = settings.compactionCaveman ?? false;
         const instruction = caveman ? `${CONTINUATION_GUIDANCE}\n\n${CAVEMAN_GUIDANCE}` : CONTINUATION_GUIDANCE;
         const key = JSON.stringify([
@@ -464,7 +468,7 @@ export class CompactionMemory {
                     observation: {
                         model: () => new ModelRouterLanguageModel(summaryModel, this.gateways),
                         messageTokens,
-                        observeAttachments: attachments,
+                        ...(attachments !== 'sdk-default' && { observeAttachments: attachments }),
                         bufferTokens: false,
                         failurePolicy: 'continue',
                         instruction,

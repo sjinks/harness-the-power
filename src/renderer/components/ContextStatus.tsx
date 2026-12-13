@@ -8,6 +8,8 @@ import { SESSION_COMMANDS, runSessionCommand } from '../lib/session-commands';
 import { useStore } from '../state/store';
 import { Icon, Spinner } from './ui';
 
+const strategyLabels = { observational: 'Observational Memory', pi: 'Pi', codex: 'Codex' };
+
 /** Retained memory is a useful context estimate, distinct from cumulative usage billed across turns. */
 export function ContextStatus({
     app,
@@ -53,7 +55,7 @@ export function ContextStatus({
               usage.workingContextTokens === null
                   ? ''
                   : `Effective working context budget: ${usage.workingContextTokens.toLocaleString()} tokens`,
-              usage.compactionStrategy ? `Compaction strategy: ${usage.compactionStrategy}` : '',
+              usage.compactionStrategy ? `Compaction strategy: ${strategyLabels[usage.compactionStrategy]}` : '',
               `Recent messages: ${usage.messageTokens.toLocaleString()} · Compaction summaries: ${usage.observationTokens.toLocaleString()}`,
               usage.compactionThresholdTokens === null
                   ? ''

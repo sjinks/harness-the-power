@@ -6,7 +6,7 @@ export const MIN_COMPACTION_CONTEXT_TOKENS = 1_024;
 export const MAX_COMPACTION_CONTEXT_TOKENS = 10_000_000;
 
 export type CompactionStrategy = 'observational' | 'pi' | 'codex';
-export type ObserveAttachments = 'auto' | boolean;
+export type ObserveAttachments = 'sdk-default' | 'auto' | boolean;
 /** MastraCode's thresholds count tokens, rather than numbers of messages. */
 export const DEFAULT_OBSERVATION_MESSAGE_TOKENS = 30_000;
 export const DEFAULT_REFLECTION_OBSERVATION_TOKENS = 40_000;

@@ -203,7 +203,10 @@ async function run() {
             'fixture.app.state.settings.compactionStrategy === "observational"',
             'Observational Memory strategy',
         );
-        assert.equal(await evaluate(`document.querySelector('[aria-label="Observe attachments"]').value`), 'auto');
+        assert.equal(
+            await evaluate(`document.querySelector('[aria-label="Observe attachments"]').value`),
+            'sdk-default',
+        );
         await selectSetting('Observe attachments', 'true');
         await wait('fixture.app.state.settings.compactionObserveAttachments === true', 'forced attachment observation');
         await selectSetting('Observe attachments', 'false');
@@ -215,6 +218,11 @@ async function run() {
         await wait(
             'fixture.app.state.settings.compactionObserveAttachments === "auto"',
             'automatic attachment observation',
+        );
+        await selectSetting('Observe attachments', 'sdk-default');
+        await wait(
+            'fixture.app.state.settings.compactionObserveAttachments === "sdk-default"',
+            'native attachment default',
         );
         await selectSetting('Messages before observation tokens mode', 'custom');
         await wait('fixture.app.state.settings.compactionMessageTokens === 30000', 'custom observation threshold');

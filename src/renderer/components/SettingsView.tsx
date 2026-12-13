@@ -777,7 +777,7 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             </Row>
                             <Row
                                 label="Observe attachments"
-                                hint="Auto follows attachment support for the Observer model."
+                                hint="Default forwards images and PDFs. Auto follows Observer model support."
                             >
                                 <select
                                     className="cyber-select cyber-select--sm"
@@ -787,17 +787,22 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                                             ? 'true'
                                             : settings?.compactionObserveAttachments === false
                                               ? 'false'
-                                              : 'auto'
+                                              : (settings?.compactionObserveAttachments ?? 'sdk-default')
                                     }
                                     onChange={(event) =>
                                         save({
                                             compactionObserveAttachments:
-                                                event.currentTarget.value === 'auto'
-                                                    ? 'auto'
-                                                    : event.currentTarget.value === 'true',
+                                                event.currentTarget.value === 'true'
+                                                    ? true
+                                                    : event.currentTarget.value === 'false'
+                                                      ? false
+                                                      : event.currentTarget.value === 'auto'
+                                                        ? 'auto'
+                                                        : 'sdk-default',
                                         })
                                     }
                                 >
+                                    <option value="sdk-default">Images and PDFs (default)</option>
                                     <option value="auto">Auto</option>
                                     <option value="true">On</option>
                                     <option value="false">Off</option>
