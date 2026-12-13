@@ -218,8 +218,14 @@
     --htp-panel: var(--cyber-void-700);
     --htp-panel-deep: var(--cyber-void-800);
     --htp-line: color-mix(in srgb, var(--cyber-chrome-500) 22%, transparent);
-    --htp-hover: color-mix(in srgb, var(--cyber-cyan-500) 7%, transparent);
-    --htp-active: color-mix(in srgb, var(--cyber-cyan-500) 14%, transparent);
+    --htp-accent-300: var(--color-accent-light);
+    --htp-accent-500: var(--color-accent);
+    --htp-accent-700: var(--color-accent-dark);
+    --htp-accent-200: color-mix(in srgb, var(--htp-accent-300) 65%, white);
+    --htp-accent-400: color-mix(in srgb, var(--htp-accent-300) 55%, var(--htp-accent-500));
+    --htp-accent-600: color-mix(in srgb, var(--htp-accent-500) 55%, var(--htp-accent-700));
+    --htp-hover: color-mix(in srgb, var(--htp-accent-500) 7%, transparent);
+    --htp-active: color-mix(in srgb, var(--htp-accent-500) 14%, transparent);
     --htp-cut: 10px;
     color-scheme: dark;
 }
@@ -419,7 +425,7 @@ button {
     user-select: text;
     background: var(--htp-panel-deep);
     border: 1px solid var(--htp-line);
-    border-inline-start: 2px solid var(--cyber-cyan-700);
+    border-inline-start: 2px solid var(--htp-accent-700);
     max-height: 340px;
 }
 
@@ -446,7 +452,7 @@ button {
     padding: 0;
     border: 0;
     background: none;
-    color: var(--cyber-cyan-400);
+    color: var(--htp-accent-400);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     cursor: pointer;
@@ -455,7 +461,7 @@ button {
 }
 
 .htp-link:hover {
-    color: var(--cyber-cyan-300);
+    color: var(--htp-accent-300);
     text-decoration: underline;
 }
 
@@ -476,7 +482,7 @@ button {
 
 .htp-icon-button:hover:not(:disabled),
 .htp-icon-button--active {
-    color: var(--cyber-cyan-400);
+    color: var(--htp-accent-400);
     background: var(--htp-hover);
     border-color: var(--htp-line);
 }
@@ -488,7 +494,7 @@ button {
 
 .htp-icon-button:focus-visible,
 .htp-link:focus-visible {
-    outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--cyber-cyan-500));
+    outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--htp-accent-500));
     outline-offset: 1px;
 }
 
@@ -528,7 +534,7 @@ button {
  * dropdown. So it is shown here, and the dropdown positions it from the script.
  */
 .htp-menu--floating {
-    --dropdown-accent: var(--color-accent, var(--cyber-cyan-500));
+    --dropdown-accent: var(--color-accent, var(--htp-accent-500));
     position: fixed;
     inset: auto;
     margin: 0;
@@ -618,8 +624,8 @@ button {
 }
 
 .htp-chip:hover:not(:disabled) {
-    color: var(--cyber-cyan-300);
-    border-color: var(--cyber-cyan-700);
+    color: var(--htp-accent-300);
+    border-color: var(--htp-accent-700);
     background: var(--htp-hover);
 }
 
@@ -672,8 +678,8 @@ button {
 }
 
 .htp-boot__mark {
-    color: var(--cyber-cyan-500);
-    filter: drop-shadow(0 0 18px color-mix(in srgb, var(--cyber-cyan-500) 55%, transparent));
+    color: var(--htp-accent-500);
+    filter: drop-shadow(0 0 18px color-mix(in srgb, var(--htp-accent-500) 55%, transparent));
 }
 
 .htp-boot__title {
@@ -716,8 +722,8 @@ button {
 .htp-new-session {
     width: 100%;
     justify-content: flex-start;
-    border-color: var(--cyber-cyan-700);
-    color: var(--cyber-cyan-300);
+    border-color: var(--htp-accent-700);
+    color: var(--htp-accent-300);
 }
 
 .htp-new-session:hover {
@@ -788,7 +794,7 @@ button {
     gap: 4px;
     margin-inline-start: auto;
     font-size: var(--text-xs);
-    color: var(--cyber-cyan-400);
+    color: var(--htp-accent-400);
 }
 
 .htp-search {
@@ -803,7 +809,7 @@ button {
 }
 
 .htp-search:focus-within {
-    border-color: var(--cyber-cyan-700);
+    border-color: var(--htp-accent-700);
 }
 
 .htp-search .cyber-input {
@@ -846,7 +852,7 @@ button {
 
 .htp-group--workspace > .htp-group__header {
     height: 32px;
-    border-inline-start: 2px solid var(--cyber-cyan-500);
+    border-inline-start: 2px solid var(--htp-accent-500);
     border-radius: var(--radius-sm);
     background: var(--htp-hover);
     color: var(--color-text-primary);
@@ -944,7 +950,7 @@ button {
 
 .htp-session--active {
     background: var(--htp-active);
-    border-inline-start-color: var(--cyber-cyan-500);
+    border-inline-start-color: var(--htp-accent-500);
     color: var(--color-text-primary);
 }
 
@@ -1053,8 +1059,8 @@ button {
 }
 
 .htp-tab--active {
-    color: var(--cyber-cyan-300);
-    border-block-end-color: var(--cyber-cyan-500);
+    color: var(--htp-accent-300);
+    border-block-end-color: var(--htp-accent-500);
 }
 
 .htp-tab > .htp-truncate {
@@ -1267,7 +1273,7 @@ button {
 .htp-context-usage__fill {
     display: block;
     height: 100%;
-    background: var(--cyber-cyan-500);
+    background: var(--htp-accent-500);
 }
 
 .htp-context-usage__fill--high {
@@ -1308,7 +1314,7 @@ button {
 
 .htp-transcript__empty {
     flex-direction: column;
-    color: var(--cyber-cyan-500);
+    color: var(--htp-accent-500);
 }
 
 .htp-transcript__empty p {
@@ -1334,7 +1340,7 @@ button {
     max-width: 100%;
     padding: var(--space-sm) var(--space-md);
     background: var(--htp-active);
-    border: 1px solid var(--cyber-cyan-700);
+    border: 1px solid var(--htp-accent-700);
     border-radius: var(--radius-md);
     clip-path: polygon(0 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%);
     white-space: pre-wrap;
@@ -1355,7 +1361,7 @@ button {
     height: 26px;
     margin-block-start: 1px;
     color: var(--cyber-void-950);
-    background: linear-gradient(135deg, var(--cyber-cyan-400), var(--cyber-cyan-600));
+    background: linear-gradient(135deg, var(--htp-accent-400), var(--htp-accent-600));
     clip-path: polygon(0 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%);
 }
 
@@ -1413,7 +1419,7 @@ button {
     align-items: center;
     gap: var(--space-sm);
     padding: var(--space-xs) 0;
-    color: var(--cyber-cyan-300);
+    color: var(--htp-accent-300);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
 }
@@ -1458,7 +1464,7 @@ button {
 }
 
 .htp-collapsible__summary:focus-visible {
-    outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--cyber-cyan-500));
+    outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--htp-accent-500));
     outline-offset: 1px;
 }
 
@@ -1492,7 +1498,7 @@ button {
 .htp-tool__name {
     font-family: var(--font-mono);
     font-size: var(--text-xs);
-    color: var(--cyber-cyan-300);
+    color: var(--htp-accent-300);
 }
 
 .htp-tool__summary {
@@ -1548,13 +1554,13 @@ button {
 }
 
 .htp-subagent {
-    border-inline-start: 2px solid var(--cyber-violet-500, var(--cyber-cyan-700));
+    border-inline-start: 2px solid var(--cyber-violet-500, var(--htp-accent-700));
 }
 
 .htp-interaction {
     --card-bg: var(--htp-panel);
-    --card-border: var(--cyber-cyan-700);
-    --card-accent: var(--cyber-cyan-500);
+    --card-border: var(--htp-accent-700);
+    --card-accent: var(--htp-accent-500);
     --card-cut: var(--htp-cut);
     padding: 0;
 }
@@ -1609,12 +1615,12 @@ button {
 }
 
 .htp-option:hover {
-    border-color: var(--cyber-cyan-700);
+    border-color: var(--htp-accent-700);
     background: var(--htp-hover);
 }
 
 .htp-option--selected {
-    border-color: var(--cyber-cyan-500);
+    border-color: var(--htp-accent-500);
     background: var(--htp-active);
 }
 
@@ -1658,7 +1664,7 @@ button {
     margin: var(--space-md) 0 var(--space-xs);
     font-family: var(--font-display);
     line-height: 1.3;
-    color: var(--cyber-cyan-200);
+    color: var(--htp-accent-200);
 }
 
 .htp-md h1 {
@@ -1684,7 +1690,7 @@ button {
 }
 
 .htp-md a {
-    color: var(--cyber-cyan-400);
+    color: var(--htp-accent-400);
 }
 
 .htp-md code:not(.hljs) {
@@ -1699,7 +1705,7 @@ button {
 
 .htp-md blockquote {
     padding-inline-start: var(--space-sm);
-    border-inline-start: 2px solid var(--cyber-cyan-700);
+    border-inline-start: 2px solid var(--htp-accent-700);
     color: var(--color-text-secondary);
 }
 
@@ -1720,7 +1726,7 @@ button {
 
 .htp-md th {
     background: var(--htp-panel);
-    color: var(--cyber-cyan-200);
+    color: var(--htp-accent-200);
 }
 
 .htp-md hr {
@@ -1731,7 +1737,7 @@ button {
 
 .md-code {
     border: 1px solid var(--htp-line);
-    border-inline-start: 2px solid var(--cyber-cyan-700);
+    border-inline-start: 2px solid var(--htp-accent-700);
     background: var(--htp-panel-deep);
 }
 
@@ -1759,7 +1765,7 @@ button {
 }
 
 .md-code__copy:hover {
-    color: var(--cyber-cyan-300);
+    color: var(--htp-accent-300);
     border-color: var(--htp-line);
 }
 
@@ -1789,7 +1795,7 @@ button {
 .hljs-literal,
 .hljs-built_in,
 .hljs-type {
-    color: #00d7e6;
+    color: var(--htp-accent-500);
 }
 .hljs-string,
 .hljs-attr,
@@ -1885,19 +1891,19 @@ button {
     inset: 0;
     z-index: -1;
     background: var(--htp-panel);
-    border: 1px solid var(--cyber-cyan-700);
+    border: 1px solid var(--htp-accent-700);
     border-radius: var(--radius-md);
     clip-path: polygon(0 0, calc(100% - var(--htp-cut)) 0, 100% var(--htp-cut), 100% 100%, 0 100%);
     box-shadow:
-        0 0 0 1px color-mix(in srgb, var(--cyber-cyan-500) 12%, transparent),
+        0 0 0 1px color-mix(in srgb, var(--htp-accent-500) 12%, transparent),
         0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
 .htp-composer__box:focus-within::before {
-    border-color: var(--cyber-cyan-500);
+    border-color: var(--htp-accent-500);
     box-shadow:
-        0 0 0 1px color-mix(in srgb, var(--cyber-cyan-500) 30%, transparent),
-        0 0 22px color-mix(in srgb, var(--cyber-cyan-500) 18%, transparent);
+        0 0 0 1px color-mix(in srgb, var(--htp-accent-500) 30%, transparent),
+        0 0 22px color-mix(in srgb, var(--htp-accent-500) 18%, transparent);
 }
 
 .htp-composer__input {
@@ -1954,7 +1960,7 @@ button {
     overflow-y: auto;
     background: var(--color-bg-secondary);
     border: 1px solid var(--color-border-strong);
-    border-inline-start: 3px solid var(--cyber-cyan-500);
+    border-inline-start: 3px solid var(--htp-accent-500);
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
 }
 
@@ -1981,7 +1987,7 @@ button {
     flex: none;
     font-family: var(--font-mono);
     font-size: var(--text-sm);
-    color: var(--cyber-cyan-300);
+    color: var(--htp-accent-300);
 }
 
 .htp-slash__detail {
@@ -2005,7 +2011,7 @@ button {
         linear-gradient(var(--htp-line) 1px, transparent 1px) 0 0 / 44px 44px,
         radial-gradient(
             ellipse 70% 55% at 50% 38%,
-            color-mix(in srgb, var(--cyber-cyan-500) 9%, transparent),
+            color-mix(in srgb, var(--htp-accent-500) 9%, transparent),
             transparent 70%
         ),
         var(--color-bg-primary);
@@ -2025,11 +2031,11 @@ button {
     width: 88px;
     height: 88px;
     margin-bottom: var(--space-lg);
-    color: var(--cyber-cyan-500);
-    border: 1px solid var(--cyber-cyan-700);
-    background: color-mix(in srgb, var(--cyber-cyan-500) 6%, transparent);
+    color: var(--htp-accent-500);
+    border: 1px solid var(--htp-accent-700);
+    background: color-mix(in srgb, var(--htp-accent-500) 6%, transparent);
     clip-path: polygon(0 0, calc(100% - 18px) 0, 100% 18px, 100% 100%, 18px 100%, 0 calc(100% - 18px));
-    filter: drop-shadow(0 0 16px color-mix(in srgb, var(--cyber-cyan-500) 40%, transparent));
+    filter: drop-shadow(0 0 16px color-mix(in srgb, var(--htp-accent-500) 40%, transparent));
 }
 
 .htp-welcome__title {
@@ -2041,7 +2047,7 @@ button {
     letter-spacing: 0.01em;
     color: var(--color-text-primary);
     text-align: center;
-    text-shadow: 0 0 24px color-mix(in srgb, var(--cyber-cyan-500) 30%, transparent);
+    text-shadow: 0 0 24px color-mix(in srgb, var(--htp-accent-500) 30%, transparent);
 }
 
 .htp-welcome__recent {
@@ -2127,8 +2133,8 @@ button {
 }
 
 .htp-vtab--active {
-    color: var(--cyber-cyan-300);
-    border-block-end-color: var(--cyber-cyan-500);
+    color: var(--htp-accent-300);
+    border-block-end-color: var(--htp-accent-500);
 }
 
 .htp-vtab__count {
@@ -2380,7 +2386,7 @@ button {
     font-family: var(--font-display);
     font-size: var(--text-xl);
     font-weight: 700;
-    color: var(--cyber-cyan-200);
+    color: var(--htp-accent-200);
 }
 
 .htp-view__intro {
@@ -2413,8 +2419,8 @@ button {
 }
 
 .htp-section.cyber-tab--active {
-    color: var(--cyber-cyan-300);
-    border-block-end-color: var(--cyber-cyan-500);
+    color: var(--htp-accent-300);
+    border-block-end-color: var(--htp-accent-500);
     background: transparent;
 }
 
@@ -2519,7 +2525,7 @@ button {
     font-weight: 700;
     letter-spacing: 0.12em;
     text-transform: uppercase;
-    color: var(--cyber-cyan-300);
+    color: var(--htp-accent-300);
 }
 
 .htp-settings__row {
@@ -2682,7 +2688,7 @@ button {
 }
 
 .htp-statusbar__button:hover {
-    color: var(--cyber-cyan-300);
+    color: var(--htp-accent-300);
     border-color: var(--htp-line);
 }
 
@@ -2798,7 +2804,7 @@ button {
 
 .htp-automations__head .htp-icon {
     flex: none;
-    color: var(--cyber-cyan-300);
+    color: var(--htp-accent-300);
 }
 
 .htp-automations__name {
@@ -2839,7 +2845,7 @@ button {
     font-weight: 700;
     letter-spacing: 0.12em;
     text-transform: uppercase;
-    color: var(--cyber-cyan-300);
+    color: var(--htp-accent-300);
 }
 
 .htp-automations__field {
