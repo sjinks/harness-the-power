@@ -401,6 +401,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
         route('/htp/customizations', 'GET', async (c) => {
             const workspace = workspaceOf(services, c);
+            await services.workspaces.refresh(workspace);
             return c.json(customizationView(services, workspace, await services.workspaces.toolListing(workspace)));
         }),
         route('/htp/customizations/enabled', 'PUT', async (c) => {
