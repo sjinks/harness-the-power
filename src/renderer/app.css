@@ -701,6 +701,10 @@ button {
     color: var(--cyber-cyan-300);
 }
 
+.htp-new-session:hover {
+    color: var(--color-text-on-accent);
+}
+
 .htp-new-session .htp-kbd {
     margin-inline-start: auto;
 }
