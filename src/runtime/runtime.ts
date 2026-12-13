@@ -6,6 +6,7 @@ import { cors } from 'hono/cors';
 import { type ServerType, serve } from '@hono/node-server';
 import { type HonoBindings, type HonoVariables, MastraServer } from '@mastra/hono';
 import { Mastra } from '@mastra/core/mastra';
+import type { ProviderConfig } from '@mastra/core/llm';
 import { SimpleAuth } from '@mastra/core/server';
 import { MastraStorageExporter, Observability, SamplingStrategyType } from '@mastra/observability';
 import { AgentMemory } from './agent-memory.js';
@@ -98,11 +99,24 @@ async function startInitializedRuntime(
     const vireonix = new VireonixGateway();
     const chatGpt = options.chatGptAccess ? new ChatGptGateway(options.chatGptAccess) : undefined;
     const storage = new RuntimeStorage({ id: 'htp-storage', path: join(paths.dataDir, 'htp.db') });
+    const testProviderCatalog: Record<string, ProviderConfig> | undefined =
+        process.env.HTP_MOCK_MODEL === '1' && process.env.HTP_TEST_PROVIDER_CATALOG === '1'
+            ? {
+                  openai: {
+                      name: 'OpenAI',
+                      url: 'https://api.openai.com/v1',
+                      apiKeyEnvVar: 'OPENAI_API_KEY',
+                      apiKeyHeader: 'Authorization',
+                      models: ['gpt-5'],
+                      gateway: 'models.dev',
+                  },
+              }
+            : undefined;
     // The scripted model exists for deterministic tests and demos; it is never registered otherwise.
     const gateways = [
         ollama,
         vireonix,
-        new ProviderApiKeyGateway(options.providerApiKey ?? (() => undefined)),
+        new ProviderApiKeyGateway(options.providerApiKey ?? (() => undefined), testProviderCatalog),
         ...(chatGpt ? [chatGpt] : []),
         ...(process.env.HTP_MOCK_MODEL === '1' ? [new ScriptedMockGateway()] : []),
     ];
