@@ -24,18 +24,21 @@ export default function TerminalView({
         }
         // Each mount owns a fresh PTY, including a remount after React's development cleanup.
         const id = crypto.randomUUID();
-        const style = getComputedStyle(element);
+        const terminalTheme = (): NonNullable<Terminal['options']['theme']> => {
+            const style = getComputedStyle(element);
+            return {
+                background: style.backgroundColor,
+                foreground: style.color,
+                cursor: style.getPropertyValue('--htp-accent-300').trim(),
+            };
+        };
         const terminal = new Terminal({
             fontFamily: 'JetBrains Mono, ui-monospace, monospace',
             fontSize: 13,
             cursorBlink: true,
             disableStdin: true,
             scrollback: 4000,
-            theme: {
-                background: style.backgroundColor,
-                foreground: style.color,
-                cursor: style.getPropertyValue('--cyber-cyan-300').trim(),
-            },
+            theme: terminalTheme(),
         });
         const fit = new FitAddon();
         try {
@@ -90,6 +93,10 @@ export default function TerminalView({
         });
         const observer = new ResizeObserver(resize);
         observer.observe(element);
+        const themeObserver = new MutationObserver(() => {
+            terminal.options.theme = terminalTheme();
+        });
+        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
         resize();
         const { cols, rows } = terminal;
         void desktop
@@ -109,6 +116,7 @@ export default function TerminalView({
         return (): void => {
             disposed = true;
             observer.disconnect();
+            themeObserver.disconnect();
             unsubscribe();
             input.dispose();
             dimensions.dispose();
