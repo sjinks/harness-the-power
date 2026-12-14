@@ -2605,6 +2605,11 @@ button {
     gap: var(--space-2xs);
 }
 
+.htp-telegram-reply {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 .htp-chatgpt-settings,
 .htp-provider-keys {
     display: flex;

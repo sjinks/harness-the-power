@@ -275,9 +275,15 @@ export class TelegramService {
                     decision: event.actionId === 'approve' ? 'approve' : 'decline',
                 }).accepted;
                 if (!accepted) {
-                    await event.thread
-                        .post('That approval is no longer pending.')
-                        .catch(() => this.#log.warn('Could not deliver a Telegram reply'));
+                    const thread = event.thread;
+                    await this.#deliver(
+                        connection,
+                        event.threadId,
+                        'That approval is no longer pending.',
+                        async (reply) => {
+                            await thread.post(reply);
+                        },
+                    );
                 }
             });
             await chat.initialize();
@@ -329,12 +335,25 @@ export class TelegramService {
         }
     }
 
-    async #deliver(threadId: string, message: AdapterPostableMessage, send: TelegramReply): Promise<void> {
+    async #deliver(
+        connection: Connection,
+        threadId: string,
+        message: AdapterPostableMessage,
+        send: TelegramReply,
+    ): Promise<void> {
+        if (connection.lifetime.signal.aborted) {
+            this.#log.info('Telegram delivery cancelled before sending');
+            return;
+        }
         try {
             await send(message);
         } catch (error) {
             const reason = error instanceof TelegramDeliveryError ? error.classification : 'permanent';
+            if (reason === 'cancelled') {
+                return;
+            }
             this.#deliveryFailures.push({
+                id: randomUUID(),
                 threadId,
                 message: typeof message === 'string' ? message : JSON.stringify(message),
                 reason,
@@ -356,12 +375,7 @@ export class TelegramService {
         send: TelegramReply,
         acknowledge?: (emoji: string) => Promise<void>,
     ): Promise<void> {
-        const post: TelegramReply = async (text) => {
-            await this.#deliver(telegramThreadId, text, async (message) => {
-                connection.lifetime.signal.throwIfAborted();
-                await send(message);
-            });
-        };
+        const post: TelegramReply = (text) => this.#deliver(connection, telegramThreadId, text, send);
         if (connection.lifetime.signal.aborted) {
             return;
         }
@@ -399,12 +413,12 @@ export class TelegramService {
         connection.jobs.set(owner, finish);
         if (!reset) {
             const react = (emoji: string) =>
-                connection.adapter.withSignal(reactionLifetime.signal, async () => {
-                    reactionLifetime.signal.throwIfAborted();
-                    await acknowledge?.(emoji);
-                });
+                connection.adapter.withSignal(reactionLifetime.signal, async () => acknowledge?.(emoji));
             void react('👀').catch(async (error: unknown) => {
                 const isCurrent = () => !connection.lifetime.signal.aborted && connection.jobs.get(owner) === finish;
+                if (!isCurrent()) {
+                    return;
+                }
                 const invalidReaction = error instanceof Error && /\bREACTION_INVALID\b/.test(error.message);
                 this.#log.warn('Could not react to the Telegram message', {
                     reason: invalidReaction
@@ -413,7 +427,7 @@ export class TelegramService {
                           ? error.name
                           : 'Unknown error',
                 });
-                if (isCurrent() && invalidReaction) {
+                if (invalidReaction) {
                     try {
                         await react('👍');
                         return;

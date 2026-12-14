@@ -10,6 +10,12 @@ const STATUS: Record<TelegramSettingsView['status'], string> = {
     error: 'Connection failed',
 };
 
+const FAILURE_REASON: Readonly<Record<string, string>> = {
+    permanent: 'Telegram rejected the reply',
+    exhausted: 'Delivery attempts exhausted',
+    ambiguous: 'Delivery could not be confirmed',
+};
+
 export function TelegramSettingsForm({
     app,
     workspaces,
@@ -22,6 +28,7 @@ export function TelegramSettingsForm({
     const [senderText, setSenderText] = useState('');
     const [modes, setModes] = useState<ModeInfo[]>([]);
     const [saving, setSaving] = useState(false);
+    const [refreshing, setRefreshing] = useState(false);
     const target = settings?.workspacePath;
     const useScratch = target !== undefined && target === settings?.scratchWorkspacePath;
     const targetOpen = useScratch || target === '' || workspaces.some((workspace) => workspace.path === target);
@@ -72,7 +79,8 @@ export function TelegramSettingsForm({
     if (!settings) {
         return null;
     }
-    const { enabled, workspacePath, scratchWorkspacePath, modeId, status, error, tokenConfigured } = settings;
+    const { enabled, workspacePath, scratchWorkspacePath, modeId, status, error, tokenConfigured, deliveryFailures } =
+        settings;
     const save = async (token?: string): Promise<void> => {
         setSaving(true);
         try {
@@ -92,6 +100,25 @@ export function TelegramSettingsForm({
             setSaving(false);
         }
     };
+    const refreshFailures = async (): Promise<void> => {
+        setRefreshing(true);
+        try {
+            const loaded = await app.api.telegramSettings();
+            setSettings((current) => current && { ...current, deliveryFailures: loaded.deliveryFailures });
+        } catch (failure) {
+            app.fail(failure, 'Loading Telegram delivery failures');
+        } finally {
+            setRefreshing(false);
+        }
+    };
+    const copyReply = async (message: string): Promise<void> => {
+        try {
+            await (window.htp ? window.htp.copyText(message) : navigator.clipboard.writeText(message));
+            app.toast('success', 'Telegram reply copied');
+        } catch (failure) {
+            app.fail(failure, 'Copying the Telegram reply');
+        }
+    };
     return (
         <form
             onSubmit={(event) => {
@@ -99,7 +126,7 @@ export function TelegramSettingsForm({
                 void save(botToken || undefined);
             }}
         >
-            <fieldset className="htp-telegram-fields" disabled={saving}>
+            <fieldset className="htp-telegram-fields" disabled={saving || refreshing}>
                 <label className="cyber-checkbox">
                     <input
                         type="checkbox"
@@ -196,6 +223,43 @@ export function TelegramSettingsForm({
                         {error ?? STATUS[status]}
                     </span>
                 </div>
+                <section aria-label="Failed Telegram replies">
+                    <div className="htp-row htp-row--wrap">
+                        <h3>Failed replies</h3>
+                        <button
+                            type="button"
+                            className="cyber-btn cyber-btn--ghost cyber-btn--sm"
+                            onClick={() => void refreshFailures()}
+                        >
+                            Refresh
+                        </button>
+                    </div>
+                    {deliveryFailures?.length ? (
+                        <>
+                            <p className="htp-text-muted">
+                                Replies are kept until the app restarts. Check the Telegram conversation for any
+                                delivered text before resending.
+                            </p>
+                            {deliveryFailures.toReversed().map(({ id, threadId, message, reason }) => (
+                                <details key={id}>
+                                    <summary>
+                                        {FAILURE_REASON[reason] ?? reason} · {threadId}
+                                    </summary>
+                                    <pre className="htp-telegram-reply">{message}</pre>
+                                    <button
+                                        type="button"
+                                        className="cyber-btn cyber-btn--ghost cyber-btn--sm"
+                                        onClick={() => void copyReply(message)}
+                                    >
+                                        Copy reply
+                                    </button>
+                                </details>
+                            ))}
+                        </>
+                    ) : (
+                        <p className="htp-text-muted">No failed replies.</p>
+                    )}
+                </section>
             </fieldset>
         </form>
     );
