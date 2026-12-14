@@ -28,19 +28,16 @@ import { createExternalFileTools } from './external-file-tools.js';
 import type { AgentMemory } from './agent-memory.js';
 import { buildAgentPrompt } from './prompts/agent-prompt.js';
 import {
-    ASK_INSTRUCTIONS,
     DELEGATION_GUIDANCE,
-    EXPLORER_INSTRUCTIONS,
     EXPLORE_GUIDANCE,
     EXTERNAL_FILE_GUIDANCE,
     EXTERNAL_FOLDERS_GUIDANCE,
-    GENERIC_INSTRUCTIONS,
     GOAL_JUDGE_GUIDANCE,
-    PLAN_INSTRUCTIONS,
     READ_MEMORY_GUIDANCE,
     TOOL_GUIDANCE,
     UPDATE_MEMORY_GUIDANCE,
 } from './prompts/controller.js';
+import { BUILTIN_AGENTS } from './prompts/builtin-agents.js';
 import { createChatGptAffinity } from './chatgpt-affinity.js';
 import { ExecutionProgressProcessor, GOAL_MAX_RUNS, NATIVE_EXECUTION_MAX_STEPS } from './execution-progress.js';
 import { GoalProgress, GoalProgressProcessor } from './goal-progress.js';
@@ -76,8 +73,6 @@ import { WorkspaceFilesystem } from './workspace-filesystem.js';
 import {
     EXPLORER_SUBAGENT_ID,
     GENERIC_SUBAGENT_ID,
-    PLANNING_TOOLS,
-    READ_ONLY_TOOLS,
     TOOL,
     TOOL_SETS,
     createToolCategoryResolver,
@@ -246,10 +241,11 @@ const SESSION_MODEL_PREFIX = 'htp:session-model:';
 const EXPLORER: NestedSubagentDefinition = {
     id: EXPLORER_SUBAGENT_ID,
     scope: 'user',
-    name: 'Explorer',
-    description: 'Investigates a focused question or traces workspace code and returns findings with evidence.',
-    instructions: `${SUBAGENT_BOUNDARIES}\n\n${EXPLORER_INSTRUCTIONS}`,
-    allowedWorkspaceTools: [TOOL.view, TOOL.findFiles, TOOL.searchContent, TOOL.fileInfo, TOOL.lspInspect],
+    name: BUILTIN_AGENTS.explorer.name,
+    description: BUILTIN_AGENTS.explorer.description,
+    instructions: `${SUBAGENT_BOUNDARIES}\n\n${BUILTIN_AGENTS.explorer.instructions}`,
+    allowedWorkspaceTools:
+        resolveToolRefs(BUILTIN_AGENTS.explorer.tools, new Set(SUBAGENT_TOOL_NAMES), new Set()) ?? [],
     defaultModelId: `${SESSION_MODEL_PREFIX}${EXPLORER_SUBAGENT_ID}`,
     maxSteps: 20,
 };
@@ -541,6 +537,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         ...(inputs.plans ? { [TOOL.writePlan]: createPlanWriterTool(inputs.plans) } : {}),
     };
     const mcpToolNames = Object.keys(inputs.mcpTools);
+    const builtinToolWorld = toolWorld(inputs);
+    builtinToolWorld.known.add(TOOL.writePlan);
     const usableAgents = customizations.agents.filter((agent) => !agent.error && !agent.disabledByUser);
     const customModes = usableAgents.filter((agent) => agent.userInvocable).map((agent) => toMode(agent, inputs));
     const subagents: NestedSubagentDefinition[] = usableAgents
@@ -549,12 +547,14 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const generic: NestedSubagentDefinition = {
         id: GENERIC_SUBAGENT_ID,
         scope: 'user',
-        name: 'Generic',
-        description: 'Carries out independent workspace tasks, including edits and preapproved commands.',
+        name: BUILTIN_AGENTS.generic.name,
+        description: BUILTIN_AGENTS.generic.description,
         instructions: () =>
-            [SUBAGENT_BOUNDARIES, GENERIC_INSTRUCTIONS, renderInstructionContext(customizations.instructions)].join(
-                '\n\n',
-            ),
+            [
+                SUBAGENT_BOUNDARIES,
+                BUILTIN_AGENTS.generic.instructions,
+                renderInstructionContext(customizations.instructions),
+            ].join('\n\n'),
         defaultModelId: `${SESSION_MODEL_PREFIX}${GENERIC_SUBAGENT_ID}`,
         maxSteps: 40,
     };
@@ -572,24 +572,33 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const modes: AgentControllerMode[] = [
         {
             id: 'build',
-            name: 'Agent',
-            description: 'Reads, edits and runs commands to complete the task.',
+            name: BUILTIN_AGENTS.agent.name,
+            description: BUILTIN_AGENTS.agent.description,
+            instructions: BUILTIN_AGENTS.agent.instructions || undefined,
             metadata: { default: true, kind: 'builtin' },
         },
         {
             id: 'ask',
-            name: 'Ask',
-            description: 'Answers questions about the code. Reads files but never changes them.',
-            instructions: ASK_INSTRUCTIONS,
-            availableTools: [...READ_ONLY_TOOLS, TOOL.lspDiagnostics, TOOL.readExternalFile, ...mcpToolNames],
+            name: BUILTIN_AGENTS.ask.name,
+            description: BUILTIN_AGENTS.ask.description,
+            instructions: BUILTIN_AGENTS.ask.instructions,
+            availableTools: [
+                ...(resolveToolRefs(BUILTIN_AGENTS.ask.tools, builtinToolWorld.known, builtinToolWorld.mcpToolNames) ??
+                    []),
+                ...mcpToolNames,
+            ],
             metadata: { kind: 'builtin' },
         },
         {
             id: 'plan',
-            name: 'Plan',
-            description: 'Investigates and proposes a plan for approval before anything changes.',
-            instructions: PLAN_INSTRUCTIONS,
-            availableTools: [...PLANNING_TOOLS, TOOL.lspDiagnostics, TOOL.readExternalFile, ...mcpToolNames],
+            name: BUILTIN_AGENTS.plan.name,
+            description: BUILTIN_AGENTS.plan.description,
+            instructions: BUILTIN_AGENTS.plan.instructions,
+            availableTools: [
+                ...(resolveToolRefs(BUILTIN_AGENTS.plan.tools, builtinToolWorld.known, builtinToolWorld.mcpToolNames) ??
+                    []),
+                ...mcpToolNames,
+            ],
             transitionsTo: 'build',
             metadata: { kind: 'builtin' },
         },
