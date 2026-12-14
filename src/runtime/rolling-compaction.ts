@@ -1339,22 +1339,28 @@ export class RollingMemory extends ContextMemory {
         let codepoints = messages.length ? Array.from(RollingMemory.#serializeMessage(messages[0])) : [];
         while (cursor.message < messages.length) {
             const batch: string[] = [];
+            const batchCursors: (typeof cursor)[] = [];
+            let batchTokens = this.#counter.countString(`${strategyInstructions}\n${promptFor([])}`);
+            const separatorTokens = this.#counter.countString('\n\n');
             while (cursor.message < messages.length) {
                 if (options.signal?.aborted) {
                     return undefined;
                 }
                 const message = messages[cursor.message];
-                // The estimator's density varies by script and content. Measure
-                // the complete request, including the newly generated checkpoint,
-                // and split again until it fits rather than dropping the cycle.
+                // Measure each candidate independently instead of recounting the
+                // growing batch. The complete request is verified before sending.
                 let length = Math.min(codepoints.length - cursor.offset, measuredSegmentLength);
-                let prompt: string;
                 let chunk: string;
+                let chunkTokens: number;
                 let fits = false;
                 while (true) {
                     chunk = `<conversation-segment index="${index + 1}">\n[Message ${message.id} (${message.role}), text segment ${cursor.segment}]\n${codepoints.slice(cursor.offset, cursor.offset + length).join('')}\n</conversation-segment>`;
-                    prompt = promptFor([...batch, chunk]);
-                    if (this.#counter.countString(`${strategyInstructions}\n${prompt}`) <= inputBudget) {
+                    chunkTokens = this.#counter.countString(chunk) + separatorTokens;
+                    const candidateTokens =
+                        batch.length === 0
+                            ? this.#counter.countString(`${strategyInstructions}\n${promptFor([chunk])}`)
+                            : batchTokens + chunkTokens;
+                    if (candidateTokens <= inputBudget) {
                         fits = true;
                         break;
                     }
@@ -1377,7 +1383,9 @@ export class RollingMemory extends ContextMemory {
                 if (!fits) {
                     break;
                 }
+                batchCursors.push({ ...cursor });
                 batch.push(chunk);
+                batchTokens += chunkTokens;
                 cursor.offset += length;
                 index += 1;
                 if (cursor.offset < codepoints.length) {
@@ -1390,7 +1398,21 @@ export class RollingMemory extends ContextMemory {
                         ? Array.from(RollingMemory.#serializeMessage(messages[cursor.message]))
                         : [];
             }
-            const prompt = promptFor(batch);
+            let prompt = promptFor(batch);
+            // Token estimates need not be additive across string boundaries. If
+            // the complete batch overflows, halve it and replay the unused tail.
+            // Halving bounds total remeasurement work by a geometric series.
+            while (this.#counter.countString(`${strategyInstructions}\n${prompt}`) > inputBudget) {
+                const retained = Math.max(1, Math.floor(batch.length / 2));
+                cursor = batchCursors[retained];
+                index -= batch.length - retained;
+                batch.length = retained;
+                codepoints = Array.from(RollingMemory.#serializeMessage(messages[cursor.message]));
+                prompt = promptFor(batch);
+            }
+            if (options.signal?.aborted) {
+                return undefined;
+            }
             const retryPrompt = (): string => {
                 const retry = promptFor(batch, Math.floor(targetTokens / 2));
                 if (this.#counter.countString(`${strategyInstructions}\n${retry}`) > inputBudget) {
