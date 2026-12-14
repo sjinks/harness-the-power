@@ -1,0 +1,92 @@
+{
+    "date": "2026-12-14",
+    "model": "gpt-6-luna",
+    "reasoning": "medium",
+    "sourceMessages": 12,
+    "sourceSha256": "2014eb72b9611d36579e5147cd8412585f5d9442f9210d91950eede14f40e1ad",
+    "repetitions": 1,
+    "workingBudget": 40000,
+    "manualTrigger": 100000,
+    "keepRecentTokens": 0,
+    "baselineRollingSourceMatchesRevision": "de56669",
+    "baselineBuildRevision": "ff468d3",
+    "candidateSourceSha256": "178b5f38a6cb3d2917cebb1795ff8e6b7db2da39c2a2d8dd134562d3f8d6d9df",
+    "finalSourceSha256": "7ed89117dbbc40588eeeae5dffbe56675414b1fdbad24e3d7aab1acd9ca80fcc",
+    "postReplayChanges": "Optional completed-tool-exchange accounting was corrected afterward; zero-tail replay selection and summary code are unchanged.",
+    "rows": [
+        {
+            "strategy": "pi",
+            "before": {
+                "calls": 12,
+                "input": 18586,
+                "output": 11693,
+                "cachedInput": 0,
+                "total": 30279,
+                "uncachedInput": 18586,
+                "durationMs": 224323.37196599998,
+                "literalProbes": 7
+            },
+            "after": {
+                "calls": 1,
+                "input": 5560,
+                "output": 793,
+                "cachedInput": 0,
+                "total": 6353,
+                "uncachedInput": 5560,
+                "durationMs": 15231.689996000001,
+                "literalProbes": 8
+            },
+            "tokenReductionPercent": 79.01846164008059
+        },
+        {
+            "strategy": "codex",
+            "before": {
+                "calls": 12,
+                "input": 15476,
+                "output": 7883,
+                "cachedInput": 0,
+                "total": 23359,
+                "uncachedInput": 15476,
+                "durationMs": 157179.293672,
+                "literalProbes": 7
+            },
+            "after": {
+                "calls": 1,
+                "input": 5569,
+                "output": 853,
+                "cachedInput": 0,
+                "total": 6422,
+                "uncachedInput": 5569,
+                "durationMs": 16816.724683999997,
+                "literalProbes": 9
+            },
+            "tokenReductionPercent": 72.50738473393552
+        }
+    ],
+    "overallUsageIncludingDiscardedCandidate": {
+        "input": 50743,
+        "output": 21768,
+        "cachedInput": 0,
+        "missingUsage": 0
+    },
+    "initialCodex": {
+        "calls": 1,
+        "usage": {
+            "input": 5552,
+            "output": 546,
+            "cachedInput": 0,
+            "total": 6098,
+            "uncachedInput": 5552
+        },
+        "literalProbes": 5
+    },
+    "caveats": [
+        "Summary-only replay, not tokens to a passing task fix.",
+        "One recorded slice and one sample per final arm.",
+        "Two baseline/candidate lanes overlapped and used opposite initial variant order.",
+        "All summary requests reported zero cached input.",
+        "Codex guidance was revised after inspecting the initial candidate; quality scores are exploratory and adapted to this slice.",
+        "Literal identifier probes are diagnostic, not a complete semantic quality test.",
+        "Headroom behavior is tested separately with deterministic native SDK fixtures."
+    ]
+}

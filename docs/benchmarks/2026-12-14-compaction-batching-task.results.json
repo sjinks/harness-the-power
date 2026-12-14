@@ -1,0 +1,165 @@
+{
+    "baseline": "htp-issue45-40k-2026-12-13-2DnmoQ",
+    "arms": [
+        {
+            "arm": "observational",
+            "before": {
+                "reportedTotal": 2010373,
+                "cachedInput": 1774848,
+                "uncachedInput": 223929,
+                "output": 11596,
+                "memoryTotal": 73967,
+                "memoryRequests": 3,
+                "compactions": 3,
+                "acceptance": {
+                    "tests": 8,
+                    "pass": 7,
+                    "fail": 1
+                },
+                "fullGatePassed": false,
+                "stopReason": "token-threshold",
+                "usageComplete": true,
+                "authenticationPauseMs": 0
+            },
+            "after": {
+                "reportedTotal": 2026777,
+                "cachedInput": 1458944,
+                "uncachedInput": 556899,
+                "output": 10934,
+                "memoryTotal": 179629,
+                "memoryRequests": 7,
+                "compactions": 7,
+                "acceptance": {
+                    "tests": 8,
+                    "pass": 5,
+                    "fail": 3
+                },
+                "fullGatePassed": false,
+                "stopReason": "token-threshold",
+                "usageComplete": true,
+                "authenticationPauseMs": 899749.286696
+            },
+            "memoryReductionPercent": -142.85018994957213,
+            "totalReductionPercent": -0.8159679820610499
+        },
+        {
+            "arm": "pi",
+            "before": {
+                "reportedTotal": 2016058,
+                "cachedInput": 1370880,
+                "uncachedInput": 586574,
+                "output": 58604,
+                "memoryTotal": 202572,
+                "memoryRequests": 31,
+                "compactions": 15,
+                "acceptance": {
+                    "tests": 8,
+                    "pass": 7,
+                    "fail": 1
+                },
+                "fullGatePassed": false,
+                "stopReason": "timeout",
+                "usageComplete": true,
+                "authenticationPauseMs": 899730.697673
+            },
+            "after": {
+                "reportedTotal": 2011491,
+                "cachedInput": 1697536,
+                "uncachedInput": 298912,
+                "output": 15043,
+                "memoryTotal": 89592,
+                "memoryRequests": 5,
+                "compactions": 5,
+                "acceptance": {
+                    "tests": 8,
+                    "pass": 7,
+                    "fail": 1
+                },
+                "fullGatePassed": false,
+                "stopReason": "token-threshold",
+                "usageComplete": false,
+                "authenticationPauseMs": 0
+            },
+            "memoryReductionPercent": 55.772762277116286
+        },
+        {
+            "arm": "codex-inspired",
+            "before": {
+                "reportedTotal": 2018374,
+                "cachedInput": 1730816,
+                "uncachedInput": 240345,
+                "output": 47213,
+                "memoryTotal": 143973,
+                "memoryRequests": 30,
+                "compactions": 1,
+                "acceptance": {
+                    "tests": 8,
+                    "pass": 7,
+                    "fail": 1
+                },
+                "fullGatePassed": false,
+                "stopReason": "token-threshold",
+                "usageComplete": true,
+                "authenticationPauseMs": 0
+            },
+            "after": {
+                "reportedTotal": 2010620,
+                "cachedInput": 1703040,
+                "uncachedInput": 292341,
+                "output": 15239,
+                "memoryTotal": 90784,
+                "memoryRequests": 6,
+                "compactions": 2,
+                "acceptance": {
+                    "tests": 8,
+                    "pass": 7,
+                    "fail": 1
+                },
+                "fullGatePassed": false,
+                "stopReason": "token-threshold",
+                "usageComplete": true,
+                "authenticationPauseMs": 0
+            },
+            "memoryReductionPercent": 36.94373250540032,
+            "totalReductionPercent": 0.3841706244729681
+        },
+        {
+            "arm": "native-codex",
+            "before": {
+                "reportedTotal": 2025914,
+                "cachedInput": 1868928,
+                "uncachedInput": 143395,
+                "output": 13591,
+                "compactions": 0,
+                "acceptance": {
+                    "tests": 8,
+                    "pass": 8,
+                    "fail": 0
+                },
+                "fullGatePassed": false,
+                "stopReason": "token-threshold",
+                "usageComplete": true,
+                "authenticationPauseMs": 0
+            },
+            "after": {
+                "reportedTotal": 2017265,
+                "cachedInput": 1932416,
+                "uncachedInput": 73062,
+                "output": 11787,
+                "compactions": 0,
+                "fullGatePassed": false,
+                "stopReason": "token-threshold",
+                "usageComplete": true,
+                "authenticationPauseMs": 0
+            },
+            "totalReductionPercent": 0.42691841805723163
+        }
+    ],
+    "limitations": [
+        "One independent run per arm; coding trajectories, execution order and cache state vary.",
+        "Cap-limited runs without a passing gate do not measure tokens to successful completion.",
+        "Pi has one failed pre-stream HTTP503 request with unknown usage and is excluded from overall token comparisons.",
+        "OM authentication interruptions and prior Pi authentication interruptions affect cache continuity.",
+        "The identical-history summary replay is the stronger evidence for reduced summary overhead."
+    ]
+}
