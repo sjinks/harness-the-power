@@ -861,6 +861,7 @@ export class WorkspaceManager {
                 ? { lsp: toMastraLspConfig(workspace.lspConfig, workspace.path) }
                 : {}),
             resolveAgentModel: (reference) => this.resolveModelReference(reference),
+            subagentModels: () => this.models({ timeoutMs: CATALOG_WAIT_MS }),
             codeMode: () => this.#options.settings.get().codeMode === true,
             log,
         });

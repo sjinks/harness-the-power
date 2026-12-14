@@ -146,10 +146,10 @@ describe('an agent starting other agents', () => {
         assert.match(readFileSync(join(workspace.root, 'mock-note.md'), 'utf8'), /^# Mock note\n/);
     });
 
-    it('rejects unsupported reasoning effort before starting the child model', async () => {
+    it('rejects an effort when the child model has no known reasoning settings', async () => {
         const events = [];
         const answer = await answerOf(await newSession(), '[mock:unsupported-effort]', events);
-        assert.match(answer, /does not support that reasoning effort/);
+        assert.match(answer, /Reasoning settings are unknown for model mock\/scripted/);
         assert.ok(!events.some(({ type }) => type === 'subagent_start'));
     });
 

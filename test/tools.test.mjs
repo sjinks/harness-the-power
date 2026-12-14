@@ -254,6 +254,7 @@ describe('the tools of the modes', () => {
         assert.deepEqual(names(modes.find((mode) => mode.modeId === 'agent:delegator').tools), [
             'file_info',
             'find_files',
+            'list_subagent_models',
             'lsp_diagnostics',
             'lsp_inspect',
             'read_external_file',

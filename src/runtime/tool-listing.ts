@@ -19,6 +19,7 @@ const HARNESS_TOOLS: Record<string, ToolSource> = {
     [TOOL.skillRead]: 'skill',
     [TOOL.skillSearch]: 'skill',
     [TOOL.subagent]: 'controller',
+    [TOOL.subagentModels]: 'controller',
     [TOOL.askUser]: 'controller',
     [TOOL.submitPlan]: 'controller',
     [TOOL.taskWrite]: 'controller',

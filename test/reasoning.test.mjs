@@ -76,6 +76,39 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             sessionIds.push(new Headers(init.headers).get('session-id'));
             daybreakHeaders.push(new Headers(init.headers).get('x-htp-daybreak-blue'));
             const last = request.input?.at(-1);
+            if (last?.role === 'user' && JSON.stringify(last.content).includes('List fixture models')) {
+                const item = {
+                    type: 'function_call',
+                    id: 'fc_models',
+                    call_id: 'call_models',
+                    name: 'list_subagent_models',
+                    arguments: JSON.stringify({ query: 'chatgpt/gpt-5' }),
+                };
+                return streamed([
+                    { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+                    { type: 'response.output_item.done', output_index: 0, item: { ...item, status: 'completed' } },
+                    { type: 'response.completed', response: {} },
+                ]);
+            }
+            if (last?.role === 'user' && JSON.stringify(last.content).includes('Delegate invalid display name')) {
+                const item = {
+                    type: 'function_call',
+                    id: 'fc_invalid_model',
+                    call_id: 'call_invalid_model',
+                    name: 'subagent',
+                    arguments: JSON.stringify({
+                        agentType: 'explore',
+                        task: 'Say hello',
+                        modelId: 'GPT-6 Luna',
+                        reasoningEffort: 'low',
+                    }),
+                };
+                return streamed([
+                    { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+                    { type: 'response.output_item.done', output_index: 0, item: { ...item, status: 'completed' } },
+                    { type: 'response.completed', response: {} },
+                ]);
+            }
             const delegation =
                 last?.role === 'user' &&
                 /Delegate fixture (fresh|forked|allowlisted)/.exec(JSON.stringify(last.content));
@@ -265,6 +298,29 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         assert.equal(request.reasoning?.effort ?? request.output_config?.effort, expectedEffort);
     }
 
+    await session.sendMessage({ content: 'List fixture models', untilIdle: true });
+    const discovery = (await messages.listMessages(created.id))
+        .flatMap(({ content }) => content.parts)
+        .find(({ toolInvocation }) => toolInvocation?.toolCallId === 'call_models')?.toolInvocation.result;
+    assert.equal(discovery.currentModelId, reasoningModel);
+    assert.deepEqual(discovery.models.find(({ id }) => id === reasoningModel)?.reasoningEfforts, [
+        'minimal',
+        'low',
+        'medium',
+        'high',
+    ]);
+    assert.equal(
+        discovery.models.some(({ id }) => id === otherModel),
+        false,
+    );
+
+    await session.sendMessage({ content: 'Delegate invalid display name', untilIdle: true });
+    const invalidModel = (await messages.listMessages(created.id))
+        .flatMap(({ content }) => content.parts)
+        .find(({ toolInvocation }) => toolInvocation?.toolCallId === 'call_invalid_model')?.toolInvocation.result;
+    assert.equal(invalidModel.isError, true);
+    assert.match(invalidModel.content, /provider-qualified ID/);
+
     await send('First fixture prompt', 'gpt-5', 'minimal');
     const change = (modelId, effort) => call(`sessions/${created.id}/reasoning`, 'PUT', { modelId, effort });
     assert.equal((await change(reasoningModel, 'high')).status, 200);
@@ -289,6 +345,10 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 ?.flatMap((entry) => (entry.type === 'namespace' ? entry.tools : [entry]))
                 .find(({ name }) => name === 'subagent');
             assert.equal(tool?.parameters?.properties?.reasoningEffort?.type, 'string');
+            const discoveryTool = sent[0]?.tools
+                ?.flatMap((entry) => (entry.type === 'namespace' ? entry.tools : [entry]))
+                .find(({ name }) => name === 'list_subagent_models');
+            assert.ok(discoveryTool, `${kind} delegator can discover model IDs`);
             const delegated = sent.find(({ input }) =>
                 input.some(
                     ({ role, content }) =>
