@@ -13,10 +13,11 @@ const fixtureToken = '12345:fixture-token';
 const owner = 123;
 const secondUser = 125;
 
-async function botApi(t, { reactionError = () => undefined } = {}) {
+async function botApi(t, { reactionError = () => undefined, sendError = () => undefined } = {}) {
     const updates = [];
     const sent = [];
     const reactions = [];
+    const cancelledReactions = [];
     const resumptions = [];
     const polls = [];
     let webhook = '';
@@ -57,7 +58,10 @@ async function botApi(t, { reactionError = () => undefined } = {}) {
         }
         if (method === 'setMessageReaction') {
             reactions.push(input);
-            const description = reactionError(input);
+            response.once('close', () => {
+                if (!response.writableEnded) cancelledReactions.push(input);
+            });
+            const description = await reactionError(input);
             if (description) {
                 return response
                     .writeHead(400, { 'Content-Type': 'application/json' })
@@ -73,6 +77,12 @@ async function botApi(t, { reactionError = () => undefined } = {}) {
             return reply(available);
         }
         if (method === 'sendMessage') {
+            const error = sendError(input);
+            if (error) {
+                return response
+                    .writeHead(error.error_code, { 'Content-Type': 'application/json' })
+                    .end(JSON.stringify({ ok: false, ...error }));
+            }
             const messageId = nextId++;
             const message = { ...input, message_id: messageId };
             if (input.text === 'Work resumed.') {
@@ -99,6 +109,7 @@ async function botApi(t, { reactionError = () => undefined } = {}) {
         updates,
         sent,
         reactions,
+        cancelledReactions,
         commands: () => commands,
         resumptions,
         polls,
@@ -541,6 +552,61 @@ test(
         assert.equal(bot.sent[2].reply_parameters.message_id, 2);
     },
 );
+
+test('Telegram cancels an in-flight acknowledgement when its job finishes', { timeout: 20_000 }, async (t) => {
+    const lateReaction = Promise.withResolvers();
+    t.after(() => lateReaction.resolve('Bad Request: REACTION_INVALID'));
+    const bot = await botApi(t, {
+        reactionError: ({ message_id }) => (message_id === 1 ? lateReaction.promise : undefined),
+    });
+    const { api } = await harness(t, bot);
+    assert.equal((await api('/htp/settings/telegram', settings)).body.status, 'polling');
+
+    push(bot, 1, 'Complete before the acknowledgement.');
+    await waitFor(
+        () => bot.sent.length === 1 && bot.cancelledReactions.length === 1,
+        'reply and reaction cancellation',
+    );
+    lateReaction.resolve('Bad Request: REACTION_INVALID');
+    push(bot, 2, 'Start a fresh job.');
+    await waitFor(() => bot.sent.length === 2, 'fresh job reply');
+
+    assert.deepEqual(
+        bot.reactions.map(({ message_id }) => message_id),
+        [1, 2],
+    );
+    assert.deepEqual(
+        bot.sent.map(({ reply_parameters }) => reply_parameters.message_id),
+        [1, 2],
+    );
+});
+
+test('Telegram retains a rejected generated reply without rerunning the model', { timeout: 20_000 }, async (t) => {
+    let attempts = 0;
+    const bot = await botApi(t, {
+        sendError: () => {
+            attempts += 1;
+            return { error_code: 403, description: 'Forbidden' };
+        },
+    });
+    const { api } = await harness(t, bot);
+    const endpoint = '/htp/settings/telegram';
+    assert.equal((await api(endpoint, settings)).body.status, 'polling');
+    push(bot, 1, 'Retain this answer.');
+    let failures = [];
+    await waitFor(() => bot.polls.some((offset) => offset > 1), 'processed update');
+    for (const start = performance.now(); performance.now() - start < 10_000; await delay(25)) {
+        failures = (await api(endpoint)).body.deliveryFailures;
+        if (failures.length) break;
+    }
+    assert.equal(failures.length, 1);
+    assert.match(failures[0].message, /Retain this answer/);
+    assert.equal(failures[0].reason, 'permanent');
+    assert.equal(attempts, 1);
+    assert.deepEqual(bot.sent, []);
+    const sessions = (await api('/htp/sessions')).body;
+    assert.equal(sessions.length, 1);
+});
 
 test(
     'Telegram rejects an empty allowlist and leaves an existing bot webhook in place',
