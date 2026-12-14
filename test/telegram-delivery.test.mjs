@@ -77,6 +77,47 @@ test('an in-budget retry-after delays the next request', { timeout: 5_000 }, asy
     assert.ok(times[1] - times[0] >= 990, 'retried before the one-second retry-after elapsed');
 });
 
+test('retry-after skips a send that would start with less than one second left', { timeout: 5_000 }, async (t) => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const { adapter, requests } = fixture(t, (request, attempt) => {
+        now = 28_001;
+        return attempt === 1 ? rejection(429, 1) : success(request);
+    });
+
+    await assert.rejects(adapter.postMessage('telegram:123', 'Retain me'), { classification: 'exhausted' });
+    assert.equal(requests.length, 1);
+});
+
+test('a delayed backoff timer cannot start a send with less than one second left', { timeout: 5_000 }, async (t) => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const { adapter, requests, backoff } = fixture(t, (request, attempt) =>
+        attempt === 1 ? rejection(503) : success(request),
+    );
+    const rejected = assert.rejects(adapter.postMessage('telegram:123', 'Retain me'), { classification: 'exhausted' });
+    await backoff;
+    now = 29_001;
+    await rejected;
+    assert.equal(requests.length, 1);
+});
+
+test('a send can retry with exactly one second left', { timeout: 5_000 }, async (t) => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const { adapter, requests, backoff } = fixture(t, (request, attempt) => {
+        now = attempt === 1 ? 28_875 : 29_000;
+        return attempt === 1 ? rejection(503) : success(request);
+    });
+
+    const delivery = adapter.postMessage('telegram:123', 'Retry at the boundary');
+    await backoff;
+    now = 29_000;
+    await delivery;
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[0], requests[1]);
+});
+
 test('explicit rejections of rich replies retry the original rich payload', { timeout: 5_000 }, async (t) => {
     const { adapter, requests } = fixture(t, (request, attempt) => (attempt === 1 ? rejection(503) : success(request)));
     await adapter.postMessage('telegram:123', { markdown: '**Rich reply**' });
