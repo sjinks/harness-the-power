@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MastraClient } from '@mastra/client-js';
+import { ScriptedMockGateway } from '../dist/runtime/mock-model.js';
 import { startRuntime } from '../dist/runtime/runtime.js';
+import { WorkspaceFilesystem } from '../dist/runtime/workspace-filesystem.js';
 
 const fixtureToken = '12345:fixture-token';
 const owner = 123;
@@ -564,16 +566,21 @@ test('Telegram cancels an in-flight acknowledgement when its job finishes', { ti
 
     push(bot, 1, 'Complete before the acknowledgement.');
     await waitFor(
-        () => bot.sent.length === 1 && bot.cancelledReactions.length === 1,
+        () =>
+            bot.sent.length === 1 &&
+            bot.cancelledReactions.length > 0 &&
+            bot.cancelledReactions.length === bot.reactions.length,
         'reply and reaction cancellation',
     );
+    // A slow run may hit the request timeout and retry before the first job finishes.
+    const firstJobAttempts = bot.reactions.length;
     lateReaction.resolve('Bad Request: REACTION_INVALID');
     push(bot, 2, 'Start a fresh job.');
     await waitFor(() => bot.sent.length === 2, 'fresh job reply');
 
     assert.deepEqual(
-        bot.reactions.map(({ message_id }) => message_id),
-        [1, 2],
+        bot.reactions.slice(firstJobAttempts).map(({ message_id }) => message_id),
+        [2],
     );
     assert.deepEqual(
         bot.sent.map(({ reply_parameters }) => reply_parameters.message_id),
@@ -607,6 +614,51 @@ test('Telegram retains a rejected generated reply without rerunning the model', 
     const sessions = (await api('/htp/sessions')).body;
     assert.equal(sessions.length, 1);
 });
+
+test(
+    'Telegram retries the generated reply without calling the model or writing the file again',
+    { timeout: 20_000 },
+    async (t) => {
+        const resolveModel = ScriptedMockGateway.prototype.resolveLanguageModel;
+        const streams = new Map();
+        t.mock.method(ScriptedMockGateway.prototype, 'resolveLanguageModel', async function (...args) {
+            const model = await resolveModel.apply(this, args);
+            if (!streams.has(model)) streams.set(model, t.mock.method(model, 'doStream'));
+            return model;
+        });
+        const write = t.mock.method(WorkspaceFilesystem.prototype, 'writeFile');
+        const attempts = [];
+        const bot = await botApi(t, {
+            sendError: (input) => {
+                attempts.push(input);
+                return attempts.length === 1 ? { error_code: 503, description: 'Temporarily unavailable' } : undefined;
+            },
+        });
+        const { api, dataDir, runtime } = await harness(t, bot);
+        const project = join(dataDir, 'project');
+        mkdirSync(project);
+        await runtime.services.workspaces.open(project);
+        const endpoint = '/htp/settings/telegram';
+        const configured = await api(endpoint, { ...settings, workspacePath: project, modeId: 'build' });
+        assert.equal(configured.body.status, 'polling');
+
+        push(bot, 1, 'Write a note [mock:write]');
+        await waitFor(() => bot.sent.length > 0, 'generated reply after transient failure');
+        assert.equal(attempts.length, 2);
+        assert.deepEqual(attempts[0], attempts[1]);
+        assert.match(bot.sent[0].text, /Created .*mock-note\.md/);
+        assert.equal(
+            readFileSync(join(project, 'mock-note.md'), 'utf8'),
+            '# Mock note\n\nWritten by the scripted mock model.\n',
+        );
+        assert.equal(write.mock.calls.filter(({ arguments: [path] }) => basename(path) === 'mock-note.md').length, 1);
+        assert.equal(
+            [...streams.values()].reduce((count, stream) => count + stream.mock.callCount(), 0),
+            2,
+        );
+        assert.deepEqual((await api(endpoint)).body.deliveryFailures, []);
+    },
+);
 
 test(
     'Telegram rejects an empty allowlist and leaves an existing bot webhook in place',

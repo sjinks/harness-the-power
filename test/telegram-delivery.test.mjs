@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DeliveryTelegramAdapter } from '../dist/runtime/telegram-delivery.js';
+import { DeliveryTelegramAdapter, TelegramDeliveryError } from '../dist/runtime/telegram-delivery.js';
 
 function fixture(t, respond) {
     const requests = [];
     const logs = [];
+    const backoff = Promise.withResolvers();
     // Replace only the external transport; exercise the adapter's real serialization and error mapping.
     t.mock.method(globalThis, 'fetch', async (url, options) => {
         const request = { method: String(url).split('/').at(-1), body: JSON.parse(options.body) };
@@ -15,7 +16,10 @@ function fixture(t, respond) {
     const lifetime = new AbortController();
     const log = {
         info: (message, fields) => logs.push({ message, ...fields }),
-        warn: (message, fields) => logs.push({ message, ...fields }),
+        warn: (message, fields) => {
+            logs.push({ message, ...fields });
+            if (fields.retry) backoff.resolve();
+        },
         error: () => {},
         debug: () => {},
     };
@@ -24,7 +28,7 @@ function fixture(t, respond) {
         lifetime.signal,
         log,
     );
-    return { adapter, lifetime, requests, logs };
+    return { adapter, lifetime, requests, logs, backoff: backoff.promise };
 }
 
 function rejection(code, retryAfter) {
@@ -60,6 +64,30 @@ test('retry-after beyond the delivery budget is not shortened or retried early',
     assert.equal(requests.length, 1);
 });
 
+test('an in-budget retry-after delays the next request', { timeout: 5_000 }, async (t) => {
+    const times = [];
+    const { adapter, requests } = fixture(t, (request, attempt) => {
+        times.push(performance.now());
+        return attempt === 1 ? rejection(429, 1) : success(request);
+    });
+    await adapter.postMessage('telegram:123', 'Wait for the provider');
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[0], requests[1]);
+    // Allow timer precision error, while distinguishing the provider delay from the base 125 ms backoff.
+    assert.ok(times[1] - times[0] >= 990, 'retried before the one-second retry-after elapsed');
+});
+
+test('explicit rejections of rich replies retry the original rich payload', { timeout: 5_000 }, async (t) => {
+    const { adapter, requests } = fixture(t, (request, attempt) => (attempt === 1 ? rejection(503) : success(request)));
+    await adapter.postMessage('telegram:123', { markdown: '**Rich reply**' });
+    assert.deepEqual(
+        requests.map(({ method }) => method),
+        ['sendRichMessage', 'sendRichMessage'],
+    );
+    assert.deepEqual(requests[0].body.rich_message, { markdown: '**Rich reply**' });
+    assert.deepEqual(requests[1], requests[0]);
+});
+
 test('permanent rejection is not retried', async (t) => {
     const { adapter, requests } = fixture(t, () => rejection(403));
     await assert.rejects(adapter.postMessage('telegram:123', 'Retain me'));
@@ -74,20 +102,37 @@ test('ambiguous send completion is not retried', async (t) => {
     assert.equal(requests.length, 1);
 });
 
-test('completed job cancels reaction retry before another request can be sent', async (t) => {
-    const firstAttempt = Promise.withResolvers();
-    const { adapter, requests } = fixture(t, () => {
-        firstAttempt.resolve();
-        return rejection(429, 10);
-    });
+test('a gateway error without an explicit Telegram rejection does not replay a send', async (t) => {
+    const { adapter, requests } = fixture(t, () =>
+        globalThis.Response.json({ upstream: 'unavailable' }, { status: 503 }),
+    );
+    await assert.rejects(adapter.postMessage('telegram:123', 'Possibly delivered'), { classification: 'ambiguous' });
+    assert.equal(requests.length, 1);
+});
+
+test('a replacement job can acknowledge while the old job cancels its backoff', { timeout: 5_000 }, async (t) => {
+    const { adapter, requests, logs, backoff } = fixture(t, ({ body }) =>
+        body.message_id === 1 ? rejection(429, 10) : globalThis.Response.json({ ok: true, result: true }),
+    );
     const job = new AbortController();
     const reaction = adapter.withSignal(job.signal, () => adapter.addReaction('telegram:123', '1', 'eyes'));
-    const rejected = assert.rejects(reaction);
-    await firstAttempt.promise;
+    const rejected = assert.rejects(reaction, { name: 'TelegramDeliveryError', classification: 'cancelled' });
+    await backoff;
     job.abort();
+    const replacement = new AbortController();
+    await adapter.withSignal(replacement.signal, () => adapter.addReaction('telegram:123', '2', 'eyes'));
     await rejected;
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].method, 'setMessageReaction');
+    assert.deepEqual(
+        requests.map(({ method, body }) => [method, body.message_id]),
+        [
+            ['setMessageReaction', 1],
+            ['setMessageReaction', 2],
+        ],
+    );
+    assert.deepEqual(
+        logs.filter(({ message }) => message === 'Telegram delivery cancelled'),
+        [{ message: 'Telegram delivery cancelled', method: 'setMessageReaction', attempt: 1 }],
+    );
 });
 
 test('multipart retry resumes the rejected chunk without repeating delivered chunks', { timeout: 5_000 }, async (t) => {
@@ -122,8 +167,12 @@ test('multipart exhaustion preserves the first delivered chunk without replaying
 });
 
 test('disconnect prevents queued replies from issuing requests', async (t) => {
-    const { adapter, lifetime, requests } = fixture(t, success);
+    const { adapter, lifetime, requests, logs } = fixture(t, success);
     lifetime.abort();
-    await assert.rejects(adapter.postMessage('telegram:123', 'Not sent'));
+    await assert.rejects(
+        adapter.postMessage('telegram:123', 'Not sent'),
+        (error) => error instanceof TelegramDeliveryError && error.classification === 'cancelled',
+    );
     assert.deepEqual(requests, []);
+    assert.deepEqual(logs, [{ message: 'Telegram delivery cancelled', method: 'sendMessage', attempt: 0 }]);
 });
