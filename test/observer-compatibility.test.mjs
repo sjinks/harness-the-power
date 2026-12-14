@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -34,8 +34,16 @@ for (const mode of ['dev', 'dev-shell', 'dev:node']) {
             const { root } = await fixture(t, version);
             const scripts = join(root, 'scripts');
             await mkdir(scripts);
-            for (const name of ['dev.mjs', 'patch-observer-continuation.mjs']) {
+            for (const name of ['dev.mjs', 'patch-observer-continuation.mjs', 'copy-builtin-agents.mjs']) {
                 await writeFile(join(scripts, name), await readFile(new URL(`../scripts/${name}`, import.meta.url)));
+            }
+            const agents = join(root, 'src/runtime/prompts/agents');
+            await mkdir(agents, { recursive: true });
+            for (const name of ['agent', 'ask', 'plan', 'explorer', 'generic']) {
+                await copyFile(
+                    new URL(`../src/runtime/prompts/agents/${name}.agent.md`, import.meta.url),
+                    join(agents, `${name}.agent.md`),
+                );
             }
             const { scripts: commands } = JSON.parse(await readFile(new URL('../package.json', import.meta.url)));
             await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: commands }));
@@ -74,6 +82,12 @@ process.exit(0);
             if (version === '1.44.0') {
                 assert.equal(outcome.status, 0, outcome.stderr);
                 assert.match(outcome.stdout, /PATCHED_STARTUP_BOUNDARY/);
+                for (const name of ['agent', 'ask', 'plan', 'explorer', 'generic']) {
+                    assert.deepEqual(
+                        await readFile(join(root, `dist/runtime/prompts/agents/${name}.agent.md`)),
+                        await readFile(join(agents, `${name}.agent.md`)),
+                    );
+                }
             } else {
                 assert.notEqual(outcome.status, 0);
                 assert.match(outcome.stderr, /Revalidate the Observer continuation compatibility patch/);
