@@ -1104,6 +1104,55 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                         </div>
                     </Row>
                 </Section>
+                <Section title="Terminal">
+                    <p className="htp-text-muted">Changes apply to newly opened terminals.</p>
+                    <Row
+                        label="Default shell"
+                        hint="Shell executable only, without arguments. Leave empty for the platform default."
+                    >
+                        <input
+                            className="cyber-input"
+                            aria-label="Default shell"
+                            defaultValue={settings?.terminalDefaultShell ?? ''}
+                            onBlur={(event) => save({ terminalDefaultShell: event.currentTarget.value })}
+                        />
+                    </Row>
+                    <Row
+                        label="Inherit environment"
+                        hint="Pass the application environment to the shell. When disabled, only terminal metadata and Windows SystemRoot are supplied; shell startup files may add variables."
+                    >
+                        <input
+                            type="checkbox"
+                            aria-label="Inherit environment"
+                            checked={settings?.terminalInheritEnvironment ?? true}
+                            onChange={(event) => save({ terminalInheritEnvironment: event.currentTarget.checked })}
+                        />
+                    </Row>
+                    <Row
+                        label="Ignore bracketed paste mode"
+                        hint="Paste without bracketed-paste markers, even when the shell requests them."
+                    >
+                        <input
+                            type="checkbox"
+                            aria-label="Ignore bracketed paste mode"
+                            checked={settings?.terminalIgnoreBracketedPasteMode ?? false}
+                            onChange={(event) =>
+                                save({ terminalIgnoreBracketedPasteMode: event.currentTarget.checked })
+                            }
+                        />
+                    </Row>
+                    <Row
+                        label="Copy on selection"
+                        hint="Automatically copy nonempty terminal selections to the clipboard."
+                    >
+                        <input
+                            type="checkbox"
+                            aria-label="Copy on selection"
+                            checked={settings?.terminalCopyOnSelection ?? false}
+                            onChange={(event) => save({ terminalCopyOnSelection: event.currentTarget.checked })}
+                        />
+                    </Row>
+                </Section>
                 <Section title="Keyboard shortcuts">
                     <dl className="htp-settings__shortcuts">
                         {SHORTCUTS.map(([keys, action]) => (

@@ -6,13 +6,21 @@ import type { WebContents } from 'electron';
 import type { IPty } from 'node-pty';
 import { z } from 'zod';
 import type { TerminalEvent, TerminalRequest } from '../shared/bridge.js';
+import { terminalShell } from '../shared/terminal-settings.js';
 
 const require = createRequire(import.meta.url);
 const id = z.uuid();
 const dimension = z.int().positive().max(4096);
 const size = { cols: dimension, rows: dimension };
 const terminalRequest: z.ZodType<TerminalRequest> = z.discriminatedUnion('type', [
-    z.object({ id, type: z.literal('start'), cwd: z.string().optional(), ...size }),
+    z.object({
+        id,
+        type: z.literal('start'),
+        cwd: z.string().optional(),
+        shell: terminalShell.optional(),
+        inheritEnvironment: z.boolean().optional(),
+        ...size,
+    }),
     z.object({ id, type: z.literal('resize'), ...size }),
     z.object({ id, type: z.literal('input'), data: z.string() }),
     z.object({ id, type: z.literal('close') }),
@@ -58,9 +66,17 @@ export class TerminalSessions {
             throw new Error('The terminal working directory is unavailable.');
         }
 
-        const env: NodeJS.ProcessEnv = { ...process.env, COLORTERM: 'truecolor', TERM_PROGRAM: 'Harness the Power' };
+        const env: NodeJS.ProcessEnv = request.inheritEnvironment === false ? {} : { ...process.env };
+        // Windows requires this OS location even when application environment inheritance is disabled.
+        if (process.platform === 'win32' && process.env.SystemRoot) {
+            env.SystemRoot = process.env.SystemRoot;
+        }
+        env.COLORTERM = 'truecolor';
+        env.TERM_PROGRAM = 'Harness the Power';
         delete env.ELECTRON_RUN_AS_NODE;
-        const shell = process.platform === 'win32' ? (env.ComSpec ?? 'cmd.exe') : (env.SHELL ?? '/bin/sh');
+        const platformShell =
+            process.platform === 'win32' ? (process.env.ComSpec ?? 'cmd.exe') : (process.env.SHELL ?? '/bin/sh');
+        const shell = request.shell === undefined || request.shell === '' ? platformShell : request.shell;
         // Load the native module only when opening a terminal, so a missing build is reported in its tab.
         const { spawn } = require('node-pty') as typeof import('node-pty');
         const { id, cols, rows } = request;
