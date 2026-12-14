@@ -48,6 +48,12 @@
       "sourceType": "github",
       "skillPath": "skills/single-pass-review-completeness/SKILL.md",
       "computedHash": "1c75cccd07779525fb7b2af446405f27f54ec2a1a17c76fb35956fcf36c700fa"
+    },
+    "test-suite-audit": {
+      "source": "sjinks/ai-skills",
+      "sourceType": "github",
+      "skillPath": "skills/test-suite-audit/SKILL.md",
+      "computedHash": "5bab946516fa140b53033cd992d3ff8ef5d797f8fa62aa4964ca1323404d3427"
     }
   }
 }
