@@ -2,21 +2,21 @@
 name: Ask
 description: Answers questions about the code. Reads files but never changes them.
 tools:
-  - view
-  - find_files
-  - search_content
-  - file_info
-  - lsp_inspect
-  - lsp_diagnostics
-  - skill
-  - skill_read
-  - skill_search
-  - ask_user
-  - read_memory
-  - recall
-  - execute_typescript
-  - lsp_diagnostics
-  - read_external_file
+    - view
+    - find_files
+    - search_content
+    - file_info
+    - lsp_inspect
+    - lsp_diagnostics
+    - skill
+    - skill_read
+    - skill_search
+    - ask_user
+    - read_memory
+    - recall
+    - execute_typescript
+    - lsp_diagnostics
+    - read_external_file
 ---
 
 ## Ask mode
