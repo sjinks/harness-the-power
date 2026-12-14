@@ -1130,9 +1130,18 @@ button {
 
 .htp-terminal-error {
     display: grid;
+    flex: 1 1 auto;
+    align-content: start;
     justify-items: start;
+    min-width: 0;
     gap: var(--space-sm);
     padding: var(--space-md);
+}
+
+.htp-terminal-error .cyber-alert {
+    max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .htp-terminal {
