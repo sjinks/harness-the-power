@@ -1,14 +1,16 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout } from 'node:timers/promises';
 import { TelegramAdapter, type TelegramAdapterConfig } from '@chat-adapter/telegram';
+import type { TelegramDeliveryFailureReason } from '../shared/telegram.js';
 import type { Logger } from './log.js';
 
 const MAX_ATTEMPTS = 4;
 const BUDGET_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 5_000;
+const MIN_REQUEST_TIMEOUT_MS = 1_000;
 
 export class TelegramDeliveryError extends Error {
-    constructor(readonly classification: string) {
+    constructor(readonly classification: Exclude<TelegramDeliveryFailureReason, 'permanent'> | 'cancelled') {
         super(`Telegram delivery failed: ${classification}`);
         this.name = 'TelegramDeliveryError';
     }
@@ -73,7 +75,7 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
             for (;;) {
                 signal.throwIfAborted();
                 const remaining = deadline - performance.now();
-                if (remaining <= 0) {
+                if (remaining < MIN_REQUEST_TIMEOUT_MS) {
                     this.log.warn('Telegram delivery budget exhausted', { method, attempt });
                     throw new TelegramDeliveryError('exhausted');
                 }
@@ -102,7 +104,10 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
                     const backoff = 250 * 2 ** (attempt - 1) * (0.5 + Math.random() * 0.5);
                     const retryAfter = rejection?.retryAfter ?? 0;
                     const delay = Math.max(backoff, Number.isFinite(retryAfter) ? retryAfter * 1_000 : 0);
-                    const retry = retryable && attempt < MAX_ATTEMPTS && performance.now() + delay < deadline;
+                    const retry =
+                        retryable &&
+                        attempt < MAX_ATTEMPTS &&
+                        deadline - performance.now() - delay >= MIN_REQUEST_TIMEOUT_MS;
                     this.log.warn('Telegram delivery attempt failed', { method, attempt, classification, retry });
                     if (!retry) {
                         // Do not let the adapter's split-send rate-limit loop restart an exhausted chunk.

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ModeInfo, WorkspaceInfo } from '../../shared/protocol';
-import type { TelegramSettingsView } from '../../shared/telegram';
+import type { TelegramDeliveryFailureReason, TelegramSettingsView } from '../../shared/telegram';
 import type { AppController } from '../state/controller';
 
 const STATUS: Record<TelegramSettingsView['status'], string> = {
@@ -10,7 +10,7 @@ const STATUS: Record<TelegramSettingsView['status'], string> = {
     error: 'Connection failed',
 };
 
-const FAILURE_REASON: Readonly<Record<string, string>> = {
+const FAILURE_REASON: Readonly<Record<TelegramDeliveryFailureReason, string>> = {
     permanent: 'Telegram rejected the reply',
     exhausted: 'Delivery attempts exhausted',
     ambiguous: 'Delivery could not be confirmed',
@@ -243,7 +243,7 @@ export function TelegramSettingsForm({
                             {deliveryFailures.toReversed().map(({ id, threadId, message, reason }) => (
                                 <details key={id}>
                                     <summary>
-                                        {FAILURE_REASON[reason] ?? reason} · {threadId}
+                                        {FAILURE_REASON[reason]} · {threadId}
                                     </summary>
                                     <pre className="htp-telegram-reply">{message}</pre>
                                     <button
