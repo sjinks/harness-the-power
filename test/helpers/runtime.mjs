@@ -97,11 +97,15 @@ export async function startRuntime({ env = {}, nodeArgs = [] } = {}) {
 /** Subscribes to a session stream and resolves predicates against the events as they arrive. */
 export function observe(client, controllerId, threadId) {
     const events = [];
+    const waiters = new Set();
     let subscription;
     const ready = (async () => {
         const session = client.getAgentController(controllerId).session(threadId);
         subscription = await session.subscribe({
-            onEvent: (event) => events.push(event),
+            onEvent: (event) => {
+                events.push(event);
+                for (const waiter of waiters) waiter(event);
+            },
             reconnect: false,
             displayState: true,
         });
@@ -112,15 +116,29 @@ export function observe(client, controllerId, threadId) {
         if (existing) {
             return existing;
         }
-        for (const start = performance.now(); performance.now() - start < timeoutMs; await delay(100)) {
-            const found = events.find(predicate);
-            if (found) {
-                return found;
-            }
-        }
-        throw new Error(
-            `Timed out waiting for ${label}. Events: ${[...new Set(events.map((event) => event.type))].join(', ')}`,
-        );
+        return new Promise((resolve, reject) => {
+            const finish = (error, event) => {
+                clearTimeout(timer);
+                waiters.delete(onEvent);
+                if (error) reject(error);
+                else resolve(event);
+            };
+            const onEvent = (event) => {
+                try {
+                    if (predicate(event)) finish(undefined, event);
+                } catch (error) {
+                    finish(error);
+                }
+            };
+            const timer = setTimeout(() => {
+                finish(
+                    new Error(
+                        `Timed out waiting for ${label}. Events: ${[...new Set(events.map((event) => event.type))].join(', ')}`,
+                    ),
+                );
+            }, timeoutMs);
+            waiters.add(onEvent);
+        });
     };
     const close = () => subscription?.unsubscribe();
     return { events, waitFor, close };
