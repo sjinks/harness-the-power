@@ -7,3 +7,4 @@ release/
 
 .htp/
 .ci-logs/
+.playwright-mcp/
