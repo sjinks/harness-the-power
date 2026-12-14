@@ -25,16 +25,7 @@ const NODE_SCRIPT_GLOBALS = {
 export default [
     {
         // Generated output, the app's own data folder, and the project-local skill, which is reference material.
-        ignores: [
-            '.agents/**',
-            '.mastra/**',
-            '.htp/**',
-            '.sandbox/**',
-            'dist/**',
-            'node_modules/**',
-            'release/**',
-            'ui/**',
-        ],
+        ignores: ['.*/**', 'dist/**', 'node_modules/**', 'release/**', 'ui/**'],
     },
     ...MyrotvoretsConfig,
     // There is no tsconfig.json at the root, so each kind of source names the project it belongs to.

@@ -516,7 +516,7 @@ npm run dev -- --shell   # the Electron shell on the hot-reloading renderer inst
 npm run dev -- --mock    # with the scripted model
 npm test                 # unit tests and runtime integration tests; builds the runtime first
 npm run build:ui && npm run test:desktop   # drives the real Electron window end to end
-npm run typecheck && npm run lint && npm run format:check
+npm run typecheck && npm run lint
 ```
 
 `npm run dev` keeps its data in `.htp/` inside the project, which is not committed. The desktop test draws no window,

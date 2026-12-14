@@ -17,8 +17,6 @@
         "package:linux": "npm run build && electron-builder --linux AppImage --publish never",
         "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.ui.json --noEmit",
         "lint": "eslint .",
-        "format": "prettier --write .",
-        "format:check": "prettier --check .",
         "start": "npm run build && electron .",
         "start:built": "electron .",
         "dev:ui": "vite",

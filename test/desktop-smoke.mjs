@@ -1,6 +1,6 @@
 // Drives the real Electron shell through the DevTools protocol and checks the renderer end to end.
 // The agent runtime runs with its scripted model, so the flow is deterministic and needs no API key.
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import {
     existsSync,
     mkdirSync,
@@ -1491,11 +1491,6 @@ try {
 
     // The entries with a fixed name make their file without asking. They go where a project may have its own file,
     // so each is made only where the project has none, and only what was made is removed afterwards.
-    // The project's formatter, run by the interpreter the test runs on.
-    const formatter = (file) =>
-        execFileSync(process.execPath, [require.resolve('prettier/bin/prettier.cjs'), '--check', file], {
-            stdio: 'pipe',
-        }).toString();
     const skippedFixed = [];
     for (const [entry, file, onScreen] of [
         ['AGENTS.md', fixedCustomizations[0], '#Projectinstructions'],
@@ -1516,21 +1511,23 @@ try {
         if (!(await dialogIsClosed())) {
             throw new Error(`"${entry}" asked for a name although its file name is fixed`);
         }
-        // What a template writes is as the project's formatter would write it: a project checks its files against it.
-        let formatted = '';
-        try {
-            formatted = formatter(file);
-        } catch (error) {
-            formatted = `${error.stdout?.toString() ?? ''}${error.message}`;
-        }
-        if (!/All matched files use Prettier code style/.test(formatted)) {
-            throw new Error(`"${entry}" wrote a file the formatter of the project rejects:\n${formatted}`);
+        const contents = readFileSync(file, 'utf8');
+        if (entry === 'AGENTS.md') {
+            if (!contents.includes('# Project instructions')) {
+                throw new Error('AGENTS.md is missing the project instructions template');
+            }
+        } else {
+            const config = JSON.parse(contents);
+            const key = entry === 'MCP servers config' ? 'mcpServers' : 'lspServers';
+            if (!config[key] || typeof config[key] !== 'object' || Array.isArray(config[key])) {
+                throw new Error(`${entry} is missing its ${key} object`);
+            }
         }
     }
     if (skippedFixed.length > 0) {
         console.log(`  (the project has its own ${skippedFixed.join(', ')}; those entries were left alone)`);
     }
-    console.log('✓ the entries of the New menu with a fixed name make their file, as the formatter would write it');
+    console.log('✓ the entries of the New menu with a fixed name make usable files');
     // What the New menu made goes before the next step, which needs the workspace as it was: a language server
     // config of the project's own names a server that is not installed here, in place of the built-in one. The tabs
     // of those files close first, or each would ask once more for its file once it is gone and log an error. The

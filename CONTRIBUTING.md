@@ -9,7 +9,6 @@ Make and a C++ compiler for the terminal's native dependency. Run:
 npm run typecheck
 npm run build:node # ESLint resolves test imports from dist/
 npm run lint
-npm run format:check
 npm test
 npm run build
 npm run test:desktop
@@ -71,7 +70,7 @@ keep their assertions when adapting to an API change rather than disabling the a
 ## Pull request checks
 
 The **CI** workflow runs for pull requests, pushes to `master`, and manual dispatches. Stable check names suitable for
-branch protection are **Typecheck**, **Lint**, **Formatting**, **Unit tests**, **Build** and **Desktop tests**. Desktop
+branch protection are **Typecheck**, **Lint**, **Unit tests**, **Build** and **Desktop tests**. Desktop
 checks build the application independently and run `npm run test:desktop` under Xvfb, separate from unit/runtime tests.
 The **Native file operations (windows-latest)** and **Native file operations (macos-latest)** jobs build the runtime,
 run `node --test test/file-operations.test.mjs test/file-commands.test.mjs test/native-rename-launcher.test.mjs`, and

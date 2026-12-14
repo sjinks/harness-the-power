@@ -2,28 +2,28 @@
 name: Plan
 description: Investigates and proposes a plan for approval before anything changes.
 tools:
-    - view
-    - find_files
-    - search_content
-    - file_info
-    - lsp_inspect
-    - lsp_diagnostics
-    - skill
-    - skill_read
-    - skill_search
-    - ask_user
-    - read_memory
-    - recall
-    - execute_typescript
-    - write_plan
-    - submit_plan
-    - task_write
-    - task_update
-    - task_complete
-    - task_check
-    - task_checkpoint
-    - lsp_diagnostics
-    - read_external_file
+  - view
+  - find_files
+  - search_content
+  - file_info
+  - lsp_inspect
+  - lsp_diagnostics
+  - skill
+  - skill_read
+  - skill_search
+  - ask_user
+  - read_memory
+  - recall
+  - execute_typescript
+  - write_plan
+  - submit_plan
+  - task_write
+  - task_update
+  - task_complete
+  - task_check
+  - task_checkpoint
+  - lsp_diagnostics
+  - read_external_file
 ---
 
 ## Plan mode
