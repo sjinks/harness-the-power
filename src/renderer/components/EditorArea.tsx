@@ -65,6 +65,15 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
     const path = tab.path!;
     const dirtyRef = useLatest(dirty);
 
+    async function copyPath(): Promise<void> {
+        try {
+            await (window.htp ? window.htp.copyText(path) : navigator.clipboard.writeText(path));
+            app.toast('success', 'Path copied', path);
+        } catch (error) {
+            app.fail(error, 'Copying the file path');
+        }
+    }
+
     useEffect(() => {
         let cancelled = false;
         void app.api
@@ -162,7 +171,13 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
                         <Icon name="edit" size={13} /> Unsaved · save
                     </button>
                 )}
-                <span className="htp-truncate">{path}</span>
+                <span className="htp-truncate htp-file__path-text">{path}</span>
+                <IconButton
+                    icon="copy"
+                    label="Copy full file path"
+                    className="htp-file__copy-path"
+                    onClick={() => void copyPath()}
+                />
                 {file.truncated && <span className="cyber-badge cyber-badge--sm cyber-badge--yellow">Truncated</span>}
             </div>
             <MonacoEditor
