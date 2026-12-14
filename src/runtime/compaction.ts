@@ -18,15 +18,17 @@ import { observationSkillsProjection } from './skills-guidance.js';
 import { RouteError } from './util.js';
 import { ContextMemory } from './context-memory.js';
 import { RollingMemory } from './rolling-compaction.js';
+import {
+    CAVEMAN_GUIDANCE,
+    CONTINUATION_GUIDANCE,
+    RECALL_INSTRUCTIONS,
+    RECAP_INSTRUCTIONS,
+} from './prompts/compaction.js';
 
 const CATALOG_URL = 'https://models.dev/api.json';
 const CATALOG_TTL_MS = 5 * 60_000;
 const CATALOG_RETRY_MS = 30_000;
 const MAX_MEMORY_CONFIGURATIONS = 32;
-const CONTINUATION_GUIDANCE =
-    'Preserve a coding-task continuation checkpoint: the active user request and latest corrections, constraints and preferences, current progress and key decisions, confirmed findings, relevant file paths and line ranges, edits already made, completed validation and its outcomes, unresolved blockers, and concrete next actions. Retain small exact code excerpts needed for an outstanding edit. Distinguish completed inspection from code still needed and passing checks from failed or unrun checks. Do not turn a completed investigation into a generic instruction to continue inspecting; when a fix is established, preserve that fix as the next action. Do not invent findings or advance work that has not actually been done.';
-const CAVEMAN_GUIDANCE =
-    'Write terse observations using short fragments. Omit articles, filler, pleasantries, redundant role labels, and decorative formatting. Preserve all technical substance, exact identifiers, code excerpts, quoted errors, requirements, and next actions. Name the user or a third party when the speaker matters. Use complete clear wording for warnings, irreversible-action confirmations, ordered multi-step instructions, or content that must be remembered verbatim.';
 
 const tokens = z.number().int().positive();
 const modelLimits = z.object({
@@ -358,8 +360,7 @@ export class CompactionMemory {
             resourceId,
             model: new ModelRouterLanguageModel(summaryModel, this.gateways),
             maxInputTokens: conversationBudget(limits),
-            instructions:
-                'Summarize the conversation so far for the user. Include progress, decisions, and open items.',
+            instructions: RECAP_INSTRUCTIONS,
         });
         return summary;
     }
@@ -461,8 +462,7 @@ export class CompactionMemory {
                 observationalMemory: {
                     retrieval: {
                         scope: 'thread',
-                        instructions:
-                            'Use recall to verify exact requirements, corrections, code excerpts, error messages, or validation results when observations omit detail or appear inconsistent. Start with a small low-detail page, then request only the relevant message or part at high detail. Historical results describe earlier checks; rerun verification when current state matters.',
+                        instructions: RECALL_INSTRUCTIONS,
                     },
                     hooks: { beforeObservation: observationSkillsProjection(this.storage) },
                     observation: {

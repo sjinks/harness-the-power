@@ -1,3 +1,5 @@
+import { fullResultGuidance, hiddenSectionsGuidance, nextPageGuidance } from './prompts/code-mode.js';
+
 export const PREVIEW_CHARACTERS = 8_000;
 export const PAGE_CHARACTERS = 6_000;
 const INDEX_CHARACTERS = 2_400;
@@ -105,7 +107,7 @@ function renderOutcome(output: unknown): RenderedOutcome {
         return {
             modelOutput: {
                 type: 'text',
-                value: `Result characters ${offset}-${offset + text.length} of ${totalCharacters}. ${nextOffset === undefined ? 'End of result.' : `Read resultId ${result.resultId} with offset ${nextOffset} for the next page.`}\n${text}`,
+                value: `Result characters ${offset}-${offset + text.length} of ${totalCharacters}. ${nextOffset === undefined ? 'End of result.' : nextPageGuidance(result.resultId, nextOffset)}\n${text}`,
             },
         };
     }
@@ -117,8 +119,8 @@ function renderOutcome(output: unknown): RenderedOutcome {
     const index = result.resultId ? resultSectionIndex(serialized) : { text: '', prefixes: [] };
     const retrieval = result.resultId
         ? index.text
-            ? `Read hidden sections with execute_typescript({"resultId":"${result.resultId}","offset":<section offset>}); do not rerun the source reads.`
-            : `Read resultId ${result.resultId} with offset 0 to retrieve the complete JSON result.`
+            ? hiddenSectionsGuidance(result.resultId)
+            : fullResultGuidance(result.resultId)
         : 'Complete result is in conversation history.';
     const header = `Code Mode ${result.success ? 'succeeded' : 'failed'}. Result truncated (${serialized.length} characters). ${retrieval}${error}\n${index.text}`;
     const jsonPrefix = serialized.slice(0, Math.max(0, PREVIEW_CHARACTERS - header.length));

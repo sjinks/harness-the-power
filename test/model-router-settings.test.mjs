@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { SettingsStore } from '../dist/runtime/settings.js';
 import { discoverCustomizations } from '../dist/runtime/customizations/index.js';
-import { buildAgentPrompt } from '../dist/runtime/agent-prompt.js';
+import { buildAgentPrompt } from '../dist/runtime/prompts/agent-prompt.js';
 
 // Regression: ordinary language models must never become decision-model settings.
 test('classifier settings reject unsupported providers/models without altering saved settings', (t) => {

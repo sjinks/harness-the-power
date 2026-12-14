@@ -24,8 +24,7 @@ export interface RunStatusSnapshot {
 }
 
 export const RUN_STATUS_KEY = 'htpRunStatus';
-export const CONTINUATION_PROMPT =
-    'Continue working on the outstanding request using the existing conversation history and pending work. Proceed within the existing permissions.';
+export { CONTINUATION_PROMPT } from '../runtime/prompts/guidance.js';
 export const TOKEN_BUDGET_EXPLANATION =
     'Token budgets accumulate input and output across model calls, including repeated and cached input. This is not context-window occupancy.';
 
