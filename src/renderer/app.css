@@ -2498,6 +2498,11 @@ button {
     min-width: 0;
 }
 
+.htp-cell,
+.htp-cell > span {
+    display: block;
+}
+
 .htp-cell__detail {
     font-size: var(--text-xs);
     line-height: 1.4;
@@ -2970,6 +2975,6 @@ button {
 
 .htp-router-link:hover .htp-truncate,
 .htp-router-link:focus-visible .htp-truncate {
-    color: var(--cyber-cyan);
+    color: var(--htp-accent-300);
     text-decoration: underline;
 }
