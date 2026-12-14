@@ -2,7 +2,7 @@ import type { BrowserEvent, BrowserRequest, BrowserState } from './browser.js';
 import type { ChatGptAction, ChatGptStatus } from './chatgpt.js';
 
 export type TerminalRequest = { id: string } & (
-    | { type: 'start'; cwd?: string; cols: number; rows: number }
+    | { type: 'start'; cwd?: string; cols: number; rows: number; shell?: string; inheritEnvironment?: boolean }
     | { type: 'input'; data: string }
     | { type: 'resize'; cols: number; rows: number }
     | { type: 'close' }

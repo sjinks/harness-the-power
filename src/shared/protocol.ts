@@ -481,6 +481,10 @@ export interface RecordedSystemMessage {
 }
 
 export interface AppSettings extends ExecutionSettings {
+    terminalIgnoreBracketedPasteMode?: boolean;
+    terminalDefaultShell?: string;
+    terminalInheritEnvironment?: boolean;
+    terminalCopyOnSelection?: boolean;
     recentWorkspaces: string[];
     /** Workspaces whose own `.mcp.json` / `.vscode/mcp.json` servers may start without asking again. */
     trustedWorkspaces: string[];

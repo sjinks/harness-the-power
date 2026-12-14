@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { z } from 'zod';
+import { DEFAULT_TERMINAL_SETTINGS, terminalSettingsSchema } from '../shared/terminal-settings.js';
 import {
     DEFAULT_CODEX_KEEP_USER_TOKENS,
     DEFAULT_COMPACTION_CONTEXT_TOKENS,
@@ -73,6 +74,7 @@ const executionPatch = z.object({
 });
 
 const DEFAULTS: AppSettings = {
+    ...DEFAULT_TERMINAL_SETTINGS,
     ...DEFAULT_EXECUTION_SETTINGS,
     recentWorkspaces: [],
     trustedWorkspaces: [],
@@ -172,6 +174,13 @@ export class SettingsStore {
         this.#value = {
             ...DEFAULTS,
             ...saved,
+            ...Object.fromEntries(
+                Object.entries(terminalSettingsSchema.shape).map(([key, schema]) => [
+                    key,
+                    schema.safeParse(saved[key as keyof AppSettings]).data ??
+                        DEFAULT_TERMINAL_SETTINGS[key as keyof typeof DEFAULT_TERMINAL_SETTINGS],
+                ]),
+            ),
             executionMaxSteps: executionLimit('executionMaxSteps')
                 .catch(DEFAULTS.executionMaxSteps)
                 .parse(saved.executionMaxSteps),
@@ -238,6 +247,10 @@ export class SettingsStore {
     }
 
     update(patch: Partial<AppSettings>): AppSettings {
+        const terminal = terminalSettingsSchema.partial().safeParse(patch);
+        if (!terminal.success) {
+            throw new RouteError('Invalid terminal settings. Choose a shell executable and boolean options.', 400);
+        }
         const classifier = classifierModelId.optional().safeParse(patch.classifierModelId);
         if (!classifier.success) {
             throw new RouteError('Choose a supported decision model from the classifier settings.', 400);
@@ -272,7 +285,7 @@ export class SettingsStore {
         if (!disabled.success) {
             throw new RouteError('Invalid disabled customizations', 400);
         }
-        const next = { ...this.#value, ...patch, ...validated.data, ...execution.data };
+        const next = { ...this.#value, ...patch, ...validated.data, ...execution.data, ...terminal.data };
         if (coAuthor.data !== undefined) {
             next.gitCoAuthor = coAuthor.data;
         }

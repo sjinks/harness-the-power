@@ -209,7 +209,7 @@ function TabContent({
         return (
             <TerminalErrorBoundary>
                 <Suspense fallback={<div className="htp-empty htp-text-muted">Opening terminal…</div>}>
-                    <TerminalView cwd={tab.workspacePath} active={active} />
+                    <TerminalView app={app} cwd={tab.workspacePath} active={active} />
                 </Suspense>
             </TerminalErrorBoundary>
         );

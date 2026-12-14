@@ -1,17 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
+import { DEFAULT_TERMINAL_SETTINGS } from '../../shared/terminal-settings';
+import { useLatest } from '../lib/hooks';
+import type { AppController } from '../state/controller';
+import { useStore } from '../state/store';
 import '@xterm/xterm/css/xterm.css';
 import { errorMessage } from '../lib/format';
 import { Alert } from './ui';
 
 export default function TerminalView({
+    app,
     cwd,
     active,
 }: {
+    readonly app: AppController;
     readonly cwd?: string;
     readonly active: boolean;
 }): React.ReactNode {
+    const state = useStore(app.store);
+    const preferences = useLatest({ ...DEFAULT_TERMINAL_SETTINGS, ...state.settings });
     const host = useRef<HTMLDivElement>(null);
     const currentTerminal = useRef<Terminal>(null);
     const [error, setError] = useState<string>();
@@ -32,7 +40,9 @@ export default function TerminalView({
                 cursor: style.getPropertyValue('--htp-accent-300').trim(),
             };
         };
+        const settings = preferences.current;
         const terminal = new Terminal({
+            ignoreBracketedPasteMode: settings.terminalIgnoreBracketedPasteMode,
             fontFamily: 'JetBrains Mono, ui-monospace, monospace',
             fontSize: 13,
             cursorBlink: true,
@@ -73,6 +83,12 @@ export default function TerminalView({
                 void desktop.terminal({ type: 'input', id, data }).catch(fail);
             }
         });
+        const selection = terminal.onSelectionChange(() => {
+            const text = terminal.getSelection();
+            if (settings.terminalCopyOnSelection && text) {
+                void navigator.clipboard.writeText(text).catch(fail);
+            }
+        });
         const dimensions = terminal.onResize(({ cols, rows }) => {
             if (ready) {
                 void desktop.terminal({ type: 'resize', id, cols, rows }).catch(fail);
@@ -100,7 +116,15 @@ export default function TerminalView({
         resize();
         const { cols, rows } = terminal;
         void desktop
-            .terminal({ type: 'start', id, cwd, cols, rows })
+            .terminal({
+                type: 'start',
+                id,
+                cwd,
+                cols,
+                rows,
+                shell: settings.terminalDefaultShell,
+                inheritEnvironment: settings.terminalInheritEnvironment,
+            })
             .then(() => {
                 if (!disposed && !exited) {
                     ready = true;
@@ -120,11 +144,12 @@ export default function TerminalView({
             unsubscribe();
             input.dispose();
             dimensions.dispose();
+            selection.dispose();
             terminal.dispose();
             currentTerminal.current = null;
             void desktop.terminal({ type: 'close', id }).catch(() => undefined);
         };
-    }, [cwd]);
+    }, [cwd, preferences]);
 
     useEffect(() => {
         if (active) {
