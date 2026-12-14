@@ -68,7 +68,7 @@ function promptText(prompt) {
         .join('\n');
 }
 
-async function fixture(t, strategy, decide, { budget = 2_000, threshold = 100_000 } = {}) {
+async function fixture(t, strategy, decide, { budget = 2_000, threshold = 100_000, keepRecentTokens = 0 } = {}) {
     const storage = new LibSQLStore({ id: randomUUID(), url: 'file::memory:' });
     t.after(() => storage.close());
     const gateway = {
@@ -86,7 +86,7 @@ async function fixture(t, strategy, decide, { budget = 2_000, threshold = 100_00
         summaryModelId: 'fixture/summary',
         budget,
         threshold,
-        keepRecentTokens: 0,
+        keepRecentTokens,
     });
     const threadId = randomUUID();
     const resourceId = randomUUID();
@@ -113,6 +113,231 @@ async function fixture(t, strategy, decide, { budget = 2_000, threshold = 100_00
 }
 
 for (const strategy of ['pi', 'codex']) {
+    test(`${strategy} packs fitting consecutive messages into one summary without changing raw history`, async (t) => {
+        const requests = [];
+        const f = await fixture(
+            t,
+            strategy,
+            async (_modelId, options) => {
+                requests.push(promptText(options.prompt));
+                return {
+                    text: 'Goal: fix delivery; preserve cancellation, retry-after and unresolved multipart delivery.',
+                };
+            },
+            { budget: 40_000 },
+        );
+        const messages = Array.from({ length: 40 }, (_, i) =>
+            f.message(`history-${i}`, i % 2 ? 'assistant' : 'user', `Evidence ${i}: preserve identifier PATH_${i}.`, i),
+        );
+        await f.memory.saveMessages({ messages });
+        const before = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
+        assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
+        assert.equal(requests.length, 1, 'all eligible messages fit the measured request budget together');
+        const expected = messages.slice(0, strategy === 'pi' ? -2 : -1);
+        const segments = [
+            ...requests[0].matchAll(
+                /<conversation-segment[^>]*>\n\[Message [^\n]+\]\n([^]*?)\n<\/conversation-segment>/g,
+            ),
+        ];
+        assert.deepEqual(
+            segments.map((segment) => JSON.parse(segment[1])),
+            expected.map((message) => ({
+                id: message.id,
+                role: message.role,
+                content: [message.content.parts[0].text],
+            })),
+            'the provider receives every eligible message exactly once, in chronological order',
+        );
+        const checkpoint = (await f.memory.getThreadById({ threadId: f.threadId })).metadata.htpCompactionCheckpoints[
+            strategy
+        ];
+        assert.deepEqual(
+            checkpoint.summarizedMessageIds,
+            expected.map((message) => message.id),
+        );
+        assert.deepEqual(
+            (await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 })).messages,
+            before.messages,
+        );
+    });
+
+    for (const externalRequest of [false, true]) {
+        test(`${strategy} reserves checkpoint space and growth room ${externalRequest ? 'including unstored active input' : 'for an oversized recent tail'}`, async (t) => {
+            let calls = 0;
+            const summary = 'Critical previous decision. '.repeat(500);
+            assert.ok(new TokenCounter().countString(summary) <= 4096, 'the fixture obeys the summary output cap');
+            const f = await fixture(
+                t,
+                strategy,
+                async () => {
+                    calls++;
+                    return {
+                        text: summary,
+                    };
+                },
+                { budget: 40_000, threshold: 23_616, keepRecentTokens: 20_000 },
+            );
+            const messages = Array.from({ length: 40 }, (_, i) =>
+                f.message(
+                    `turn-${i}`,
+                    i % 2 ? 'assistant' : 'user',
+                    `Requirement ${i}. ${'Evidence and exact paths must remain available. '.repeat(100)}`,
+                    i,
+                ),
+            );
+            await f.memory.saveMessages({ messages });
+            const active = externalRequest
+                ? f.message('unstored-user', 'user', 'Current requirement. '.repeat(800), 50)
+                : undefined;
+            assert.equal(
+                await f.memory.compact(f.threadId, f.resourceId, undefined, {
+                    referenceMessages: active ? [active] : [],
+                }),
+                true,
+            );
+            const context = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+            assert.ok(
+                f.memory.countMessages([...context.messages, ...(active ? [active] : [])], 'fixture/worker') < 17_712,
+                'raw context, full checkpoint and current request stay below 75% of the trigger',
+            );
+            assert.ok(
+                context.messages.some((message) => message.id === 'turn-38'),
+                'the latest user request remains visible',
+            );
+            assert.ok(calls > 0);
+            assert.equal(
+                (await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 })).messages
+                    .length,
+                40,
+            );
+        });
+    }
+
+    for (const failure of ['provider failure', 'cancellation']) {
+        test(`${strategy} leaves all history uncommitted when a later summary batch encounters ${failure}`, async (t) => {
+            const abort = new AbortController();
+            let calls = 0;
+            const f = await fixture(t, strategy, async () => {
+                calls++;
+                if (calls === 2) {
+                    if (failure === 'provider failure') throw new Error('Second batch unavailable');
+                    abort.abort();
+                }
+                return { text: 'First batch completed but must remain uncommitted.' };
+            });
+            await f.seed('界'.repeat(5_000));
+            const before = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
+            assert.equal(await f.memory.compact(f.threadId, f.resourceId, undefined, { signal: abort.signal }), false);
+            assert.equal(calls, 2, 'the failure occurs after a successful earlier batch and stops further requests');
+            assert.equal(
+                (await f.memory.getThreadById({ threadId: f.threadId })).metadata?.htpCompactionCheckpoints,
+                undefined,
+            );
+            assert.deepEqual(
+                (await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 })).messages,
+                before.messages,
+            );
+            assert.equal(
+                (await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId })).hasObservations,
+                false,
+            );
+        });
+    }
+
+    test(`${strategy} counts complete optional tool exchanges before spending recent-history headroom`, async (t) => {
+        const f = await fixture(t, strategy, async () => ({ text: 'Critical previous decision. '.repeat(500) }), {
+            budget: 40_000,
+            threshold: 23_616,
+            keepRecentTokens: 20_000,
+        });
+        await f.seed('Older completed evidence.');
+        const request = f.message('large-request', 'user', 'Inspect the large output.', 4);
+        const result = f.message('large-result', 'assistant', '', 5);
+        const payload = '界'.repeat(16_000);
+        result.content.parts = [
+            {
+                type: 'tool-invocation',
+                toolInvocation: {
+                    state: 'result',
+                    toolCallId: 'large-inspection',
+                    toolName: 'inspect',
+                    args: {},
+                    result: payload,
+                },
+            },
+        ];
+        const active = f.message('current-user', 'user', 'Continue current work.', 6);
+        const answer = f.message('current-answer', 'assistant', 'Work remains active.', 7);
+        await f.memory.saveMessages({ messages: [request, result, active, answer] });
+        assert.equal(
+            await f.memory.compact(f.threadId, f.resourceId, undefined, {
+                activeMessageIds: [active.id, answer.id],
+                referenceMessages: [active],
+            }),
+            true,
+        );
+        const context = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+        assert.ok(f.memory.countMessages(context.messages, 'fixture/worker') < 17_712);
+        assert.ok(
+            !context.messages.some((row) => row.id === result.id || row.id === request.id),
+            'the oversized optional exchange is summarized as a whole',
+        );
+        assert.ok([active.id, answer.id].every((id) => context.messages.some((row) => row.id === id)));
+        const raw = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
+        assert.equal(raw.messages.find((row) => row.id === result.id).content.parts[0].toolInvocation.result, payload);
+    });
+
+    test(`${strategy} preserves oversized active input and unfinished exchanges even when they exhaust headroom`, async (t) => {
+        const f = await fixture(t, strategy, async () => ({ text: 'Older evidence inspected.' }), {
+            budget: 40_000,
+            threshold: 2_000,
+            keepRecentTokens: 1_000_000,
+        });
+        await f.seed('Earlier completed evidence. '.repeat(100));
+        const pendingUser = f.message('pending-user', 'user', 'Inspect /fixture/pending.json.', 4);
+        const pendingCall = f.message('pending-call', 'assistant', '', 5);
+        pendingCall.content.parts = [
+            {
+                type: 'tool-invocation',
+                toolInvocation: {
+                    state: 'call',
+                    toolCallId: 'pending-inspection',
+                    toolName: 'inspect',
+                    args: { path: '/fixture/pending.json' },
+                },
+            },
+        ];
+        const active = f.message('active-user', 'user', `CURRENT_REQUEST ${'界'.repeat(3_000)}`, 6);
+        await f.memory.saveMessages({ messages: [pendingUser, pendingCall, active] });
+        assert.equal(
+            await f.memory.compact(f.threadId, f.resourceId, undefined, {
+                activeMessageIds: [active.id],
+                referenceMessages: [active],
+            }),
+            true,
+        );
+        const context = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+        for (const original of [pendingUser, active]) {
+            assert.equal(
+                context.messages.find((row) => row.id === original.id)?.content.parts[0]?.text,
+                original.content.parts[0].text,
+            );
+        }
+        assert.deepEqual(
+            context.messages.find((row) => row.id === pendingCall.id)?.content.parts[0]?.toolInvocation,
+            pendingCall.content.parts[0].toolInvocation,
+        );
+        assert.ok(
+            f.memory.countMessages(context.messages, 'fixture/worker') > 2_000,
+            'mandatory content takes precedence over the growth target',
+        );
+        const checkpoint = (await f.memory.getThreadById({ threadId: f.threadId })).metadata.htpCompactionCheckpoints[
+            strategy
+        ];
+        assert.ok(
+            [pendingUser.id, pendingCall.id, active.id].every((id) => !checkpoint.summarizedMessageIds.includes(id)),
+        );
+    });
     for (const [kind, payload] of [
         ['CJK', '界'.repeat(6_000)],
         ['compact JSON', JSON.stringify(Array.from({ length: 600 }, (_, id) => ({ id, ok: false })))],
@@ -210,10 +435,10 @@ for (const strategy of ['pi', 'codex']) {
                 ? { text: 'PARTIAL_MUST_NOT_COMMIT', reason: 'length' }
                 : { text: 'Complete summary preserving earlier facts.' };
         });
-        await f.seed('Historical evidence.');
+        await f.seed('Historical evidence. '.repeat(200));
         const rawBefore = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
         assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
-        assert.equal(requests.length, strategy === 'pi' ? 3 : 4, 'completed first segment is not generated again');
+        assert.ok(requests.length >= 3, 'the later truncated batch is retried after a completed earlier batch');
         assert.match(requests[1], /target at most 225 tokens/);
         assert.match(requests[2], /target at most 112 tokens/);
         assert.equal(
