@@ -22,7 +22,7 @@ import {
     NATIVE_EXECUTION_MAX_STEPS,
     recordNestedRead,
 } from '../dist/runtime/execution-progress.js';
-import { buildAgentPrompt } from '../dist/runtime/agent-prompt.js';
+import { buildAgentPrompt } from '../dist/runtime/prompts/agent-prompt.js';
 import { ScriptedMockGateway } from '../dist/runtime/mock-model.js';
 
 function fixture(limits = {}) {

@@ -24,6 +24,7 @@ import { runtimeEvents } from './events.js';
 import { type HookRun, hookInput, runHook, textOf } from './hooks.js';
 import type { Logger } from './log.js';
 import { EXPLORER_SUBAGENT_ID, GENERIC_SUBAGENT_ID, TOOL } from './tools.js';
+import { subagentHookContinuation } from './prompts/guidance.js';
 
 /** A tool as the agent loop hands it to a processor. */
 interface StepTool {
@@ -1037,9 +1038,7 @@ export class HookRuntime {
         for (let continuations = 0; ; continuations += 1) {
             const stop = await this.#subagentStopped(scope, agent, output);
             if (stop.block && continuations < STOP_HOOK_LIMIT) {
-                output = await runOnce(
-                    `${task}\n\nYour previous answer, which a subagentStop hook asked you to continue from:\n\n${resultText(output)}\n\nContinue the task and address this feedback:\n\n${stop.block}`,
-                );
+                output = await runOnce(subagentHookContinuation(task, resultText(output), stop.block));
                 continue;
             }
             return stop.response === undefined ? output : withText(output, stop.response);

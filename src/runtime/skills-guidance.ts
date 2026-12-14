@@ -8,8 +8,7 @@ import { type ObserverMessageTransform, skillResultRedactor } from '@mastra/memo
 import { z } from 'zod';
 
 const SKILLS_GUIDANCE_ID = 'htp-skills-guidance';
-const GUIDANCE =
-    'When a skill matches the task, load it with `skill` by name unless its instructions are already available in the current context or loaded-skills snapshot. If names collide, pass the listed location as the name. Use `skill_read` for supporting files that are not already available. Reuse unchanged loaded instructions while continuing a task, including after a summary or automatic continuation. Applying a skill to each operation means checking that operation against its rules; it does not mean loading the skill again. Reload when instructions are unavailable, the source changed, or the user explicitly requests a fresh read. After loading the required guidance, perform the next task action instead of repeating preparation.';
+import { LOADED_SKILLS_NOTICE, SKILLS_GUIDANCE } from './prompts/guidance.js';
 
 const MAX_ENTRIES = 32;
 const MAX_CHARACTERS = 64_000;
@@ -437,10 +436,7 @@ export class SkillsGuidanceProcessor implements Processor {
             }
         }
         const ordered = [...retained].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
-        const contents = [
-            '# Loaded skills\n\nThis snapshot replaces earlier retained skill context. Reuse these already loaded instructions and file excerpts within each skill’s scope. Current versions below supersede earlier successful reads of the same entries. Apply their rules to the next task action without rereading. Only the sections below are retained; load other required guidance when needed.',
-            ...ordered.map((entry) => sections.get(keyOf(entry))),
-        ].join('\n\n');
+        const contents = [LOADED_SKILLS_NOTICE, ...ordered.map((entry) => sections.get(keyOf(entry)))].join('\n\n');
         const projectionEntries = new Map(retained.map((entry) => [keyOf(entry), entry]));
         // Keep durable metadata bounded. Older, already-verified versions can still
         // be compacted when their proof is available in this request or a native
@@ -623,7 +619,7 @@ export const skillsGuidance: InputProcessor = {
         }
         return {
             prompt: prompt.map((message, position) =>
-                position === index && message.role === 'system' ? { ...message, content: GUIDANCE } : message,
+                position === index && message.role === 'system' ? { ...message, content: SKILLS_GUIDANCE } : message,
             ),
         };
     },

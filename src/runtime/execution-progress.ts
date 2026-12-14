@@ -10,6 +10,7 @@ import type {
 import { type CodeOutcome, type CodePageEvidenceIndex, visibleCodeModeEvidence } from './code-mode-output.js';
 import { DEFAULT_EXECUTION_SETTINGS, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import { GOAL_RECOVERY_CONTEXT } from './goal-progress.js';
+import { READ_REUSE_WARNING, progressWarning } from './prompts/progress.js';
 import { scopeOf } from './hook-events.js';
 import { FORKED_SUBAGENT } from './subagent-depth.js';
 import { CODE_MODE_TOOLS, TOOL } from './tools.js';
@@ -539,10 +540,7 @@ export class ExecutionProgressProcessor implements Processor {
             state.userMessage = key;
         }
         const previous = state.pending;
-        state.readReuseWarning =
-            (previous?.reusedReadUnits ?? 0) >= 8
-                ? 'Read reuse: recent results included read content already delivered during this user turn, even if the batch also found new evidence. Reuse earlier results when they remain available; request only missing ranges. Reread when context is unavailable, inputs changed, verification needs a fresh check, or the user explicitly requests it. Previously delivered content is not proof that the source is still unchanged.'
-                : undefined;
+        state.readReuseWarning = (previous?.reusedReadUnits ?? 0) >= 8 ? READ_REUSE_WARNING : undefined;
         if (previous) {
             // Unfinished tool calls include approval and background work, not evidence of stagnation.
             if (previous.polling || previous.results < previous.calls) {
@@ -587,17 +585,11 @@ export class ExecutionProgressProcessor implements Processor {
             });
         }
         if (limits.stagnantSteps > 0 && state.stagnant > 0) {
-            state.warning = [
-                `Execution progress warning (${state.stagnant}/${limits.stagnantSteps}).`,
-                'Recent steps repeated the same evidence. Reuse established verification results unless relevant inputs changed.',
-                'Address the first actionable outstanding requirement or resolve a specific new uncertainty.',
-                state.stagnant > 1 && 'Change approach now; do not repeat the same checks or status report.',
-                'Do not invent additional delivery prerequisites. If a mandatory requirement is genuinely blocked, identify the missing prerequisite and stop.',
-                'This warning does not grant permissions or authorize delivery actions.',
+            state.warning = progressWarning(
+                state.stagnant,
+                limits.stagnantSteps,
                 args.requestContext?.get<typeof GOAL_RECOVERY_CONTEXT, string | undefined>(GOAL_RECOVERY_CONTEXT),
-            ]
-                .filter(Boolean)
-                .join(' ');
+            );
         }
         if (args.requestContext) {
             nestedReads.set(args.requestContext, (keys, lines, fragments) => {

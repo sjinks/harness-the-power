@@ -1,4 +1,4 @@
-import { DEFAULT_SYSTEM_PROMPT, PROGRESS_GUIDANCE } from '../shared/default-system-prompt.js';
+import { DEFAULT_SYSTEM_PROMPT, PROGRESS_GUIDANCE } from './default-system-prompt.js';
 
 interface AgentPromptContext {
     systemPrompt: string | null;
@@ -12,7 +12,7 @@ export function buildAgentPrompt(context: AgentPromptContext): string {
     // Keep the common prompt and instruction files ahead of session-specific values for prefix caching.
     return [
         context.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
-        context.systemPrompt !== null && PROGRESS_GUIDANCE,
+        PROGRESS_GUIDANCE,
         `## Tool efficiency
 - Batch independent reads and group coherent edits; combine related validation checks when their ordering and failure reporting permit it. Reuse established evidence and inspect unchanged files again only for a specific missing detail.
 - Request focused file ranges and search paths. Return only decision-relevant data from Code Mode programs; use result paging for omitted details.

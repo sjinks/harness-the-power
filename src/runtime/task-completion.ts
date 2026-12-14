@@ -9,6 +9,7 @@ import { GOAL_RECOVERY_CONTEXT } from './goal-progress.js';
 import { scopeOf } from './hook-events.js';
 import { FORKED_SUBAGENT } from './subagent-depth.js';
 import { TOOL } from './tools.js';
+import { TASK_COMPLETION_GUIDANCE } from './prompts/progress.js';
 
 const TASK_WRITES = new Set<string>([TOOL.taskWrite, TOOL.taskUpdate, TOOL.taskComplete]);
 interface CompletionState {
@@ -84,10 +85,7 @@ export class TaskCompletionProcessor implements Processor {
         state.reviewed = true;
         return args.abort(
             [
-                'Completion review: tasks updated during this user turn are still open.',
-                'Compare the latest user request with the task claims below before ending. Continue the next actionable authorized requirement when it remains undone.',
-                'If the user changed scope, the actual request is satisfied, or required work is genuinely blocked, report that accurately. Identify a concrete missing prerequisite or remaining gap when blocked; do not invent work, permissions, verification requirements, or successful results.',
-                'Task statuses are planning claims, not proof. Do not mark tasks complete merely to end the run. This review does not renew execution budgets.',
+                ...TASK_COMPLETION_GUIDANCE,
                 JSON.stringify({
                     incomplete: incomplete.length,
                     claims: incomplete.slice(0, 8).map((task) => ({

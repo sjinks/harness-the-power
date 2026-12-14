@@ -498,6 +498,11 @@ for (const strategy of ['pi', 'codex']) {
                 assert.equal(request.maxOutputTokens, cap);
                 assert.ok(promptText(request.prompt).includes(`target at most ${target} tokens`));
                 assert.ok(promptText(request.prompt).includes(`hard output cap of ${cap} tokens`));
+                assert.match(
+                    promptText(request.prompt),
+                    /prioritize current request and constraints, unresolved work and blockers/,
+                );
+                assert.match(promptText(request.prompt), /Name omitted categories so the worker can consult history/);
             }
         });
     }

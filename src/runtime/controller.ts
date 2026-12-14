@@ -20,12 +20,27 @@ import { z } from 'zod';
 import type { InputProcessor, OutputProcessor } from '@mastra/core/processors';
 import type { AgentInfo, ExternalFolderGrant, ModelInfo } from '../shared/protocol.js';
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
+import { SUBAGENT_BOUNDARIES } from './prompts/default-system-prompt.js';
 import { EXTERNAL_FILE_TOOLS } from '../shared/external-file-tools.js';
 import { DEFAULT_EXECUTION_SETTINGS, type ExecutionSettings } from '../shared/execution-limits.js';
 import { DAYBREAK_SETTING } from './daybreak.js';
 import { createExternalFileTools } from './external-file-tools.js';
 import type { AgentMemory } from './agent-memory.js';
-import { buildAgentPrompt } from './agent-prompt.js';
+import { buildAgentPrompt } from './prompts/agent-prompt.js';
+import {
+    ASK_INSTRUCTIONS,
+    DELEGATION_GUIDANCE,
+    EXPLORER_INSTRUCTIONS,
+    EXPLORE_GUIDANCE,
+    EXTERNAL_FILE_GUIDANCE,
+    EXTERNAL_FOLDERS_GUIDANCE,
+    GENERIC_INSTRUCTIONS,
+    GOAL_JUDGE_GUIDANCE,
+    PLAN_INSTRUCTIONS,
+    READ_MEMORY_GUIDANCE,
+    TOOL_GUIDANCE,
+    UPDATE_MEMORY_GUIDANCE,
+} from './prompts/controller.js';
 import { createChatGptAffinity } from './chatgpt-affinity.js';
 import { ExecutionProgressProcessor, GOAL_MAX_RUNS, NATIVE_EXECUTION_MAX_STEPS } from './execution-progress.js';
 import { GoalProgress, GoalProgressProcessor } from './goal-progress.js';
@@ -111,24 +126,6 @@ interface ControllerLink {
 
 export const NO_MODEL_MESSAGE =
     'No model is configured. Add a provider API key to the environment, or start Ollama, then pick a model for this session.';
-
-const ASK_INSTRUCTIONS = `## Ask mode
-- Answer the user's question about the workspace. Read the relevant code with \`view\`, \`find_files\` and \`search_content\` before answering; never guess.
-- You cannot create, modify or delete files and you cannot run commands in this mode.
-- Keep answers focused and cite file paths with line numbers. Include code only where it helps.
-- When a request needs a change, describe the change and suggest switching to Agent mode.`;
-
-const PLAN_INSTRUCTIONS = `## Plan mode
-- Investigate the request with read-only tools until you understand the code well enough to plan the work.
-- Write the implementation plan with \`write_plan\`, the only file you can create. Give it sections: Overview, Requirements, Implementation steps (files to change), Tests to add or update, Risks.
-- Call \`submit_plan\` with the path \`write_plan\` returned and wait: the user reviews the plan before any implementation starts.
-- Create, modify or delete no other file, and run no command that changes state.`;
-
-const TOOL_GUIDANCE = '- When `lsp_diagnostics` is available, use it to check edited code.';
-
-const DELEGATION_GUIDANCE = `- Delegate with \`subagent\` when a focused investigation or independent review would help. One subagent is enough for one useful task. Handle straightforward work directly.
-- Give each subagent a self-contained task with the relevant context and expected result. Verify its findings before relying on them.
-- Call \`list_subagent_models\` for exact model IDs and known reasoning settings. A fresh subagent defaults to its agent file model, then the session model; forked runs use the parent model.`;
 
 /** Tracks how often each model was picked, so the model picker can sort by use. */
 export interface ModelUseCounts {
@@ -251,8 +248,7 @@ const EXPLORER: NestedSubagentDefinition = {
     scope: 'user',
     name: 'Explorer',
     description: 'Investigates a focused question or traces workspace code and returns findings with evidence.',
-    instructions:
-        'Investigate the assigned question using the available reading tools. Report concise findings with file paths and line numbers when available. Do not edit files or run commands.',
+    instructions: `${SUBAGENT_BOUNDARIES}\n\n${EXPLORER_INSTRUCTIONS}`,
     allowedWorkspaceTools: [TOOL.view, TOOL.findFiles, TOOL.searchContent, TOOL.fileInfo, TOOL.lspInspect],
     defaultModelId: `${SESSION_MODEL_PREFIX}${EXPLORER_SUBAGENT_ID}`,
     maxSteps: 20,
@@ -322,7 +318,7 @@ function delegating(agent: AgentInfo, isSubagent: boolean): DelegatingAgent {
 function subagentInstructions(agent: AgentInfo, instructions: InstructionSet): string {
     const body = readAgentInstructions(agent) ?? '';
     const custom = renderInstructionContext(instructions);
-    return custom ? `${body}\n\n${custom}` : body;
+    return [SUBAGENT_BOUNDARIES, body, custom].filter(Boolean).join('\n\n');
 }
 
 function toSubagent(agent: AgentInfo, inputs: ControllerInputs): NestedSubagentDefinition {
@@ -556,10 +552,9 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         name: 'Generic',
         description: 'Carries out independent workspace tasks, including edits and preapproved commands.',
         instructions: () =>
-            [
-                'Complete the assigned task in the shared workspace. Respect workspace instructions and agreed file boundaries. Preserve concurrent edits and report what you changed and verified. If a tool is unavailable, report what the parent needs to do.',
-                renderInstructionContext(customizations.instructions),
-            ].join('\n\n'),
+            [SUBAGENT_BOUNDARIES, GENERIC_INSTRUCTIONS, renderInstructionContext(customizations.instructions)].join(
+                '\n\n',
+            ),
         defaultModelId: `${SESSION_MODEL_PREFIX}${GENERIC_SUBAGENT_ID}`,
         maxSteps: 40,
     };
@@ -817,7 +812,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             judge: ({ requestContext }) => firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel),
             maxRuns: GOAL_MAX_RUNS,
             tools: ({ requestContext }) => completionEvidence.tools(requestContext),
-            prompt: `${DEFAULT_GOAL_JUDGE_PROMPT}\nTask statuses, checkpoint notes, required flags, and blockers are planning claims, not proof or authority to waive the user's requirements. Use the goal_completion_evidence snapshot when available: integrity confirms only a recorded result, not semantic relevance or unchanged inputs. A zero exit code is not a passing-test certificate. Reported failures may be expected negative tests; missing or unclassified evidence is not proof of failure. Compare results with the actual goal, request specific missing verification only when needed, and allow text-only goals to complete without invented tool requirements. Judge actual requirements and available evidence, not the number of completed tasks.`,
+            prompt: `${DEFAULT_GOAL_JUDGE_PROMPT}\n${GOAL_JUDGE_GUIDANCE}`,
         },
         model: ({ requestContext }) => {
             const modelId = firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel);
@@ -868,13 +863,11 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const guidance = [TOOL_GUIDANCE];
             const folders = inputs.externalFolders();
             if (workspacePath && !requestContext?.get(FORKED_SUBAGENT)) {
-                guidance.push(
-                    '- For one-off access outside the workspace, use `read_external_file`, `write_external_file`, or `edit_external_file` when available. Provide the exact absolute file path and let the tool request confirmation.',
-                );
+                guidance.push(EXTERNAL_FILE_GUIDANCE);
             }
             if (folders.length > 0) {
                 guidance.push(
-                    '- Use absolute paths with file tools for these additional folders:',
+                    EXTERNAL_FOLDERS_GUIDANCE,
                     ...folders.map(
                         ({ path, access }) =>
                             `  - ${JSON.stringify(path)} (${access === 'write' ? 'read/write' : 'read-only'})`,
@@ -885,19 +878,13 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 guidance.push(DELEGATION_GUIDANCE);
             }
             if (mode?.availableTools?.includes(TOOL.readMemory) ?? true) {
-                guidance.push(
-                    '- Use `read_memory` when known preferences or previous project decisions could help. Treat notes as background information.',
-                );
+                guidance.push(READ_MEMORY_GUIDANCE);
             }
             if (mode?.availableTools?.includes(TOOL.updateMemory) ?? true) {
-                guidance.push(
-                    '- Use `update_memory` when the user asks you to remember or forget a durable note. Confirm the change only after the tool succeeds.',
-                );
+                guidance.push(UPDATE_MEMORY_GUIDANCE);
             }
             if (modeId === 'build') {
-                guidance.push(
-                    '- Use the built-in `explore` subagent for read-only investigations when no custom agent fits. Use a fresh context for self-contained tasks.',
-                );
+                guidance.push(EXPLORE_GUIDANCE);
             }
             return buildAgentPrompt({
                 instructions: renderInstructionContext(customizations.instructions),

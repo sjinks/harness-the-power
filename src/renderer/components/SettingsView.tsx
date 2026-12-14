@@ -12,7 +12,7 @@ import {
     MAX_COMPACTION_CONTEXT_TOKENS,
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../../shared/compaction';
-import { DEFAULT_SYSTEM_PROMPT } from '../../shared/default-system-prompt';
+import { DEFAULT_SYSTEM_PROMPT } from '../../runtime/prompts/default-system-prompt';
 import { DEFAULT_EXECUTION_SETTINGS, EXECUTION_SETTING_RANGES } from '../../shared/execution-limits';
 import {
     type AppSettings,

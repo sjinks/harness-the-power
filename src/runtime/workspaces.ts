@@ -16,6 +16,7 @@ import { SpanType } from '@mastra/core/observability';
 import type { MastraCompositeStore } from '@mastra/core/storage';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../shared/context-window.js';
 import { CONTINUATION_PROMPT, type RunStatusSnapshot, type RunStopKind, currentRunStop } from '../shared/run-status.js';
+import { GOAL_CONTINUATION_PROMPT } from './prompts/guidance.js';
 import { RunStatusJournal } from './run-status.js';
 import { goalMaxRunsFromNative, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../shared/model-router.js';
@@ -1832,7 +1833,7 @@ export class WorkspaceManager {
                             status: 'active',
                             maxRuns: nativeGoalMaxRuns(goalMaxRuns, runsUsed),
                         });
-                        prompt = 'Continue working toward the current goal.';
+                        prompt = GOAL_CONTINUATION_PROMPT;
                         break;
                     }
                     case 'clear':
