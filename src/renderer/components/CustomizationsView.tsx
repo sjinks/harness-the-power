@@ -109,16 +109,16 @@ function ScopeBadge({ scope }: { readonly scope: Scope }): React.ReactNode {
 
 function NameCell({ name, detail }: { readonly name: string; readonly detail?: string }): React.ReactNode {
     return (
-        <div className="htp-cell">
-            <div className="htp-truncate" title={name}>
+        <span className="htp-cell">
+            <span className="htp-truncate" title={name}>
                 {name}
-            </div>
+            </span>
             {detail && (
-                <div className="htp-text-muted htp-cell__detail" title={detail}>
+                <span className="htp-text-muted htp-cell__detail" title={detail}>
                     {truncate(detail, 160)}
-                </div>
+                </span>
             )}
-        </div>
+        </span>
     );
 }
 

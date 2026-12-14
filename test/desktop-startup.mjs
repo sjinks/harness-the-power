@@ -936,9 +936,14 @@ try {
     try {
         await click('.htp-destination', 'Customizations');
         await click('.htp-sections [role=tab]', 'Model Routers');
-        await waitFor('the valid model router and concrete route to appear in Customizations', () =>
-            centerOf('.htp-view__body tr', 'scripted-route · mock/scripted'),
+        await click('.htp-router-link', 'Startup Routing Fixture');
+        await waitFor('the model router editor to show its concrete route and model', () =>
+            evaluate(
+                `document.querySelector('[name="route-0-name"]')?.value === 'scripted-route' &&
+                 document.querySelector('[name="route-0-models"]')?.value === 'mock/scripted'`,
+            ),
         );
+        await click('button', 'Cancel');
         await waitFor('the unsupported router version to be reported beside its source file', () =>
             evaluate(
                 "Array.from(document.querySelectorAll('.htp-view__body tr')).some((row) => row.textContent.includes('htp-startup-invalid.model-router.yaml') && row.textContent.includes('version'))",
