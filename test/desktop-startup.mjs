@@ -943,7 +943,12 @@ try {
                  document.querySelector('[name="route-0-models"]')?.value === 'mock/scripted'`,
             ),
         );
-        await click('button', 'Cancel');
+        await evaluate(`Array.from(document.querySelectorAll('.htp-router-editor button'))
+            .find((button) => button.textContent.trim() === 'Cancel').scrollIntoView({ block: 'center' })`);
+        await click('.htp-router-editor button', 'Cancel');
+        await waitFor('the router editor to close after cancelling', () =>
+            evaluate("document.querySelector('.htp-router-editor') === null"),
+        );
         await waitFor('the unsupported router version to be reported beside its source file', () =>
             evaluate(
                 "Array.from(document.querySelectorAll('.htp-view__body tr')).some((row) => row.textContent.includes('htp-startup-invalid.model-router.yaml') && row.textContent.includes('version'))",
