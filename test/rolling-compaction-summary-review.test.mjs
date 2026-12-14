@@ -131,8 +131,22 @@ for (const strategy of ['pi', 'codex']) {
         );
         await f.memory.saveMessages({ messages });
         const before = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
+        // Observe estimator work without replacing its results or using timing.
+        let measuredCharacters = 0;
+        const countString = TokenCounter.prototype.countString;
+        const measure = t.mock.method(TokenCounter.prototype, 'countString', function (text) {
+            if (text.includes('<conversation-segment index=')) {
+                measuredCharacters += text.length;
+            }
+            return countString.call(this, text);
+        });
         assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
+        measure.mock.restore();
         assert.equal(requests.length, 1, 'all eligible messages fit the measured request budget together');
+        assert.ok(
+            measuredCharacters <= requests[0].length * 8,
+            'batch sizing measures a bounded multiple of the final input, not every growing prefix',
+        );
         const expected = messages.slice(0, strategy === 'pi' ? -2 : -1);
         const segments = [
             ...requests[0].matchAll(
@@ -338,6 +352,73 @@ for (const strategy of ['pi', 'codex']) {
             [pendingUser.id, pendingCall.id, active.id].every((id) => !checkpoint.summarizedMessageIds.includes(id)),
         );
     });
+    test(`${strategy} replays overflowing batch tails when complete estimates exceed incremental estimates`, async (t) => {
+        const requests = [];
+        const countString = TokenCounter.prototype.countString;
+        // Simulate a boundary-sensitive estimator: isolated chunks fit, but
+        // complete requests containing multiple chunks exceed the input budget.
+        t.mock.method(TokenCounter.prototype, 'countString', function (text) {
+            const segments = [...text.matchAll(/<conversation-segment index=/g)].length;
+            if (text.includes(`Strategy: ${strategy}.`) && segments > 1) {
+                return 20_001;
+            }
+            return countString.call(this, text);
+        });
+        const f = await fixture(
+            t,
+            strategy,
+            async (_modelId, options) => {
+                const prompt = promptText(options.prompt);
+                requests.push(prompt);
+                assert.equal([...prompt.matchAll(/<conversation-segment index=/g)].length, 1);
+                return { text: 'Earlier evidence retained.' };
+            },
+            { budget: 40_000 },
+        );
+        const messages = Array.from({ length: 10 }, (_, i) =>
+            f.message(`boundary-${i}`, i % 2 ? 'assistant' : 'user', `Evidence ${i}.`, i),
+        );
+        await f.memory.saveMessages({ messages });
+        assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
+        const expected = messages.slice(0, strategy === 'pi' ? -2 : -1);
+        assert.deepEqual(
+            requests.flatMap((prompt) => [...prompt.matchAll(/\[Message ([^ ]+) /g)].map((match) => match[1])),
+            expected.map((message) => message.id),
+            'overflow recovery neither drops nor duplicates the unused tail',
+        );
+    });
+
+    test(`${strategy} cancellation during batch measurement sends no summary and commits no checkpoint`, async (t) => {
+        const abort = new AbortController();
+        let requests = 0;
+        const f = await fixture(
+            t,
+            strategy,
+            async () => {
+                requests += 1;
+                return { text: 'Must not be committed.' };
+            },
+            { budget: 40_000 },
+        );
+        await f.memory.saveMessages({
+            messages: Array.from({ length: 20 }, (_, i) =>
+                f.message(`cancel-${i}`, i % 2 ? 'assistant' : 'user', `Evidence ${i}.`, i),
+            ),
+        });
+        const countString = TokenCounter.prototype.countString;
+        t.mock.method(TokenCounter.prototype, 'countString', function (text) {
+            if (text.includes('[Message cancel-4 ')) {
+                abort.abort();
+            }
+            return countString.call(this, text);
+        });
+        assert.equal(await f.memory.compact(f.threadId, f.resourceId, undefined, { signal: abort.signal }), false);
+        assert.equal(abort.signal.aborted, true, 'cancellation occurs during preparation');
+        assert.equal(requests, 0);
+        const thread = await f.memory.getThreadById({ threadId: f.threadId });
+        assert.equal(thread.metadata?.htpCompactionCheckpoints?.[strategy], undefined);
+    });
+
     for (const [kind, payload] of [
         ['CJK', '界'.repeat(6_000)],
         ['compact JSON', JSON.stringify(Array.from({ length: 600 }, (_, id) => ({ id, ok: false })))],
@@ -376,8 +457,8 @@ for (const strategy of ['pi', 'codex']) {
             });
             assert.ok(segments.length > 1, 'dense output requires more than one model request');
             assert.ok(
-                denseMeasurements.length <= segments.length + 16,
-                'after the short first message, dense segments reuse measured bounds instead of repeating large probes',
+                denseMeasurements.length <= segments.length * 3 + 16,
+                'chunk sizing, single-chunk checks, and final verification reuse bounds instead of repeating large probes',
             );
             assert.ok(
                 segments.length < 100,
