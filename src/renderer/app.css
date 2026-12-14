@@ -2321,6 +2321,14 @@ button {
     overflow: hidden;
 }
 
+.htp-file__path-text {
+    flex: 1;
+}
+
+.htp-file__copy-path {
+    flex: none;
+}
+
 .htp-file__dirty {
     display: inline-flex;
     flex: none;
