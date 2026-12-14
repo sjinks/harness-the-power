@@ -18,7 +18,7 @@ import { createCodingAgent } from '@mastra/core/coding-agent';
 import { type CustomLSPServer, LocalSandbox, Workspace, createWorkspaceTools } from '@mastra/core/workspace';
 import { z } from 'zod';
 import type { InputProcessor, OutputProcessor } from '@mastra/core/processors';
-import type { AgentInfo, ExternalFolderGrant } from '../shared/protocol.js';
+import type { AgentInfo, ExternalFolderGrant, ModelInfo } from '../shared/protocol.js';
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
 import { EXTERNAL_FILE_TOOLS } from '../shared/external-file-tools.js';
 import { DEFAULT_EXECUTION_SETTINGS, type ExecutionSettings } from '../shared/execution-limits.js';
@@ -37,6 +37,7 @@ import { PathInstructionsInjector } from './customizations/path-instructions.js'
 import { type CustomizationSnapshot, type InstructionSet, renderInstructionContext } from './customizations/index.js';
 import { type Execute, HookRuntime, HookToolsProcessor, scopeOf } from './hook-events.js';
 import {
+    DELEGATING_MODEL_ID,
     type DelegatingAgent,
     type NestedSubagentDefinition,
     type NestedSubagentHost,
@@ -126,7 +127,8 @@ const PLAN_INSTRUCTIONS = `## Plan mode
 const TOOL_GUIDANCE = '- When `lsp_diagnostics` is available, use it to check edited code.';
 
 const DELEGATION_GUIDANCE = `- Delegate with \`subagent\` when a focused investigation or independent review would help. One subagent is enough for one useful task. Handle straightforward work directly.
-- Give each subagent a self-contained task with the relevant context and expected result. Verify its findings before relying on them.`;
+- Give each subagent a self-contained task with the relevant context and expected result. Verify its findings before relying on them.
+- Call \`list_subagent_models\` for exact model IDs and known reasoning settings. A fresh subagent defaults to its agent file model, then the session model; forked runs use the parent model.`;
 
 /** Tracks how often each model was picked, so the model picker can sort by use. */
 export interface ModelUseCounts {
@@ -166,6 +168,7 @@ export interface ControllerInputs {
     hooks: HookRuntime;
     /** Finds the model id to use for a model reference written in a custom agent file. */
     resolveAgentModel: (reference: string) => string | undefined;
+    subagentModels?: () => Promise<Pick<ModelInfo, 'id' | 'displayName' | 'hasApiKey' | 'reasoningEfforts'>[]>;
     /**
      * Whether Code Mode is on, read for each request because the setting changes while the controller lives. It is
      * what a subagent is built with, so changing it has the controllers rebuilt.
@@ -206,6 +209,7 @@ const WORKSPACE_TOOL_NAMES = [
 
 const BUILTIN_TOOL_NAMES = [
     TOOL.subagent,
+    TOOL.subagentModels,
     TOOL.askUser,
     TOOL.submitPlan,
     TOOL.taskWrite,
@@ -490,7 +494,49 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const progress = new GoalProgress(inputs.storage);
     const goalProgressProcessor = new GoalProgressProcessor(progress);
     const completionEvidence = new CompletionEvidence(inputs.storage, progress);
+    const modelDiscovery = createTool({
+        id: TOOL.subagentModels,
+        description:
+            'List configured subagent model IDs and known reasoning settings. Filter by ID or display name and paginate; the catalog can be incomplete and availability does not guarantee a provider request succeeds.',
+        inputSchema: z.object({
+            query: z.string().optional().describe('Case-insensitive ID or display name filter.'),
+            offset: z.number().int().min(0).optional().describe('Zero-based offset; use nextOffset for another page.'),
+        }),
+        execute: async ({ query, offset }, context) => {
+            if (!inputs.subagentModels) {
+                return { error: 'Model catalog is unavailable.' };
+            }
+            try {
+                const filter = query?.trim().toLowerCase() ?? '';
+                const models = (await inputs.subagentModels())
+                    .filter(
+                        (model) =>
+                            model.hasApiKey &&
+                            (model.id.toLowerCase().includes(filter) ||
+                                model.displayName?.toLowerCase().includes(filter)),
+                    )
+                    .map(({ id, displayName, reasoningEfforts }) => ({
+                        id,
+                        displayName,
+                        reasoningEfforts: reasoningEfforts ?? null,
+                    }))
+                    .sort((a, b) => a.id.localeCompare(b.id));
+                const start = offset ?? 0;
+                const requestContext = context?.requestContext;
+                const currentModelId =
+                    requestContext?.get(DELEGATING_MODEL_ID) ?? sessionOf(requestContext)?.modelId ?? null;
+                return {
+                    currentModelId,
+                    models: models.slice(start, start + 50),
+                    nextOffset: start + 50 < models.length ? start + 50 : null,
+                };
+            } catch {
+                return { error: 'Model catalog could not be loaded; retry later.' };
+            }
+        },
+    });
     const controllerTools: ToolsInput = {
+        [TOOL.subagentModels]: modelDiscovery,
         ...inputs.mcpTools,
         ...(inputs.extraTools ?? {}),
         ...inputs.agentMemory.tools(),
@@ -635,7 +681,12 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const subagentInput = z.object({
         agentType: z.enum(allSubagents.map(({ id }) => id)).describe('ID of the subagent to start.'),
         task: z.string().describe('A focused assignment with the relevant context and expected result.'),
-        modelId: z.string().optional().describe('Model override for a fresh run.'),
+        modelId: z
+            .string()
+            .optional()
+            .describe(
+                'Exact provider-qualified model ID for a fresh run; use list_subagent_models to discover choices. If omitted, use the agent file model or session model.',
+            ),
         forked: z
             .boolean()
             .optional()
@@ -903,6 +954,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         const mayStart = startableBy(agentOf(definition.id), nestedTargets);
         if (mayStart.length > 0) {
             definition.tools = {
+                [TOOL.subagentModels]: modelDiscovery,
                 [TOOL.subagent]: createNestedSubagentTool(
                     { ...delegating(agentOf(definition.id), true), workspaceTools: definition.allowedWorkspaceTools },
                     mayStart,

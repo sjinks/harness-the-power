@@ -57,8 +57,18 @@ export function reasoningEfforts(modelId: string): string[] | undefined {
 }
 
 export function validateEffort(modelId: string, effort: unknown): asserts effort is string {
-    if (typeof effort !== 'string' || !reasoningEfforts(modelId)?.includes(effort)) {
-        throw new RouteError('The selected model does not support that reasoning effort', 400);
+    const supported = reasoningEfforts(modelId);
+    if (!supported) {
+        throw new RouteError(
+            `Reasoning settings are unknown for model ${modelId}. Call list_subagent_models to check known models and settings.`,
+            400,
+        );
+    }
+    if (typeof effort !== 'string' || !supported.includes(effort)) {
+        throw new RouteError(
+            `The selected model does not support that reasoning effort. Supported settings: ${supported.join(', ') || 'none'}`,
+            400,
+        );
     }
 }
 

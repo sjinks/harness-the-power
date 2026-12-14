@@ -28,6 +28,7 @@ import { GENERIC_SUBAGENT_ID, TOOL } from './tools.js';
 import { firstNonEmpty } from './util.js';
 
 const chatGptAffinity = createChatGptAffinity();
+export const DELEGATING_MODEL_ID = 'htpDelegatingModelId';
 
 /** What an agent that delegates needs from the controller to start another agent the controller's way. */
 export interface NestedSubagentHost {
@@ -114,6 +115,8 @@ function descriptionOf(starter: DelegatingAgent, agents: readonly NestedSubagent
 Agents that may be started:
 ${listed}
 
+Call list_subagent_models to discover model IDs and supported reasoning settings. Omit modelId to use the agent file model or, if absent, the session model.
+
 Write a self-contained task: the subagent does not see this conversation.`;
 }
 
@@ -170,12 +173,19 @@ async function runSubagent(
     const parent = requestContextOf(context);
     const requestContext = runContext(parent, starter, definition);
     requestContext.set(SUBAGENT_USAGE, stats);
-    const modelId = firstNonEmpty(input.modelId?.trim(), host.modelId(definition, requestContext));
+    const override = input.modelId?.trim();
+    if (override && !/^[^/\s]+\/\S+$/.test(override)) {
+        throw new Error(
+            'Model override must be an exact provider-qualified ID. Call list_subagent_models to discover IDs.',
+        );
+    }
+    const modelId = firstNonEmpty(override, host.modelId(definition, requestContext));
     if (!modelId) {
         throw new Error(
             `Subagent "${definition.name}" has no model to run on: its file names none that is available, and neither does the session.`,
         );
     }
+    requestContext.set(DELEGATING_MODEL_ID, modelId);
     if (reasoningEffort !== undefined) {
         validateEffort(modelId, reasoningEffort);
     }
@@ -334,7 +344,7 @@ export function createNestedSubagentTool(
                 .string()
                 .optional()
                 .describe(
-                    'Optional model the subagent runs on, in place of the one its file names or the session uses.',
+                    'Exact provider-qualified model ID; call list_subagent_models for choices. If omitted, use the agent file model, otherwise the session model.',
                 ),
             reasoningEffort: subagentReasoningEffort,
         }),
