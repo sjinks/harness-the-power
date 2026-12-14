@@ -11,6 +11,8 @@ export interface TelegramSettingsUpdate extends TelegramSettings {
 }
 
 export interface TelegramSettingsView extends TelegramSettings {
+    /** Failed replies retained for this app process; never automatically replay ambiguous sends. */
+    deliveryFailures?: { threadId: string; message: string; reason: string }[];
     scratchWorkspacePath: string;
     tokenConfigured: boolean;
     status: 'off' | 'starting' | 'polling' | 'error';

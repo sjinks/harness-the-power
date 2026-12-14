@@ -41,6 +41,21 @@ test('Telegram reports the latest activity every two minutes and pauses for user
     assert.equal(delivered.at(-1), 'Done.');
 });
 
+test('failed replies do not block subsequent ordered replies', async () => {
+    const attempted = [];
+    const completed = Promise.withResolvers();
+    const progress = new TelegramProgress(async (text) => {
+        attempted.push(text);
+        if (text === 'First') throw new Error('Delivery rejected');
+        if (text === 'Third') completed.resolve();
+    });
+    progress.reply('First');
+    progress.reply('Second');
+    progress.reply('Third');
+    await completed.promise;
+    assert.deepEqual(attempted, ['First', 'Second', 'Third']);
+});
+
 test('a slow Telegram send does not queue obsolete updates ahead of the result', async (t) => {
     t.mock.timers.enable({ apis: ['setInterval'] });
     const receipt = Promise.withResolvers();

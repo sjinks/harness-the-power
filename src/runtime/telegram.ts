@@ -4,10 +4,10 @@ import { mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createMemoryState } from '@chat-adapter/state-memory';
-import { createTelegramAdapter } from '@chat-adapter/telegram';
 import type { AgentControllerEvent, Session } from '@mastra/core/agent-controller';
 import { type AdapterPostableMessage, Chat, ConsoleLogger } from 'chat';
 import { z } from 'zod';
+import { DeliveryTelegramAdapter, TelegramDeliveryError } from './telegram-delivery.js';
 import type { TelegramSettingsView } from '../shared/telegram.js';
 import type { Logger } from './log.js';
 import { TelegramProgress, type TelegramReply } from './telegram-progress.js';
@@ -45,6 +45,7 @@ interface PendingApproval {
 }
 interface Connection {
     chat: Chat;
+    adapter: DeliveryTelegramAdapter;
     lifetime: AbortController;
     jobs: Map<string, () => void>;
     approvals: Map<string, PendingApproval>;
@@ -63,6 +64,7 @@ export class TelegramService {
     #settings: Settings;
     #status: TelegramSettingsView['status'] = 'off';
     #error?: string;
+    readonly #deliveryFailures: NonNullable<TelegramSettingsView['deliveryFailures']> = [];
     #connection?: Connection;
     #openingScratch?: Promise<OpenWorkspace>;
     #operation = Promise.resolve();
@@ -89,6 +91,7 @@ export class TelegramService {
             tokenConfigured: Boolean(botToken),
             status: this.#status,
             error: this.#error,
+            deliveryFailures: structuredClone(this.#deliveryFailures),
         };
     }
 
@@ -179,15 +182,20 @@ export class TelegramService {
             if (this.#closed) {
                 return;
             }
-            const adapter = createTelegramAdapter({
-                botToken,
-                apiUrl: this.#apiUrl,
-                allowedUserIds: senderIds,
-                mode: 'polling',
-                longPolling: { deleteWebhook: false, allowedUpdates: ['message', 'callback_query'] },
-                longMessages: 'split',
-                logger: new ConsoleLogger('silent'),
-            });
+            const lifetime = new AbortController();
+            const adapter = new DeliveryTelegramAdapter(
+                {
+                    botToken,
+                    apiUrl: this.#apiUrl,
+                    allowedUserIds: senderIds,
+                    mode: 'polling',
+                    longPolling: { deleteWebhook: false, allowedUpdates: ['message', 'callback_query'] },
+                    longMessages: 'split',
+                    logger: new ConsoleLogger('silent'),
+                },
+                lifetime.signal,
+                this.#log,
+            );
             const chat = new Chat({
                 userName: 'Harness the Power',
                 adapters: { telegram: adapter },
@@ -197,7 +205,8 @@ export class TelegramService {
             });
             const connection: Connection = {
                 chat,
-                lifetime: new AbortController(),
+                adapter,
+                lifetime,
                 jobs: new Map(),
                 approvals: new Map(),
             };
@@ -320,6 +329,24 @@ export class TelegramService {
         }
     }
 
+    async #deliver(threadId: string, message: AdapterPostableMessage, send: TelegramReply): Promise<void> {
+        try {
+            await send(message);
+        } catch (error) {
+            const reason = error instanceof TelegramDeliveryError ? error.classification : 'permanent';
+            this.#deliveryFailures.push({
+                threadId,
+                message: typeof message === 'string' ? message : JSON.stringify(message),
+                reason,
+            });
+            // Keep the most recent failures available through the settings API without unbounded growth.
+            if (this.#deliveryFailures.length > 20) {
+                this.#deliveryFailures.shift();
+            }
+            this.#log.warn('Telegram reply retained after delivery failure', { classification: reason });
+        }
+    }
+
     async #accept(
         connection: Connection,
         owner: string,
@@ -330,9 +357,10 @@ export class TelegramService {
         acknowledge?: (emoji: string) => Promise<void>,
     ): Promise<void> {
         const post: TelegramReply = async (text) => {
-            if (!connection.lifetime.signal.aborted) {
-                await send(text).catch(() => this.#log.warn('Could not deliver a Telegram reply'));
-            }
+            await this.#deliver(telegramThreadId, text, async (message) => {
+                connection.lifetime.signal.throwIfAborted();
+                await send(message);
+            });
         };
         if (connection.lifetime.signal.aborted) {
             return;
@@ -356,7 +384,9 @@ export class TelegramService {
         const progress = new TelegramProgress(post);
         const reset = content === '/new';
         let unsubscribe: (() => void) | undefined;
+        const reactionLifetime = new AbortController();
         const finish = () => {
+            reactionLifetime.abort();
             progress.pause();
             unsubscribe?.();
             for (const [id, approval] of connection.approvals) {
@@ -368,7 +398,12 @@ export class TelegramService {
         };
         connection.jobs.set(owner, finish);
         if (!reset) {
-            void acknowledge?.('👀').catch(async (error: unknown) => {
+            const react = (emoji: string) =>
+                connection.adapter.withSignal(reactionLifetime.signal, async () => {
+                    reactionLifetime.signal.throwIfAborted();
+                    await acknowledge?.(emoji);
+                });
+            void react('👀').catch(async (error: unknown) => {
                 const isCurrent = () => !connection.lifetime.signal.aborted && connection.jobs.get(owner) === finish;
                 const invalidReaction = error instanceof Error && /\bREACTION_INVALID\b/.test(error.message);
                 this.#log.warn('Could not react to the Telegram message', {
@@ -380,7 +415,7 @@ export class TelegramService {
                 });
                 if (isCurrent() && invalidReaction) {
                     try {
-                        await acknowledge('👍');
+                        await react('👍');
                         return;
                     } catch {
                         // Some chats restrict all bot reactions. Send an acknowledgement in the chat instead.
