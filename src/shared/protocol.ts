@@ -473,6 +473,8 @@ export interface ExternalFolderGrant {
 }
 
 export const DEFAULT_GIT_CO_AUTHOR = 'Sahaayaka <172057367+sahaayaka[bot]@users.noreply.github.com>';
+export const DEFAULT_TRACE_RETENTION_DAYS = 7;
+export const MAX_TRACE_RETENTION_DAYS = 3650;
 
 export interface RecordedSystemMessage {
     role: 'system';
@@ -525,6 +527,8 @@ export interface AppSettings extends ExecutionSettings {
     codeMode?: boolean;
     /** Whether new runs write local conversation traces. Off when omitted. */
     conversationTracing?: boolean;
+    /** Maximum age of locally recorded traces and their telemetry, in days. */
+    traceRetentionDays?: number;
 }
 
 export interface PermissionRulesView {

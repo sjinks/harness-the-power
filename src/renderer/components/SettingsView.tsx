@@ -17,7 +17,9 @@ import { DEFAULT_EXECUTION_SETTINGS, EXECUTION_SETTING_RANGES } from '../../shar
 import {
     type AppSettings,
     DEFAULT_GIT_CO_AUTHOR,
+    DEFAULT_TRACE_RETENTION_DAYS,
     type ExternalFolderGrant,
+    MAX_TRACE_RETENTION_DAYS,
     type PermissionPreset,
 } from '../../shared/protocol';
 import { loadTheme, saveTheme } from '../state/app';
@@ -1068,6 +1070,18 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             <span className="cyber-switch__track" />
                             <span className="cyber-switch__label">{settings?.conversationTracing ? 'On' : 'Off'}</span>
                         </label>
+                    </Row>
+                    <Row
+                        label="Trace retention (days)"
+                        hint="Automatically delete older local traces and their telemetry."
+                    >
+                        <NumberSetting
+                            label="Trace retention (days)"
+                            value={settings?.traceRetentionDays ?? DEFAULT_TRACE_RETENTION_DAYS}
+                            min={1}
+                            max={MAX_TRACE_RETENTION_DAYS}
+                            onSave={(traceRetentionDays) => save({ traceRetentionDays })}
+                        />
                     </Row>
                     <Row label="Runtime data" hint="Conversations, settings and logs live here.">
                         <button

@@ -7,14 +7,47 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { createClient } from '@libsql/client';
 import { RuntimeStorage } from '../dist/runtime/storage.js';
 import { Memory } from '@mastra/memory';
 import { SpanType } from '@mastra/core/observability';
+import { TABLE_SPANS } from '@mastra/core/storage';
+import { LibSQLStore } from '@mastra/libsql';
 import { exportSessionDiagnostics, initializeDiagnosticAttachmentRoot } from '../dist/runtime/session-diagnostics.js';
 
 const instant = new Date('2026-01-01T00:00:00.000Z');
 const traceId = '1'.repeat(32);
 const rootSpanId = '1'.repeat(16);
+
+test('existing databases can look up diagnostic trace pages without scanning unrelated spans', async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'htp-diagnostic-index-'));
+    const path = join(directory, 'diagnostics.db');
+    const telemetryPath = join(directory, 'telemetry.db');
+    const url = pathToFileURL(path).href;
+    const legacy = new LibSQLStore({ id: 'legacy', url });
+    const storage = new RuntimeStorage({ id: 'upgraded', path, telemetryPath });
+    const client = createClient({ url: pathToFileURL(telemetryPath).href });
+    t.after(async () => {
+        await legacy.close();
+        await storage.close();
+        client.close();
+        await rm(directory, { recursive: true, force: true });
+    });
+    await legacy.init();
+    await legacy.close();
+    await storage.init();
+
+    // A query plan detects the full-table scan on even a tiny fixture without a timing threshold.
+    const { rows } = await client.execute({
+        sql: `EXPLAIN QUERY PLAN SELECT traceId, spanId FROM "${TABLE_SPANS}"
+              WHERE threadId = ? AND resourceId = ?
+              ORDER BY startedAt ASC, traceId ASC, spanId ASC
+              LIMIT ? OFFSET ?`,
+        args: ['root', 'workspace', 101, 100],
+    });
+    assert.equal(rows.length, 1, 'the lookup should require no separate sort');
+    assert.match(rows[0].detail, /SEARCH .* USING COVERING INDEX/u);
+});
 
 function message(id, index, role, parts, threadId = 'root') {
     return {
@@ -314,6 +347,37 @@ test('only verified fork and traced descendant sessions are included, never unre
         /UNRELATED_SESSION_CONTENT|UNRELATED_TRACE_CONTENT|UNRELATED_CONTEXT_CONTENT|DO_NOT_EXPORT_SETTINGS_CONTENT/,
     );
     assert.ok(bundle.completeness.some((issue) => issue.code === 'cross-thread-context-omitted'));
+});
+
+test('deleting a conversation purges its trace branches, subagent traces and thread state', async (t) => {
+    const f = await fixture(t);
+    const forkTrace = '4'.repeat(32);
+    await f.span('4'.repeat(16), { traceId: forkTrace, threadId: 'fork' });
+    await f.span('5'.repeat(16), { parentSpanId: '3'.repeat(16), threadId: null, resourceId: null });
+    const state = await f.storage.getStore('threadState');
+    await state.setState({ threadId: 'unrelated', type: 'goal', value: { objective: 'Keep this' } });
+
+    await f.memory.deleteThread({ threadId: 'traced-child' });
+    await f.storage.flushDeletedTelemetry();
+    const remaining = await f.observability.getTrace({ traceId });
+    assert.deepEqual(remaining.spans.map(({ spanId }) => spanId).sort(), [rootSpanId, '2'.repeat(16)]);
+
+    await f.memory.deleteThread({ threadId: 'root' });
+    assert.ok(await f.observability.getTrace({ traceId: forkTrace }), 'leave the queued deletion unprocessed');
+    await f.storage.close();
+
+    // Restart between deleting the conversation and flushing telemetry to exercise the durable queue.
+    const reopened = new RuntimeStorage({ id: 'reopen', path: join(f.directory, 'diagnostics.db') });
+    t.after(() => reopened.close());
+    await reopened.init();
+    await reopened.flushDeletedTelemetry();
+    const observability = await reopened.getStore('observability');
+    const reopenedState = await reopened.getStore('threadState');
+    assert.equal(await observability.getTrace({ traceId }), null);
+    assert.equal(await observability.getTrace({ traceId: forkTrace }), null);
+    assert.equal(await reopenedState.getState({ threadId: 'root', type: 'goal' }), undefined);
+    assert.ok(await observability.getTrace({ traceId: '9'.repeat(32) }));
+    assert.ok(await reopenedState.getState({ threadId: 'unrelated', type: 'goal' }));
 });
 
 test('exporting a traced descendant includes its branches and descendants without parent or sibling payloads', async (t) => {

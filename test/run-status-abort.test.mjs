@@ -10,7 +10,15 @@ import { strictSettingsFixture } from './helpers/run-status-persistence.mjs';
 for (const action of ['cancel', 'delete']) {
     test(`${action} waits for native abort settlement before completing`, async (t) => {
         const dir = await mkdtemp(join(tmpdir(), 'htp-abort-settlement-'));
+        let flushed = false;
         const manager = new WorkspaceManager({
+            mastra: {
+                observability: {
+                    flush: async () => {
+                        flushed = true;
+                    },
+                },
+            },
             dataDir: dir,
             settings: { get: () => ({}), onChange() {} },
             mcp: { onToolsChanged: () => () => undefined },
@@ -31,6 +39,7 @@ for (const action of ['cancel', 'delete']) {
             thread: {
                 getId: () => 'thread',
                 delete: async () => {
+                    assert.equal(flushed, true, 'pending traces must reach storage before thread deletion');
                     deleted = true;
                 },
             },
@@ -42,6 +51,7 @@ for (const action of ['cancel', 'delete']) {
                 started.resolve();
                 return settlement.promise;
             },
+            abortSettled: () => settlement.promise,
         };
         const workspace = {
             built: { controller: { getSession: async () => session, deleteSession: async () => undefined } },
@@ -70,6 +80,7 @@ for (const action of ['cancel', 'delete']) {
         await setImmediate();
         assert.equal(completed, false, 'the operation must wait for abort settlement');
         assert.equal(deleted, false, 'thread storage must remain available during abort settlement');
+        assert.equal(flushed, false, 'trace flush must wait for native abort settlement');
 
         settled = true;
         settlement.resolve();

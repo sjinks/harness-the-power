@@ -34,6 +34,7 @@ import type { ChatGptAccess } from '../shared/chatgpt.js';
 import { TelegramService } from './telegram.js';
 import { RouteError } from './util.js';
 import { type DiagnosticAttachmentRoot, initializeDiagnosticAttachmentRoot } from './session-diagnostics.js';
+import { DEFAULT_TRACE_RETENTION_DAYS } from '../shared/protocol.js';
 
 export interface RuntimeOptions {
     /** Shared secret every request must present as a bearer token. */
@@ -83,7 +84,11 @@ async function startInitializedRuntime(
     const ollama = new OllamaGateway();
     const vireonix = new VireonixGateway();
     const chatGpt = options.chatGptAccess ? new ChatGptGateway(options.chatGptAccess) : undefined;
-    const storage = new RuntimeStorage({ id: 'htp-storage', path: join(paths.dataDir, 'htp.db') });
+    const storage = new RuntimeStorage({
+        id: 'htp-storage',
+        path: join(paths.dataDir, 'htp.db'),
+        telemetryPath: join(paths.dataDir, 'htp-telemetry.db'),
+    });
     const testProviderCatalog: Record<string, ProviderConfig> | undefined =
         process.env.HTP_MOCK_MODEL === '1' && process.env.HTP_TEST_PROVIDER_CATALOG === '1'
             ? {
@@ -316,10 +321,44 @@ async function startInitializedRuntime(
     // Schedules only fire in a process whose background workers run.
     await mastra.startWorkers();
 
+    const traceRetentionAbort = new AbortController();
+    let tracePrune: Promise<void> | undefined;
+    const pruneTraces = (): void => {
+        tracePrune ??= storage
+            .flushDeletedTelemetry()
+            .catch((error: unknown) => log.warn('Could not delete conversation telemetry', { error: String(error) }))
+            .then(() =>
+                storage.prune({
+                    retention: {
+                        observability: {
+                            spans: {
+                                maxAge: `${settings.get().traceRetentionDays ?? DEFAULT_TRACE_RETENTION_DAYS}d`,
+                                batchSize: 200,
+                            },
+                        },
+                    },
+                    maxBatches: 10,
+                    pauseMs: 100,
+                    signal: traceRetentionAbort.signal,
+                }),
+            )
+            .then(() => undefined)
+            .catch((error: unknown) => log.warn('Could not apply trace retention', { error: String(error) }))
+            .finally(() => {
+                tracePrune = undefined;
+            });
+    };
+    const initialTracePrune = setTimeout(pruneTraces, 0).unref();
+    const tracePruneInterval = setInterval(pruneTraces, 60_000).unref();
+
     let closing: Promise<void> | undefined;
     const shutdown = (): Promise<void> => {
         closing ??= (async () => {
             try {
+                clearTimeout(initialTracePrune);
+                clearInterval(tracePruneInterval);
+                traceRetentionAbort.abort();
+                await tracePrune;
                 await services.telegram.shutdown();
                 await services.workspaces.shutdown().catch(() => undefined);
                 await mastra.shutdown().catch(() => undefined);
