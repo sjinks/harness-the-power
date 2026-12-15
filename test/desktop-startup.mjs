@@ -1135,6 +1135,12 @@ try {
     console.log('✓ the global agent is created, discovered, and editable without a workspace');
 
     const enabledAgent = 'input[aria-label="Enable save-shortcut"]';
+    const agentDescription = await evaluate(
+        `document.querySelector('tr:has(${enabledAgent}) .htp-cell__detail')?.textContent`,
+    );
+    if (agentDescription !== 'Describe what this agent does and when to use it.') {
+        throw new Error(`Unexpected agent description: ${agentDescription}`);
+    }
     const agentCheckbox = `label:has(${enabledAgent}) .cyber-checkbox__box`;
     await evaluate(
         `document.querySelector('${agentCheckbox}').scrollIntoView({ block: 'nearest', inline: 'nearest' })`,
