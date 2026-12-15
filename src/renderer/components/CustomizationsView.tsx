@@ -21,6 +21,23 @@ import { Dropdown, DropdownItem, Icon, IconButton } from './ui';
 
 type Section = 'instructions' | 'skills' | 'agents' | 'routers' | 'mcp' | 'lsp' | 'hooks' | 'tools';
 type Scope = 'user' | 'workspace' | 'builtin';
+interface ScopedName {
+    scope: Scope;
+    name: string;
+}
+
+function compareNames(left: { name: string }, right: { name: string }): number {
+    return left.name.localeCompare(right.name);
+}
+
+function sortByScopeAndName<T extends ScopedName>(items: readonly T[], scopes: readonly Scope[]): T[] {
+    return items.toSorted(
+        (left, right) => scopes.indexOf(left.scope) - scopes.indexOf(right.scope) || compareNames(left, right),
+    );
+}
+
+const HOOK_SCOPES: readonly HookInfo['source'][] = ['policy', 'user', 'workspace', 'agent'];
+
 interface RouterEditorSession {
     router: ModelRouterDefinition | null;
     key: number;
@@ -205,6 +222,7 @@ function ModelRoutersTable({
     readonly onCreate: () => void;
     readonly onEdit: (router: ModelRouterDefinition) => void;
 }): React.ReactNode {
+    const routers = view.modelRouters.toSorted((left, right) => left.displayName.localeCompare(right.displayName));
     return (
         <>
             <p className="htp-text-muted">
@@ -215,10 +233,10 @@ function ModelRoutersTable({
             <button type="button" className="cyber-btn cyber-btn--sm" onClick={onCreate}>
                 <Icon name="plus" size={14} /> New model router
             </button>
-            {view.modelRouters.length === 0 && <p className="htp-text-muted">No valid model routers discovered.</p>}
-            {view.modelRouters.length > 0 && (
+            {routers.length === 0 && <p className="htp-text-muted">No valid model routers discovered.</p>}
+            {routers.length > 0 && (
                 <Table head={['Router', 'Routes', 'Path']}>
-                    {view.modelRouters.map((router) => (
+                    {routers.map((router) => (
                         <tr key={router.id}>
                             <td>
                                 <button type="button" className="htp-router-link" onClick={() => onEdit(router)}>
@@ -382,7 +400,7 @@ function hookStatus(hook: HookInfo): React.ReactNode {
 function InstructionsTable({ app, view, home, open }: ViewProps): React.ReactNode {
     return (
         <Table head={['Enabled', 'File', 'Scope', 'Activation', 'Path']}>
-            {view.instructions.map((file) => (
+            {sortByScopeAndName(view.instructions, ['user', 'workspace']).map((file) => (
                 <tr key={file.path}>
                     <EnabledCell app={app} workspacePath={view.workspacePath} item={file} name={file.relativePath} />
                     <td>
@@ -404,7 +422,7 @@ function InstructionsTable({ app, view, home, open }: ViewProps): React.ReactNod
 function SkillsTable({ app, view, home, open }: ViewProps): React.ReactNode {
     return (
         <Table head={['Enabled', 'Skill', 'Scope', 'Status', 'Path']}>
-            {view.skills.map((skill: SkillInfo) => (
+            {sortByScopeAndName(view.skills, ['workspace', 'user']).map((skill) => (
                 <tr key={skill.path}>
                     <EnabledCell app={app} workspacePath={view.workspacePath} item={skill} name={skill.name} />
                     <td>
@@ -426,7 +444,7 @@ function SkillsTable({ app, view, home, open }: ViewProps): React.ReactNode {
 function AgentsTable({ app, view, home, open }: ViewProps): React.ReactNode {
     return (
         <Table head={['Enabled', 'Agent', 'Scope', 'Available as', 'Path']}>
-            {view.agents.map((agent: AgentInfo) => (
+            {sortByScopeAndName(view.agents, ['workspace', 'user']).map((agent) => (
                 <tr key={agent.path}>
                     <EnabledCell app={app} workspacePath={view.workspacePath} item={agent} name={agent.name} />
                     <td>
@@ -496,7 +514,7 @@ function McpActions({
 function McpTable({ app, view, home, open }: ViewProps): React.ReactNode {
     return (
         <Table head={['Enabled', 'Server', 'Scope', 'Status', 'Transport', 'Config']}>
-            {view.mcpServers.map((server) => (
+            {sortByScopeAndName(view.mcpServers, ['user', 'workspace']).map((server) => (
                 <tr key={`${server.scope}:${server.name}`}>
                     <EnabledCell
                         app={app}
@@ -543,7 +561,7 @@ function McpTable({ app, view, home, open }: ViewProps): React.ReactNode {
 function LspTable({ app, view, home, open }: ViewProps): React.ReactNode {
     return (
         <Table head={['Enabled', 'Server', 'Scope', 'Status', 'Command', 'Extensions', 'Config']}>
-            {view.lspServers.map((server) => (
+            {sortByScopeAndName(view.lspServers, ['user', 'workspace', 'builtin']).map((server) => (
                 <tr key={server.name}>
                     <EnabledCell
                         app={app}
@@ -595,10 +613,16 @@ function HookScope({ hook }: { readonly hook: HookInfo }): React.ReactNode {
 }
 
 function HooksTable({ app, view, home, open }: ViewProps): React.ReactNode {
+    const hooks = view.hooks.toSorted(
+        (left, right) =>
+            HOOK_SCOPES.indexOf(left.source) - HOOK_SCOPES.indexOf(right.source) ||
+            (left.agent?.name ?? '').localeCompare(right.agent?.name ?? '') ||
+            left.event.localeCompare(right.event),
+    );
     return (
         <>
             <Table head={['Enabled', 'Event', 'Scope', 'What runs', 'Matcher', 'Status', 'Source']}>
-                {view.hooks.map((hook) => (
+                {hooks.map((hook) => (
                     <tr key={hook.toggleId ?? `${hook.source}:${hook.sourceFile}:${hook.event}:${hook.summary}`}>
                         <EnabledCell
                             app={app}
@@ -718,7 +742,7 @@ function ToolsTable({ view }: { readonly view: Customizations }): React.ReactNod
                 </span>
             </div>
             <Table head={['Tool', 'What it does', 'Source', 'Permission']} className="htp-table--tools">
-                {mode.tools.map((tool) => (
+                {mode.tools.toSorted(compareNames).map((tool) => (
                     <ToolRow key={tool.name} tool={tool} />
                 ))}
                 {mode.excluded.length > 0 && (
@@ -728,7 +752,7 @@ function ToolsTable({ view }: { readonly view: Customizations }): React.ReactNod
                         </td>
                     </tr>
                 )}
-                {mode.excluded.map((tool) => (
+                {mode.excluded.toSorted(compareNames).map((tool) => (
                     <ToolRow key={tool.name} tool={tool} leftOut />
                 ))}
             </Table>
