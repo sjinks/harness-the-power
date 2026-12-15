@@ -73,12 +73,15 @@ describe('an agent starting other agents', () => {
             .map((line) => line.trim())
             .filter((line) => /^[\w-]+$/.test(line));
 
-    it('tells the main agent it may delegate a single useful task', async () => {
+    it('gives the main agent guidance for single delegation, parallel calls, and Explorer routing', async () => {
         const guidance = await answerOf(
             await newSession(),
-            '[mock:prompt] "One subagent is enough for one useful task." "Only use subagents when you will spawn"',
+            '[mock:prompt] "One subagent is enough for one useful task." "same model step" ' +
+                '"Handle symbol lookups and reads of a few known files directly." "Only use subagents when you will spawn"',
         );
         assert.match(guidance, /"One subagent is enough for one useful task\.": present/);
+        assert.match(guidance, /"same model step": present/);
+        assert.match(guidance, /"Handle symbol lookups and reads of a few known files directly\.": present/);
         assert.match(guidance, /"Only use subagents when you will spawn": absent/);
     });
 
