@@ -85,8 +85,8 @@ export default function TerminalView({
         });
         const selection = terminal.onSelectionChange(() => {
             const text = terminal.getSelection();
-            if (settings.terminalCopyOnSelection && text) {
-                void navigator.clipboard.writeText(text).catch(fail);
+            if (preferences.current.terminalCopyOnSelection && text) {
+                void desktop.copyText(text).catch(fail);
             }
         });
         const dimensions = terminal.onResize(({ cols, rows }) => {
