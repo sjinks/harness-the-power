@@ -177,11 +177,14 @@ function stateSignal(message: MastraDBMessage): { id?: string; mode?: string } |
     }
     const signal = metadata.signal;
     const nestedMetadata = isRecord(signal.metadata) ? signal.metadata : undefined;
-    const state = isRecord(nestedMetadata?.state)
-        ? nestedMetadata.state
-        : isRecord(signal.state)
-          ? signal.state
-          : undefined;
+    let state;
+    if (isRecord(nestedMetadata?.state)) {
+        state = nestedMetadata.state;
+    } else if (isRecord(signal.state)) {
+        state = signal.state;
+    } else {
+        state = undefined;
+    }
     return {
         id: typeof state?.id === 'string' ? state.id : undefined,
         mode: typeof state?.mode === 'string' ? state.mode : undefined,
@@ -294,7 +297,8 @@ function messageGroups(messages: MastraDBMessage[]): MessageGroup[] {
     return groups
         .filter((group) => !group.parent)
         .map((group) => {
-            const indices = group.indices.sort((a, b) => a - b);
+            const indices = group.indices;
+            indices.sort((a, b) => a - b);
             return {
                 latestIndex: indices[indices.length - 1],
                 messages: indices.map((index) => messages[index]),
@@ -318,7 +322,7 @@ function isEstimateEntry(value: unknown): value is Record<string, unknown> & { k
 function isDerivedEstimate(value: unknown): boolean {
     return (
         isEstimateEntry(value) &&
-        /^v\d+:/.test(value.source as string) &&
+        /^v\d+:/u.test(value.source as string) &&
         Object.keys(value).every((key) => ['v', 'source', 'key', 'tokens'].includes(key))
     );
 }
@@ -375,7 +379,7 @@ function digestMessages(messages: MastraDBMessage[], digestVersion: 2 | undefine
         isRecord(value)
             ? Object.fromEntries(
                   Object.keys(value)
-                      .sort()
+                      .sort((a, b) => Number(a > b) - Number(a < b))
                       .map((key) => [key, value[key]]),
               )
             : value,
@@ -403,7 +407,7 @@ function sanitizeSummaryValue(value: unknown): unknown {
         (key) => key in value,
     );
     const typedAttachment = ['image', 'file', 'audio', 'video', 'document', 'attachment'].includes(type);
-    const mediaMime = mimeType !== undefined && /^(image|audio|video)\//i.test(mimeType);
+    const mediaMime = mimeType !== undefined && /^(image|audio|video)\//iu.test(mimeType);
     if (hasPayload && (typedAttachment || mediaMime)) {
         return {
             attachment: 'omitted from plain-text summary; original remains in history',
@@ -497,7 +501,7 @@ export class RollingMemory extends ContextMemory {
     #historyProcessor: MessageHistory | undefined;
     #mastra: Mastra | undefined;
 
-    constructor(
+    public constructor(
         storage: MastraCompositeStore,
         gateways: MastraModelGatewayInterface[],
         config: RollingCompactionConfig,
@@ -594,12 +598,12 @@ export class RollingMemory extends ContextMemory {
         };
     }
 
-    override __registerMastra(mastra: Mastra): void {
+    public override __registerMastra(mastra: Mastra): void {
         super.__registerMastra(mastra);
         this.#mastra = mastra;
     }
 
-    override estimate(context: MemoryContext, modelId: string | undefined) {
+    public override estimate(context: MemoryContext, modelId: string | undefined) {
         return this.#counter.runWithModelContext(modelId, () => {
             const messages = context.messages;
             const messageTokens = messages.length ? this.#counter.countMessages(messages) : 0;
@@ -616,7 +620,7 @@ export class RollingMemory extends ContextMemory {
         });
     }
 
-    override async getInputProcessors(
+    public override async getInputProcessors(
         configuredProcessors?: Parameters<Memory['getInputProcessors']>[0],
         context?: Parameters<Memory['getInputProcessors']>[1],
     ) {
@@ -629,7 +633,7 @@ export class RollingMemory extends ContextMemory {
         return [...processors, this.#checkpointInputProcessor];
     }
 
-    override async copyThread(
+    public override async copyThread(
         args: Parameters<Memory['copyThread']>[0],
         memoryConfig?: Parameters<Memory['copyThread']>[1],
     ): ReturnType<Memory['copyThread']> {
@@ -780,7 +784,7 @@ export class RollingMemory extends ContextMemory {
         }
     }
 
-    override async getContext(args: Parameters<Memory['getContext']>[0]): Promise<MemoryContext> {
+    public override async getContext(args: Parameters<Memory['getContext']>[0]): Promise<MemoryContext> {
         const context = await super.getContext(args);
         if (!args.threadId) {
             return context;
@@ -805,7 +809,7 @@ export class RollingMemory extends ContextMemory {
         };
     }
 
-    async compact(
+    public async compact(
         threadId: string,
         resourceId: string,
         emit?: (event: AgentControllerEvent) => void,
@@ -910,7 +914,7 @@ export class RollingMemory extends ContextMemory {
                 }
                 const currentSummarized = summarized as MastraDBMessage[];
                 const kept = latest.messages.filter((message) => !coveredIds.has(message.id));
-                const boundaryMessage = kept[0];
+                const boundaryMessage = kept.at(0);
                 if (!boundaryMessage?.id) {
                     return emitFailed('no retained raw-history boundary');
                 }

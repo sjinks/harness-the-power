@@ -24,7 +24,13 @@ export function isDirectory(path: string): boolean {
 
 /** Labels an absolute path under the user's home folder as `~/...`. */
 export function displayPath(path: string, home: string): string {
-    return path === home ? '~' : path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path;
+    if (path === home) {
+        return '~';
+    }
+    if (path.startsWith(`${home}/`)) {
+        return `~/${path.slice(home.length + 1)}`;
+    }
+    return path;
 }
 
 export function skillRoots(

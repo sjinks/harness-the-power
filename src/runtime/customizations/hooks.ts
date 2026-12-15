@@ -1,20 +1,13 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import type {
-    CustomizationToggle,
-    HookEvent,
-    HookInfo,
-    HookIssue,
-    HookKind,
-    HookSource,
-} from '../../shared/protocol.js';
+import type { CustomizationToggle, HookEvent, HookInfo, HookIssue, HookSource } from '../../shared/protocol.js';
 import { TOOL } from '../tools.js';
 import { parseJsonc } from '../util.js';
 import { customizationToggle } from './preferences.js';
 
 /** Every event by the lower-cased spelling of its runtime name and of the aliases that select it. */
-const EVENT_NAMES: Record<string, HookEvent> = {
+const EVENT_NAMES: Partial<Record<string, HookEvent>> = {
     sessionstart: 'sessionStart',
     sessionend: 'sessionEnd',
     userpromptsubmit: 'userPromptSubmitted',
@@ -301,7 +294,7 @@ export function claudeToolName(toolName: string): string {
 }
 
 /** A list of tool names, or of the wildcards that stand for all of them: `Bash`, `Edit|Write`, `*`. */
-const LIST_OF_NAMES = /^\*{1,2}$|^[\w.-]+(\|\*{1,2}|\|[\w.-]+)*$/;
+const LIST_OF_NAMES = /^\*{1,2}$|^[\w.-]+(\|\*{1,2}|\|[\w.-]+)*$/u;
 
 /**
  * Claude's matcher rules for a hook written in its format: `*`, `**` or nothing stands for every tool; a list of
@@ -315,6 +308,7 @@ function claudeMatcher(pattern: string, toolName: string): boolean {
     }
     if (!LIST_OF_NAMES.test(trimmed)) {
         try {
+            // eslint-disable-next-line require-unicode-regexp -- Existing matcher patterns use legacy regex syntax and UTF-16 matching.
             return new RegExp(`^(?:${pattern})$`).test(claudeToolName(toolName));
         } catch {
             return false;
@@ -354,7 +348,7 @@ export function parseHookEntry(
         return { reason: 'the entry is not an object' };
     }
     const { event, source, sourceFile } = context;
-    const kind: HookKind | undefined = raw.type === undefined ? 'command' : (raw.type as HookKind);
+    const kind = raw.type === undefined ? 'command' : raw.type;
     if (kind !== 'command' && kind !== 'http' && kind !== 'prompt') {
         return { reason: `unknown type "${String(raw.type)}"` };
     }
@@ -395,6 +389,7 @@ export function parseHookEntry(
         const claudeFormat = context.vscodeFormat && (event === 'preToolUse' || event === 'permissionRequest');
         if (!claudeFormat) {
             try {
+                // eslint-disable-next-line require-unicode-regexp -- Existing matcher patterns use legacy regex syntax and UTF-16 matching.
                 base.matcher = new RegExp(`^(?:${raw.matcher})$`);
             } catch {
                 return { reason: `"matcher" is not a valid regular expression: ${raw.matcher}` };
@@ -408,7 +403,7 @@ export function parseHookEntry(
         return { hook: { ...base, kind, prompt: raw.prompt } };
     }
     if (kind === 'http') {
-        if (typeof raw.url !== 'string' || !/^https?:\/\//i.test(raw.url)) {
+        if (typeof raw.url !== 'string' || !/^https?:\/\//u.test(raw.url.toLowerCase())) {
             return { reason: 'missing "url", or not an http or https address' };
         }
         const headers = raw.headers === undefined ? undefined : stringsOf(raw.headers);
@@ -602,7 +597,7 @@ function jsonFiles(dir: string): string[] {
     }
     return names
         .filter((name) => name.endsWith('.json'))
-        .sort()
+        .sort((a, b) => Number(a > b) - Number(a < b))
         .map((name) => join(dir, name));
 }
 

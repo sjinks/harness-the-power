@@ -869,7 +869,15 @@ describe('the hooks of a tool call', () => {
     it('asks no permissionRequest hook about a tool that only reads', () => {
         const { runtime } = harness({
             hooks: [command('{}', { event: 'permissionRequest' })],
-            categoryOf: (name) => (name === 'view' ? 'read' : name === 'github_search' ? 'mcp' : 'edit'),
+            categoryOf: (name) => {
+                if (name === 'view') {
+                    return 'read';
+                }
+                if (name === 'github_search') {
+                    return 'mcp';
+                }
+                return 'edit';
+            },
         });
         assert.equal(runtime.plan('view'), undefined);
         assert.deepEqual(

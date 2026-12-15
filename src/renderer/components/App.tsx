@@ -25,7 +25,13 @@ function Boot({ state }: { readonly state: AppState }): React.ReactNode {
                     <Alert tone="error" title="The agent runtime did not start">
                         <pre className="htp-pre htp-pre--scroll">{state.runtimeError}</pre>
                     </Alert>
-                    <button type="button" className="cyber-btn cyber-btn--filled" onClick={() => void app.boot()}>
+                    <button
+                        type="button"
+                        className="cyber-btn cyber-btn--filled"
+                        onClick={() => {
+                            void app.boot();
+                        }}
+                    >
                         Retry
                     </button>
                 </>

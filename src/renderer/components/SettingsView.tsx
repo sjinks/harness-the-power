@@ -29,6 +29,36 @@ import { TelegramSettingsForm } from './TelegramSettings';
 import { ModelPicker, PermissionPicker } from './pickers';
 import { Alert, Icon } from './ui';
 
+function strategyDescription(strategy: AppSettings['compactionStrategy']): string {
+    if (strategy === 'pi') {
+        return 'Pi summarizes older conversation turns while keeping a recent raw tail.';
+    }
+    if (strategy === 'codex') {
+        return 'Codex compaction summarizes the conversation and keeps recent user requests available.';
+    }
+    return 'Observational Memory records observations and can reflect them into a shorter summary.';
+}
+
+function observeOption(value: AppSettings['compactionObserveAttachments']): string {
+    if (value === true) {
+        return 'true';
+    }
+    if (value === false) {
+        return 'false';
+    }
+    return value ?? 'sdk-default';
+}
+
+function parseObserveOption(value: string): NonNullable<AppSettings['compactionObserveAttachments']> {
+    if (value === 'true') {
+        return true;
+    }
+    if (value === 'false') {
+        return false;
+    }
+    return value === 'auto' ? 'auto' : 'sdk-default';
+}
+
 const THEMES: { id: string; label: string }[] = [
     { id: 'cyan', label: 'Cyan' },
     { id: 'magenta', label: 'Magenta' },
@@ -180,7 +210,7 @@ function ExternalFolders({ app }: { readonly app: AppController }): React.ReactN
     const [access, setAccess] = useState<ExternalFolderGrant['access']>('read');
     const [saving, setSaving] = useState(false);
     const workspace =
-        state.workspaces.find(({ path }) => path === (selected ?? state.draft.workspacePath)) ?? state.workspaces[0];
+        state.workspaces.find(({ path }) => path === (selected ?? state.draft.workspacePath)) ?? state.workspaces.at(0);
     const grants = state.settings?.externalFolderGrants ?? [];
     const save = async (next: ExternalFolderGrant[]): Promise<boolean> => {
         setSaving(true);
@@ -247,16 +277,16 @@ function ExternalFolders({ app }: { readonly app: AppController }): React.ReactN
                     type="button"
                     className="cyber-btn cyber-btn--sm cyber-btn--ghost"
                     disabled={saving || !window.htp}
-                    onClick={() =>
-                        void window.htp
+                    onClick={() => {
+                        window.htp
                             ?.pickFolder('Choose an external folder')
                             .then((picked) => {
                                 if (picked) {
                                     setPath(picked);
                                 }
                             })
-                            .catch((error: unknown) => app.fail(error, 'Choosing an external folder'))
-                    }
+                            .catch((error: unknown) => app.fail(error, 'Choosing an external folder'));
+                    }}
                 >
                     Browse
                 </button>
@@ -297,7 +327,9 @@ function ExternalFolders({ app }: { readonly app: AppController }): React.ReactN
                             className="cyber-btn cyber-btn--sm cyber-btn--ghost"
                             disabled={saving}
                             aria-label={`Remove access to ${grant.path}`}
-                            onClick={() => void save(grants.filter((item) => item !== grant))}
+                            onClick={() => {
+                                void save(grants.filter((item) => item !== grant));
+                            }}
                         >
                             Remove
                         </button>
@@ -451,17 +483,19 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                         const outcomes = saveTracker.outcomes.get(key)!;
                         const latestVersion = saveTracker.versions.get(key)!;
                         const latest = outcomes.get(latestVersion)!;
-                        const acknowledged =
-                            latest.status === 'failure'
-                                ? [...outcomes.entries()]
-                                      .filter(
-                                          ([candidate, outcome]) =>
-                                              candidate < latestVersion && outcome.status === 'success',
-                                      )
-                                      .sort(([a], [b]) => b - a)[0]?.[1]
-                                : latest.status === 'success'
-                                  ? latest
-                                  : undefined;
+                        let acknowledged;
+                        if (latest.status === 'failure') {
+                            acknowledged = [...outcomes.entries()]
+                                .filter(
+                                    ([candidate, outcome]) => candidate < latestVersion && outcome.status === 'success',
+                                )
+                                .sort(([a], [b]) => b - a)
+                                .at(0)?.[1];
+                        } else if (latest.status === 'success') {
+                            acknowledged = latest;
+                        } else {
+                            acknowledged = undefined;
+                        }
                         if (acknowledged) {
                             Object.assign(updates, { [key]: acknowledged.value });
                         }
@@ -484,7 +518,8 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                         }
                         const acknowledged = [...saveTracker.outcomes.get(key)!.entries()]
                             .filter(([candidate, outcome]) => candidate < latestVersion && outcome.status === 'success')
-                            .sort(([a], [b]) => b - a)[0]?.[1];
+                            .sort(([a], [b]) => b - a)
+                            .at(0)?.[1];
                         if (acknowledged) {
                             Object.assign(updates, { [key]: acknowledged.value });
                         }
@@ -536,7 +571,8 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                     }
                     event.preventDefault();
                     setActiveTab(SETTINGS_TABS[next].id);
-                    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+                    const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+                    tabs.at(next)?.focus();
                 }}
             >
                 {SETTINGS_TABS.map(({ id, label }) => (
@@ -670,13 +706,7 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             <option value="codex">Codex</option>
                         </select>
                     </Row>
-                    <p className="htp-text-muted">
-                        {settings?.compactionStrategy === 'pi'
-                            ? 'Pi summarizes older conversation turns while keeping a recent raw tail.'
-                            : settings?.compactionStrategy === 'codex'
-                              ? 'Codex compaction summarizes the conversation and keeps recent user requests available.'
-                              : 'Observational Memory records observations and can reflect them into a shorter summary.'}
-                    </p>
+                    <p className="htp-text-muted">{strategyDescription(settings?.compactionStrategy)}</p>
                     <Row
                         label={
                             settings?.compactionStrategy === 'observational' || !settings?.compactionStrategy
@@ -782,23 +812,10 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                                 <select
                                     className="cyber-select cyber-select--sm"
                                     aria-label="Observe attachments"
-                                    value={
-                                        settings?.compactionObserveAttachments === true
-                                            ? 'true'
-                                            : settings?.compactionObserveAttachments === false
-                                              ? 'false'
-                                              : (settings?.compactionObserveAttachments ?? 'sdk-default')
-                                    }
+                                    value={observeOption(settings?.compactionObserveAttachments)}
                                     onChange={(event) =>
                                         save({
-                                            compactionObserveAttachments:
-                                                event.currentTarget.value === 'true'
-                                                    ? true
-                                                    : event.currentTarget.value === 'false'
-                                                      ? false
-                                                      : event.currentTarget.value === 'auto'
-                                                        ? 'auto'
-                                                        : 'sdk-default',
+                                            compactionObserveAttachments: parseObserveOption(event.currentTarget.value),
                                         })
                                     }
                                 >
@@ -1057,9 +1074,9 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             type="button"
                             className="htp-link"
                             title="Open the data folder"
-                            onClick={() =>
-                                void window.htp?.showItemInFolder(`${state.runtime?.dataDir ?? ''}/logs/runtime.log`)
-                            }
+                            onClick={() => {
+                                void window.htp?.showItemInFolder(`${state.runtime?.dataDir ?? ''}/logs/runtime.log`);
+                            }}
                         >
                             <Icon name="folder-open" size={14} />
                             {state.runtime?.dataDir}

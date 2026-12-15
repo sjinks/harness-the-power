@@ -460,8 +460,9 @@ export function Badge({
     readonly tone?: 'green' | 'yellow' | 'magenta' | 'chrome';
     readonly title?: string;
 }): React.ReactNode {
+    const modifier = tone ? `cyber-badge--${tone}` : '';
     return (
-        <span className={`cyber-badge cyber-badge--sm ${tone ? `cyber-badge--${tone}` : ''}`} title={title}>
+        <span className={`cyber-badge cyber-badge--sm ${modifier}`} title={title}>
             {children}
         </span>
     );

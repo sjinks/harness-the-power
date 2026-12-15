@@ -43,7 +43,7 @@ export interface McpConnection {
 class FileOAuthStorage implements OAuthStorage {
     readonly #file: string;
 
-    constructor(file: string) {
+    public constructor(file: string) {
         this.#file = file;
     }
 
@@ -66,7 +66,7 @@ class FileOAuthStorage implements OAuthStorage {
     }
 
     /** Promote a prior workspace's global-server credentials once, without changing older files. */
-    migrateFrom(files: () => readonly string[]): void {
+    public migrateFrom(files: () => readonly string[]): void {
         if (existsSync(this.#file)) {
             return;
         }
@@ -76,22 +76,22 @@ class FileOAuthStorage implements OAuthStorage {
             .sort((left, right) => right.modified - left.modified);
         for (const { file } of candidates) {
             const stored = FileOAuthStorage.#load(file);
-            if (typeof stored?.tokens === 'string') {
+            if (typeof stored.tokens === 'string') {
                 this.#save(stored);
                 return;
             }
         }
     }
 
-    get(key: string): string | undefined {
+    public get(key: string): string | undefined {
         return FileOAuthStorage.#load(this.#file)[key];
     }
 
-    set(key: string, value: string): void {
+    public set(key: string, value: string): void {
         this.#save({ ...FileOAuthStorage.#load(this.#file), [key]: value });
     }
 
-    delete(key: string): void {
+    public delete(key: string): void {
         const values = FileOAuthStorage.#load(this.#file);
         Reflect.deleteProperty(values, key);
         this.#save(values);
@@ -105,7 +105,7 @@ function describeError(error: unknown): string {
         error instanceof Error && 'cause' in error && error.cause instanceof Error ? `: ${error.cause.message}` : '';
     const text = `${message}${cause}`
         .split('\n')
-        .filter((line) => !/^\s*at\b/.test(line))
+        .filter((line) => !/^\s*at\b/u.test(line))
         .join('\n')
         .replaceAll('SdkError: ', '')
         .trim();
@@ -166,7 +166,7 @@ export class McpManager {
     readonly #appVersion: string;
     readonly #legacyWorkspacePaths: (config: McpServerConfig) => readonly string[];
 
-    constructor(options: {
+    public constructor(options: {
         oauthRedirectUrl: string;
         tokenDir: string;
         onAuthUrl: (url: string) => void;
@@ -180,13 +180,13 @@ export class McpManager {
         this.#legacyWorkspacePaths = options.legacyWorkspacePaths ?? (() => []);
     }
 
-    onStatus(listener: (workspacePath: string | undefined, servers: McpServerInfo[]) => void): () => void {
+    public onStatus(listener: (workspacePath: string | undefined, servers: McpServerInfo[]) => void): () => void {
         this.#listeners.add(listener);
         return () => this.#listeners.delete(listener);
     }
 
     /** Fires when a server starts or stops exposing tools, e.g. after an OAuth sign-in, so agents can pick them up. */
-    onToolsChanged(listener: (workspacePath: string | undefined) => void): () => void {
+    public onToolsChanged(listener: (workspacePath: string | undefined) => void): () => void {
         this.#toolListeners.add(listener);
         return () => this.#toolListeners.delete(listener);
     }
@@ -202,7 +202,7 @@ export class McpManager {
     }
 
     /** Aggregated tools of every connected server of a workspace. */
-    toolsOf(workspacePath: string | undefined): ToolsInput {
+    public toolsOf(workspacePath: string | undefined): ToolsInput {
         const tools: ToolsInput = {};
         for (const entry of this.#entries.values()) {
             if (entry.workspacePath === workspacePath) {
@@ -219,13 +219,13 @@ export class McpManager {
         }
     }
 
-    statuses(workspacePath: string | undefined): McpServerInfo[] {
+    public statuses(workspacePath: string | undefined): McpServerInfo[] {
         return [...this.#entries.values()]
             .filter((entry) => entry.workspacePath === workspacePath)
             .map((entry) => structuredClone(entry.info));
     }
 
-    toolNames(workspacePath: string | undefined): Set<string> {
+    public toolNames(workspacePath: string | undefined): Set<string> {
         const names = new Set<string>();
         for (const entry of this.#entries.values()) {
             if (entry.workspacePath === workspacePath) {
@@ -237,7 +237,7 @@ export class McpManager {
         return names;
     }
 
-    async disconnect(workspacePath: string | undefined): Promise<void> {
+    public async disconnect(workspacePath: string | undefined): Promise<void> {
         const closing = [];
         for (const [key, entry] of this.#entries) {
             if (entry.workspacePath !== workspacePath) {
@@ -360,7 +360,7 @@ export class McpManager {
                     ? identity
                     : await readOAuthRegistration(storage);
             if (registration) {
-                definition.authProvider = createOAuthProvider(registration, storage);
+                return { ...definition, authProvider: createOAuthProvider(registration, storage) };
             }
         }
         return definition;
@@ -409,6 +409,9 @@ export class McpManager {
             operation.signal.throwIfAborted();
             const definition = await this.#definition(entry, operation.signal);
             operation.signal.throwIfAborted();
+            if (entry.operation !== operation) {
+                return false;
+            }
             client = new MCPClient({
                 id: randomUUID(),
                 servers: { [config.name]: definition },
@@ -418,7 +421,8 @@ export class McpManager {
             });
             entry.client = client;
             // An empty tool list is valid. Check discovery errors before publishing the result.
-            const { tools, errors, errorDetails } = await client.listToolsWithErrors();
+            const { tools, errors, errorDetails: reportedErrorDetails } = await client.listToolsWithErrors();
+            const errorDetails: Partial<typeof reportedErrorDetails> = reportedErrorDetails;
             operation.signal.throwIfAborted();
             if (errors[config.name]) {
                 if (
@@ -490,7 +494,7 @@ export class McpManager {
     }
 
     /** Reconciles the configuration while keeping unchanged connections and manual stops. */
-    async connect(
+    public async connect(
         workspacePath: string | undefined,
         configs: McpServerConfig[],
         log: Logger,
@@ -553,7 +557,7 @@ export class McpManager {
         };
     }
 
-    async start(workspacePath: string | undefined, name: string, log: Logger): Promise<void> {
+    public async start(workspacePath: string | undefined, name: string, log: Logger): Promise<void> {
         const entry = this.#entry(workspacePath, name);
         if (!entry.config.enabled) {
             throw new RouteError(entry.config.error ?? 'This MCP server is disabled', 409);
@@ -564,7 +568,7 @@ export class McpManager {
         }
     }
 
-    async stop(workspacePath: string | undefined, name: string): Promise<void> {
+    public async stop(workspacePath: string | undefined, name: string): Promise<void> {
         const entry = this.#entry(workspacePath, name);
         this.#stopped.add(entry.key);
         const hadTools = Object.keys(entry.tools).length > 0;
@@ -576,7 +580,7 @@ export class McpManager {
         await closing;
     }
 
-    authenticate(workspacePath: string | undefined, name: string, log: Logger): Promise<void> {
+    public authenticate(workspacePath: string | undefined, name: string, log: Logger): Promise<void> {
         const entry = this.#entry(workspacePath, name);
         if (entry.info.status === 'authenticating') {
             return Promise.resolve();
@@ -611,6 +615,9 @@ export class McpManager {
                 onAuthUrl: this.#onAuthUrl,
             });
             operation.signal.throwIfAborted();
+            if (entry.operation !== operation) {
+                return;
+            }
             entry.operation = undefined;
             if (await this.#connect(entry, log)) {
                 this.#notifyToolsChanged(workspacePath);
@@ -643,7 +650,14 @@ export class McpManager {
 
 /** Opens a URL in the user's default browser without waiting for it. */
 export function openInBrowser(url: string): void {
-    const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'rundll32.exe' : 'xdg-open';
+    let command;
+    if (process.platform === 'darwin') {
+        command = 'open';
+    } else if (process.platform === 'win32') {
+        command = 'rundll32.exe';
+    } else {
+        command = 'xdg-open';
+    }
     const args = process.platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
     try {
         const child = spawn(command, args, { stdio: 'ignore', detached: true });

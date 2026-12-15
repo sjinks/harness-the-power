@@ -41,7 +41,8 @@ async function run() {
         const css = ['node_modules/cybercore-css/dist/cybercore.min.css', 'src/renderer/app.css']
             .map((path) => readFileSync(path, 'utf8'))
             .join('\n');
-        await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<style>${css}</style>${markup}`)}`);
+        const html = `<style>${css}</style>${markup}`;
+        await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
         const results = await window.webContents.executeJavaScript(`(() => {
             const sidebar = document.querySelector('.htp-sidebar');
             const headers = [...document.querySelectorAll('.htp-group--workspace > .htp-group__header')];

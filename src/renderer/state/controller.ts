@@ -38,7 +38,7 @@ type DialogAnswer = string | boolean | undefined;
  * (boot, sessions, workspaces, tabs, toasts). Components call these methods and read the store.
  */
 export class AppController {
-    readonly store = new Store(initialState());
+    public readonly store = new Store(initialState());
     #api: Api | null = null;
     #stopEvents: (() => void) | null = null;
     #sessionTimer: ReturnType<typeof setTimeout> | undefined;
@@ -79,7 +79,7 @@ export class AppController {
         return result;
     }
 
-    async runFileMutation<T>(operation: () => Promise<T>): Promise<T> {
+    public async runFileMutation<T>(operation: () => Promise<T>): Promise<T> {
         this.#pendingFileMutations += 1;
         this.#fileMutationGeneration += 1;
         try {
@@ -89,18 +89,18 @@ export class AppController {
         }
     }
 
-    get fileMutationGeneration(): number {
+    public get fileMutationGeneration(): number {
         return this.#fileMutationGeneration;
     }
 
-    async runFileCreation<T>(generation: number, operation: () => Promise<T>): Promise<T> {
+    public async runFileCreation<T>(generation: number, operation: () => Promise<T>): Promise<T> {
         if (this.#pendingFileMutations > 0 || generation !== this.#fileMutationGeneration) {
             throw new Error('The file tree changed. Select the destination again and retry.');
         }
         return this.runFileMutation(operation);
     }
 
-    async saveFile(tabId: string, content: string): Promise<boolean> {
+    public async saveFile(tabId: string, content: string): Promise<boolean> {
         const version = this.#closedTabVersions.get(tabId) ?? 0;
         return this.#runFileOperation(async () => {
             const tab = this.state.tabs.find((open) => open.id === tabId && open.kind === 'file');
@@ -122,19 +122,19 @@ export class AppController {
         return true;
     }
 
-    get state() {
+    public get state() {
         return this.store.state;
     }
 
     /** The API client; throws while the runtime is not connected yet. */
-    get api(): Api {
+    public get api(): Api {
         if (!this.#api) {
             throw new Error('The runtime is not connected');
         }
         return this.#api;
     }
 
-    set(patch: Parameters<Store<typeof this.state>['set']>[0]): void {
+    public set(patch: Parameters<Store<typeof this.state>['set']>[0]): void {
         const previous = this.state;
         this.store.set(patch);
         const next = this.state;
@@ -147,29 +147,29 @@ export class AppController {
         }
     }
 
-    toast(kind: Toast['kind'], message: string, detail?: string): void {
+    public toast(kind: Toast['kind'], message: string, detail?: string): void {
         const toast: Toast = { id: ++this.#toastId, kind, message, detail };
         this.set((state) => ({ toasts: [...state.toasts, toast] }));
         setTimeout(() => this.dismissToast(toast.id), kind === 'error' ? 12_000 : 5_000);
     }
 
-    dismissToast(id: number): void {
+    public dismissToast(id: number): void {
         this.set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
     }
 
     /** Asks for a name in a dialog of the window. Resolves with it, or with `undefined` when the user cancels. */
-    askText(request: Omit<TextRequest, 'kind'>): Promise<string | undefined> {
+    public askText(request: Omit<TextRequest, 'kind'>): Promise<string | undefined> {
         return this.#ask({ kind: 'text', ...request }).then((answer) =>
             typeof answer === 'string' ? answer : undefined,
         );
     }
 
     /** Asks a yes-or-no question in a dialog of the window. Resolves with the answer. */
-    confirm(request: Omit<ConfirmRequest, 'kind'>): Promise<boolean> {
+    public confirm(request: Omit<ConfirmRequest, 'kind'>): Promise<boolean> {
         return this.#ask({ kind: 'confirm', ...request }).then((answer) => answer === true);
     }
 
-    choose(request: Omit<ChoiceRequest, 'kind'>): Promise<string | undefined> {
+    public choose(request: Omit<ChoiceRequest, 'kind'>): Promise<string | undefined> {
         return this.#ask({ kind: 'choice', ...request }).then((answer) =>
             typeof answer === 'string' ? answer : undefined,
         );
@@ -183,8 +183,8 @@ export class AppController {
     }
 
     /** Called by the dialog on screen with the user's answer; `undefined` is a cancel. */
-    answerDialog(answer: DialogAnswer): void {
-        const request = this.state.dialogs[0];
+    public answerDialog(answer: DialogAnswer): void {
+        const request = this.state.dialogs.at(0);
         if (!request) {
             return;
         }
@@ -193,7 +193,7 @@ export class AppController {
     }
 
     /** Reports a failed action to the user instead of letting it vanish in the console. */
-    fail(error: unknown, what: string): void {
+    public fail(error: unknown, what: string): void {
         const message = error instanceof ApiError ? error.message : errorMessage(error);
         console.error(`${what} failed:`, error);
         this.toast('error', `${what} failed`, message);
@@ -203,7 +203,7 @@ export class AppController {
      * Connects to the runtime: waits for the shell to report the runtime's address, then loads everything the
      * first paint needs. Outside Electron the address can come from `?server=&token=` for UI development.
      */
-    async boot(): Promise<void> {
+    public async boot(): Promise<void> {
         if (window.htp && !this.#shellHooked) {
             this.#shellHooked = true;
             // The runtime may still be starting, or restart later: reconnect whenever its address changes.
@@ -219,7 +219,9 @@ export class AppController {
                     );
                 }
             });
-            window.htp.onMenu((action) => void this.menuAction(action));
+            window.htp.onMenu((action) => {
+                void this.menuAction(action);
+            });
             window.htp.onOpenPath((path) => {
                 // A folder from the command line can arrive before the runtime is up; open it once connected.
                 this.#requestedWorkspace = path;
@@ -271,7 +273,7 @@ export class AppController {
         }
     }
 
-    async menuAction(action: string): Promise<void> {
+    public async menuAction(action: string): Promise<void> {
         switch (action) {
             case 'new-session':
                 await this.newSession();
@@ -305,14 +307,16 @@ export class AppController {
         }
     }
 
-    handleEvent(event: RuntimeEvent): void {
+    public handleEvent(event: RuntimeEvent): void {
         switch (event.type) {
             case 'workspaces-changed':
                 void this.refreshWorkspaces();
                 break;
             case 'sessions-changed':
                 clearTimeout(this.#sessionTimer);
-                this.#sessionTimer = setTimeout(() => void this.refreshSessions(), SESSION_REFRESH_DEBOUNCE_MS);
+                this.#sessionTimer = setTimeout(() => {
+                    void this.refreshSessions();
+                }, SESSION_REFRESH_DEBOUNCE_MS);
                 break;
             case 'customizations-changed':
                 void this.loadCustomizations();
@@ -341,12 +345,14 @@ export class AppController {
         }
     }
 
-    scheduleGitRefresh(workspacePath?: string): void {
+    public scheduleGitRefresh(workspacePath?: string): void {
         clearTimeout(this.#gitTimer);
-        this.#gitTimer = setTimeout(() => void this.refreshGit(workspacePath), GIT_REFRESH_DEBOUNCE_MS);
+        this.#gitTimer = setTimeout(() => {
+            void this.refreshGit(workspacePath);
+        }, GIT_REFRESH_DEBOUNCE_MS);
     }
 
-    async refreshWorkspaces(): Promise<void> {
+    public async refreshWorkspaces(): Promise<void> {
         const refresh = ++this.#workspaceRefresh;
         const runtime = await this.api.bootstrap();
         if (refresh !== this.#workspaceRefresh) {
@@ -381,7 +387,7 @@ export class AppController {
         );
     }
 
-    async refreshSessions(): Promise<void> {
+    public async refreshSessions(): Promise<void> {
         const load = ++this.#sessionLoad;
         const sessions = await this.api.sessions();
         if (load !== this.#sessionLoad) {
@@ -406,7 +412,7 @@ export class AppController {
         return active ? active.workspacePath : this.state.draft.workspacePath;
     }
 
-    async loadModels(): Promise<void> {
+    public async loadModels(): Promise<void> {
         const workspacePath = this.#catalogWorkspacePath();
         const load = ++this.#modelLoad;
         if (!this.#isWorkspaceAvailable(workspacePath)) {
@@ -437,7 +443,7 @@ export class AppController {
         }
     }
 
-    async loadModelRouters(): Promise<void> {
+    public async loadModelRouters(): Promise<void> {
         const load = ++this.#modelRouterLoad;
         try {
             const { routers, issues } = await this.api.modelRouters();
@@ -451,7 +457,7 @@ export class AppController {
         }
     }
 
-    async loadClassifierModels(): Promise<void> {
+    public async loadClassifierModels(): Promise<void> {
         const load = ++this.#classifierLoad;
         try {
             const { models } = await this.api.classifierModels();
@@ -465,7 +471,7 @@ export class AppController {
         }
     }
 
-    async loadCustomizations(workspacePath?: string): Promise<void> {
+    public async loadCustomizations(workspacePath?: string): Promise<void> {
         const target = workspacePath ?? this.state.customizationsWorkspacePath ?? this.state.draft.workspacePath;
         if (!this.#isWorkspaceAvailable(target)) {
             return;
@@ -483,7 +489,7 @@ export class AppController {
         }
     }
 
-    async refreshGit(workspacePath?: string): Promise<void> {
+    public async refreshGit(workspacePath?: string): Promise<void> {
         const target = workspacePath ?? this.state.draft.workspacePath;
         if (!target) {
             this.set({ gitStatus: null, gitWorkspacePath: undefined });
@@ -497,7 +503,7 @@ export class AppController {
         }
     }
 
-    async loadSessionEdits(threadId: string, workspacePath: string | undefined): Promise<void> {
+    public async loadSessionEdits(threadId: string, workspacePath: string | undefined): Promise<void> {
         try {
             const sessionEdits = await this.api.sessionEdits(threadId, workspacePath);
             this.set({ sessionEdits });
@@ -506,7 +512,7 @@ export class AppController {
         }
     }
 
-    async loadAutomations(): Promise<void> {
+    public async loadAutomations(): Promise<void> {
         try {
             this.set({ automations: await this.api.automations() });
         } catch (error) {
@@ -515,7 +521,7 @@ export class AppController {
     }
 
     /** Creates an automation. Resolves to whether it was created. */
-    async createAutomation(request: CreateScheduleRequest): Promise<boolean> {
+    public async createAutomation(request: CreateScheduleRequest): Promise<boolean> {
         this.set({ busy: 'Creating the automation…' });
         try {
             const automation = await this.api.createAutomation(request);
@@ -535,7 +541,7 @@ export class AppController {
     }
 
     /** Pauses, resumes, runs now or deletes an automation, then reloads the list. */
-    async automationAction(id: string, action: 'pause' | 'resume' | 'run' | 'delete'): Promise<void> {
+    public async automationAction(id: string, action: 'pause' | 'resume' | 'run' | 'delete'): Promise<void> {
         const name = this.state.automations.find((automation) => automation.id === id)?.name ?? 'automation';
         const verbs = { pause: 'Pausing', resume: 'Resuming', run: 'Starting', delete: 'Deleting' } as const;
         try {
@@ -555,14 +561,14 @@ export class AppController {
     }
 
     /** Opens the session an automation posts its runs into. */
-    async openAutomationSession(automation: ScheduleInfo): Promise<void> {
+    public async openAutomationSession(automation: ScheduleInfo): Promise<void> {
         if (automation.threadId && !this.state.sessions.some((session) => session.id === automation.threadId)) {
             await this.refreshSessions();
         }
         this.selectSession(automation.threadId);
     }
 
-    async selectDraftModel(selection: ModelSelection): Promise<void> {
+    public async selectDraftModel(selection: ModelSelection): Promise<void> {
         const generation = ++this.#draftModelSelection;
         const pending = this.#applyDraftModelSelection(selection, generation);
         this.#pendingDraftModelSelection = pending;
@@ -602,7 +608,7 @@ export class AppController {
         await this.loadModels();
     }
 
-    updateDraft(patch: Partial<SessionDraft>): void {
+    public updateDraft(patch: Partial<SessionDraft>): void {
         const previous = this.state.draft;
         const draft = { ...previous, ...patch };
         const workspaceChanged = previous.workspacePath !== draft.workspacePath;
@@ -615,7 +621,7 @@ export class AppController {
         }
     }
 
-    selectWorkspace(path?: string): void {
+    public selectWorkspace(path?: string): void {
         this.#workspaceSelection += 1;
         if (this.state.busy?.startsWith('Opening ')) {
             this.set({ busy: null });
@@ -627,14 +633,14 @@ export class AppController {
         }
     }
 
-    async pickWorkspace(options: { showDraft?: boolean } = {}): Promise<void> {
+    public async pickWorkspace(options: { showDraft?: boolean } = {}): Promise<void> {
         const picked = await window.htp?.pickFolder('Open a workspace folder');
         if (picked) {
             await this.openWorkspace(picked, options);
         }
     }
 
-    async openWorkspace(path: string, { showDraft = false }: { showDraft?: boolean } = {}): Promise<void> {
+    public async openWorkspace(path: string, { showDraft = false }: { showDraft?: boolean } = {}): Promise<void> {
         const selection = ++this.#workspaceSelection;
         const sessionId = this.state.activeSessionId;
         const busy = `Opening ${path.slice(path.lastIndexOf('/') + 1)}…`;
@@ -665,7 +671,7 @@ export class AppController {
         }
     }
 
-    async closeWorkspace(path: string): Promise<void> {
+    public async closeWorkspace(path: string): Promise<void> {
         if (this.#closingWorkspaces.has(path)) {
             return;
         }
@@ -683,7 +689,7 @@ export class AppController {
     }
 
     /** Starts a new session with the current draft options, opens it and returns it. */
-    async newSession(
+    public async newSession(
         draftOverride?: Partial<SessionDraft>,
         openingPrompt?: string,
         openingDraft?: ComposerDraft,
@@ -731,17 +737,17 @@ export class AppController {
         }
     }
 
-    openingPrompt(id: string): string | undefined {
+    public openingPrompt(id: string): string | undefined {
         return this.#openingPrompts.get(id)?.content;
     }
 
-    takeOpeningPrompt(id: string): { content: string; draft?: ComposerDraft } | undefined {
+    public takeOpeningPrompt(id: string): { content: string; draft?: ComposerDraft } | undefined {
         const content = this.#openingPrompts.get(id);
         this.#openingPrompts.delete(id);
         return content;
     }
 
-    async setReasoning(
+    public async setReasoning(
         threadId: string,
         workspacePath: string | undefined,
         modelId: string,
@@ -770,7 +776,7 @@ export class AppController {
         }));
     }
 
-    async renameSession(id: string, title: string): Promise<void> {
+    public async renameSession(id: string, title: string): Promise<void> {
         const session = this.state.sessions.find((candidate) => candidate.id === id);
         try {
             await this.#ensureSessionWorkspace(session);
@@ -782,7 +788,7 @@ export class AppController {
         }
     }
 
-    async setSessionDone(id: string, done: boolean): Promise<void> {
+    public async setSessionDone(id: string, done: boolean): Promise<void> {
         const session = this.state.sessions.find((candidate) => candidate.id === id);
         try {
             await this.#ensureSessionWorkspace(session);
@@ -793,7 +799,7 @@ export class AppController {
         }
     }
 
-    async deleteSession(id: string): Promise<void> {
+    public async deleteSession(id: string): Promise<void> {
         const session = this.state.sessions.find((candidate) => candidate.id === id);
         try {
             await this.#ensureSessionWorkspace(session);
@@ -809,7 +815,7 @@ export class AppController {
     }
 
     /** Shows a session, or the welcome screen when `id` is omitted. */
-    selectSession(id?: string): void {
+    public selectSession(id?: string): void {
         this.set({
             activeSessionId: id,
             activeTabId: undefined,
@@ -838,7 +844,7 @@ export class AppController {
         }
     }
 
-    openTab(tab: Omit<EditorTab, 'id'>, options: { activate?: boolean; id?: string } = {}): string {
+    public openTab(tab: Omit<EditorTab, 'id'>, options: { activate?: boolean; id?: string } = {}): string {
         let id = options.id ?? (tab.kind === 'file' ? `file:${tab.path}` : `${tab.kind}:${tab.path ?? tab.title}`);
         if (tab.kind === 'file' || tab.kind === 'diff') {
             const existingTab = this.state.tabs.find(
@@ -864,7 +870,7 @@ export class AppController {
         return id;
     }
 
-    closeTab(id: string): void {
+    public closeTab(id: string): void {
         this.#closedTabVersions.set(id, (this.#closedTabVersions.get(id) ?? 0) + 1);
         this.set((state) => {
             const index = state.tabs.findIndex((tab) => tab.id === id);
@@ -878,7 +884,7 @@ export class AppController {
         });
     }
 
-    activateTab(id?: string): void {
+    public activateTab(id?: string): void {
         const { activeTabId, tabs } = this.state;
         if (tabs.some((tab) => tab.id === id && tab.kind === 'terminal')) {
             if (!tabs.some((tab) => tab.id === activeTabId && tab.kind === 'terminal')) {
@@ -892,7 +898,7 @@ export class AppController {
         }
     }
 
-    toggleTerminal(): void {
+    public toggleTerminal(): void {
         const { activeTabId, dialogs, tabs } = this.state;
         if (!window.htp || dialogs.length > 0) {
             return;
@@ -912,7 +918,7 @@ export class AppController {
         }
     }
 
-    openBrowser(): void {
+    public openBrowser(): void {
         if (!window.htp) {
             return;
         }
@@ -923,7 +929,7 @@ export class AppController {
         this.openTab({ kind: 'browser', title: 'Browser' }, { id: crypto.randomUUID() });
     }
 
-    openTerminal(): void {
+    public openTerminal(): void {
         if (!window.htp || this.state.phase !== 'ready') {
             return;
         }
@@ -939,7 +945,7 @@ export class AppController {
         this.activateTab(id);
     }
 
-    async openTabKind(kind: TabKind, title: string): Promise<void> {
+    public async openTabKind(kind: TabKind, title: string): Promise<void> {
         this.openTab({ kind, title }, { id: kind });
         if (kind === 'customizations') {
             await this.#scanCustomizations();
@@ -958,7 +964,7 @@ export class AppController {
         await this.loadCustomizations();
     }
 
-    async openFile(path: string, workspacePath?: string, relativePath?: string): Promise<void> {
+    public async openFile(path: string, workspacePath?: string, relativePath?: string): Promise<void> {
         if (this.#fileOpeningBlocked()) {
             return;
         }
@@ -966,7 +972,7 @@ export class AppController {
     }
 
     /** Opens a file at a 1-based line, e.g. from a tool call or a go-to-definition result. */
-    async revealFile(path: string, line?: number, column?: number): Promise<void> {
+    public async revealFile(path: string, line?: number, column?: number): Promise<void> {
         if (this.#fileOpeningBlocked()) {
             return;
         }
@@ -989,7 +995,7 @@ export class AppController {
         );
     }
 
-    async openDiff(workspacePath: string, path: string, previousPath?: string): Promise<void> {
+    public async openDiff(workspacePath: string, path: string, previousPath?: string): Promise<void> {
         if (this.#fileOpeningBlocked()) {
             return;
         }
@@ -1021,7 +1027,7 @@ export class AppController {
         }
     }
 
-    async openPlan(threadId: string, workspacePath: string | undefined, path: string): Promise<void> {
+    public async openPlan(threadId: string, workspacePath: string | undefined, path: string): Promise<void> {
         try {
             const { plan } = await this.api.plan(threadId, workspacePath, path);
             this.openTab(
@@ -1047,11 +1053,11 @@ export class AppController {
     }
 
     /** The Mastra controller key that serves a workspace; quick chats use the controller without one. */
-    controllerFor(workspacePath: string | undefined): string {
+    public controllerFor(workspacePath: string | undefined): string {
         return controllerIdOf(this.state, workspacePath);
     }
 
-    filesChanged(): void {
+    public filesChanged(): void {
         this.set((state) => ({ fileRevision: state.fileRevision + 1 }));
     }
 }

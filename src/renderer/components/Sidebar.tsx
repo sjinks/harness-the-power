@@ -152,7 +152,9 @@ function WorkspaceGroup({
                 <IconButton
                     icon="plus"
                     label="New session in this workspace"
-                    onClick={() => void app.newSession({ workspacePath: workspace.path })}
+                    onClick={() => {
+                        void app.newSession({ workspacePath: workspace.path });
+                    }}
                 />
                 <Dropdown
                     align="end"
@@ -241,12 +243,12 @@ function WorkspaceGroup({
                             type="button"
                             className="htp-trust"
                             title={`This folder has ${workspace.trustReasons.join(' and ')}. None of it starts or applies until you trust the folder; trusting it makes its variables part of this app's environment.`}
-                            onClick={() =>
-                                void app.api
+                            onClick={() => {
+                                app.api
                                     .trustWorkspace(workspace.path, true)
                                     .then(() => app.refreshWorkspaces())
-                                    .catch((error: unknown) => app.fail(error, 'Trusting the workspace'))
-                            }
+                                    .catch((error: unknown) => app.fail(error, 'Trusting the workspace'));
+                            }}
                         >
                             <Icon name="shield" size={14} /> Trust this workspace
                         </button>
@@ -285,21 +287,27 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                     <button
                         type="button"
                         className="htp-destination"
-                        onClick={() => void app.openTabKind('memories', 'Memories')}
+                        onClick={() => {
+                            void app.openTabKind('memories', 'Memories');
+                        }}
                     >
                         <Icon name="file-text" size={16} /> Memories
                     </button>
                     <button
                         type="button"
                         className="htp-destination"
-                        onClick={() => void app.openTabKind('automations', 'Automations')}
+                        onClick={() => {
+                            void app.openTabKind('automations', 'Automations');
+                        }}
                     >
                         <Icon name="calendar" size={16} /> Automations
                     </button>
                     <button
                         type="button"
                         className="htp-destination"
-                        onClick={() => void app.openTabKind('customizations', 'Customizations')}
+                        onClick={() => {
+                            void app.openTabKind('customizations', 'Customizations');
+                        }}
                     >
                         <Icon name="sliders" size={16} /> Customizations
                         {(state.customizations?.agents.length ?? 0) + (state.customizations?.skills.length ?? 0) >
@@ -346,7 +354,9 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                         <IconButton
                             icon="plus"
                             label="New session without a workspace"
-                            onClick={() => void app.newSession({ workspacePath: undefined })}
+                            onClick={() => {
+                                void app.newSession({ workspacePath: undefined });
+                            }}
                         />
                     </div>
                     {groups.chats.length > 0 && (
@@ -371,7 +381,9 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                                 type="button"
                                 className="htp-group__header htp-group__header--button"
                                 title={`${path} — open this folder to resume its sessions`}
-                                onClick={() => void app.openWorkspace(path)}
+                                onClick={() => {
+                                    void app.openWorkspace(path);
+                                }}
                             >
                                 <Icon name="folder" size={15} />
                                 <span className="htp-truncate">{workspaceName(path)}</span>
@@ -422,7 +434,13 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                 )}
             </div>
             <div className="htp-sidebar__footer">
-                <button type="button" className="htp-destination" onClick={() => void app.pickWorkspace()}>
+                <button
+                    type="button"
+                    className="htp-destination"
+                    onClick={() => {
+                        void app.pickWorkspace();
+                    }}
+                >
                     <Icon name="folder-open" size={16} /> Open folder
                 </button>
                 <button
@@ -436,7 +454,9 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                 <IconButton
                     icon="menu"
                     label="Toggle sidebar (Ctrl+B)"
-                    onClick={() => void app.menuAction('toggle-sidebar')}
+                    onClick={() => {
+                        void app.menuAction('toggle-sidebar');
+                    }}
                 />
             </div>
         </aside>

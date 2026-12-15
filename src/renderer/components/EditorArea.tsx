@@ -19,13 +19,13 @@ import { Alert, Icon, IconButton } from './ui';
 const TerminalView = lazy(() => import('./TerminalView'));
 
 class TerminalErrorBoundary extends Component<{ readonly children: React.ReactNode }, { error?: string }> {
-    override state: { error?: string } = {};
+    public override state: { error?: string } = {};
 
-    static getDerivedStateFromError(error: unknown): { error: string } {
+    public static getDerivedStateFromError(error: unknown): { error: string } {
         return { error: errorMessage(error) };
     }
 
-    override render(): React.ReactNode {
+    public override render(): React.ReactNode {
         return this.state.error === undefined ? (
             this.props.children
         ) : (
@@ -167,7 +167,14 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
         <div className="htp-file">
             <div className="htp-file__path" title={path}>
                 {dirty && (
-                    <button type="button" className="htp-file__dirty" title="Save (Ctrl+S)" onClick={() => void save()}>
+                    <button
+                        type="button"
+                        className="htp-file__dirty"
+                        title="Save (Ctrl+S)"
+                        onClick={() => {
+                            void save();
+                        }}
+                    >
                         <Icon name="edit" size={13} /> Unsaved · save
                     </button>
                 )}
@@ -176,7 +183,9 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
                     icon="copy"
                     label="Copy full file path"
                     className="htp-file__copy-path"
-                    onClick={() => void copyPath()}
+                    onClick={() => {
+                        void copyPath();
+                    }}
                 />
                 {file.truncated && <span className="cyber-badge cyber-badge--sm cyber-badge--yellow">Truncated</span>}
             </div>
@@ -187,7 +196,9 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
                 position={tab.position}
                 onChange={setContent}
                 lsp={lsp}
-                onOpenFile={(target, line) => void app.revealFile(target, line)}
+                onOpenFile={(target, line) => {
+                    void app.revealFile(target, line);
+                }}
             />
         </div>
     );
@@ -330,7 +341,9 @@ function TabBar({ app }: { readonly app: AppController }): React.ReactNode {
                     type="button"
                     className="htp-tab htp-tab--action"
                     title={state.workspaces[0].path}
-                    onClick={() => void app.pickWorkspace()}
+                    onClick={() => {
+                        void app.pickWorkspace();
+                    }}
                 >
                     <Icon name="folder-open" size={14} />
                     <span className="htp-truncate">{state.workspaces[0].name}</span>

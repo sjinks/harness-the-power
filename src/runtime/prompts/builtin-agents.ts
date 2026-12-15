@@ -22,7 +22,8 @@ function loadBuiltinAgent(id: BuiltinAgentName): {
             (!Array.isArray(data.tools) ||
                 !data.tools.every((tool: unknown) => typeof tool === 'string' && tool.length > 0)))
     ) {
-        throw new Error(`Invalid built-in agent definition: ${id}${error ? `: ${error}` : ''}`);
+        const details = error ? `: ${error}` : '';
+        throw new Error(`Invalid built-in agent definition: ${id}${details}`);
     }
     return {
         name: data.name,

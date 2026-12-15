@@ -31,7 +31,7 @@ export const chatGptRegistration = z.object({
 export type ChatGptRegistration = z.infer<typeof chatGptRegistration>;
 
 const tokenResponse = z.object({
-    token_type: z.string().regex(/^bearer$/i),
+    token_type: z.string().regex(/^bearer$/iu),
     access_token: z.string().min(1),
     refresh_token: z.string().min(1).optional(),
     id_token: z.string().min(1).optional(),

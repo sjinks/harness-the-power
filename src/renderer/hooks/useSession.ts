@@ -74,14 +74,14 @@ export function applyMessageUpdate(message: MastraDBMessage, update: MessageUpda
     const parts = [...message.content.parts] as MastraDBMessage['content']['parts'];
     if (update.type === 'text-delta') {
         const index = parts.findLastIndex((part) => part.type === 'text');
-        const part = parts[index];
+        const part = index >= 0 ? parts[index] : undefined;
         if (part?.type === 'text') {
             parts[index] = { ...part, text: part.text + update.delta };
         } else {
             parts.push({ type: 'text', text: update.delta });
         }
     } else if (update.type === 'reasoning-delta') {
-        const existing = parts[update.index];
+        const existing = update.index >= 0 && update.index < parts.length ? parts[update.index] : undefined;
         const reasoning = `${existing?.type === 'reasoning' ? existing.reasoning : ''}${update.delta}`;
         parts[update.index] = {
             type: 'reasoning',
@@ -143,11 +143,11 @@ function describeError(event: Extract<KnownAgentControllerEvent, { type: 'error'
  * stream, and exposes the session operations the chat UI needs. Mastra owns the run; this class only relays.
  */
 export class SessionConnection {
-    readonly view = new Store<SessionViewState>({ ...IDLE_VIEW });
-    readonly threadId: string;
-    readonly controllerId: string;
-    readonly workspacePath: string | undefined;
-    readonly api: Api;
+    public readonly view = new Store<SessionViewState>({ ...IDLE_VIEW });
+    public readonly threadId: string;
+    public readonly controllerId: string;
+    public readonly workspacePath: string | undefined;
+    public readonly api: Api;
     readonly #session: SessionClient;
     #subscription: { unsubscribe: () => void } | undefined;
     #openId: symbol | undefined;
@@ -164,7 +164,7 @@ export class SessionConnection {
     /** Ids of the file-changing tool calls that started and have not finished. */
     readonly #fileChangingCalls = new Set<string>();
 
-    constructor(
+    public constructor(
         api: Api,
         options: {
             controllerId: string;
@@ -189,7 +189,7 @@ export class SessionConnection {
         onFilesChanged?: () => void;
     };
 
-    async open(): Promise<void> {
+    public async open(): Promise<void> {
         const id = Symbol();
         this.#openId = id;
         const isOpen = (): boolean => this.#openId === id;
@@ -237,7 +237,7 @@ export class SessionConnection {
         }
     }
 
-    close(): void {
+    public close(): void {
         this.#openId = undefined;
         clearTimeout(this.#contextTimer);
         this.#contextTimer = undefined;
@@ -248,7 +248,7 @@ export class SessionConnection {
         this.view.set({ compaction: undefined });
     }
 
-    async history(): Promise<MastraDBMessage[]> {
+    public async history(): Promise<MastraDBMessage[]> {
         const result = await this.#session.listMessages(this.threadId, {
             perPage: false,
             orderBy: { field: 'createdAt', direction: 'ASC' },
@@ -257,10 +257,13 @@ export class SessionConnection {
     }
 
     async #snapshot(): Promise<Snapshot> {
+        const stateRequest = this.#session.state();
+        const historyRequest = this.history();
+        const permissionsRequest: Promise<PermissionRulesView | null | undefined> = this.#session.getPermissions();
         const [state, history, permissions, goal, routing, contextWindow, runStatus] = await Promise.all([
-            this.#session.state(),
-            this.history(),
-            this.#session.getPermissions(),
+            stateRequest,
+            historyRequest,
+            permissionsRequest,
             this.api.goal(this.threadId, this.workspacePath),
             this.api.sessionRouting(this.threadId, this.workspacePath),
             this.api.contextWindow(this.threadId, this.workspacePath).catch(() => null),
@@ -282,7 +285,7 @@ export class SessionConnection {
         };
     }
 
-    async refreshContextWindow(): Promise<void> {
+    public async refreshContextWindow(): Promise<void> {
         const id = this.#openId;
         const load = ++this.#contextLoad;
         const contextWindow = await this.api.contextWindow(this.threadId, this.workspacePath).catch(() => null);
@@ -315,7 +318,7 @@ export class SessionConnection {
         this.#scheduleContextRefresh();
     }
 
-    async refreshRouting(): Promise<void> {
+    public async refreshRouting(): Promise<void> {
         const id = this.#openId;
         const load = ++this.#routingLoad;
         const routing = await this.api.sessionRouting(this.threadId, this.workspacePath);
@@ -532,7 +535,7 @@ export class SessionConnection {
         }
     }
 
-    async send(
+    public async send(
         content: string,
         optimistic = pendingUserMessage(`pending-${++this.#pendingMessageId}`, content),
         steer?: boolean,
@@ -552,7 +555,7 @@ export class SessionConnection {
     }
 
     /** Queues a message for after the current turn; sent immediately when the session is idle. */
-    async followUp(content: string): Promise<void> {
+    public async followUp(content: string): Promise<void> {
         const id = ++this.#pendingMessageId;
         this.view.set((current) => ({ queuedMessages: [...current.queuedMessages, { id, text: content }] }));
         try {
@@ -566,12 +569,12 @@ export class SessionConnection {
     }
 
     /** Aborts the running turn and sends `content` as the next one. */
-    steer(content: string): Promise<void> {
+    public steer(content: string): Promise<void> {
         return this.send(content, undefined, true);
     }
 
     /** Explicitly resumes a recorded stop without touching the composer's unsent draft. */
-    async continueRun(stopId: string): Promise<void> {
+    public async continueRun(stopId: string): Promise<void> {
         if (
             this.#continuing ||
             this.view.state.running ||
@@ -601,19 +604,19 @@ export class SessionConnection {
         }
     }
 
-    abort(): Promise<void> {
+    public abort(): Promise<void> {
         return this.api.abortSession(this.threadId, this.workspacePath);
     }
 
-    async approve(toolCallId: string, options: { alwaysAllowCategory?: boolean } = {}): Promise<void> {
+    public async approve(toolCallId: string, options: { alwaysAllowCategory?: boolean } = {}): Promise<void> {
         await this.#session.approveTool(toolCallId, true, options);
     }
 
-    async reject(toolCallId: string): Promise<void> {
+    public async reject(toolCallId: string): Promise<void> {
         await this.#session.approveTool(toolCallId, false);
     }
 
-    async respond(toolCallId: string, resumeData: SuspensionResume): Promise<void> {
+    public async respond(toolCallId: string, resumeData: SuspensionResume): Promise<void> {
         await this.#session.respondToToolSuspension(toolCallId, resumeData);
         const history = await this.history();
         this.view.set((current) => {
@@ -631,7 +634,6 @@ export class SessionConnection {
             }
             const completed = new Map(settled.map((invocation) => [invocation.toolCallId, invocation]));
             const liveMessages = current.liveMessages.map((message) => {
-                let changed = false;
                 const parts = message.content.parts.map((part) => {
                     if (part.type !== 'tool-invocation') {
                         return part;
@@ -640,9 +642,9 @@ export class SessionConnection {
                     if (!invocation) {
                         return part;
                     }
-                    changed = true;
                     return { ...part, toolInvocation: invocation };
                 });
+                const changed = parts.some((part, index) => part !== message.content.parts[index]);
                 return changed ? { ...message, content: { ...message.content, parts } } : message;
             });
             return { messages: history, liveMessages };
@@ -650,7 +652,7 @@ export class SessionConnection {
     }
 
     /** Switches the agent, adopting its named model only when the user did not explicitly select a model or router. */
-    async switchMode(modeId: string, modelId?: string): Promise<void> {
+    public async switchMode(modeId: string, modelId?: string): Promise<void> {
         await this.#session.switchMode(modeId);
         this.#listener.onChanged();
         if (modelId && !this.view.state.routing.selection) {
@@ -658,13 +660,13 @@ export class SessionConnection {
         }
     }
 
-    async setSelection(selection: ModelSelection, implicit?: boolean): Promise<void> {
+    public async setSelection(selection: ModelSelection, implicit?: boolean): Promise<void> {
         await this.api.setSelection(this.threadId, selection, this.workspacePath, implicit);
         await this.refreshRouting();
         this.#listener.onChanged();
     }
 
-    async setPermissionPolicy(
+    public async setPermissionPolicy(
         scope: { category: string } | { tool: string },
         policy: PermissionPolicyView,
     ): Promise<void> {

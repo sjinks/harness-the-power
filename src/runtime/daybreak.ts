@@ -9,7 +9,9 @@ type OpenAIModel = ReturnType<ReturnType<typeof createOpenAI>['responses']>;
 type OpenAICallOptions = Parameters<OpenAIModel['doStream']>[0];
 
 export function daybreakCallOptions(options: OpenAICallOptions): OpenAICallOptions {
-    if (options.providerOptions?.htp?.daybreakBlue !== true) {
+    const providerOptions: Partial<NonNullable<OpenAICallOptions['providerOptions']>> | undefined =
+        options.providerOptions;
+    if (providerOptions?.htp?.daybreakBlue !== true) {
         return options;
     }
     return { ...options, headers: { ...options.headers, [DAYBREAK_HEADER]: '1' } };
@@ -22,7 +24,14 @@ export const fetchWithDaybreak: typeof fetch = async (input, init) => {
         recordResponsesRequest(input, init);
         return fetch(input, init);
     }
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    let url;
+    if (typeof input === 'string') {
+        url = input;
+    } else if (input instanceof URL) {
+        url = input.href;
+    } else {
+        url = input.url;
+    }
     if (url !== OPENAI_RESPONSES_URL || typeof init?.body !== 'string') {
         throw new Error('Daybreak Blue requires the official OpenAI Responses endpoint.');
     }

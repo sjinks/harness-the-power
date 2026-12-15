@@ -79,6 +79,11 @@ describe('applyTo patterns', () => {
         assert.equal(globMatches('src\\*.ts', 'src/app.ts'), true, 'backslashes are allowed');
     });
 
+    it('matches glob question marks as UTF-16 code units', () => {
+        assert.equal(globMatches('?.txt', '😀.txt'), false);
+        assert.equal(globMatches('??.txt', '😀.txt'), true);
+    });
+
     it('resolves a path the agent passed to its form relative to the workspace', () => {
         assert.equal(toWorkspaceRelative('/work/project', 'src/app.ts'), 'src/app.ts');
         assert.equal(toWorkspaceRelative('/work/project', '/work/project/src/app.ts'), 'src/app.ts');
@@ -562,8 +567,10 @@ describe('custom agents', () => {
     });
 
     it('gives an agent every tool when `tools` is absent or a star, and none when it is empty', () => {
-        const file = (tools) =>
-            `---\nname: scoped\ndescription: Has a scope of tools\n${tools === undefined ? '' : `tools: ${tools}\n`}---\nBody\n`;
+        const file = (tools) => {
+            const toolsLine = tools === undefined ? '' : `tools: ${tools}\n`;
+            return `---\nname: scoped\ndescription: Has a scope of tools\n${toolsLine}---\nBody\n`;
+        };
         const read = (tools) => {
             write(workspace, '.github/agents/scoped.agent.md', file(tools));
             return byName(discoverAgents(agentRoots(workspace, copilotHome, home)), 'scoped');

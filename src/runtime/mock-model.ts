@@ -4,7 +4,7 @@ import type { GatewayLanguageModel, MastraModelGatewayInterface, ProviderConfig 
 export const MOCK_GATEWAY_ID = 'mock';
 export const MOCK_MODEL_ID = `${MOCK_GATEWAY_ID}/scripted`;
 
-const DIRECTIVE = /\[mock:([a-z-]+)\]/;
+const DIRECTIVE = /\[mock:([a-z-]+)\]/u;
 
 interface PromptPart {
     type: string;
@@ -34,9 +34,42 @@ interface Scenario {
 
 /** Reports, for each double-quoted phrase in the user's message, whether the conversation given to the model contains it. */
 function contextReport(context: string, userText: string): string {
-    const phrases = [...userText.matchAll(/"([^"\n]+)"/g)].map((match) => match[1]);
+    const phrases = [...userText.matchAll(/"([^"\n]+)"/gu)].map((match) => match[1]);
     const lines = phrases.map((phrase) => `- "${phrase}": ${context.includes(phrase) ? 'present' : 'absent'}`);
     return `The conversation context I received contains:\n\n${lines.join('\n') || '- nothing to look for: quote the phrases to check'}`;
+}
+
+/** The text inside a tool result, whichever of the language-model and UI result shapes it uses. */
+function plainText(value: unknown): string | undefined {
+    if (typeof value === 'string') {
+        return value;
+    }
+    if (!value || typeof value !== 'object') {
+        return undefined;
+    }
+    const { content, text, value: inner } = value as { content?: unknown; text?: unknown; value?: unknown };
+    if (Array.isArray(content)) {
+        const parts = content.map(plainText);
+        return parts.every((part) => part !== undefined) ? parts.filter(Boolean).join('\n') : undefined;
+    }
+    if (content !== undefined) {
+        return plainText(content);
+    }
+    if (text !== undefined) {
+        return plainText(text);
+    }
+    if (inner !== undefined) {
+        return plainText(inner);
+    }
+    return undefined;
+}
+
+function asText(output: unknown): string {
+    if (typeof output === 'string') {
+        return output;
+    }
+    // Tool results arrive either as a language-model tool result (`value`) or as a UI tool result (`content`).
+    return plainText(output) ?? JSON.stringify(output, null, 2);
 }
 
 /**
@@ -62,9 +95,12 @@ function codeResult(output: unknown): string {
         logs?: string[];
         error?: { name?: string; message?: string };
     };
-    return success
-        ? `ran, and returned ${JSON.stringify(result)}${logs?.length ? `; it logged: ${logs.join(' | ')}` : ''}`
-        : `failed with ${error?.name}: ${error?.message}`;
+    if (success) {
+        const resultText = JSON.stringify(result);
+        const logged = logs?.length ? `; it logged: ${logs.join(' | ')}` : '';
+        return `ran, and returned ${resultText}${logged}`;
+    }
+    return `failed with ${error?.name}: ${error?.message}`;
 }
 
 function memoryResult(output: unknown): string {
@@ -85,33 +121,6 @@ function promptText(prompt: PromptMessage[]): string {
                 : message.content.map((part) => part.text ?? '').join(''),
         )
         .join('\n');
-}
-
-function asText(output: unknown): string {
-    if (typeof output === 'string') {
-        return output;
-    }
-    // Tool results arrive either as a language-model tool result (`value`) or as a UI tool result (`content`).
-    return plainText(output) ?? JSON.stringify(output, null, 2);
-}
-
-/** The text inside a tool result, whichever of the language-model and UI result shapes it uses. */
-function plainText(value: unknown): string | undefined {
-    if (typeof value === 'string') {
-        return value;
-    }
-    if (!value || typeof value !== 'object') {
-        return undefined;
-    }
-    const { content, text, value: inner } = value as { content?: unknown; text?: unknown; value?: unknown };
-    if (Array.isArray(content)) {
-        const parts = content.map(plainText);
-        return parts.every((part) => part !== undefined) ? parts.filter(Boolean).join('\n') : undefined;
-    }
-    if (content !== undefined) {
-        return plainText(content);
-    }
-    return text !== undefined ? plainText(text) : inner !== undefined ? plainText(inner) : undefined;
 }
 
 function toolResultText(prompt: PromptMessage[], toolCallId: string): string {
@@ -211,7 +220,7 @@ const SCENARIOS: Record<string, Scenario> = {
     },
     'prompt-count': {
         reply: (_output, context, userText) =>
-            [...userText.matchAll(/"([^"\n]+)"/g)]
+            [...userText.matchAll(/"([^"\n]+)"/gu)]
                 .map(([, phrase]) => `"${phrase}": ${context.split(phrase).length - 1}`)
                 .join('\n'),
     },
@@ -540,7 +549,10 @@ function finishChunk(reason: string, totalTokens: number): Record<string, unknow
 }
 
 function textParts(id: string, text: string): Record<string, unknown>[] {
-    const chunks = text.match(/.{1,24}/gs) ?? [];
+    const chunks: string[] = [];
+    for (let offset = 0; offset < text.length; offset += 24) {
+        chunks.push(text.slice(offset, offset + 24));
+    }
     return [
         { type: 'text-start', id },
         ...chunks.map((delta) => ({ type: 'text-delta', id, delta })),
@@ -564,11 +576,11 @@ function toolCallParts(callId: string, toolName: string, args: Record<string, un
  * The `prompt` and `inspect` scenarios report which quoted phrases from the message appear in what the model is given.
  */
 export class ScriptedMockGateway implements MastraModelGatewayInterface {
-    readonly id = MOCK_GATEWAY_ID;
-    readonly name = 'Scripted mock';
+    public readonly id = MOCK_GATEWAY_ID;
+    public readonly name = 'Scripted mock';
     readonly #model: GatewayLanguageModel;
 
-    constructor() {
+    public constructor() {
         const stream = async (options: {
             prompt: PromptMessage[];
             /** The tools the model may call, as the request names them. */
@@ -578,7 +590,7 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
             offeredTools = (options.tools ?? [])
                 .map((tool) => tool.name)
                 .filter((name): name is string => typeof name === 'string')
-                .sort();
+                .sort((a, b) => Number(a > b) - Number(a < b));
             const steps = stepsSoFar(prompt);
             const userText = lastUserText(prompt);
             const judge = promptText(prompt.filter((message) => message.role === 'system')).includes(
@@ -588,9 +600,15 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                 const waiting = userText.includes('[mock:goal-wait]');
                 const pending =
                     userText.includes('[mock:goal-continue]') && !userText.includes('Goal fixture completed.');
+                let decision = 'done';
+                if (waiting) {
+                    decision = 'waiting';
+                } else if (pending) {
+                    decision = 'continue';
+                }
                 const answer = judge
                     ? JSON.stringify({
-                          decision: waiting ? 'waiting' : pending ? 'continue' : 'done',
+                          decision,
                           reason: 'Fixture result.',
                       })
                     : 'Goal fixture completed.';
@@ -636,7 +654,7 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                 // For debugging: every prompt the scripted model receives, one line per message, and its tools.
                 console.error(`[mock] tools: ${(options.tools ?? []).map((tool) => tool.name).join(' ')}`);
                 for (const message of prompt) {
-                    console.error(`[mock] ${message.role}: ${promptText([message]).replace(/\n/g, '⏎')}`);
+                    console.error(`[mock] ${message.role}: ${promptText([message]).replace(/\n/gu, '⏎')}`);
                 }
             }
             const start: Record<string, unknown> = { type: 'stream-start', warnings: [] };
@@ -658,7 +676,7 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                 chunks = answer(undefined);
             } else if (scenarioName === 'code-pages' && steps === 1) {
                 const preview = toolResultText(prompt, 'call-code-pages');
-                const id = /Read resultId ([a-f0-9-]+) with offset 0/.exec(preview)?.[1];
+                const id = /Read resultId ([a-f0-9-]+) with offset 0/u.exec(preview)?.[1];
                 chunks = id
                     ? [
                           start,
@@ -740,8 +758,8 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
             return {
                 stream: simulateReadableStream({
                     chunks: chunks as never,
-                    chunkDelayInMs: scenario?.chunkDelayInMs ?? 40,
-                    initialDelayInMs: scenario?.initialDelayInMs ?? 0,
+                    chunkDelayInMs: scenario.chunkDelayInMs ?? 40,
+                    initialDelayInMs: scenario.initialDelayInMs ?? 0,
                 }),
             };
         };
@@ -752,11 +770,11 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
         });
     }
 
-    handlesModel(modelId: string): boolean {
+    public handlesModel(modelId: string): boolean {
         return modelId.startsWith(`${this.id}/`);
     }
 
-    async fetchProviders(): Promise<Record<string, ProviderConfig>> {
+    public async fetchProviders(): Promise<Record<string, ProviderConfig>> {
         return {
             [MOCK_GATEWAY_ID]: {
                 name: 'Scripted mock',
@@ -769,23 +787,23 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
         };
     }
 
-    buildUrl(): string {
+    public buildUrl(): string {
         return 'http://127.0.0.1/mock';
     }
 
-    async getApiKey(): Promise<string> {
+    public async getApiKey(): Promise<string> {
         return 'mock';
     }
 
-    async resolveAuth(): Promise<{ apiKey: string; source: 'gateway' }> {
+    public async resolveAuth(): Promise<{ apiKey: string; source: 'gateway' }> {
         return { apiKey: 'mock', source: 'gateway' };
     }
 
-    async resolveLanguageModel(): Promise<GatewayLanguageModel> {
+    public async resolveLanguageModel(): Promise<GatewayLanguageModel> {
         return this.#model;
     }
 
-    serializeForSpan(): { id: string; name: string } {
+    public serializeForSpan(): { id: string; name: string } {
         return { id: this.id, name: this.name };
     }
 }

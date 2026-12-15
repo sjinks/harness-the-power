@@ -42,7 +42,7 @@ export function reasoningEfforts(modelId: string): string[] | undefined {
     if (!provider) {
         return undefined;
     }
-    const catalogId = modelId.replace(/^chatgpt\//, 'openai/');
+    const catalogId = modelId.replace(/^chatgpt\//u, 'openai/');
     const options = getModelReasoningOptions(catalogId);
     const levels = options?.find((option) => option.type === 'effort')?.values;
     if (provider === 'google') {

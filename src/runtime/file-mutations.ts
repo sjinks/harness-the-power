@@ -82,9 +82,12 @@ function validateTabs(value: unknown): FileMutationTab[] {
     if (!Array.isArray(value) || value.length > 10000) {
         throw new RouteError('Expected an editor path list with at most 10000 entries.', 400);
     }
-    for (const tab of value as FileMutationTab[]) {
+    for (const item of value as unknown[]) {
+        if (!item || (typeof item !== 'object' && typeof item !== 'function')) {
+            throw new RouteError('Expected editor IDs and absolute editor/workspace paths.', 400);
+        }
+        const tab = item as Partial<FileMutationTab>;
         if (
-            !tab ||
             typeof tab.id !== 'string' ||
             typeof tab.path !== 'string' ||
             !isAbsolute(tab.path) ||

@@ -16,7 +16,7 @@ export class WorkspaceFilesystem extends LocalFilesystem {
     readonly #writer: LocalFilesystem;
     readonly #grants: () => readonly ExternalFolderGrant[];
 
-    constructor(basePath: string, grants: () => readonly ExternalFolderGrant[]) {
+    public constructor(basePath: string, grants: () => readonly ExternalFolderGrant[]) {
         super({ basePath });
         this.#writer = new LocalFilesystem({ basePath });
         this.#grants = grants;
@@ -39,12 +39,12 @@ export class WorkspaceFilesystem extends LocalFilesystem {
         return this.#writer;
     }
 
-    override resolveAbsolutePath(path: string): string | undefined {
+    public override resolveAbsolutePath(path: string): string | undefined {
         this.#reader();
         return super.resolveAbsolutePath(path);
     }
 
-    override async exists(path: string): Promise<boolean> {
+    public override async exists(path: string): Promise<boolean> {
         this.#reader();
         try {
             return await super.exists(path);
@@ -57,51 +57,51 @@ export class WorkspaceFilesystem extends LocalFilesystem {
         }
     }
 
-    override readFile(...args: Parameters<LocalFilesystem['readFile']>) {
+    public override readFile(...args: Parameters<LocalFilesystem['readFile']>) {
         this.#reader();
         return super.readFile(...args);
     }
 
-    override stat(...args: Parameters<LocalFilesystem['stat']>) {
+    public override stat(...args: Parameters<LocalFilesystem['stat']>) {
         this.#reader();
         return super.stat(...args);
     }
 
-    override readdir(...args: Parameters<LocalFilesystem['readdir']>) {
+    public override readdir(...args: Parameters<LocalFilesystem['readdir']>) {
         this.#reader();
         return super.readdir(...args);
     }
 
-    override realpath(...args: Parameters<LocalFilesystem['realpath']>) {
+    public override realpath(...args: Parameters<LocalFilesystem['realpath']>) {
         this.#reader();
         return super.realpath(...args);
     }
 
-    override writeFile(...args: Parameters<LocalFilesystem['writeFile']>) {
+    public override writeFile(...args: Parameters<LocalFilesystem['writeFile']>) {
         return this.#writable().writeFile(...args);
     }
 
-    override appendFile(...args: Parameters<LocalFilesystem['appendFile']>) {
+    public override appendFile(...args: Parameters<LocalFilesystem['appendFile']>) {
         return this.#writable().appendFile(...args);
     }
 
-    override deleteFile(...args: Parameters<LocalFilesystem['deleteFile']>) {
+    public override deleteFile(...args: Parameters<LocalFilesystem['deleteFile']>) {
         return this.#writable().deleteFile(...args);
     }
 
-    override mkdir(...args: Parameters<LocalFilesystem['mkdir']>) {
+    public override mkdir(...args: Parameters<LocalFilesystem['mkdir']>) {
         return this.#writable().mkdir(...args);
     }
 
-    override rmdir(...args: Parameters<LocalFilesystem['rmdir']>) {
+    public override rmdir(...args: Parameters<LocalFilesystem['rmdir']>) {
         return this.#writable().rmdir(...args);
     }
 
-    override copyFile(...args: Parameters<LocalFilesystem['copyFile']>) {
+    public override copyFile(...args: Parameters<LocalFilesystem['copyFile']>) {
         return this.#writable().copyFile(...args);
     }
 
-    override moveFile(...args: Parameters<LocalFilesystem['moveFile']>) {
+    public override moveFile(...args: Parameters<LocalFilesystem['moveFile']>) {
         return this.#writable().moveFile(...args);
     }
 }

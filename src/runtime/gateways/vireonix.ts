@@ -116,11 +116,11 @@ export async function vireonixFetch(
 }
 
 export class VireonixGateway implements MastraModelGatewayInterface {
-    readonly id = VIREONIX_PROVIDER_ID;
-    readonly name = 'Vireonix';
+    public readonly id = VIREONIX_PROVIDER_ID;
+    public readonly name = 'Vireonix';
     #cache: { at: number; models: string[] } | undefined;
 
-    async listModels(): Promise<{ models: string[] }> {
+    public async listModels(): Promise<{ models: string[] }> {
         if (this.#cache && Date.now() - this.#cache.at < CACHE_TTL_MS) {
             return { models: [...this.#cache.models] };
         }
@@ -139,7 +139,7 @@ export class VireonixGateway implements MastraModelGatewayInterface {
             const models = parsed.data
                 .filter((model) => model.object === 'model')
                 .map((model) => model.id)
-                .sort();
+                .sort((a, b) => Number(a > b) - Number(a < b));
 
             this.#cache = { at: Date.now(), models };
         } catch {
@@ -148,15 +148,15 @@ export class VireonixGateway implements MastraModelGatewayInterface {
         return { models: [...this.#cache.models] };
     }
 
-    invalidate(): void {
+    public invalidate(): void {
         this.#cache = undefined;
     }
 
-    handlesModel(modelId: string): boolean {
+    public handlesModel(modelId: string): boolean {
         return modelId.startsWith(`${this.id}/`);
     }
 
-    async fetchProviders(): Promise<Record<string, ProviderConfig>> {
+    public async fetchProviders(): Promise<Record<string, ProviderConfig>> {
         const { models } = await this.listModels();
         if (models.length === 0) {
             return {};
@@ -173,15 +173,15 @@ export class VireonixGateway implements MastraModelGatewayInterface {
         };
     }
 
-    buildUrl(): string {
+    public buildUrl(): string {
         return `https://vireonix.ai/v1`;
     }
 
-    async getApiKey(): Promise<string> {
+    public async getApiKey(): Promise<string> {
         return 'vireonix';
     }
 
-    async resolveLanguageModel(args: {
+    public async resolveLanguageModel(args: {
         modelId: string;
         providerId: string;
         apiKey: string;
@@ -195,7 +195,7 @@ export class VireonixGateway implements MastraModelGatewayInterface {
         }).chatModel(args.modelId);
     }
 
-    serializeForSpan(): { id: string; name: string } {
+    public serializeForSpan(): { id: string; name: string } {
         return { id: this.id, name: this.name };
     }
 }

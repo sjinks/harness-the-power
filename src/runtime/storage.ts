@@ -12,14 +12,14 @@ export interface DiagnosticBranchPage {
 export class RuntimeStorage extends LibSQLStore {
     readonly #diagnosticClient: Client;
 
-    constructor(options: { id: string; path: string }) {
+    public constructor(options: { id: string; path: string }) {
         const url = pathToFileURL(options.path).href;
         // Keep the adapter's local-file pragmas and transaction gates intact.
         super({ id: options.id, url });
         this.#diagnosticClient = createClient({ url });
     }
 
-    override async close(): Promise<void> {
+    public override async close(): Promise<void> {
         try {
             await super.close();
         } finally {
@@ -27,7 +27,11 @@ export class RuntimeStorage extends LibSQLStore {
         }
     }
 
-    async listDiagnosticBranches(threadId: string, resourceId: string, page: number): Promise<DiagnosticBranchPage> {
+    public async listDiagnosticBranches(
+        threadId: string,
+        resourceId: string,
+        page: number,
+    ): Promise<DiagnosticBranchPage> {
         const perPage = 100;
         // listTraces only indexes roots, and this adapter does not implement
         // listBranches/querySpans. Read identities only, scoped to this thread;

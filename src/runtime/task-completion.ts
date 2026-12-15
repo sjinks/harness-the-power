@@ -17,13 +17,15 @@ interface CompletionState {
     touched: boolean;
     reviewed: boolean;
 }
+type OutputStepInput = Omit<ProcessOutputStepArgs, 'retryCount'> & { retryCount?: number | null };
 
 /** A one-shot review of fresh unfinished task claims, not a second goal judge or an unconditional continuation loop. */
 export class TaskCompletionProcessor implements Processor {
-    readonly id = 'htp-task-completion';
+    public readonly id = 'htp-task-completion';
 
     private stateOf({ state, messages }: Pick<ProcessInputStepArgs, 'state' | 'messages'>): CompletionState {
-        const current = (state.completion ??= { touched: false, reviewed: false }) as CompletionState;
+        state.completion ??= { touched: false, reviewed: false };
+        const current = state.completion as CompletionState;
         const user = messages.findLast(
             (message) =>
                 message.id !== 'om-continuation' &&
@@ -39,12 +41,12 @@ export class TaskCompletionProcessor implements Processor {
         return current;
     }
 
-    processInputStep(args: ProcessInputStepArgs) {
+    public processInputStep(args: ProcessInputStepArgs) {
         this.stateOf(args);
         return args.messageList;
     }
 
-    processToolResult(args: ProcessToolResultArgs) {
+    public processToolResult(args: ProcessToolResultArgs) {
         const state = this.stateOf(args);
         if (
             TASK_WRITES.has(args.toolName) &&
@@ -59,7 +61,7 @@ export class TaskCompletionProcessor implements Processor {
         return args.messageList;
     }
 
-    processOutputStep(args: ProcessOutputStepArgs) {
+    public processOutputStep(args: OutputStepInput) {
         const state = this.stateOf(args);
         const scope = scopeOf(args.requestContext);
         if (

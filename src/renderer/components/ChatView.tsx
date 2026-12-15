@@ -132,7 +132,9 @@ function SessionPane({
         () => ({
             onChanged: () => {
                 clearTimeout(callbacks.timer);
-                callbacks.timer = setTimeout(() => void app.refreshSessions(), 150);
+                callbacks.timer = setTimeout(() => {
+                    void app.refreshSessions();
+                }, 150);
             },
             onError: (message: string) => app.toast('error', 'Agent error', message),
             // What the agent edited belongs in open editors, the file tree and the Changes panel without a manual refresh.
@@ -254,7 +256,9 @@ function SessionPane({
                     className="htp-session-id"
                     aria-label="Copy session ID"
                     title={`Session ID (Mastra thread ID): ${session.id} · click to copy`}
-                    onClick={() => void copySessionId()}
+                    onClick={() => {
+                        void copySessionId();
+                    }}
                 >
                     <span>ID: {session.id.slice(0, 8)}</span>
                     <Icon name="clipboard" size={13} />

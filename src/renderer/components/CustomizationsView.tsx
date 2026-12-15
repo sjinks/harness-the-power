@@ -26,6 +26,11 @@ interface RouterEditorSession {
     key: number;
 }
 
+/** The mode the tab opens on: the one new sessions start in, else the first there is. */
+function defaultMode(modes: ToolModeInfo[]): ToolModeInfo | undefined {
+    return modes.find((mode) => mode.isDefault) ?? modes[0];
+}
+
 const SECTIONS: { id: Section; label: string; count: (view: Customizations) => number }[] = [
     { id: 'instructions', label: 'Instructions', count: (view) => view.instructions.length },
     { id: 'skills', label: 'Skills', count: (view) => view.skills.length },
@@ -84,7 +89,27 @@ function trimDashes(value: string): string {
 }
 
 function waitsForTrust(server: { error?: string }): boolean {
-    return /trust/i.test(server.error ?? '');
+    return /[tT][rR][uU][sS][tT]/u.test(server.error ?? '');
+}
+
+function mcpStatus(server: McpServerInfo): { tone: string; label: string } {
+    if (server.disabledByUser) {
+        return { tone: 'chrome', label: 'Disabled' };
+    }
+    if (waitsForTrust(server)) {
+        return { tone: 'yellow', label: 'Waiting for trust' };
+    }
+    return MCP_STATUS[server.status];
+}
+
+function lspStatus(server: LspServerInfo): { tone: string; label: string } {
+    if (!server.disabledByUser && waitsForTrust(server)) {
+        return { tone: 'yellow', label: 'Waiting for trust' };
+    }
+    if (server.enabled) {
+        return LSP_STATUS[server.status];
+    }
+    return { tone: 'chrome', label: 'Disabled' };
 }
 
 function Badge({
@@ -265,11 +290,92 @@ function EnabledCell({
                     aria-label={`Enable ${name}`}
                     checked={pending ?? (!item.disabledByUser && !locked)}
                     disabled={pending !== undefined || locked || !item.toggleId}
-                    onChange={(event) => void setEnabled(event.currentTarget.checked)}
+                    onChange={(event) => {
+                        void setEnabled(event.currentTarget.checked);
+                    }}
                 />
                 <span className="cyber-checkbox__box" aria-hidden="true" />
             </label>
         </td>
+    );
+}
+
+function instructionStatus(file: Customizations['instructions'][number]): React.ReactNode {
+    if (file.disabledByUser) {
+        return <Badge tone="chrome">Disabled</Badge>;
+    }
+    if (file.error) {
+        return (
+            <Badge tone="magenta" title={file.error}>
+                Invalid
+            </Badge>
+        );
+    }
+    return <Badge tone="chrome">{ACTIVATION_LABELS[file.activation]}</Badge>;
+}
+
+function skillStatus(skill: SkillInfo): React.ReactNode {
+    if (skill.disabledByUser) {
+        return <Badge tone="chrome">Disabled</Badge>;
+    }
+    if (skill.error) {
+        return (
+            <Badge tone="magenta" title={skill.error}>
+                Invalid
+            </Badge>
+        );
+    }
+    if (skill.shadowed) {
+        return (
+            <Badge tone="chrome" title="A workspace skill with the same name takes precedence.">
+                Shadowed
+            </Badge>
+        );
+    }
+    let label = 'Available';
+    if (!skill.userInvocable) {
+        label = 'Model only';
+    } else if (skill.disableModelInvocation) {
+        label = 'Slash command only';
+    }
+    return <Badge tone="green">{label}</Badge>;
+}
+
+function agentStatus(agent: AgentInfo): React.ReactNode {
+    if (agent.disabledByUser) {
+        return <Badge tone="chrome">Disabled</Badge>;
+    }
+    if (agent.error) {
+        return (
+            <Badge tone="magenta" title={agent.error}>
+                Invalid
+            </Badge>
+        );
+    }
+    let label = 'Agent and subagent';
+    if (!agent.userInvocable) {
+        label = 'Subagent only';
+    } else if (agent.disableModelInvocation) {
+        label = 'Agent only';
+    }
+    return <Badge tone="green">{label}</Badge>;
+}
+
+function hookStatus(hook: HookInfo): React.ReactNode {
+    if (hook.enabled) {
+        return <Badge tone="green">Runs</Badge>;
+    }
+    if (waitsForTrust({ error: hook.error })) {
+        return (
+            <Badge tone="yellow" title={hook.error}>
+                Waiting for trust
+            </Badge>
+        );
+    }
+    return (
+        <Badge tone="chrome" title={hook.error}>
+            Disabled
+        </Badge>
     );
 }
 
@@ -285,17 +391,7 @@ function InstructionsTable({ app, view, home, open }: ViewProps): React.ReactNod
                     <td>
                         <ScopeBadge scope={file.scope} />
                     </td>
-                    <td>
-                        {file.disabledByUser ? (
-                            <Badge tone="chrome">Disabled</Badge>
-                        ) : file.error ? (
-                            <Badge tone="magenta" title={file.error}>
-                                Invalid
-                            </Badge>
-                        ) : (
-                            <Badge tone="chrome">{ACTIVATION_LABELS[file.activation]}</Badge>
-                        )}
-                    </td>
+                    <td>{instructionStatus(file)}</td>
                     <td>
                         <FileLink path={file.path} home={home} onOpen={open} />
                     </td>
@@ -317,27 +413,7 @@ function SkillsTable({ app, view, home, open }: ViewProps): React.ReactNode {
                     <td>
                         <ScopeBadge scope={skill.scope} />
                     </td>
-                    <td>
-                        {skill.disabledByUser ? (
-                            <Badge tone="chrome">Disabled</Badge>
-                        ) : skill.error ? (
-                            <Badge tone="magenta" title={skill.error}>
-                                Invalid
-                            </Badge>
-                        ) : skill.shadowed ? (
-                            <Badge tone="chrome" title="A workspace skill with the same name takes precedence.">
-                                Shadowed
-                            </Badge>
-                        ) : (
-                            <Badge tone="green">
-                                {!skill.userInvocable
-                                    ? 'Model only'
-                                    : skill.disableModelInvocation
-                                      ? 'Slash command only'
-                                      : 'Available'}
-                            </Badge>
-                        )}
-                    </td>
+                    <td>{skillStatus(skill)}</td>
                     <td>
                         <FileLink path={`${skill.path}/SKILL.md`} home={home} onOpen={open} />
                     </td>
@@ -370,23 +446,7 @@ function AgentsTable({ app, view, home, open }: ViewProps): React.ReactNode {
                     <td>
                         <ScopeBadge scope={agent.scope} />
                     </td>
-                    <td>
-                        {agent.disabledByUser ? (
-                            <Badge tone="chrome">Disabled</Badge>
-                        ) : agent.error ? (
-                            <Badge tone="magenta" title={agent.error}>
-                                Invalid
-                            </Badge>
-                        ) : (
-                            <Badge tone="green">
-                                {!agent.userInvocable
-                                    ? 'Subagent only'
-                                    : agent.disableModelInvocation
-                                      ? 'Agent only'
-                                      : 'Agent and subagent'}
-                            </Badge>
-                        )}
-                    </td>
+                    <td>{agentStatus(agent)}</td>
                     <td>
                         <FileLink path={agent.path} home={home} onOpen={open} />
                     </td>
@@ -411,11 +471,11 @@ function McpActions({
                 <button
                     type="button"
                     className="cyber-btn cyber-btn--ghost cyber-btn--sm"
-                    onClick={() =>
-                        void app.api
+                    onClick={() => {
+                        app.api
                             .authenticateMcp(server.name, workspacePath)
-                            .catch((error: unknown) => app.fail(error, 'Signing in to MCP'))
-                    }
+                            .catch((error: unknown) => app.fail(error, 'Signing in to MCP'));
+                    }}
                 >
                     Sign in
                 </button>
@@ -423,11 +483,11 @@ function McpActions({
             <button
                 type="button"
                 className="cyber-btn cyber-btn--ghost cyber-btn--sm"
-                onClick={() =>
-                    void app.api
+                onClick={() => {
+                    app.api
                         .mcpAction(server.name, action, workspacePath)
-                        .catch((error: unknown) => app.fail(error, 'Changing MCP server status'))
-                }
+                        .catch((error: unknown) => app.fail(error, 'Changing MCP server status'));
+                }}
             >
                 {action === 'start' ? 'Start' : 'Stop'}
             </button>
@@ -458,21 +518,8 @@ function McpTable({ app, view, home, open }: ViewProps): React.ReactNode {
                     </td>
                     <td>
                         <div className="htp-row htp-row--wrap">
-                            <Badge
-                                tone={
-                                    server.disabledByUser
-                                        ? 'chrome'
-                                        : waitsForTrust(server)
-                                          ? 'yellow'
-                                          : MCP_STATUS[server.status].tone
-                                }
-                                title={server.error}
-                            >
-                                {server.disabledByUser
-                                    ? 'Disabled'
-                                    : waitsForTrust(server)
-                                      ? 'Waiting for trust'
-                                      : MCP_STATUS[server.status].label}
+                            <Badge tone={mcpStatus(server).tone} title={server.error}>
+                                {mcpStatus(server).label}
                             </Badge>
                             <McpActions app={app} workspacePath={view.workspacePath || undefined} server={server} />
                         </div>
@@ -514,21 +561,8 @@ function LspTable({ app, view, home, open }: ViewProps): React.ReactNode {
                         <ScopeBadge scope={server.scope} />
                     </td>
                     <td>
-                        <Badge
-                            tone={
-                                !server.disabledByUser && waitsForTrust(server)
-                                    ? 'yellow'
-                                    : server.enabled
-                                      ? LSP_STATUS[server.status].tone
-                                      : 'chrome'
-                            }
-                            title={server.error}
-                        >
-                            {!server.disabledByUser && waitsForTrust(server)
-                                ? 'Waiting for trust'
-                                : server.enabled
-                                  ? LSP_STATUS[server.status].label
-                                  : 'Disabled'}
+                        <Badge tone={lspStatus(server).tone} title={server.error}>
+                            {lspStatus(server).label}
                         </Badge>
                     </td>
                     <td className="htp-text-muted htp-truncate" title={server.command}>
@@ -547,7 +581,14 @@ function LspTable({ app, view, home, open }: ViewProps): React.ReactNode {
 
 /** Where a hook comes from, and whose it is when a custom agent declares it. */
 function HookScope({ hook }: { readonly hook: HookInfo }): React.ReactNode {
-    const tone = hook.source === 'workspace' ? 'cyan' : hook.source === 'policy' ? 'magenta' : 'chrome';
+    let tone;
+    if (hook.source === 'workspace') {
+        tone = 'cyan';
+    } else if (hook.source === 'policy') {
+        tone = 'magenta';
+    } else {
+        tone = 'chrome';
+    }
     return (
         <Badge tone={tone} title={hook.agent ? `Declared in the front matter of ${hook.agent.name}` : undefined}>
             {hook.source === 'agent' ? `agent: ${hook.agent?.name ?? ''}` : hook.source}
@@ -578,19 +619,7 @@ function HooksTable({ app, view, home, open }: ViewProps): React.ReactNode {
                         <td className="htp-text-muted htp-truncate" title={hook.matcher}>
                             {hook.matcher ?? '—'}
                         </td>
-                        <td>
-                            {hook.enabled ? (
-                                <Badge tone="green">Runs</Badge>
-                            ) : waitsForTrust({ error: hook.error }) ? (
-                                <Badge tone="yellow" title={hook.error}>
-                                    Waiting for trust
-                                </Badge>
-                            ) : (
-                                <Badge tone="chrome" title={hook.error}>
-                                    Disabled
-                                </Badge>
-                            )}
-                        </td>
+                        <td>{hookStatus(hook)}</td>
                         <td>
                             <FileLink path={hook.sourceFile} home={home} onOpen={open} />
                         </td>
@@ -611,11 +640,6 @@ function HooksTable({ app, view, home, open }: ViewProps): React.ReactNode {
     );
 }
 
-/** The mode the tab opens on: the one new sessions start in, else the first there is. */
-function defaultMode(modes: ToolModeInfo[]): ToolModeInfo | undefined {
-    return modes.find((mode) => mode.isDefault) ?? modes[0];
-}
-
 const TOOL_SOURCE: Record<ToolInfo['source'], string> = {
     workspace: 'Workspace',
     skill: 'Skill',
@@ -630,6 +654,27 @@ const TOOL_CATEGORY: Record<ToolInfo['category'], { label: string; tone: string 
     mcp: { label: 'MCP tool', tone: 'magenta' },
     other: { label: 'Other', tone: 'chrome' },
 };
+
+/** One tool of the table. A tool the mode leaves out is greyed, and says so. */
+function ToolRow({ tool, leftOut }: { readonly tool: ToolInfo; readonly leftOut?: boolean }): React.ReactNode {
+    return (
+        <tr className={leftOut ? 'htp-tools__excluded' : undefined}>
+            <td>
+                <NameCell name={tool.name} detail={leftOut ? 'Left out by this mode' : undefined} />
+            </td>
+            <td className="htp-text-muted">{tool.description}</td>
+            <td>
+                <Badge tone={leftOut ? 'chrome' : 'cyan'}>{TOOL_SOURCE[tool.source]}</Badge>
+            </td>
+            <td>
+                <div className="htp-row htp-row--wrap">
+                    <Badge tone={TOOL_CATEGORY[tool.category].tone}>{TOOL_CATEGORY[tool.category].label}</Badge>
+                    {tool.needsApproval && <Badge tone="yellow">Asks first</Badge>}
+                </div>
+            </td>
+        </tr>
+    );
+}
 
 /**
  * The tools of one mode or custom agent, as a run in it is given them. What the mode leaves out is listed greyed
@@ -690,27 +735,6 @@ function ToolsTable({ view }: { readonly view: Customizations }): React.ReactNod
                 ))}
             </Table>
         </div>
-    );
-}
-
-/** One tool of the table. A tool the mode leaves out is greyed, and says so. */
-function ToolRow({ tool, leftOut }: { readonly tool: ToolInfo; readonly leftOut?: boolean }): React.ReactNode {
-    return (
-        <tr className={leftOut ? 'htp-tools__excluded' : undefined}>
-            <td>
-                <NameCell name={tool.name} detail={leftOut ? 'Left out by this mode' : undefined} />
-            </td>
-            <td className="htp-text-muted">{tool.description}</td>
-            <td>
-                <Badge tone={leftOut ? 'chrome' : 'cyan'}>{TOOL_SOURCE[tool.source]}</Badge>
-            </td>
-            <td>
-                <div className="htp-row htp-row--wrap">
-                    <Badge tone={TOOL_CATEGORY[tool.category].tone}>{TOOL_CATEGORY[tool.category].label}</Badge>
-                    {tool.needsApproval && <Badge tone="yellow">Asks first</Badge>}
-                </div>
-            </td>
-        </tr>
     );
 }
 type CreationScope = 'global' | 'workspace';
@@ -845,7 +869,7 @@ async function createFromTemplate(
             return;
         }
     }
-    const slug = (answer ?? 'item').toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+    const slug = (answer ?? 'item').toLowerCase().replace(/[^a-z0-9_-]+/gu, '-');
     const name = trimDashes(slug) || 'item';
     const path = `${context.root}/${template.paths[context.scope].replace('NAME', name)}`;
     try {
@@ -863,6 +887,22 @@ async function createFromTemplate(
     }
 }
 
+function emptyView(): Customizations {
+    return {
+        workspacePath: '',
+        instructions: [],
+        skills: [],
+        agents: [],
+        modelRouters: [],
+        modelRouterIssues: [],
+        mcpServers: [],
+        lspServers: [],
+        hooks: [],
+        hookIssues: [],
+        toolListing: { ok: false, reason: 'failed', detail: 'Loading…' },
+    };
+}
+
 /** Everything the harness picked up for a workspace, and where it came from, one click away from editing. */
 export function CustomizationsView({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
@@ -874,7 +914,9 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
     const home = state.runtime?.homeDir;
     const scope = workspacePath ? preferredScope : 'global';
     const creationRoot = scope === 'workspace' ? workspacePath : state.runtime?.dataDir;
-    const open = (path: string): void => void app.revealFile(path, 1);
+    const open = (path: string): void => {
+        void app.revealFile(path, 1);
+    };
     const reload = (): void => {
         void app.api
             .refreshWorkspace(workspacePath)
@@ -923,6 +965,30 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                 onEdit={editRouter}
             />
         );
+    }
+
+    function renderSection(): React.ReactNode {
+        if (!view) {
+            return <p className="htp-text-muted">Loading…</p>;
+        }
+        switch (section) {
+            case 'instructions':
+                return <InstructionsTable {...props} />;
+            case 'skills':
+                return <SkillsTable {...props} />;
+            case 'agents':
+                return <AgentsTable {...props} />;
+            case 'routers':
+                return null;
+            case 'mcp':
+                return <McpTable {...props} />;
+            case 'hooks':
+                return <HooksTable {...props} />;
+            case 'tools':
+                return <ToolsTable view={view} />;
+            default:
+                return <LspTable {...props} />;
+        }
     }
 
     return (
@@ -1005,40 +1071,8 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
             </div>
             <div className="htp-view__body">
                 {view && <div hidden={section !== 'routers'}>{renderRouters()}</div>}
-                {!view ? (
-                    <p className="htp-text-muted">Loading…</p>
-                ) : section === 'instructions' ? (
-                    <InstructionsTable {...props} />
-                ) : section === 'skills' ? (
-                    <SkillsTable {...props} />
-                ) : section === 'agents' ? (
-                    <AgentsTable {...props} />
-                ) : section === 'routers' ? null : section === 'mcp' ? (
-                    <McpTable {...props} />
-                ) : section === 'hooks' ? (
-                    <HooksTable {...props} />
-                ) : section === 'tools' ? (
-                    <ToolsTable view={view} />
-                ) : (
-                    <LspTable {...props} />
-                )}
+                {renderSection()}
             </div>
         </div>
     );
-}
-
-function emptyView(): Customizations {
-    return {
-        workspacePath: '',
-        instructions: [],
-        skills: [],
-        agents: [],
-        modelRouters: [],
-        modelRouterIssues: [],
-        mcpServers: [],
-        lspServers: [],
-        hooks: [],
-        hookIssues: [],
-        toolListing: { ok: false, reason: 'failed', detail: 'Loading…' },
-    };
 }

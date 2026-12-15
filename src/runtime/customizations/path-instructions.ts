@@ -40,6 +40,13 @@ function parseArgs(args: unknown): Record<string, unknown> | undefined {
     }
 }
 
+function patchPaths(patch: string): string[] {
+    return patch
+        .split('\n')
+        .filter((line) => /^\*\*\* (Add|Update|Delete) File: /u.test(line))
+        .map((line) => line.replace(/^\*\*\* (Add|Update|Delete) File: /u, ''));
+}
+
 /** Files touched by completed tool calls, newest first. */
 function touchedFiles(messages: { content: { parts?: unknown } }[]): string[] {
     const files: string[] = [];
@@ -79,14 +86,7 @@ function touchedFiles(messages: { content: { parts?: unknown } }[]): string[] {
     return files;
 }
 
-function patchPaths(patch: string): string[] {
-    return patch
-        .split('\n')
-        .filter((line) => /^\*\*\* (Add|Update|Delete) File: /.test(line))
-        .map((line) => line.replace(/^\*\*\* (Add|Update|Delete) File: /, ''));
-}
-
-function injectedPaths(messages: { content: { metadata?: unknown } }[]): Set<string> {
+function injectedPaths(messages: { content?: { metadata?: unknown } }[]): Set<string> {
     const paths = new Set<string>();
     for (const message of messages) {
         const reminder = message.content?.metadata;
@@ -102,7 +102,9 @@ function injectedPaths(messages: { content: { metadata?: unknown } }[]): Set<str
 }
 
 function renderReminder(instruction: LoadedInstruction, touched: string): string {
-    return `Instructions from \`${instruction.relativePath}\` apply to \`${touched}\`, which you just worked with. Follow them for files matching ${instruction.applyTo!.map((glob) => `\`${glob}\``).join(', ')}:\n\n${instruction.content}`;
+    const path = instruction.relativePath;
+    const globs = instruction.applyTo!.map((glob) => `\`${glob}\``).join(', ');
+    return `Instructions from \`${path}\` apply to \`${touched}\`, which you just worked with. Follow them for files matching ${globs}:\n\n${instruction.content}`;
 }
 
 /**
@@ -111,14 +113,16 @@ function renderReminder(instruction: LoadedInstruction, touched: string): string
  * as a reactive signal, the same mechanism Mastra's `AgentsMDInjector` uses for nested `AGENTS.md` files.
  */
 export class PathInstructionsInjector {
-    static readonly supportsAsyncInstructionReaders = true;
-    readonly id = 'htp-path-instructions';
-    readonly name = 'Path instructions injector';
-    readonly processorIndex = 20;
+    public static readonly supportsAsyncInstructionReaders = true;
+    public readonly id = 'htp-path-instructions';
+    public readonly name = 'Path instructions injector';
+    public readonly processorIndex = 20;
 
-    constructor(private readonly current: () => { instructions: InstructionSet; workspaceRoot: string } | undefined) {}
+    public constructor(
+        private readonly current: () => { instructions: InstructionSet; workspaceRoot: string } | undefined,
+    ) {}
 
-    async processInputStep(args: ProcessInputStepArgs): Promise<ProcessInputStepArgs['messageList']> {
+    public async processInputStep(args: ProcessInputStepArgs): Promise<ProcessInputStepArgs['messageList']> {
         const { messageList } = args;
         const scope = this.current();
         if (!scope || scope.instructions.matching.length === 0) {

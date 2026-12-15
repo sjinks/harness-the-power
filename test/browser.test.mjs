@@ -11,6 +11,9 @@ for (const [input, expected] of [
     ['127.0.0.1:8080', 'http://127.0.0.1:8080/'],
     ['[::1]:9000/test', 'http://[::1]:9000/test'],
     [' http://localhost:4000 ', 'http://localhost:4000/'],
+    ['K://example.com', 'https://k//example.com'],
+    ['ſ://example.com', 'https://s//example.com'],
+    ['localhoſt:3000', 'https://localhost:3000/'],
 ]) {
     test(`browser address ${input} resolves to an explicit web URL`, () => {
         assert.equal(browserAddress(input), expected);

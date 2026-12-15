@@ -33,7 +33,7 @@ function recordedMessagePrefix(input: unknown[]): unknown[] {
 // Mastra renders state signals as XML-marked user messages in its normalized model input preview.
 // These markers are candidates, not authenticated signal metadata (ordinary messages can contain them too).
 const stateMarker =
-    /^<(?:state|current-time|current-time-update|current-task-list|task-list-update|current-objective)(?:\s|>)/;
+    /^<(?:state|current-time|current-time-update|current-task-list|task-list-update|current-objective)(?:\s|>)/u;
 
 /** Analyze existing opt-in trace previews, without changing prompts, provider options or tracing coverage. */
 export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']): PromptCacheDiagnostic[] {
@@ -106,16 +106,19 @@ export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']
             if (prior) {
                 row.previous = { traceId: prior.row.traceId, spanId: prior.row.spanId };
                 row.changes = Object.fromEntries(
-                    (['model', 'input', 'system', 'tools', 'stateSignalCandidates'] as const).map((field) => [
-                        field,
-                        row[field] &&
-                        prior.row[field] &&
-                        (field !== 'tools' || (row.toolSchemasComplete && prior.row.toolSchemasComplete))
-                            ? row[field].fingerprint === prior.row[field].fingerprint
-                                ? 'unchanged'
-                                : 'changed'
-                            : 'unknown',
-                    ]),
+                    (['model', 'input', 'system', 'tools', 'stateSignalCandidates'] as const).map((field) => {
+                        if (
+                            !row[field] ||
+                            !prior.row[field] ||
+                            (field === 'tools' && !(row.toolSchemasComplete && prior.row.toolSchemasComplete))
+                        ) {
+                            return [field, 'unknown'];
+                        }
+                        return [
+                            field,
+                            row[field].fingerprint === prior.row[field].fingerprint ? 'unchanged' : 'changed',
+                        ];
+                    }),
                 );
                 if (messageFingerprints && prior.messages) {
                     let common = 0;

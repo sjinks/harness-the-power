@@ -54,7 +54,7 @@ class ModelsDevLimits {
     #nextRefresh = 0;
     #refresh: Promise<void> | undefined;
 
-    async get(modelId: string): Promise<ModelLimits | undefined> {
+    public async get(modelId: string): Promise<ModelLimits | undefined> {
         if (modelId.startsWith('mock/')) {
             return undefined;
         }
@@ -128,7 +128,7 @@ export class CompactionMemory {
     readonly #thresholds = new WeakMap<ContextMemory, number>();
     readonly #strategies = new WeakMap<ContextMemory, CompactionStrategy>();
 
-    constructor(
+    public constructor(
         private readonly storage: MastraCompositeStore,
         private readonly settings: SettingsStore,
         private readonly ollama: OllamaGateway,
@@ -173,7 +173,7 @@ export class CompactionMemory {
         return { context, usage };
     }
 
-    async contextWindow(
+    public async contextWindow(
         threadId: string,
         resourceId: string,
         modelId: string | undefined,
@@ -181,7 +181,11 @@ export class CompactionMemory {
         return (await this.#readContext(threadId, resourceId, modelId)).usage;
     }
 
-    async context(threadId: string, resourceId: string, modelId: string | undefined): Promise<ContextWindowSnapshot> {
+    public async context(
+        threadId: string,
+        resourceId: string,
+        modelId: string | undefined,
+    ): Promise<ContextWindowSnapshot> {
         const { context, usage } = await this.#readContext(threadId, resourceId, modelId);
         return {
             usage,
@@ -195,7 +199,7 @@ export class CompactionMemory {
         };
     }
 
-    async compact(
+    public async compact(
         threadId: string,
         resourceId: string,
         modelId: string,
@@ -203,14 +207,14 @@ export class CompactionMemory {
     ): Promise<boolean> {
         const memory = await this.forModel(modelId);
         if (memory instanceof RollingMemory) {
-            let failed = false;
+            const failures = new Set<string>();
             const compacted = await memory.compact(threadId, resourceId, (event) => {
                 if (event.type === 'om_observation_failed') {
-                    failed = true;
+                    failures.add(event.type);
                 }
                 emit?.(event);
             });
-            if (failed) {
+            if (failures.size > 0) {
                 throw new RouteError('The conversation could not be compacted.', 502);
             }
             return compacted;
@@ -219,7 +223,7 @@ export class CompactionMemory {
         if (!engine) {
             throw new RouteError('Conversation compaction is not available.', 409);
         }
-        let failed = false;
+        const failures = new Set<string>();
         const initial = emit
             ? await memory
                   .getContext({ threadId, resourceId })
@@ -233,7 +237,7 @@ export class CompactionMemory {
         // These are telemetry hooks, not transforms. Never include raw observations or provider errors in events.
         const record = () => engine.getRecord(threadId, resourceId).catch(() => null);
         const observationFailed = () => {
-            failed = true;
+            failures.add('observation');
             if (observationStart !== undefined) {
                 const durationMs = Date.now() - observationStart;
                 observationStart = undefined;
@@ -246,7 +250,7 @@ export class CompactionMemory {
             }
         };
         const reflectionFailed = () => {
-            failed = true;
+            failures.add('reflection');
             if (reflectionStart !== undefined) {
                 const durationMs = Date.now() - reflectionStart;
                 reflectionStart = undefined;
@@ -320,7 +324,7 @@ export class CompactionMemory {
                 if (observationStart !== undefined) {
                     observationFailed();
                 }
-                if (failed) {
+                if (failures.size > 0) {
                     throw new RouteError('The conversation could not be compacted.', 502);
                 }
                 throw error;
@@ -345,13 +349,13 @@ export class CompactionMemory {
                 });
             }
         }
-        if (failed) {
+        if (failures.size > 0) {
             throw new RouteError('The conversation could not be compacted.', 502);
         }
         return result.observed || result.reflected;
     }
 
-    async recap(threadId: string, resourceId: string, modelId: string): Promise<string> {
+    public async recap(threadId: string, resourceId: string, modelId: string): Promise<string> {
         const settings = this.settings.get();
         const summaryModel = settings.compactionModelId ?? modelId;
         const limits = await this.#limits(summaryModel, settings.compactionContextTokens);
@@ -365,7 +369,7 @@ export class CompactionMemory {
         return summary;
     }
 
-    async forModel(modelId: string | undefined): Promise<ContextMemory> {
+    public async forModel(modelId: string | undefined): Promise<ContextMemory> {
         if (!modelId) {
             return this.#plain;
         }

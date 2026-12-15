@@ -11,26 +11,23 @@ export function StatusBar({ app, state }: { readonly app: AppController; readonl
     const local = state.runtime?.ollama.reachable
         ? `Ollama ${state.runtime.ollama.url.replace('http://', '')}`
         : 'Ollama offline';
+    let connectionTitle: string | undefined;
+    let connectionLabel: string;
+    if (state.phase === 'ready') {
+        connectionTitle = 'Agent runtime connected';
+        connectionLabel = state.eventStream === 'open' ? 'Runtime online' : 'Reconnecting';
+    } else if (state.phase === 'error') {
+        connectionTitle = state.runtimeError;
+        connectionLabel = 'Runtime error';
+    } else {
+        connectionTitle = 'Connecting to the agent runtime';
+        connectionLabel = 'Starting runtime';
+    }
     return (
         <footer className="htp-statusbar">
-            <span
-                className={`cyber-status ${connected ? '' : 'cyber-status--offline'}`}
-                title={
-                    state.phase === 'ready'
-                        ? 'Agent runtime connected'
-                        : state.phase === 'error'
-                          ? state.runtimeError
-                          : 'Connecting to the agent runtime'
-                }
-            >
+            <span className={`cyber-status ${connected ? '' : 'cyber-status--offline'}`} title={connectionTitle}>
                 <span className="cyber-status__dot" />
-                {state.phase === 'ready'
-                    ? state.eventStream === 'open'
-                        ? 'Runtime online'
-                        : 'Reconnecting'
-                    : state.phase === 'error'
-                      ? 'Runtime error'
-                      : 'Starting runtime'}
+                {connectionLabel}
             </span>
             {state.busy && (
                 <span className="htp-statusbar__item">
@@ -51,7 +48,9 @@ export function StatusBar({ app, state }: { readonly app: AppController; readonl
                 type="button"
                 className="htp-statusbar__button"
                 title="Open the runtime log"
-                onClick={() => void window.htp?.showItemInFolder(`${state.runtime?.dataDir ?? ''}/logs/runtime.log`)}
+                onClick={() => {
+                    void window.htp?.showItemInFolder(`${state.runtime?.dataDir ?? ''}/logs/runtime.log`);
+                }}
             >
                 <Icon name="clipboard" size={13} /> Logs
             </button>
@@ -59,7 +58,9 @@ export function StatusBar({ app, state }: { readonly app: AppController; readonl
                 type="button"
                 className="htp-statusbar__button"
                 title="Toggle the secondary sidebar (Ctrl+Alt+B)"
-                onClick={() => void app.menuAction('toggle-secondary')}
+                onClick={() => {
+                    void app.menuAction('toggle-secondary');
+                }}
             >
                 <Icon name={state.secondaryOpen ? 'maximize' : 'minimize'} size={13} /> Panel
             </button>

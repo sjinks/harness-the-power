@@ -177,19 +177,25 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
                     icon="chevron-left"
                     label="Browser back"
                     disabled={!ready || !state.canGoBack}
-                    onClick={() => void request({ id, type: 'back' })}
+                    onClick={() => {
+                        void request({ id, type: 'back' });
+                    }}
                 />
                 <IconButton
                     icon="chevron-right"
                     label="Browser forward"
                     disabled={!ready || !state.canGoForward}
-                    onClick={() => void request({ id, type: 'forward' })}
+                    onClick={() => {
+                        void request({ id, type: 'forward' });
+                    }}
                 />
                 <IconButton
                     icon={state.loading ? 'x' : 'refresh'}
                     label={state.loading ? 'Stop page loading' : 'Reload page'}
                     disabled={!ready || !state.url}
-                    onClick={() => void request({ id, type: state.loading ? 'stop' : 'reload' })}
+                    onClick={() => {
+                        void request({ id, type: state.loading ? 'stop' : 'reload' });
+                    }}
                 />
                 <input
                     ref={input}

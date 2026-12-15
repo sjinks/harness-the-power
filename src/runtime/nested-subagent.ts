@@ -77,6 +77,11 @@ function pick(tools: ToolsInput, names: Set<string>): ToolsInput {
     return Object.fromEntries(Object.entries(tools).filter(([name]) => names.has(name)));
 }
 
+function separateTool(tools: ToolsInput, name: string): { selected?: ToolsInput[string]; remaining: ToolsInput } {
+    const { [name]: selected, ...remaining } = tools;
+    return { selected, remaining };
+}
+
 /** The text a run that was stopped leaves: what it had answered by then. */
 function abortedText(partial: string): string {
     return partial ? `[Aborted by user]\n\nPartial output:\n${partial}` : '[Aborted by user]';
@@ -152,7 +157,7 @@ function runContext(
  * rather than refused on call, so that the model does not spend a step on it.
  */
 function ownToolsOf(definition: NestedSubagentDefinition, context: RequestContext): ToolsInput {
-    const { [TOOL.subagent]: agentTool, ...others } = { ...(definition.tools ?? {}) };
+    const { selected: agentTool, remaining: others } = separateTool({ ...(definition.tools ?? {}) }, TOOL.subagent);
     return agentTool && mayDelegate(context) ? { [TOOL.subagent]: agentTool, ...others } : others;
 }
 
@@ -174,7 +179,7 @@ async function runSubagent(
     const requestContext = runContext(parent, starter, definition);
     requestContext.set(SUBAGENT_USAGE, stats);
     const override = input.modelId?.trim();
-    if (override && !/^[^/\s]+\/\S+$/.test(override)) {
+    if (override && !/^[^/\s]+\/\S+$/u.test(override)) {
         throw new Error(
             'Model override must be an exact provider-qualified ID. Call list_subagent_models to discover IDs.',
         );
@@ -246,7 +251,8 @@ async function runSubagent(
         });
         for await (const chunk of response.fullStream) {
             if (chunk.type === 'step-finish') {
-                addModelUsage(stats.usage, chunk.payload.output?.usage);
+                const payload: Partial<typeof chunk.payload> = chunk.payload;
+                addModelUsage(stats.usage, payload.output?.usage);
             } else if (chunk.type === 'text-delta') {
                 partial += chunk.payload.text;
                 emit({ type: 'subagent_text_delta', toolCallId, agentType, textDelta: chunk.payload.text });
@@ -348,7 +354,7 @@ export function createNestedSubagentTool(
                 ),
             reasoningEffort: subagentReasoningEffort,
         }),
-        execute: async (input, context) => {
+        execute: async (input, context: ToolExecuteContext<unknown> | null | undefined) => {
             const definition = mayStart.find((agent) => agent.id === input.agentType);
             if (!definition) {
                 return {

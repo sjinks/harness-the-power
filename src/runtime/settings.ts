@@ -168,7 +168,7 @@ export class SettingsStore {
     #value: AppSettings;
     readonly #listeners = new Set<(settings: AppSettings) => void>();
 
-    constructor(file: string) {
+    public constructor(file: string) {
         this.#file = file;
         const saved = this.#read();
         this.#value = {
@@ -242,11 +242,11 @@ export class SettingsStore {
         }
     }
 
-    get(): AppSettings {
+    public get(): AppSettings {
         return this.#value;
     }
 
-    update(patch: Partial<AppSettings>): AppSettings {
+    public update(patch: Partial<AppSettings>): AppSettings {
         const terminal = terminalSettingsSchema.partial().safeParse(patch);
         if (!terminal.success) {
             throw new RouteError('Invalid terminal settings. Choose a shell executable and boolean options.', 400);
@@ -309,16 +309,16 @@ export class SettingsStore {
         return this.#value;
     }
 
-    rememberWorkspace(path: string): void {
+    public rememberWorkspace(path: string): void {
         const recent = [path, ...this.#value.recentWorkspaces.filter((entry) => entry !== path)];
         this.update({ recentWorkspaces: recent.slice(0, MAX_RECENT) });
     }
 
-    forgetWorkspace(path: string): void {
+    public forgetWorkspace(path: string): void {
         this.update({ recentWorkspaces: this.#value.recentWorkspaces.filter((entry) => entry !== path) });
     }
 
-    onChange(listener: (settings: AppSettings) => void): () => void {
+    public onChange(listener: (settings: AppSettings) => void): () => void {
         this.#listeners.add(listener);
         return () => this.#listeners.delete(listener);
     }

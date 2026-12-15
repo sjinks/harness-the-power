@@ -49,7 +49,18 @@ const MESSAGE_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', ti
 const MESSAGE_TIME_DETAIL = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' });
 
 type Invocation = Extract<MastraMessagePart, { type: 'tool-invocation' }>['toolInvocation'];
+type ReasoningPart = Extract<MastraMessagePart, { type: 'reasoning' }>;
 type ActiveSubagents = DisplayState['activeSubagents'];
+
+function reasoningText(part: Partial<ReasoningPart>): string | undefined {
+    return part.reasoning?.trim()
+        ? part.reasoning
+        : part.details?.flatMap((detail) => (detail.type === 'text' ? [detail.text] : [])).join('');
+}
+
+function toolCallIdOf(invocation: Partial<Invocation>): string {
+    return invocation.toolCallId ?? '';
+}
 
 function delegationArgs(invocation: Invocation): { agentType: string; task: string } | undefined {
     const args = invocation.args as { agentType?: unknown; task?: unknown } | undefined;
@@ -105,7 +116,7 @@ function toolSummary(toolName: string, args: unknown): string {
             .split('\n')
             .filter((line) => line.startsWith('*** '))
             .slice(0, 4);
-        return files.map((line) => line.replace(/^\*\*\* (Add|Update|Delete) File: /, '$1 ')).join(', ');
+        return files.map((line) => line.replace(/^\*\*\* (Add|Update|Delete) File: /u, '$1 ')).join(', ');
     }
     for (const key of ['path', 'file', 'filePath', 'name', 'skillName', 'agentType', 'pattern', 'query', 'question']) {
         if (typeof record[key] === 'string') {
@@ -185,7 +196,9 @@ function FileLink({
             type="button"
             className="htp-link"
             title={`Open ${path}`}
-            onClick={() => void app.revealFile(path, line)}
+            onClick={() => {
+                void app.revealFile(path, line);
+            }}
         >
             <Icon name="file-code" size={13} />
             {path.slice(path.lastIndexOf('/') + 1)}
@@ -221,23 +234,26 @@ function ToolCard({
             : undefined;
     const knownPath =
         path && (path.startsWith('/') || app.state.workspaces.some((workspace) => workspace.path)) ? path : undefined;
+    function statusIcon(): React.ReactNode {
+        if (suspended) {
+            return <Icon name="help" size={14} className="cyber-text-yellow" />;
+        }
+        if (running) {
+            return <Spinner size={13} />;
+        }
+        return <Icon name={failed ? 'error' : 'check'} size={14} />;
+    }
     return (
         <Collapsible
             className={`htp-tool ${failed ? 'htp-tool--failed' : ''}`}
             summary={
                 <>
-                    {suspended ? (
-                        <Icon name="help" size={14} className="cyber-text-yellow" />
-                    ) : running ? (
-                        <Spinner size={13} />
-                    ) : (
-                        <Icon name={failed ? 'error' : 'check'} size={14} />
-                    )}
+                    {statusIcon()}
                     <Icon name={toolIcon(invocation.toolName)} size={14} />
                     <span className="htp-tool__name">{invocation.toolName}</span>
                     {summary && <span className="htp-tool__summary">{summary}</span>}
                     <span
-                        className={`htp-tool__status ${running ? 'htp-text-muted' : failed ? 'cyber-text-magenta' : 'htp-text-muted'}`}
+                        className={`htp-tool__status ${!running && failed ? 'cyber-text-magenta' : 'htp-text-muted'}`}
                     >
                         {label}
                     </span>
@@ -283,6 +299,86 @@ function MessageTimestamp({ createdAt }: { readonly createdAt: Date }): React.Re
     );
 }
 
+function SubagentUsageList({ agents }: { readonly agents: SubagentUsage[] }): React.ReactNode {
+    return (
+        <ul>
+            {agents.map((agent, index) => (
+                <li key={index}>
+                    {agent.name} · {tokenSummary(agent.usage) || 'Usage unavailable'}
+                    {agent.children.length > 0 && <SubagentUsageList agents={agent.children} />}
+                </li>
+            ))}
+        </ul>
+    );
+}
+
+function SubagentCard({
+    state,
+    label,
+    stats,
+}: {
+    readonly state: {
+        agentType?: string;
+        displayName?: string;
+        task: string;
+        status: string;
+        toolCalls?: { name: string; isError?: boolean }[];
+        textDelta?: string;
+        result?: string;
+    };
+    readonly label?: string;
+    readonly stats?: SubagentUsage;
+}): React.ReactNode {
+    const name = state.displayName ?? (state.agentType === 'explore' ? 'Explorer' : state.agentType);
+    const result = state.result ?? state.textDelta;
+    const tokens = tokenSummary(stats?.usage);
+    return (
+        <Collapsible
+            className="htp-subagent"
+            summary={
+                <>
+                    {state.status === 'running' ? (
+                        <Spinner />
+                    ) : (
+                        <Icon name={state.status === 'error' ? 'error' : 'check'} size={14} />
+                    )}
+                    <Icon name="users" size={14} />
+                    <span className="htp-tool__name">{name}</span>
+                    <span className="htp-tool__summary">{truncate(state.task, 120)}</span>
+                    {state.toolCalls && state.toolCalls.length > 0 && (
+                        <span className="htp-text-muted">{state.toolCalls.length} tool calls</span>
+                    )}
+                    {label && <span className="htp-tool__status htp-text-muted">{label}</span>}
+                </>
+            }
+        >
+            {state.task && (
+                <div className="htp-tool__block">
+                    <div className="htp-tool__label">Task</div>
+                    <pre className="htp-pre">{state.task}</pre>
+                </div>
+            )}
+            {state.toolCalls && state.toolCalls.length > 0 && (
+                <ul className="htp-pre htp-pre--scroll">
+                    {state.toolCalls.map((call, index) => (
+                        <li key={index}>
+                            {call.isError ? '✗' : '✓'} {call.name}
+                        </li>
+                    ))}
+                </ul>
+            )}
+            {tokens || stats?.children.length ? (
+                <div className="htp-tool__block">
+                    <div className="htp-tool__label">Tokens</div>
+                    {tokens && <div>{tokens}</div>}
+                    {!!stats?.children.length && <SubagentUsageList agents={stats.children} />}
+                </div>
+            ) : null}
+            {result && <Markdown text={result} />}
+        </Collapsible>
+    );
+}
+
 function AssistantMessage({
     app,
     message,
@@ -325,9 +421,7 @@ function AssistantMessage({
                         return part.text.trim() ? <Markdown key={index} text={part.text} /> : null;
                     }
                     if (part.type === 'reasoning') {
-                        const reasoning =
-                            (part.reasoning?.trim() && part.reasoning) ||
-                            part.details?.flatMap((detail) => (detail.type === 'text' ? [detail.text] : [])).join('');
+                        const reasoning = reasoningText(part);
                         if (!reasoning?.trim()) {
                             return null;
                         }
@@ -348,10 +442,17 @@ function AssistantMessage({
                     }
                     if (part.type === 'tool-invocation') {
                         const invocation = part.toolInvocation;
+                        const callId = toolCallIdOf(invocation);
                         const args = delegationArgs(invocation);
-                        if (args && !suspended.has(invocation.toolCallId ?? '')) {
-                            const active = subagents?.[invocation.toolCallId ?? ''];
+                        if (args && !suspended.has(callId)) {
+                            const active = subagents?.[callId];
                             const status = statusLabel(invocation.state, invocation.isError);
+                            let fallbackStatus = 'completed';
+                            if (status.running) {
+                                fallbackStatus = 'running';
+                            } else if (status.failed) {
+                                fallbackStatus = 'error';
+                            }
                             const stats = (invocation.result as { subagentUsage?: SubagentUsage } | undefined)
                                 ?.subagentUsage;
                             return (
@@ -360,7 +461,7 @@ function AssistantMessage({
                                     state={
                                         active ?? {
                                             ...args,
-                                            status: status.running ? 'running' : status.failed ? 'error' : 'completed',
+                                            status: fallbackStatus,
                                             result: textOf(invocation.result),
                                         }
                                     }
@@ -374,7 +475,7 @@ function AssistantMessage({
                                 key={part.toolInvocation.toolCallId || index}
                                 app={app}
                                 invocation={part.toolInvocation}
-                                suspended={suspended.has(part.toolInvocation.toolCallId ?? '')}
+                                suspended={suspended.has(callId)}
                             />
                         );
                     }
@@ -385,7 +486,9 @@ function AssistantMessage({
                         <IconButton
                             icon="clipboard"
                             label="Copy response as Markdown"
-                            onClick={() => void copyResponse()}
+                            onClick={() => {
+                                void copyResponse();
+                            }}
                         />
                     )}
                     <MessageTimestamp createdAt={message.createdAt} />
@@ -538,11 +641,16 @@ function QuestionCard({
                                 type="button"
                                 className={`htp-option ${selected.includes(option.label) ? 'htp-option--selected' : ''}`}
                                 onClick={() => {
-                                    const next = multiple
-                                        ? selected.includes(option.label)
-                                            ? selected.filter((label) => label !== option.label)
-                                            : [...selected, option.label]
-                                        : [option.label];
+                                    let next;
+                                    if (multiple) {
+                                        if (selected.includes(option.label)) {
+                                            next = selected.filter((label) => label !== option.label);
+                                        } else {
+                                            next = [...selected, option.label];
+                                        }
+                                    } else {
+                                        next = [option.label];
+                                    }
                                     setSelected(next);
                                     if (!multiple) {
                                         submit(option.label);
@@ -612,7 +720,9 @@ function PlanCard({
                 <button
                     type="button"
                     className="cyber-btn cyber-btn--ghost cyber-btn--sm"
-                    onClick={() => void app.openPlan(threadId, workspacePath, path)}
+                    onClick={() => {
+                        void app.openPlan(threadId, workspacePath, path);
+                    }}
                 >
                     Open file
                 </button>
@@ -671,86 +781,6 @@ function TaskList({ tasks }: { readonly tasks: DisplayState['tasks'] }): React.R
                 ))}
             </ul>
         </Collapsible>
-    );
-}
-
-function SubagentCard({
-    state,
-    label,
-    stats,
-}: {
-    readonly state: {
-        agentType?: string;
-        displayName?: string;
-        task: string;
-        status: string;
-        toolCalls?: { name: string; isError?: boolean }[];
-        textDelta?: string;
-        result?: string;
-    };
-    readonly label?: string;
-    readonly stats?: SubagentUsage;
-}): React.ReactNode {
-    const name = state.displayName ?? (state.agentType === 'explore' ? 'Explorer' : state.agentType);
-    const result = state.result ?? state.textDelta;
-    const tokens = tokenSummary(stats?.usage);
-    return (
-        <Collapsible
-            className="htp-subagent"
-            summary={
-                <>
-                    {state.status === 'running' ? (
-                        <Spinner />
-                    ) : (
-                        <Icon name={state.status === 'error' ? 'error' : 'check'} size={14} />
-                    )}
-                    <Icon name="users" size={14} />
-                    <span className="htp-tool__name">{name}</span>
-                    <span className="htp-tool__summary">{truncate(state.task, 120)}</span>
-                    {state.toolCalls && state.toolCalls.length > 0 && (
-                        <span className="htp-text-muted">{state.toolCalls.length} tool calls</span>
-                    )}
-                    {label && <span className="htp-tool__status htp-text-muted">{label}</span>}
-                </>
-            }
-        >
-            {state.task && (
-                <div className="htp-tool__block">
-                    <div className="htp-tool__label">Task</div>
-                    <pre className="htp-pre">{state.task}</pre>
-                </div>
-            )}
-            {state.toolCalls && state.toolCalls.length > 0 && (
-                <ul className="htp-pre htp-pre--scroll">
-                    {state.toolCalls.map((call, index) => (
-                        <li key={index}>
-                            {call.isError ? '✗' : '✓'} {call.name}
-                        </li>
-                    ))}
-                </ul>
-            )}
-            {tokens || stats?.children.length ? (
-                <div className="htp-tool__block">
-                    <div className="htp-tool__label">Tokens</div>
-                    {tokens && <div>{tokens}</div>}
-                    {!!stats?.children.length && <SubagentUsageList agents={stats.children} />}
-                </div>
-            ) : null}
-            {result && <Markdown text={result} />}
-        </Collapsible>
-    );
-}
-
-function SubagentUsageList({ agents }: { readonly agents: SubagentUsage[] }): React.ReactNode {
-    return (
-        <ul>
-            {agents.map((agent, index) => (
-                <li key={index}>
-                    {agent.name} · {tokenSummary(agent.usage) || 'Usage unavailable'}
-                    {agent.children.length > 0 && <SubagentUsageList agents={agent.children} />}
-                </li>
-            ))}
-        </ul>
     );
 }
 
@@ -875,7 +905,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                 const file = parseFileLink(location);
                 const path = file && resolveFileLinkPath(file.path, connection.workspacePath);
                 if (path) {
-                    void app.revealFile(path, file?.position?.line, file?.position?.column);
+                    void app.revealFile(path, file.position?.line, file.position?.column);
                 } else {
                     app.toast('warning', 'Could not open the file link', location);
                 }
@@ -961,10 +991,12 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                         key={approval.toolCallId}
                         invocation={approval}
                         policy={view.permissions.categories?.mcp}
-                        onReject={() => void connection.reject(approval.toolCallId)}
-                        onApprove={(always) =>
-                            void connection.approve(approval.toolCallId, { alwaysAllowCategory: always })
-                        }
+                        onReject={() => {
+                            void connection.reject(approval.toolCallId);
+                        }}
+                        onApprove={(always) => {
+                            void connection.approve(approval.toolCallId, { alwaysAllowCategory: always });
+                        }}
                     />
                 ))}
                 {suspensions.map((suspension) => {
@@ -973,7 +1005,9 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                             <QuestionCard
                                 key={suspension.toolCallId}
                                 payload={suspension.suspendPayload as QuestionPayload}
-                                onSubmit={(answer) => void connection.respond(suspension.toolCallId, answer)}
+                                onSubmit={(answer) => {
+                                    void connection.respond(suspension.toolCallId, answer);
+                                }}
                             />
                         );
                     }
@@ -985,9 +1019,9 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                 threadId={connection.threadId}
                                 workspacePath={connection.workspacePath}
                                 path={(suspension.suspendPayload as { path: string }).path}
-                                onDecide={(action, feedback) =>
-                                    void connection.respond(suspension.toolCallId, { action, feedback })
-                                }
+                                onDecide={(action, feedback) => {
+                                    void connection.respond(suspension.toolCallId, { action, feedback });
+                                }}
                             />
                         );
                     }
@@ -1002,14 +1036,18 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                 <button
                                     type="button"
                                     className="cyber-btn cyber-btn--sm cyber-btn--filled"
-                                    onClick={() => void connection.respond(suspension.toolCallId, 'Yes')}
+                                    onClick={() => {
+                                        void connection.respond(suspension.toolCallId, 'Yes');
+                                    }}
                                 >
                                     Continue
                                 </button>
                                 <button
                                     type="button"
                                     className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                                    onClick={() => void connection.respond(suspension.toolCallId, 'No')}
+                                    onClick={() => {
+                                        void connection.respond(suspension.toolCallId, 'No');
+                                    }}
                                 >
                                     Decline
                                 </button>

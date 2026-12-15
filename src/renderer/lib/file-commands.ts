@@ -18,15 +18,15 @@ export interface FileTarget {
 export type FileCommand = 'new-file' | 'new-folder' | 'rename' | 'delete' | 'copy-full-path' | 'copy-relative-path';
 
 function windowsPath(path: string): boolean {
-    return /^[a-z]:/i.test(path) || path.startsWith('\\\\') || path.startsWith('//');
+    return /^[a-zA-Z]:/u.test(path) || path.startsWith('\\\\') || path.startsWith('//');
 }
 
 function normalizedPath(path: string, windows = windowsPath(path)): string {
     // Use the workspace's path flavour: POSIX backslashes are filename characters,
     // and a repeated leading slash in a POSIX tab is not a Windows UNC root.
     const forward = windows ? path.replaceAll('\\', '/') : path;
-    const unc = windows ? /^\/\/([^/]+)\/+([^/]+)\/*/.exec(forward) : null;
-    const drive = windows ? /^([a-z]:)\/+/i.exec(forward) : null;
+    const unc = windows ? /^\/\/([^/]+)\/+([^/]+)\/*/u.exec(forward) : null;
+    const drive = windows ? /^([a-zA-Z]:)\/+/u.exec(forward) : null;
     let root = '';
     let rest = forward;
     if (unc) {
@@ -62,19 +62,20 @@ export function treePath(parent: string, name: string): string {
     return `${root.endsWith('/') ? root.slice(0, -1) : root}/${name}`;
 }
 
+function comparisonPath(path: string): string {
+    const normalized = normalizedPath(path);
+    const windows = /^[a-zA-Z]:\//u.test(normalized) || normalized.startsWith('//');
+    return windows ? normalized.toLowerCase() : normalized;
+}
+
 export function relativeFilePath(root: string, path: string): string {
     const windows = windowsPath(root);
     root = normalizedPath(root, windows);
     path = normalizedPath(path, windows);
-    return comparisonPath(path) === comparisonPath(root)
-        ? '.'
-        : path.slice(root.endsWith('/') ? root.length : root.length + 1);
-}
-
-function comparisonPath(path: string): string {
-    const normalized = normalizedPath(path);
-    const windows = /^[a-z]:\//i.test(normalized) || normalized.startsWith('//');
-    return windows ? normalized.toLowerCase() : normalized;
+    if (comparisonPath(path) === comparisonPath(root)) {
+        return '.';
+    }
+    return path.slice(root.endsWith('/') ? root.length : root.length + 1);
 }
 
 function containsPath(root: string, path: string): boolean {

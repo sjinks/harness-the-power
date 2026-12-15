@@ -433,10 +433,13 @@ try {
     };
     const menuIsClosed = () => evaluate("!document.querySelector('.htp-menu--floating')");
     /** Clicks the first element matching a CSS selector whose text includes `contains`. */
-    const click = (selector, contains) =>
-        evaluate(
-            `(() => { const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => ${contains === undefined ? 'true' : `e.textContent.includes(${JSON.stringify(contains)})`}); if (!el) return false; el.click(); return true; })()`,
+    const click = (selector, contains) => {
+        const selectorJson = JSON.stringify(selector);
+        const predicate = contains === undefined ? 'true' : `e.textContent.includes(${JSON.stringify(contains)})`;
+        return evaluate(
+            `(() => { const el = [...document.querySelectorAll(${selectorJson})].find((e) => ${predicate}); if (!el) return false; el.click(); return true; })()`,
         );
+    };
 
     await command('Runtime.enable');
     await command('Log.enable');
@@ -933,6 +936,7 @@ try {
             // While the agent works the composer shows a Steer button first and a Stop button second.
             "(() => { const send = [...document.querySelectorAll('.htp-send')]; return Boolean(send.some((button) => /stop/i.test(button.innerText))); })()",
         );
+    let slowStartedAt = 0;
     /** Presses Escape for something that is open, and checks that the agent is still working afterwards. */
     const escapeKeepsAgent = async (label, open) => {
         await open();
@@ -945,7 +949,12 @@ try {
         );
         await delay(900);
         if (!(await agentWorks())) {
-            throw new Error(`Escape for ${label} stopped the agent as well`);
+            const transcript = await evaluate(
+                "document.querySelector('.htp-transcript__inner')?.innerText.slice(-500) ?? ''",
+            );
+            throw new Error(
+                `Escape for ${label} stopped the agent as well after ${Date.now() - slowStartedAt} ms: ${transcript}`,
+            );
         }
     };
     await click('.htp-new-session');
@@ -954,6 +963,7 @@ try {
     await type('Keep going [mock:slow]');
     await press('Enter', 'Enter', 13);
     await waitFor('the agent to work on a slow reply', agentWorks, 20000);
+    slowStartedAt = Date.now();
     // Avoid screenshot latency while exercising this deliberately bounded slow turn.
     // A running turn locks the current model and mode. Permissions remain available, so their menu exercises the
     // same dropdown Escape handling and must not stop the run.

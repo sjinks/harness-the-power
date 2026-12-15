@@ -10,7 +10,9 @@ const REQUEST_TIMEOUT_MS = 5_000;
 const MIN_REQUEST_TIMEOUT_MS = 1_000;
 
 export class TelegramDeliveryError extends Error {
-    constructor(readonly classification: Exclude<TelegramDeliveryFailureReason, 'permanent'> | 'cancelled') {
+    public constructor(
+        public readonly classification: Exclude<TelegramDeliveryFailureReason, 'permanent'> | 'cancelled',
+    ) {
         super(`Telegram delivery failed: ${classification}`);
         this.name = 'TelegramDeliveryError';
     }
@@ -21,7 +23,7 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
     readonly #signals = new AsyncLocalStorage<AbortSignal>();
     readonly #rejections = new WeakMap<object, { explicit: boolean; retryAfter?: number }>();
 
-    constructor(
+    public constructor(
         config: TelegramAdapterConfig,
         private readonly lifetime: AbortSignal,
         private readonly log: Logger,
@@ -29,7 +31,7 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
         super(config);
     }
 
-    withSignal<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+    public withSignal<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
         return this.#signals.run(signal, operation);
     }
 
@@ -96,11 +98,12 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
                         ? !rejection.explicit
                         : error instanceof Error && error.name === 'NetworkError';
                     const retryable = explicitlyRejected || (ambiguous && method === 'setMessageReaction');
-                    const classification = explicitlyRejected
-                        ? 'transient-rejection'
-                        : ambiguous
-                          ? 'ambiguous'
-                          : 'permanent';
+                    let classification = 'permanent';
+                    if (explicitlyRejected) {
+                        classification = 'transient-rejection';
+                    } else if (ambiguous) {
+                        classification = 'ambiguous';
+                    }
                     const backoff = 250 * 2 ** (attempt - 1) * (0.5 + Math.random() * 0.5);
                     const retryAfter = rejection?.retryAfter ?? 0;
                     const delay = Math.max(backoff, Number.isFinite(retryAfter) ? retryAfter * 1_000 : 0);

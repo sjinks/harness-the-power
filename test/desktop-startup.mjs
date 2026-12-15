@@ -216,7 +216,7 @@ try {
         }
         return message.result?.result?.value;
     };
-    const text = async () => ((await evaluate('document.body.innerText')) ?? '').toLowerCase();
+    const text = async () => ((await evaluate('document.body?.innerText')) ?? '').toLowerCase();
     pageText = text;
     const shot = async (name) => {
         if (!shots) {
@@ -425,7 +425,14 @@ try {
     console.log('✓ without a project the prompt box offers models');
 
     const reasoningPicker = '.htp-composer [title="Reasoning effort"]';
+    const waitForReasoningPicker = () =>
+        waitFor('the reasoning picker to become available', () =>
+            evaluate(
+                `(() => { const button = document.querySelector(${JSON.stringify(reasoningPicker)}); return button && !button.disabled; })()`,
+            ),
+        );
     await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    await waitForReasoningPicker();
     await click(reasoningPicker, 'Default');
     const efforts = await menuRows();
     if (efforts.join() !== 'Default,Minimal,Low,Medium,High') {
@@ -732,9 +739,11 @@ try {
     console.log('✓ /export jsonl includes recorded system messages and one record per text message');
 
     await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    await waitForReasoningPicker();
     await click(reasoningPicker, 'Default');
     await click('.htp-menu--floating [role=menuitem]', 'Medium');
     await waitFor('the live reasoning effort to update', () => centerOf(reasoningPicker, 'Medium'));
+    await waitForReasoningPicker();
     await click(reasoningPicker, 'Medium');
     await click('.htp-menu--floating [role=menuitem]', 'Default');
     await waitFor('the live reasoning effort to reset', () => centerOf(reasoningPicker, 'Default'));

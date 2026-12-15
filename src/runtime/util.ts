@@ -2,11 +2,20 @@ import { existsSync, readFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import { parseEnv } from 'node:util';
 
+/** JSON.stringify can return undefined for top-level undefined, functions, or symbols. */
+export function stringifyJson(
+    value: unknown,
+    replacer?: ((key: string, value: unknown) => unknown) | null,
+    space?: number,
+): string | undefined {
+    return JSON.stringify(value, replacer ?? undefined, space);
+}
+
 /** A request the harness answers with this status instead of 500. */
 export class RouteError extends Error {
-    constructor(
+    public constructor(
         message: string,
-        readonly status: number,
+        public readonly status: number,
     ) {
         super(message);
     }
@@ -40,15 +49,15 @@ export function loadDotEnv(file: string): Record<string, string> {
     }
 }
 
+export function isInside(root: string, candidate: string): boolean {
+    const base = root.endsWith(sep) ? root : `${root}${sep}`;
+    return candidate === root || candidate.startsWith(base);
+}
+
 /** Resolves `candidate` and checks it stays inside `root`; returns the absolute path or `undefined`. */
 export function resolveInside(root: string, candidate: string): string | undefined {
     const absolute = resolve(root, candidate);
     return isInside(root, absolute) ? absolute : undefined;
-}
-
-export function isInside(root: string, candidate: string): boolean {
-    const base = root.endsWith(sep) ? root : `${root}${sep}`;
-    return candidate === root || candidate.startsWith(base);
 }
 
 /** True when a `candidate` path lies inside any of the allowed roots. */
@@ -62,7 +71,7 @@ export function displayRelative(root: string, absolute: string): string {
 }
 
 export function trimToSnippet(text: string, length: number): string {
-    const snippet = text.replace(/\s+/g, ' ').trim();
+    const snippet = text.replace(/\s+/gu, ' ').trim();
     return snippet.length > length ? `${snippet.slice(0, length - 1)}…` : snippet;
 }
 
@@ -76,18 +85,18 @@ export function parseJsonc(text: string): unknown {
     } catch {
         // Not plain JSON: try again without what JSON does not allow.
     }
-    const withoutComments = text.replace(/"(?:[^"\\]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (token) =>
+    const withoutComments = text.replace(/"(?:[^"\\]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//gu, (token) =>
         token.startsWith('"') ? token : ' ',
     );
     // A comment that is never closed is not removed above. Left as it is, it would turn the rest of the file into an
     // error at best, so the text is refused; a `/*` inside a string is not a comment.
-    const leftovers = /"(?:[^"\\]|\\.)*"|\/\*/g;
+    const leftovers = /"(?:[^"\\]|\\.)*"|\/\*/gu;
     for (const match of withoutComments.matchAll(leftovers)) {
         if (match[0] === '/*') {
             return undefined;
         }
     }
-    const withoutTrailingCommas = withoutComments.replace(/"(?:[^"\\]|\\.)*"|,\s*(?=[}\]])/g, (token) =>
+    const withoutTrailingCommas = withoutComments.replace(/"(?:[^"\\]|\\.)*"|,\s*(?=[}\]])/gu, (token) =>
         token.startsWith('"') ? token : '',
     );
     try {

@@ -8,7 +8,7 @@ export type MemoryContext = Awaited<ReturnType<Memory['getContext']>>;
 export class ContextMemory extends Memory {
     readonly #counter = this.createMemoryTokenCounter();
 
-    estimate(context: MemoryContext, modelId: string | undefined) {
+    public estimate(context: MemoryContext, modelId: string | undefined) {
         return this.#counter.runWithModelContext(modelId, () => {
             const messages = context.messages;
             const messageTokens = messages.length ? this.#counter.countMessages(messages) : 0;
@@ -23,7 +23,7 @@ export class ContextMemory extends Memory {
         });
     }
 
-    countMessages(messages: MastraDBMessage[], modelId: string | undefined): number {
+    public countMessages(messages: MastraDBMessage[], modelId: string | undefined): number {
         return this.#counter.runWithModelContext(modelId, () =>
             messages.length ? this.#counter.countMessages(messages) : 0,
         );

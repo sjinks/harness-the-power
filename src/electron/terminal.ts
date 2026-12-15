@@ -30,7 +30,7 @@ const terminalRequest: z.ZodType<TerminalRequest> = z.discriminatedUnion('type',
 export class TerminalSessions {
     readonly #sessions = new Map<string, { owner: number; pty: IPty }>();
 
-    handle(sender: WebContents, payload: unknown): void {
+    public handle(sender: WebContents, payload: unknown): void {
         const request = terminalRequest.parse(payload);
         const session = this.#sessions.get(request.id);
         if (request.type === 'start') {
@@ -51,7 +51,7 @@ export class TerminalSessions {
         }
     }
 
-    closeFor(owner: number): void {
+    public closeFor(owner: number): void {
         for (const [id, session] of this.#sessions) {
             if (session.owner === owner) {
                 this.#sessions.delete(id);

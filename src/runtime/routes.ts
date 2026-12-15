@@ -60,12 +60,14 @@ function route(path: string, method: Method, handler: Handler): ApiRoute {
                 return await handler(asRouteContext(c));
             } catch (error) {
                 const status = error instanceof RouteError ? error.status : 500;
-                const message =
-                    error instanceof RouteError
-                        ? error.message
-                        : error instanceof Error
-                          ? error.message
-                          : String(error);
+                let message: string;
+                if (error instanceof RouteError) {
+                    message = error.message;
+                } else if (error instanceof Error) {
+                    message = error.message;
+                } else {
+                    message = String(error);
+                }
                 return new Response(JSON.stringify({ error: message }), {
                     status,
                     headers: { 'Content-Type': 'application/json' },
@@ -83,14 +85,14 @@ async function body<T extends object>(c: RouteContext): Promise<T> {
     return parsed;
 }
 
-/** The workspace of a request, `undefined` when the query parameter is absent or empty. */
-function queryWorkspace(c: RouteContext): string | undefined {
-    return blankToUndefined(c.req.query('workspace'));
-}
-
 /** `undefined` for an absent or empty string, which is how a query parameter says "not given". */
 function blankToUndefined(value: string | undefined): string | undefined {
     return value === undefined || value === '' ? undefined : value;
+}
+
+/** The workspace of a request, `undefined` when the query parameter is absent or empty. */
+function queryWorkspace(c: RouteContext): string | undefined {
+    return blankToUndefined(c.req.query('workspace'));
 }
 
 function workspaceOf(services: RuntimeServices, c: RouteContext): OpenWorkspace {
@@ -181,13 +183,13 @@ function renderHover(hover: unknown): string | null {
     }
     if (Array.isArray(contents)) {
         return contents
-            .map((item) =>
-                typeof item === 'string'
-                    ? item
-                    : typeof (item as { value?: unknown })?.value === 'string'
-                      ? (item as { value: string }).value
-                      : '',
-            )
+            .map((item) => {
+                if (typeof item === 'string') {
+                    return item;
+                }
+                const value = (item as { value?: unknown } | null | undefined)?.value;
+                return typeof value === 'string' ? value : '';
+            })
             .filter(Boolean)
             .join('\n\n');
     }
@@ -196,12 +198,15 @@ function renderHover(hover: unknown): string | null {
 }
 
 function toLocation(location: unknown): { path: string; line: number; character: number } | undefined {
-    const record = location as {
-        uri?: string;
-        targetUri?: string;
-        range?: { start?: { line?: number; character?: number } };
-        targetRange?: { start?: { line?: number; character?: number } };
-    };
+    const record = location as
+        | {
+              uri?: string;
+              targetUri?: string;
+              range?: { start?: { line?: number; character?: number } };
+              targetRange?: { start?: { line?: number; character?: number } };
+          }
+        | null
+        | undefined;
     const uri = record?.uri ?? record?.targetUri;
     const start = (record?.range ?? record?.targetRange)?.start;
     if (typeof uri !== 'string' || typeof start?.line !== 'number' || typeof start.character !== 'number') {
@@ -253,11 +258,17 @@ async function runLspQuery(services: RuntimeServices, query: LspQuery): Promise<
         if (query.kind === 'hover') {
             return { kind: 'hover', hover: renderHover(await prepared.client.queryHover(prepared.uri, position)) };
         }
-        const result =
+        const result: unknown =
             query.kind === 'definition'
                 ? await prepared.client.queryDefinition(prepared.uri, position)
                 : await prepared.client.queryImplementation(prepared.uri, position);
-        const locations = (Array.isArray(result) ? result : result ? [result] : [])
+        let results;
+        if (Array.isArray(result)) {
+            results = result;
+        } else {
+            results = result ? [result] : [];
+        }
+        const locations = results
             .map(toLocation)
             .filter((location): location is NonNullable<typeof location> => location !== undefined);
         return { kind: query.kind, locations };
@@ -301,6 +312,10 @@ function eventStream(request: Request): Response {
 
 /** How long the bootstrap request waits for the model catalog, whose first load may have to download it. */
 const BOOTSTRAP_MODEL_WAIT_MS = 5_000;
+
+function capitalize(name: string): string {
+    return name ? name.charAt(0).toUpperCase() + name.slice(1) : name;
+}
 
 /** Application routes under `/htp`. Mastra's own `/api` routes serve the agent-controller session stream. */
 export function createRoutes(services: RuntimeServices): ApiRoute[] {
@@ -802,7 +817,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             c.json((await services.automations.list()) satisfies ScheduleInfo[]),
         ),
         route('/htp/automations', 'POST', async (c) => {
-            const request = await body<CreateScheduleRequest>(c);
+            const request = await body<Partial<CreateScheduleRequest>>(c);
             const name = request.name?.trim() ?? '';
             const prompt = request.prompt?.trim() ?? '';
             if (!name) {
@@ -847,8 +862,4 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
         route('/htp/events', 'GET', async (c) => eventStream(c.req.raw)),
     ];
-}
-
-function capitalize(name: string): string {
-    return name ? name.charAt(0).toUpperCase() + name.slice(1) : name;
 }

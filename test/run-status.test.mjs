@@ -56,6 +56,45 @@ function fixture() {
     };
 }
 
+for (const activity of ['run', 'approval', 'suspension']) {
+    test(`legacy status recovery does not overwrite new ${activity} activity`, async () => {
+        const f = fixture();
+        let resume;
+        let reportStarted;
+        const gate = new Promise((resolve) => {
+            resume = resolve;
+        });
+        const started = new Promise((resolve) => {
+            reportStarted = resolve;
+        });
+        f.session.thread.listActiveMessages = async () => {
+            reportStarted();
+            await gate;
+            return [
+                {
+                    id: 'old',
+                    role: 'assistant',
+                    createdAt: new Date(0),
+                    content: { metadata: { errorMessage: 'old failure' }, parts: [] },
+                },
+            ];
+        };
+        const reading = f.journal.read(f.session);
+        await started;
+        if (activity === 'run') {
+            f.running(true);
+        } else if (activity === 'approval') {
+            f.session.approval.isArmed = () => true;
+        } else {
+            f.session.suspensions.hasPending = () => true;
+        }
+        resume();
+        const status = await reading;
+        assert.equal(status.current, null);
+        assert.deepEqual(status.stops, []);
+    });
+}
+
 for (const reason of [
     'Execution paused: the 3-step budget was exhausted (3 steps since the latest user message).',
     'Execution paused: the 10-token budget was exhausted (24 reported input/output tokens since the latest user message).',

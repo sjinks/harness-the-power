@@ -552,10 +552,15 @@ for (const strategy of ['pi', 'codex']) {
                 calls++;
                 if (failure === 'error') throw new Error('Provider unavailable');
                 if (failure === 'cancelled') abort.abort();
+                let reason = 'stop';
+                if (failure === 'cancelled') {
+                    reason = 'length';
+                } else if (failure === 'content-filter') {
+                    reason = 'content-filter';
+                }
                 return {
                     text: failure === 'empty' ? '' : 'Incomplete summary',
-                    reason:
-                        failure === 'cancelled' ? 'length' : failure === 'content-filter' ? 'content-filter' : 'stop',
+                    reason,
                 };
             });
             await f.seed('Historical evidence.');

@@ -18,9 +18,13 @@ export function Dialog({
     const titleId = useId();
     const input = useRef<HTMLInputElement>(null);
     const textarea = useRef<HTMLTextAreaElement>(null);
-    const [value, setValue] = useState(
-        asking ? (request.value ?? '') : choosing ? (request.choices[0]?.value ?? '') : '',
-    );
+    let initialValue = '';
+    if (asking) {
+        initialValue = request.value ?? '';
+    } else if (choosing) {
+        initialValue = request.choices[0]?.value ?? '';
+    }
+    const [value, setValue] = useState(initialValue);
     const danger = request.kind === 'confirm' && request.danger;
     const confirmLabel = choosing ? 'Continue' : (request.confirmLabel ?? 'OK');
     const cancelLabel = choosing ? 'Cancel' : (request.cancelLabel ?? 'Cancel');
@@ -41,6 +45,75 @@ export function Dialog({
         }
     }, [asking, choosing, multiline]);
 
+    let role: 'dialog' | 'form' | 'alertdialog' = 'alertdialog';
+    if (choosing) {
+        role = 'dialog';
+    } else if (asking) {
+        role = 'form';
+    }
+
+    function body(): React.ReactNode {
+        if (request.kind === 'text') {
+            return (
+                <>
+                    <label className="htp-dialog__label" htmlFor={fieldId}>
+                        {request.label}
+                    </label>
+                    {multiline ? (
+                        <textarea
+                            ref={textarea}
+                            id={fieldId}
+                            className="cyber-input"
+                            rows={5}
+                            value={value}
+                            spellCheck={false}
+                            placeholder={request.placeholder}
+                            onChange={(event) => setValue(event.target.value)}
+                        />
+                    ) : (
+                        <input
+                            ref={input}
+                            id={fieldId}
+                            className="cyber-input"
+                            type="text"
+                            value={value}
+                            spellCheck={false}
+                            autoComplete="off"
+                            placeholder={request.placeholder}
+                            onChange={(event) => setValue(event.target.value)}
+                        />
+                    )}
+                </>
+            );
+        }
+        if (request.kind === 'choice') {
+            return (
+                <select
+                    ref={select}
+                    aria-label={request.title}
+                    className="cyber-select"
+                    value={value}
+                    onChange={(event) => setValue(event.currentTarget.value)}
+                >
+                    {request.choices.map((choice) => (
+                        <option key={choice.value} value={choice.value}>
+                            {choice.label}
+                        </option>
+                    ))}
+                </select>
+            );
+        }
+        if (request.monospace) {
+            return (
+                <>
+                    {request.description && <p className="htp-dialog__description">{request.description}</p>}
+                    <pre className="htp-dialog__message htp-dialog__message--code">{request.message}</pre>
+                </>
+            );
+        }
+        return <p className="htp-dialog__message">{request.message}</p>;
+    }
+
     return (
         <div
             className="cyber-modal cyber-modal--sm cyber-modal--open htp-dialog"
@@ -53,7 +126,7 @@ export function Dialog({
         >
             <div
                 className={`cyber-modal__dialog htp-dialog__box ${request.kind === 'confirm' && request.monospace ? 'htp-dialog__box--code' : ''}`}
-                role={choosing ? 'dialog' : asking ? 'form' : 'alertdialog'}
+                role={role}
                 aria-modal="true"
                 aria-labelledby={titleId}
                 onKeyDown={(event) => {
@@ -77,60 +150,7 @@ export function Dialog({
                         {request.title}
                     </h2>
                 </header>
-                <div className="cyber-modal__body htp-dialog__body">
-                    {request.kind === 'text' ? (
-                        <>
-                            <label className="htp-dialog__label" htmlFor={fieldId}>
-                                {request.label}
-                            </label>
-                            {multiline ? (
-                                <textarea
-                                    ref={textarea}
-                                    id={fieldId}
-                                    className="cyber-input"
-                                    rows={5}
-                                    value={value}
-                                    spellCheck={false}
-                                    placeholder={request.placeholder}
-                                    onChange={(event) => setValue(event.target.value)}
-                                />
-                            ) : (
-                                <input
-                                    ref={input}
-                                    id={fieldId}
-                                    className="cyber-input"
-                                    type="text"
-                                    value={value}
-                                    spellCheck={false}
-                                    autoComplete="off"
-                                    placeholder={request.placeholder}
-                                    onChange={(event) => setValue(event.target.value)}
-                                />
-                            )}
-                        </>
-                    ) : request.kind === 'choice' ? (
-                        <select
-                            ref={select}
-                            aria-label={request.title}
-                            className="cyber-select"
-                            value={value}
-                            onChange={(event) => setValue(event.currentTarget.value)}
-                        >
-                            {request.choices.map((choice) => (
-                                <option key={choice.value} value={choice.value}>
-                                    {choice.label}
-                                </option>
-                            ))}
-                        </select>
-                    ) : request.monospace ? (
-                        <>
-                            {request.description && <p className="htp-dialog__description">{request.description}</p>}
-                            <pre className="htp-dialog__message htp-dialog__message--code">{request.message}</pre>
-                        </>
-                    ) : (
-                        <p className="htp-dialog__message">{request.message}</p>
-                    )}
-                </div>
+                <div className="cyber-modal__body htp-dialog__body">{body()}</div>
                 <footer className="cyber-modal__footer">
                     <button type="button" className="cyber-btn cyber-btn--sm" onClick={() => onAnswer(undefined)}>
                         {cancelLabel}

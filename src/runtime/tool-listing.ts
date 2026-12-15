@@ -47,7 +47,7 @@ function sourceOf(name: string, tool: ListedTool): ToolSource {
 function descriptionOf(tool: ListedTool): string {
     const text = typeof tool.description === 'string' ? tool.description : '';
     // The first line is what a row can hold; the rest is the reference.
-    return (text.split('\n')[0] ?? '').replace(/\s+/g, ' ').trim();
+    return (text.split('\n')[0] ?? '').replace(/\s+/gu, ' ').trim();
 }
 
 /** Reads one tool into what the view lists. */

@@ -18,7 +18,7 @@ export function setContextDraft(app: AppController, scope: string, snapshot?: Fi
 }
 
 function isWindowsWorkspace(path: string): boolean {
-    return /^(?:[a-z]:[\\/]|\\\\)/i.test(path);
+    return /^(?:[a-zA-Z]:[\\/]|\\\\)/u.test(path);
 }
 
 export function joinContextPath(parent: string, name: string): string {

@@ -11,13 +11,13 @@ import { DeliveryTelegramAdapter, TelegramDeliveryError } from './telegram-deliv
 import type { TelegramSettingsView } from '../shared/telegram.js';
 import type { Logger } from './log.js';
 import { TelegramProgress, type TelegramReply } from './telegram-progress.js';
-import { RouteError } from './util.js';
+import { RouteError, stringifyJson } from './util.js';
 import type { OpenWorkspace, WorkspaceManager } from './workspaces.js';
 
 const senderIdSchema = z
     .string()
     .trim()
-    .regex(/^[1-9]\d{0,15}$/);
+    .regex(/^[1-9]\d{0,15}$/u);
 const settingsSchema = z
     .object({
         enabled: z.boolean(),
@@ -28,7 +28,7 @@ const settingsSchema = z
         botToken: z
             .string()
             .trim()
-            .regex(/^(?:\d+:[\w-]+)?$/)
+            .regex(/^(?:\d+:[\w-]+)?$/u)
             .optional(),
     })
     .transform(({ senderId, senderIds, ...settings }) => ({
@@ -55,6 +55,77 @@ const DEFAULTS: Settings = { enabled: false, senderIds: [], workspacePath: '', m
 const MAX_TASKS = 4;
 const COMMAND_MESSAGE = z.object({ date: z.number(), chat: z.object({ id: z.number(), type: z.literal('private') }) });
 
+function watchTask(
+    session: Session,
+    progress: TelegramProgress,
+    finish: () => void,
+    approvalCard: (event: ToolApproval) => AdapterPostableMessage,
+    closeApproval: (toolCallId: string) => void,
+): () => void {
+    let answer = '';
+    let assistantMessageId: string | undefined;
+    let waiting = false;
+    const tools = new Map<string, string>();
+    const reportActivity = (otherwise: string): void => {
+        const state = session.displayState.get();
+        if (state.pendingApprovals.size > 0 || state.pendingSuspensions.size > 0) {
+            progress.pause();
+            return;
+        }
+        if (waiting) {
+            waiting = false;
+            progress.reply('Work resumed.');
+        }
+        const currentTool = tools.values().next().value;
+        progress.working(currentTool ? `Running ${currentTool.replaceAll('_', ' ')}.` : otherwise);
+    };
+    return session.subscribe((event) => {
+        if (event.type === 'agent_start' || event.type === 'tool_start') {
+            if (event.type === 'tool_start') {
+                closeApproval(event.toolCallId);
+                tools.set(event.toolCallId, event.toolName);
+            }
+            reportActivity('Waiting for the model to respond.');
+        } else if (event.type === 'tool_end') {
+            closeApproval(event.toolCallId);
+            tools.delete(event.toolCallId);
+            reportActivity('Waiting for the model to respond.');
+        } else if (event.type === 'message_start' && event.message.role === 'assistant') {
+            assistantMessageId = event.message.id;
+            answer = '';
+        } else if (
+            event.type === 'message_update' &&
+            event.id === assistantMessageId &&
+            event.event.type === 'text-delta'
+        ) {
+            answer += event.event.delta;
+            reportActivity('Writing a response.');
+        } else if (event.type === 'tool_approval_required') {
+            waiting = true;
+            progress.pause();
+            progress.reply(approvalCard(event));
+        } else if (event.type === 'tool_suspended' || (event.type === 'agent_end' && event.reason === 'suspended')) {
+            progress.pause();
+            if (!waiting) {
+                waiting = true;
+                progress.reply(
+                    'The agent is waiting for input or approval. Open its session in Harness the Power to continue.',
+                );
+            }
+        } else if (event.type === 'agent_end' || event.type === 'error') {
+            finish();
+            if (event.type === 'agent_end' && event.reason === 'complete') {
+                const markdown = answer.trim();
+                progress.reply(
+                    markdown ? { markdown } : 'Task completed. See the session in Harness the Power for details.',
+                );
+            } else {
+                progress.reply('The task ended early. See its session in Harness the Power for details.');
+            }
+        }
+    });
+}
+
 export class TelegramService {
     readonly #file: string;
     readonly #scratchPath: string;
@@ -70,7 +141,7 @@ export class TelegramService {
     #operation = Promise.resolve();
     #closed = false;
 
-    constructor(file: string, workspaces: WorkspaceManager, log: Logger, apiUrl = 'https://api.telegram.org') {
+    public constructor(file: string, workspaces: WorkspaceManager, log: Logger, apiUrl = 'https://api.telegram.org') {
         this.#file = file;
         this.#scratchPath = resolve(dirname(file), 'telegram-scratch');
         this.#workspaces = workspaces;
@@ -83,7 +154,7 @@ export class TelegramService {
         }
     }
 
-    view(): TelegramSettingsView {
+    public view(): TelegramSettingsView {
         const { botToken, ...settings } = this.#settings;
         return {
             ...settings,
@@ -95,7 +166,7 @@ export class TelegramService {
         };
     }
 
-    openScratchWorkspace(): Promise<OpenWorkspace> {
+    public openScratchWorkspace(): Promise<OpenWorkspace> {
         this.#openingScratch ??= mkdir(this.#scratchPath, { recursive: true, mode: 0o700 })
             .then(() => this.#workspaces.open(this.#scratchPath))
             .catch(() => {
@@ -110,11 +181,11 @@ export class TelegramService {
         return this.#openingScratch;
     }
 
-    start(): Promise<void> {
+    public start(): Promise<void> {
         return this.#enqueue(() => this.#connect());
     }
 
-    async configure(input: unknown): Promise<TelegramSettingsView> {
+    public async configure(input: unknown): Promise<TelegramSettingsView> {
         const parsed = settingsSchema.safeParse(input);
         if (!parsed.success) {
             throw new RouteError('Enter numeric Telegram user IDs and a valid BotFather token.', 400);
@@ -145,7 +216,7 @@ export class TelegramService {
         return this.view();
     }
 
-    async shutdown(): Promise<void> {
+    public async shutdown(): Promise<void> {
         this.#closed = true;
         this.#connection?.lifetime.abort();
         await this.#enqueue(() => this.#disconnect());
@@ -157,11 +228,15 @@ export class TelegramService {
         return operation;
     }
 
+    #isClosed(): boolean {
+        return this.#closed;
+    }
+
     async #connect(): Promise<void> {
         const { enabled, senderIds, botToken } = this.#settings;
         this.#status = 'off';
         this.#error = undefined;
-        if (this.#closed || !enabled || senderIds.length === 0 || !botToken) {
+        if (this.#isClosed() || !enabled || senderIds.length === 0 || !botToken) {
             return;
         }
         this.#status = 'starting';
@@ -179,7 +254,7 @@ export class TelegramService {
             if (result.data.result.url) {
                 throw new RouteError('This bot has a webhook. Use a bot configured for polling.', 409);
             }
-            if (this.#closed) {
+            if (this.#isClosed()) {
                 return;
             }
             const lifetime = new AbortController();
@@ -419,13 +494,15 @@ export class TelegramService {
                 if (!isCurrent()) {
                     return;
                 }
-                const invalidReaction = error instanceof Error && /\bREACTION_INVALID\b/.test(error.message);
+                const invalidReaction = error instanceof Error && /\bREACTION_INVALID\b/u.test(error.message);
+                let reason = 'Unknown error';
+                if (invalidReaction) {
+                    reason = 'REACTION_INVALID';
+                } else if (error instanceof Error) {
+                    reason = error.name;
+                }
                 this.#log.warn('Could not react to the Telegram message', {
-                    reason: invalidReaction
-                        ? 'REACTION_INVALID'
-                        : error instanceof Error
-                          ? error.name
-                          : 'Unknown error',
+                    reason,
                 });
                 if (invalidReaction) {
                     try {
@@ -462,7 +539,8 @@ export class TelegramService {
                       metadata: { telegramConversation },
                   });
             // An older session can still be edited from the desktop. Choose by creation time, not last activity.
-            const latest = threads.sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime())[0];
+            threads.sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime());
+            const latest = threads.at(0);
             const sessionId =
                 latest?.metadata?.currentModeId === modeId
                     ? latest.id
@@ -491,7 +569,7 @@ export class TelegramService {
                     progress,
                     finish,
                     (event) => {
-                        const details = JSON.stringify(event.args, null, 2) ?? 'No arguments';
+                        const details = stringifyJson(event.args, null, 2) ?? 'No arguments';
                         if (details.length > 2400) {
                             return 'Review the full tool arguments and approve or deny this request in Harness the Power.';
                         }
@@ -541,75 +619,4 @@ export class TelegramService {
             );
         }
     }
-}
-
-function watchTask(
-    session: Session,
-    progress: TelegramProgress,
-    finish: () => void,
-    approvalCard: (event: ToolApproval) => AdapterPostableMessage,
-    closeApproval: (toolCallId: string) => void,
-): () => void {
-    let answer = '';
-    let assistantMessageId: string | undefined;
-    let waiting = false;
-    const tools = new Map<string, string>();
-    const reportActivity = (otherwise: string): void => {
-        const state = session.displayState.get();
-        if (state.pendingApprovals.size > 0 || state.pendingSuspensions.size > 0) {
-            progress.pause();
-            return;
-        }
-        if (waiting) {
-            waiting = false;
-            progress.reply('Work resumed.');
-        }
-        const currentTool = tools.values().next().value;
-        progress.working(currentTool ? `Running ${currentTool.replaceAll('_', ' ')}.` : otherwise);
-    };
-    return session.subscribe((event) => {
-        if (event.type === 'agent_start' || event.type === 'tool_start') {
-            if (event.type === 'tool_start') {
-                closeApproval(event.toolCallId);
-                tools.set(event.toolCallId, event.toolName);
-            }
-            reportActivity('Waiting for the model to respond.');
-        } else if (event.type === 'tool_end') {
-            closeApproval(event.toolCallId);
-            tools.delete(event.toolCallId);
-            reportActivity('Waiting for the model to respond.');
-        } else if (event.type === 'message_start' && event.message.role === 'assistant') {
-            assistantMessageId = event.message.id;
-            answer = '';
-        } else if (
-            event.type === 'message_update' &&
-            event.id === assistantMessageId &&
-            event.event.type === 'text-delta'
-        ) {
-            answer += event.event.delta;
-            reportActivity('Writing a response.');
-        } else if (event.type === 'tool_approval_required') {
-            waiting = true;
-            progress.pause();
-            progress.reply(approvalCard(event));
-        } else if (event.type === 'tool_suspended' || (event.type === 'agent_end' && event.reason === 'suspended')) {
-            progress.pause();
-            if (!waiting) {
-                waiting = true;
-                progress.reply(
-                    'The agent is waiting for input or approval. Open its session in Harness the Power to continue.',
-                );
-            }
-        } else if (event.type === 'agent_end' || event.type === 'error') {
-            finish();
-            if (event.type === 'agent_end' && event.reason === 'complete') {
-                const markdown = answer.trim();
-                progress.reply(
-                    markdown ? { markdown } : 'Task completed. See the session in Harness the Power for details.',
-                );
-            } else {
-                progress.reply('The task ended early. See its session in Harness the Power for details.');
-            }
-        }
-    });
 }
