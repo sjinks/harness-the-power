@@ -352,8 +352,29 @@ test('only verified fork and traced descendant sessions are included, never unre
 test('deleting a conversation purges its trace branches, subagent traces and thread state', async (t) => {
     const f = await fixture(t);
     const forkTrace = '4'.repeat(32);
+    const legacyForkTrace = '6'.repeat(32);
+    const otherWorkspaceTrace = '7'.repeat(32);
+    const memory = new Memory({ storage: f.storage });
+    await memory.createThread({
+        threadId: 'legacy-fork',
+        resourceId: 'workspace',
+        metadata: { parentThreadId: 'fork' },
+    });
+    await memory.createThread({
+        threadId: 'other-workspace',
+        resourceId: 'other-resource',
+        metadata: { parentThreadId: 'root', forkedSubagent: true },
+    });
     await f.span('4'.repeat(16), { traceId: forkTrace, threadId: 'fork' });
     await f.span('5'.repeat(16), { parentSpanId: '3'.repeat(16), threadId: null, resourceId: null });
+    await f.span('6'.repeat(16), { traceId: legacyForkTrace, threadId: 'legacy-fork' });
+    await f.span('7'.repeat(16), {
+        traceId: otherWorkspaceTrace,
+        threadId: 'other-workspace',
+        resourceId: 'other-resource',
+    });
+    const bundle = await exportSessionDiagnostics(f.options);
+    assert.deepEqual(bundle.traces.map((trace) => trace.traceId).sort(), [traceId, forkTrace, legacyForkTrace]);
     const state = await f.storage.getStore('threadState');
     await state.setState({ threadId: 'unrelated', type: 'goal', value: { objective: 'Keep this' } });
 
@@ -375,6 +396,8 @@ test('deleting a conversation purges its trace branches, subagent traces and thr
     const reopenedState = await reopened.getStore('threadState');
     assert.equal(await observability.getTrace({ traceId }), null);
     assert.equal(await observability.getTrace({ traceId: forkTrace }), null);
+    assert.equal(await observability.getTrace({ traceId: legacyForkTrace }), null);
+    assert.ok(await observability.getTrace({ traceId: otherWorkspaceTrace }));
     assert.equal(await reopenedState.getState({ threadId: 'root', type: 'goal' }), undefined);
     assert.ok(await observability.getTrace({ traceId: '9'.repeat(32) }));
     assert.ok(await reopenedState.getState({ threadId: 'unrelated', type: 'goal' }));
