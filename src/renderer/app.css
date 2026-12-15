@@ -2033,6 +2033,21 @@ button {
     width: 100%;
 }
 
+.htp-workspace-recovery {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-md);
+    width: 100%;
+    max-width: 60ch;
+    margin-block: auto;
+    overflow-wrap: anywhere;
+}
+
+.htp-workspace-recovery > :is(h2, p) {
+    margin: 0;
+}
+
 .htp-welcome__mark {
     display: inline-flex;
     align-items: center;
