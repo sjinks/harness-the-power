@@ -17,13 +17,16 @@ async function run() {
     const window = new BrowserWindow({ show: false, width: 1000, height: 900 });
     const prose = 'First paragraph.\n\n> A short quote.\n\nSecond paragraph.\n\nThird paragraph.';
     const nested = '> Outer quote.\n>\n> > Nested quote.\n>\n> - First item\n> - Second item';
-    const code = '```text\n  first\n    second\n```\n\n    indented\n    code\n\nLine one  \nLine two';
+    const code = '```markdown\n  # first\n    second & <tag>\n```\n\n    indented\n    code\n\nLine one  \nLine two';
     const fixture = `<!doctype html><html><head>
         <link rel="stylesheet" href="/node_modules/cybercore-css/dist/cybercore.min.css">
         <link rel="stylesheet" href="/src/renderer/app.css">
         <script>window.fixtureReady = new Promise((resolve) => window.fixtureLoaded = resolve);</script>
         </head><body><script type="module">
-        import { renderMarkdown } from '/src/renderer/lib/markdown.ts';
+        import { createElement } from 'react';
+        import { flushSync } from 'react-dom';
+        import { createRoot } from 'react-dom/client';
+        import { Markdown } from '/src/renderer/components/Markdown.tsx';
         const samples = ${JSON.stringify({ prose, nested, code })};
         for (const role of ['user', 'assistant']) {
             for (const [name, text] of Object.entries(samples)) {
@@ -31,22 +34,24 @@ async function run() {
                 wrapper.className = role === 'user' ? 'htp-msg__bubble' : 'htp-msg__body';
                 wrapper.dataset.sample = name;
                 wrapper.dataset.role = role;
-                wrapper.innerHTML = '<div class="htp-md">' + renderMarkdown(text) + '</div>';
                 document.body.append(wrapper);
+                const root = createRoot(wrapper);
+                flushSync(() => root.render(createElement(Markdown, { text })));
             }
         }
         window.fixtureLoaded();
         </script></body></html>`;
     const server = await createServer({
         configFile: false,
+        oxc: { jsx: { runtime: 'automatic' } },
         server: { port: 0, hmr: false },
         plugins: [
             {
                 name: 'markdown-layout-fixture',
                 configureServer(server) {
-                    server.middlewares.use('/__markdown_layout', (_request, response) => {
+                    server.middlewares.use('/__markdown_layout', async (_request, response) => {
                         response.setHeader('Content-Type', 'text/html');
-                        response.end(fixture);
+                        response.end(await server.transformIndexHtml('/__markdown_layout', fixture));
                     });
                 },
             },
@@ -98,7 +103,7 @@ async function run() {
             } else {
                 assert.deepEqual(
                     result.code.map(({ text }) => text),
-                    ['  first\n    second', 'indented\ncode'],
+                    ['  # first\n    second & <tag>', 'indented\ncode'],
                 );
                 assert.ok(result.code.every(({ whiteSpace }) => whiteSpace === 'pre'));
                 assert.equal(result.breaks, 1, 'intentional hard break survives');
@@ -114,6 +119,35 @@ async function run() {
             );
         }
         console.log('PASS: prose and blockquotes are compact; code whitespace and hard breaks are preserved');
+
+        const copies = await window.webContents.executeJavaScript(`(async () => {
+            let clipboard = '';
+            window.htp = { async copyText(text) { clipboard = text; } };
+            const [highlighted, indented] = document.querySelectorAll(
+                '[data-role="assistant"][data-sample="code"] .md-code__copy'
+            );
+            indented.click();
+            await Promise.resolve();
+            const indentedCopy = clipboard;
+            highlighted.click();
+            await Promise.resolve();
+            return { indentedCopy, highlightedCopy: clipboard, label: highlighted.textContent };
+        })()`);
+        assert.deepEqual(copies, {
+            indentedCopy: 'indented\ncode',
+            highlightedCopy: '  # first\n    second & <tag>',
+            label: 'Copied',
+        });
+
+        const failureLabel = await window.webContents.executeJavaScript(`(async () => {
+            window.htp = { async copyText() { throw new Error('Clipboard unavailable'); } };
+            const button = document.querySelector('[data-role="user"][data-sample="code"] .md-code__copy');
+            button.click();
+            await Promise.resolve();
+            return button.textContent;
+        })()`);
+        assert.equal(failureLabel, 'Copy failed');
+        console.log('PASS: Markdown code-block buttons copy the selected code and report clipboard failures');
     } finally {
         window.destroy();
         await server.close();
