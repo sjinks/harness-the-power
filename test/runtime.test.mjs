@@ -309,7 +309,13 @@ describe('agent runtime', () => {
         // The built-in modes, then one for every custom agent the folder has a file for.
         assert.deepEqual(
             modes.map((mode) => mode.id).sort(),
-            [...custom.agents.map((agent) => `agent:${agent.name.toLowerCase()}`), 'ask', 'build', 'plan'].sort(),
+            [
+                ...custom.agents.map((agent) => `agent:${agent.name.toLowerCase()}`),
+                'ask',
+                'build',
+                'plan',
+                'review',
+            ].sort(),
         );
         assert.equal(
             modes.find((mode) => mode.id === 'agent:reviewer').modelId,

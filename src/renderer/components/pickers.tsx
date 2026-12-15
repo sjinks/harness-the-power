@@ -4,7 +4,7 @@ import type { ModelRouterDefinition } from '../../shared/model-router';
 import { formatTokens, nonEmpty, providerOf, shortModelName } from '../lib/format';
 import { Dropdown, DropdownDivider, DropdownHeader, DropdownItem, Icon } from './ui';
 
-const MODE_ICONS: Record<string, string> = { build: 'zap', ask: 'message', plan: 'file-text' };
+const MODE_ICONS: Record<string, string> = { build: 'zap', ask: 'message', plan: 'file-text', review: 'git-pull' };
 
 export function modeIcon(modeId: string | undefined, kind?: string): string {
     if (kind === 'custom-agent') {
@@ -20,7 +20,7 @@ interface ModePickerProps {
     readonly disabled?: boolean;
 }
 
-/** Agent / mode picker: the built-in Agent, Ask and Plan modes plus the workspace's custom agents. */
+/** Agent / mode picker: built-in modes and the workspace's custom agents. */
 export function ModePicker({ modes, value, onSelect, disabled }: ModePickerProps): React.ReactNode {
     const active = modes.find((mode) => mode.id === value) ?? modes.find((mode) => mode.isDefault);
     return (
