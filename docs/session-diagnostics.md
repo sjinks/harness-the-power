@@ -2,6 +2,10 @@
 
 Use `/export debug` to save a versioned JSON bundle for the current session and its recorded subagent descendants. A confirmation explains that messages, tool results, model requests and attachments may contain sensitive information. Review the file before sharing it. The exporter does not copy application credential or settings stores, and does not upload the bundle.
 
+Local traces and telemetry such as model timing and token usage live in `htp-telemetry.db`. Conversation history and other runtime state live in `htp.db`. On upgrade, the runtime copies existing trace records before removing the legacy trace table from `htp.db`.
+
+**Settings → Workspace & data → Data → Trace retention (days)** controls how long the runtime keeps local telemetry. The default is seven days. Cleanup runs in batches while the app is open, including when conversation tracing is turned off. Conversation history is kept until you delete the conversation. Deleting it also removes its recorded trace branches and traces from its forked subagents. Exported diagnostic files are separate copies.
+
 The bundle is ordinary UTF-8 JSON; it can be opened in a JSON viewer on another machine without the application, original database, or original attachment paths. Available attachment bytes are base64-encoded in `assets`. Original message and trace records remain intact, including their attachment references.
 
 ## Format, version 1

@@ -66,6 +66,7 @@ import { supportsDaybreakBlue } from '../shared/daybreak.js';
 import { DAYBREAK_SETTING } from './daybreak.js';
 import { providerApiKeyName } from './gateways/provider-api-keys.js';
 import { type DiagnosticAttachmentRoot, exportSessionDiagnostics } from './session-diagnostics.js';
+import { RuntimeStorage } from './storage.js';
 import { readLatestRecordedContext } from './recorded-context.js';
 import type { SettingsStore } from './settings.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
@@ -2288,11 +2289,19 @@ export class WorkspaceManager {
                 return;
             }
             await session.abort();
+            await session.abortSettled({ untilIdle: true });
+            await this.#options.mastra.observability.flush();
             // Like `/clear` in Copilot CLI: the hooks run in the background and the session is not held for them.
             void workspace.hooks.sessionEnded(threadId, 'user_exit');
-            await unlink(join(this.#options.dataDir, 'transcripts', `${threadId}.jsonl`)).catch(() => undefined);
             await this.#historyWrites.get(threadId);
             await session.thread.delete({ threadId });
+            const storage = this.#options.storage;
+            if (storage instanceof RuntimeStorage) {
+                await storage.flushDeletedTelemetry().catch((error: unknown) => {
+                    this.#options.log.warn('Could not delete conversation telemetry', { error: String(error) });
+                });
+            }
+            await unlink(join(this.#options.dataDir, 'transcripts', `${threadId}.jsonl`)).catch(() => undefined);
             await workspace.built.controller.deleteSession({ sessionId: threadId });
             this.#scheduleSessionNotification(workspacePath);
         });

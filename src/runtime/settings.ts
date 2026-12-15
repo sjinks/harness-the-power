@@ -12,7 +12,13 @@ import {
     MAX_COMPACTION_CONTEXT_TOKENS,
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../shared/compaction.js';
-import { type AppSettings, DEFAULT_GIT_CO_AUTHOR, type ExternalFolderGrant } from '../shared/protocol.js';
+import {
+    type AppSettings,
+    DEFAULT_GIT_CO_AUTHOR,
+    DEFAULT_TRACE_RETENTION_DAYS,
+    type ExternalFolderGrant,
+    MAX_TRACE_RETENTION_DAYS,
+} from '../shared/protocol.js';
 import { DEFAULT_EXECUTION_SETTINGS, EXECUTION_SETTING_RANGES } from '../shared/execution-limits.js';
 import { RouteError } from './util.js';
 import { ROUTER_CLASSIFIER_MODELS } from '../shared/model-router.js';
@@ -24,6 +30,7 @@ const classifierModelId = z
 
 const contextTokens = z.number().int().min(MIN_COMPACTION_CONTEXT_TOKENS).max(MAX_COMPACTION_CONTEXT_TOKENS);
 const thresholdPercent = z.number().int().min(1).max(100);
+const traceRetentionDays = z.number().int().min(1).max(MAX_TRACE_RETENTION_DAYS);
 const systemPrompt = z
     .string()
     .nullable()
@@ -96,6 +103,7 @@ const DEFAULTS: AppSettings = {
     compactionCodexKeepUserTokens: DEFAULT_CODEX_KEEP_USER_TOKENS,
     codeMode: false,
     conversationTracing: false,
+    traceRetentionDays: DEFAULT_TRACE_RETENTION_DAYS,
 };
 
 const MAX_RECENT = 20;
@@ -222,6 +230,7 @@ export class SettingsStore {
             classifierModelId: classifierModelId.optional().catch(undefined).parse(saved.classifierModelId),
             codeMode: z.boolean().catch(false).parse(saved.codeMode),
             conversationTracing: z.boolean().catch(false).parse(saved.conversationTracing),
+            traceRetentionDays: traceRetentionDays.catch(DEFAULT_TRACE_RETENTION_DAYS).parse(saved.traceRetentionDays),
             disabledCustomizations: disabledCustomizations.catch([]).parse(saved.disabledCustomizations),
             externalFolderGrants: externalFolderGrants
                 .catch([])
@@ -272,6 +281,12 @@ export class SettingsStore {
         }
         if (patch.conversationTracing !== undefined && typeof patch.conversationTracing !== 'boolean') {
             throw new RouteError('Conversation tracing must be true or false.', 400);
+        }
+        if (!traceRetentionDays.optional().safeParse(patch.traceRetentionDays).success) {
+            throw new RouteError(
+                `Trace retention must be a whole number from 1 to ${MAX_TRACE_RETENTION_DAYS} days.`,
+                400,
+            );
         }
         const coAuthor = gitCoAuthor.optional().safeParse(patch.gitCoAuthor);
         if (!coAuthor.success) {

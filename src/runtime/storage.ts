@@ -1,22 +1,190 @@
 import { pathToFileURL } from 'node:url';
 import { type Client, createClient } from '@libsql/client';
-import { TABLE_SPANS } from '@mastra/core/storage';
-import { LibSQLStore } from '@mastra/libsql';
+import { TABLE_SPANS, TABLE_THREADS, TABLE_THREAD_STATE } from '@mastra/core/storage';
+import { LibSQLStore, ObservabilityLibSQL } from '@mastra/libsql';
+
+const TRACE_DELETIONS = 'htp_trace_deletions';
 
 export interface DiagnosticBranchPage {
     branches: { traceId: string; spanId: string }[];
     pagination?: { hasMore: boolean };
 }
 
-/** Application-owned reads not provided by the installed LibSQL observability adapter. */
+/** Keep high-volume observability reads, writes, and retention on their own database. */
 export class RuntimeStorage extends LibSQLStore {
+    readonly #primaryClient: Client;
     readonly #diagnosticClient: Client;
+    readonly #telemetryUrl: string;
+    readonly #legacyReadUrl: string;
+    #initialization: Promise<void> | undefined;
+    #cleanup: Promise<void> | undefined;
 
-    public constructor(options: { id: string; path: string }) {
-        const url = pathToFileURL(options.path).href;
+    public constructor(options: { id: string; path: string; telemetryPath?: string }) {
+        const path = pathToFileURL(options.path);
+        const telemetry = pathToFileURL(options.telemetryPath ?? `${options.path}.telemetry`);
+        if (path.href === telemetry.href) {
+            throw new Error('The application and telemetry databases must have different paths.');
+        }
         // Keep the adapter's local-file pragmas and transaction gates intact.
-        super({ id: options.id, url });
-        this.#diagnosticClient = createClient({ url });
+        super({ id: options.id, url: path.href });
+        this.#primaryClient = createClient({ url: path.href, timeout: 5000 });
+        this.#telemetryUrl = telemetry.href;
+        this.#diagnosticClient = createClient({ url: this.#telemetryUrl, timeout: 5000 });
+        this.stores.observability = new ObservabilityLibSQL({ client: this.#diagnosticClient });
+        path.searchParams.set('mode', 'ro');
+        this.#legacyReadUrl = path.href;
+    }
+
+    public override init(): Promise<void> {
+        this.#initialization ??= this.#initialize().catch((error: unknown) => {
+            this.#initialization = undefined;
+            throw error;
+        });
+        return this.#initialization;
+    }
+
+    async #initialize(): Promise<void> {
+        await this.#diagnosticClient.execute('PRAGMA journal_mode = WAL');
+        // Sync the destination before removing the legacy table from another file.
+        await this.#diagnosticClient.execute('PRAGMA synchronous = FULL');
+        await super.init();
+        // The SDK's thread index covers root spans only. Diagnostic exports also
+        // page through descendant spans, so cover the filters and sort together.
+        await this.#diagnosticClient.execute(`
+            CREATE INDEX IF NOT EXISTS htp_diagnostic_span_lookup_idx
+            ON "${TABLE_SPANS}" (threadId, resourceId, startedAt, traceId, spanId)
+        `);
+        await this.#diagnosticClient.execute(`
+            CREATE INDEX IF NOT EXISTS "idx_retention_${TABLE_SPANS}_startedAt"
+            ON "${TABLE_SPANS}" (startedAt)
+        `);
+        const hasLegacySpans = await this.#copyLegacySpans();
+        await this.#diagnosticClient.execute('PRAGMA synchronous = NORMAL');
+
+        // Keep the cleanup request in the conversation deletion transaction.
+        // Thread metadata can be legacy JSON text or SQLite JSONB (flag 8).
+        await this.#primaryClient.batch(
+            [
+                `CREATE TABLE IF NOT EXISTS "${TRACE_DELETIONS}" (
+                    threadId TEXT NOT NULL,
+                    resourceId TEXT NOT NULL,
+                    PRIMARY KEY (threadId, resourceId)
+                )`,
+                'DROP TRIGGER IF EXISTS htp_delete_conversation_diagnostics',
+                `CREATE TRIGGER IF NOT EXISTS htp_queue_conversation_diagnostics_deletion
+                 AFTER DELETE ON "${TABLE_THREADS}"
+                 BEGIN
+                     INSERT OR IGNORE INTO "${TRACE_DELETIONS}" (threadId, resourceId)
+                     SELECT id, OLD.resourceId FROM (
+                         WITH RECURSIVE owned_threads(id) AS (
+                             SELECT OLD.id
+                             UNION
+                             SELECT child.id FROM "${TABLE_THREADS}" AS child
+                             JOIN owned_threads AS parent
+                               ON json_extract(CASE WHEN json_valid(child.metadata, 9) THEN child.metadata END, '$.parentThreadId') = parent.id
+                             WHERE child.resourceId = OLD.resourceId
+                               AND json_extract(CASE WHEN json_valid(child.metadata, 9) THEN child.metadata END, '$.forkedSubagent') = 1
+                         )
+                         SELECT id FROM owned_threads
+                     );
+                     DELETE FROM "${TABLE_THREAD_STATE}" WHERE threadId = OLD.id;
+                 END`,
+                ...(hasLegacySpans ? [`DROP TABLE IF EXISTS "${TABLE_SPANS}"`] : []),
+            ],
+            'write',
+        );
+    }
+
+    async #copyLegacySpans(): Promise<boolean> {
+        const legacy = await this.#primaryClient.execute(`PRAGMA table_info("${TABLE_SPANS}")`);
+        if (!legacy.rows.length) {
+            return false;
+        }
+        const target = await this.#diagnosticClient.execute(`PRAGMA table_info("${TABLE_SPANS}")`);
+        const targetColumns = new Set(target.rows.map((row) => row.name));
+        const columns = legacy.rows
+            .map(({ name }) => {
+                if (typeof name !== 'string' || !targetColumns.has(name)) {
+                    throw new Error('The legacy trace schema has a column the telemetry database cannot preserve.');
+                }
+                return `"${name.replaceAll('"', '""')}"`;
+            })
+            .join(', ');
+
+        await this.#diagnosticClient.execute({
+            sql: 'ATTACH DATABASE ? AS legacy_telemetry',
+            args: [this.#legacyReadUrl],
+        });
+        try {
+            await this.#diagnosticClient.execute(`
+                INSERT INTO main."${TABLE_SPANS}" (${columns})
+                SELECT ${columns} FROM legacy_telemetry."${TABLE_SPANS}" WHERE true
+                ON CONFLICT DO NOTHING
+            `);
+            const missing = await this.#diagnosticClient.execute(`
+                SELECT 1 FROM legacy_telemetry."${TABLE_SPANS}" AS source
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM main."${TABLE_SPANS}" AS destination
+                    WHERE destination.traceId = source.traceId AND destination.spanId = source.spanId
+                ) LIMIT 1
+            `);
+            if (missing.rows.length) {
+                throw new Error('Some legacy traces are missing from the telemetry database.');
+            }
+            return true;
+        } finally {
+            await this.#diagnosticClient.execute('DETACH DATABASE legacy_telemetry');
+        }
+    }
+
+    public flushDeletedTelemetry(): Promise<void> {
+        this.#cleanup ??= this.#deleteQueuedTelemetry().finally(() => {
+            this.#cleanup = undefined;
+        });
+        return this.#cleanup;
+    }
+
+    async #deleteQueuedTelemetry(): Promise<void> {
+        const { rows } = await this.#primaryClient.execute(
+            `SELECT threadId, resourceId FROM "${TRACE_DELETIONS}" LIMIT 100`,
+        );
+        if (!rows.length) {
+            return;
+        }
+        const threads = rows.map(({ threadId, resourceId }) => {
+            if (typeof threadId !== 'string' || typeof resourceId !== 'string') {
+                throw new Error('Invalid queued telemetry deletion.');
+            }
+            return { threadId, resourceId };
+        });
+        // Make the deletion durable before acknowledging it in the other database.
+        // Use a separate connection to keep the trace exporter's normal sync policy.
+        const cleanupClient = createClient({ url: this.#telemetryUrl, timeout: 5000 });
+        try {
+            await cleanupClient.execute('PRAGMA synchronous = FULL');
+            // Follow descendants even when they have no thread ID or use another resource.
+            await cleanupClient.execute({
+                sql: `WITH RECURSIVE deleted(threadId, resourceId) AS (VALUES ${threads.map(() => '(?, ?)').join(', ')}),
+                      branch(traceId, spanId) AS (
+                          SELECT span.traceId, span.spanId FROM deleted
+                          JOIN "${TABLE_SPANS}" AS span USING (threadId, resourceId)
+                          UNION
+                          SELECT child.traceId, child.spanId FROM branch AS parent
+                          JOIN "${TABLE_SPANS}" AS child ON child.traceId = parent.traceId AND child.parentSpanId = parent.spanId
+                      )
+                      DELETE FROM "${TABLE_SPANS}" WHERE (traceId, spanId) IN (SELECT traceId, spanId FROM branch)`,
+                args: threads.flatMap(({ threadId, resourceId }) => [threadId, resourceId]),
+            });
+        } finally {
+            cleanupClient.close();
+        }
+        await this.#primaryClient.batch(
+            threads.map(({ threadId, resourceId }) => ({
+                sql: `DELETE FROM "${TRACE_DELETIONS}" WHERE threadId = ? AND resourceId = ?`,
+                args: [threadId, resourceId],
+            })),
+            'write',
+        );
     }
 
     public override async close(): Promise<void> {
@@ -24,6 +192,7 @@ export class RuntimeStorage extends LibSQLStore {
             await super.close();
         } finally {
             this.#diagnosticClient.close();
+            this.#primaryClient.close();
         }
     }
 
