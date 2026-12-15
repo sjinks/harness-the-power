@@ -607,6 +607,14 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             transitionsTo: 'build',
             metadata: { kind: 'builtin' },
         },
+        {
+            id: 'review',
+            name: BUILTIN_AGENTS.review.name,
+            description: BUILTIN_AGENTS.review.description,
+            instructions: BUILTIN_AGENTS.review.instructions,
+            availableTools: resolveToolRefs(BUILTIN_AGENTS.review.tools, builtinToolWorld.known, new Set()) ?? [],
+            metadata: { kind: 'builtin' },
+        },
         ...customModes,
     ];
 

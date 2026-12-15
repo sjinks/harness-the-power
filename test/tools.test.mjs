@@ -87,8 +87,8 @@ describe('the tools of the modes', () => {
         assert.equal(result.ok, true, JSON.stringify(result));
         const modes = result.modes.map((mode) => mode.modeId);
         // The built-in modes come first, in the controller's order; then every custom agent there is a file for.
-        assert.deepEqual(modes.slice(0, 3), ['build', 'ask', 'plan']);
-        assert.deepEqual([...modes.slice(3)].sort(), [
+        assert.deepEqual(modes.slice(0, 4), ['build', 'ask', 'plan', 'review']);
+        assert.deepEqual([...modes.slice(4)].sort(), [
             'agent:bare',
             'agent:chain-a',
             'agent:chain-b',
@@ -119,6 +119,31 @@ describe('the tools of the modes', () => {
                 `the tools listed for ${mode.modeId} are those a run in it is offered`,
             );
         }
+    });
+
+    it('offers reading, clarification and shell tools to the model in Review mode', async () => {
+        const session = await runtime.call('POST', '/htp/sessions', {
+            workspacePath: workspace.root,
+            modelId: SCRIPTED,
+            modeId: 'review',
+        });
+        const offered = (await answerOf(session, '[mock:tools]')).split('\n').filter(Boolean).sort();
+        assert.deepEqual(offered, [
+            'ask_user',
+            'execute_command',
+            'file_info',
+            'find_files',
+            'get_process_output',
+            'kill_process',
+            'lsp_diagnostics',
+            'lsp_inspect',
+            'read_external_file',
+            'search_content',
+            'skill',
+            'skill_read',
+            'skill_search',
+            'view',
+        ]);
     });
 
     it('gives an agent with an empty tool list no tool at all', async () => {

@@ -36,6 +36,7 @@ const settingsSchema = z
         senderIds: [...new Set(senderIds ?? (senderId ? [senderId] : []))],
     }));
 type Settings = z.infer<typeof settingsSchema>;
+type TelegramRequest = { kind: 'new' } | { kind: 'message' | 'review'; content: string };
 type ToolApproval = Extract<AgentControllerEvent, { type: 'tool_approval_required' }>;
 interface PendingApproval {
     owner: string;
@@ -53,7 +54,13 @@ interface Connection {
 
 const DEFAULTS: Settings = { enabled: false, senderIds: [], workspacePath: '', modeId: 'build' };
 const MAX_TASKS = 4;
-const COMMAND_MESSAGE = z.object({ date: z.number(), chat: z.object({ id: z.number(), type: z.literal('private') }) });
+const REVIEW_COMMAND = { command: 'review', description: 'Review a pull request, merge request, or diff' };
+const BOT_COMMANDS = [{ command: 'new', description: 'Start a fresh agent conversation' }, REVIEW_COMMAND];
+const COMMAND_MESSAGE = z.object({
+    message_id: z.number().int().positive(),
+    date: z.number(),
+    chat: z.object({ id: z.number(), type: z.literal('private') }),
+});
 
 function watchTask(
     session: Session,
@@ -306,7 +313,7 @@ export class TelegramService {
                         owner,
                         botId,
                         thread.id,
-                        content,
+                        content === '/new' ? { kind: 'new' } : { kind: 'message', content },
                         async (reply) => {
                             await adapter.postMessage(thread.id, reply, message.id);
                         },
@@ -314,7 +321,7 @@ export class TelegramService {
                     );
                 }
             });
-            chat.onSlashCommand('/new', async (event) => {
+            chat.onSlashCommand(['/new', '/review'], async (event) => {
                 const message = COMMAND_MESSAGE.safeParse(event.raw);
                 const owner = event.user.userId;
                 if (
@@ -324,9 +331,27 @@ export class TelegramService {
                     String(message.data.chat.id) === owner &&
                     message.data.date * 1000 >= startedAt
                 ) {
-                    await this.#accept(connection, owner, botId, event.channel.id, '/new', async (reply) => {
+                    const send: TelegramReply = async (reply) => {
                         await adapter.postMessage(event.channel.id, reply);
-                    });
+                    };
+                    if (event.command === '/review' && !event.text.trim()) {
+                        await this.#deliver(
+                            connection,
+                            event.channel.id,
+                            'Send /review followed by a pull request or merge request link, a diff, or a readable patch path.',
+                            send,
+                        );
+                        return;
+                    }
+                    await this.#accept(
+                        connection,
+                        owner,
+                        botId,
+                        event.channel.id,
+                        event.command === '/review' ? { kind: 'review', content: event.text } : { kind: 'new' },
+                        send,
+                        (emoji) => adapter.addReaction(event.channel.id, String(message.data.message_id), emoji),
+                    );
                 }
             });
             chat.onAction(['approve', 'deny'], async (event) => {
@@ -383,15 +408,21 @@ export class TelegramService {
         const { result: commands } = z
             .object({ ok: z.literal(true), result: z.array(command) })
             .parse(await response.json());
-        if (commands.some(({ command }) => command === 'new')) {
+        const missing = BOT_COMMANDS.filter((entry) => !commands.some(({ command }) => command === entry.command));
+        const next = commands.map((entry) =>
+            entry.command === REVIEW_COMMAND.command &&
+            entry.description === 'Review a GitHub PR or diff in a fresh session'
+                ? REVIEW_COMMAND
+                : entry,
+        );
+        next.push(...missing);
+        if (isDeepStrictEqual(next, commands)) {
             return;
         }
         const updated = await fetch(`${baseUrl}/setMyCommands`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                commands: [...commands, { command: 'new', description: 'Start a fresh agent conversation' }],
-            }),
+            body: JSON.stringify({ commands: next }),
             signal,
             redirect: 'error',
         });
@@ -446,9 +477,9 @@ export class TelegramService {
         owner: string,
         botId: string,
         telegramThreadId: string,
-        content: string,
+        request: TelegramRequest,
         send: TelegramReply,
-        acknowledge?: (emoji: string) => Promise<void>,
+        acknowledge: (emoji: string) => Promise<void>,
     ): Promise<void> {
         const post: TelegramReply = (text) => this.#deliver(connection, telegramThreadId, text, send);
         if (connection.lifetime.signal.aborted) {
@@ -462,7 +493,7 @@ export class TelegramService {
             await post('The app already has four Telegram tasks in progress. Try again after one finishes.');
             return;
         }
-        const { workspacePath, modeId } = this.#settings;
+        const { workspacePath, modeId: configuredMode } = this.#settings;
         const useScratch = workspacePath === this.#scratchPath;
         const openWorkspace = useScratch ? undefined : this.#workspaces.find(workspacePath || undefined);
         if (!useScratch && !openWorkspace) {
@@ -471,7 +502,7 @@ export class TelegramService {
         }
         // Reserve the slot before asynchronous workspace refresh and session creation.
         const progress = new TelegramProgress(post);
-        const reset = content === '/new';
+        const reset = request.kind === 'new';
         let unsubscribe: (() => void) | undefined;
         const reactionLifetime = new AbortController();
         const finish = () => {
@@ -488,7 +519,7 @@ export class TelegramService {
         connection.jobs.set(owner, finish);
         if (!reset) {
             const react = (emoji: string) =>
-                connection.adapter.withSignal(reactionLifetime.signal, async () => acknowledge?.(emoji));
+                connection.adapter.withSignal(reactionLifetime.signal, () => acknowledge(emoji));
             void react('👀').catch(async (error: unknown) => {
                 const isCurrent = () => !connection.lifetime.signal.aborted && connection.jobs.get(owner) === finish;
                 if (!isCurrent()) {
@@ -522,32 +553,64 @@ export class TelegramService {
             const workspace = openWorkspace ?? (await this.openScratchWorkspace());
             connection.lifetime.signal.throwIfAborted();
             await this.#workspaces.refresh(workspace);
+            const conversationFor = (modeId: string) => `${botId}:${owner}:${modeId}`;
+            const configuredConversation = conversationFor(configuredMode);
+            const reviewConversation = conversationFor('review');
+            const threadsFor = (telegramConversation: string) =>
+                workspace.built.controller.queryThreads({
+                    resourceId: workspace.resourceId,
+                    metadata: { telegramConversation },
+                });
+            const [regular, reviews] =
+                request.kind === 'message'
+                    ? await Promise.all([
+                          threadsFor(configuredConversation),
+                          configuredMode === 'review' ? [] : threadsFor(reviewConversation),
+                      ])
+                    : [[], []];
+            const threads = [
+                ...regular,
+                ...reviews.filter(({ metadata }) => {
+                    // Older Review sessions have only a telegramConversation tag.
+                    const startedFrom = metadata?.telegramReviewFrom;
+                    return startedFrom === undefined || startedFrom === configuredConversation;
+                }),
+            ];
+            // Desktop activity on an older session must not change where Telegram follow-ups go.
+            threads.sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime());
+            const latest = threads.at(0);
+            const followsReview = latest?.metadata?.telegramConversation === reviewConversation;
+            const modeId = request.kind === 'review' || followsReview ? 'review' : configuredMode;
+            if (followsReview && configuredMode !== 'review' && latest.metadata?.currentModeId !== 'review') {
+                finish();
+                progress.reply(
+                    'The active review changed modes in Harness the Power. Send /review to start a fresh review or /new to return to your configured mode.',
+                );
+                return;
+            }
             if (
                 !workspace.built.modes.some((mode) => mode.id === modeId) ||
                 workspace.customizations.agents.some((agent) => agent.id === modeId && agent.disabledByUser)
             ) {
                 finish();
-                progress.reply('Select an available agent or mode in Telegram settings and try again.');
+                progress.reply(
+                    modeId === 'review'
+                        ? 'Review mode is unavailable in the selected workspace.'
+                        : 'Select an available agent or mode in Telegram settings and try again.',
+                );
                 return;
             }
             connection.lifetime.signal.throwIfAborted();
-            const telegramConversation = `${botId}:${owner}:${modeId}`;
-            const threads = reset
-                ? []
-                : await workspace.built.controller.queryThreads({
-                      resourceId: workspace.resourceId,
-                      metadata: { telegramConversation },
-                  });
-            // An older session can still be edited from the desktop. Choose by creation time, not last activity.
-            threads.sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime());
-            const latest = threads.at(0);
             const sessionId =
                 latest?.metadata?.currentModeId === modeId
                     ? latest.id
                     : (
                           await this.#workspaces.createSession(
                               { workspacePath: workspace.path, modeId },
-                              { telegramConversation },
+                              {
+                                  telegramConversation: conversationFor(modeId),
+                                  ...(request.kind === 'review' ? { telegramReviewFrom: configuredConversation } : {}),
+                              },
                           )
                       ).id;
             if (reset) {
@@ -555,7 +618,7 @@ export class TelegramService {
                 finish();
                 return;
             }
-            await this.#workspaces.sendMessage(workspace.path, sessionId, content, (live) => {
+            await this.#workspaces.sendMessage(workspace.path, sessionId, request.content, (live) => {
                 connection.lifetime.signal.throwIfAborted();
                 const state = live.displayState.get();
                 if (state.isRunning || state.pendingApprovals.size || state.pendingSuspensions.size) {

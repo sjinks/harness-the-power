@@ -639,7 +639,7 @@ try {
     const modes = await evaluate(
         `[...document.querySelectorAll('#htp-tools-mode option')].map((option) => option.value).join(',')`,
     );
-    if (!/^build,ask,plan(,|$)/.test(modes)) {
+    if (!/^build,ask,plan,review(,|$)/.test(modes)) {
         throw new Error(`The mode filter does not list the modes: ${modes}`);
     }
     await evaluate(
@@ -1199,7 +1199,13 @@ try {
         })()`),
     );
     await waitFor('the agent menu', () => evaluate("!!document.querySelector('[role=menuitem]')"));
-    await click('[role=menuitem]', 'Plan');
+    await click('[role=menuitem]', 'Review');
+    await waitFor('Review selected in the composer', () =>
+        evaluate(`[...document.querySelectorAll('.htp-composer__context .cyber-dropdown__trigger')]
+            .some((button) => button.querySelector('.htp-truncate')?.textContent === 'Review')`),
+    );
+    await click('.htp-composer__context .cyber-dropdown__trigger', 'Review');
+    await waitFor('Plan in the reopened mode picker', () => click('[role=menuitem]', 'Plan'));
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('[mock:plan]');
     await press('Enter', 'Enter', 13);
