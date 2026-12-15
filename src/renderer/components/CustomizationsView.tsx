@@ -434,8 +434,6 @@ function AgentsTable({ app, view, home, open }: ViewProps): React.ReactNode {
                             name={agent.name}
                             detail={[
                                 agent.description,
-                                agent.tools ? `tools: ${agent.tools.join(', ')}` : undefined,
-                                agent.disallowedTools ? `without: ${agent.disallowedTools.join(', ')}` : undefined,
                                 agent.model ? `model: ${agent.model.join(', ')}` : undefined,
                                 agent.hooks ? `hooks: ${agent.hooks.join(', ')}` : undefined,
                             ]
