@@ -100,6 +100,36 @@ test('trace retention defaults to seven days and persists valid changes', async 
     assert.equal(new SettingsStore(path).get().traceRetentionDays, 2);
 });
 
+test('trace retention accepts the maximum and preserves it when an update exceeds it', async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'htp-retention-maximum-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const path = join(home, 'settings.json');
+    const settings = new SettingsStore(path);
+    settings.update({ traceRetentionDays: 3650 });
+    assert.equal(new SettingsStore(path).get().traceRetentionDays, 3650);
+    assert.throws(() => settings.update({ traceRetentionDays: 3651 }), { status: 400 });
+    assert.equal(settings.get().traceRetentionDays, 3650);
+    assert.equal(new SettingsStore(path).get().traceRetentionDays, 3650);
+});
+
+test('trace retention falls back to seven days when stored settings cannot be parsed', async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'htp-retention-malformed-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const path = join(home, 'settings.json');
+    await writeFile(path, '{"traceRetentionDays":3650');
+    assert.equal(new SettingsStore(path).get().traceRetentionDays, 7);
+});
+
+test('an out-of-range stored retention setting falls back without discarding other settings', async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'htp-retention-out-of-range-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const path = join(home, 'settings.json');
+    await writeFile(path, JSON.stringify({ traceRetentionDays: 3651, conversationTracing: true }));
+    const settings = new SettingsStore(path).get();
+    assert.equal(settings.traceRetentionDays, 7);
+    assert.equal(settings.conversationTracing, true);
+});
+
 test('runtime startup moves legacy traces to a separate database and applies retention without moving conversations', async (t) => {
     const home = await mkdtemp(join(tmpdir(), 'htp-retention-runtime-'));
     const path = join(home, 'htp.db');

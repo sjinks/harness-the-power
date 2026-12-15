@@ -63,6 +63,7 @@ export class RuntimeStorage extends LibSQLStore {
 
         // Keep the cleanup request in the conversation deletion transaction.
         // Thread metadata can be legacy JSON text or SQLite JSONB (flag 8).
+        // Match diagnostic exports: a same-resource parentThreadId establishes ownership.
         await this.#primaryClient.batch(
             [
                 `CREATE TABLE IF NOT EXISTS "${TRACE_DELETIONS}" (
@@ -71,7 +72,8 @@ export class RuntimeStorage extends LibSQLStore {
                     PRIMARY KEY (threadId, resourceId)
                 )`,
                 'DROP TRIGGER IF EXISTS htp_delete_conversation_diagnostics',
-                `CREATE TRIGGER IF NOT EXISTS htp_queue_conversation_diagnostics_deletion
+                'DROP TRIGGER IF EXISTS htp_queue_conversation_diagnostics_deletion',
+                `CREATE TRIGGER htp_queue_conversation_diagnostics_deletion
                  AFTER DELETE ON "${TABLE_THREADS}"
                  BEGIN
                      INSERT OR IGNORE INTO "${TRACE_DELETIONS}" (threadId, resourceId)
@@ -83,7 +85,6 @@ export class RuntimeStorage extends LibSQLStore {
                              JOIN owned_threads AS parent
                                ON json_extract(CASE WHEN json_valid(child.metadata, 9) THEN child.metadata END, '$.parentThreadId') = parent.id
                              WHERE child.resourceId = OLD.resourceId
-                               AND json_extract(CASE WHEN json_valid(child.metadata, 9) THEN child.metadata END, '$.forkedSubagent') = 1
                          )
                          SELECT id FROM owned_threads
                      );
