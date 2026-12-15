@@ -34,7 +34,7 @@ export function discoverModelRouters({
     for (const dir of dirs) {
         let files: string[];
         try {
-            files = readdirSync(dir).sort();
+            files = readdirSync(dir).sort((a, b) => Number(a > b) - Number(a < b));
         } catch (error) {
             if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
                 result.diagnostics.push({ path: dir, message: `Cannot list model routers: ${String(error)}` });

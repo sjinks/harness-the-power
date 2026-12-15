@@ -57,7 +57,7 @@ function finish(snapshot: RunStatusSnapshot, kind: RunStopKind, reason: string, 
 function classifyError(current: RunLifecycle): { kind: RunStopKind; reason: string; recoverable: boolean } {
     const reason = current.lastError?.message ?? 'The run ended with an error, but no precise reason was recorded.';
     return {
-        kind: /Execution (?:paused|stalled):/.test(reason) ? 'paused' : 'failed',
+        kind: /Execution (?:paused|stalled):/u.test(reason) ? 'paused' : 'failed',
         reason,
         recoverable: current.lastError?.recoverable ?? true,
     };
@@ -82,7 +82,7 @@ export class RunStatusJournal {
     readonly #pending = new Map<string, { session: Session; snapshot: RunStatusSnapshot }>();
     readonly #onError: (error: unknown) => void;
 
-    constructor(onError: (error: unknown) => void) {
+    public constructor(onError: (error: unknown) => void) {
         this.#onError = onError;
     }
 
@@ -144,7 +144,7 @@ export class RunStatusJournal {
         }
     }
 
-    begin(session: Session, startEvent = false): Promise<void> {
+    public begin(session: Session, startEvent = false): Promise<void> {
         const threadId = session.thread.getId();
         if (threadId) {
             this.#sessions.set(threadId, session);
@@ -178,7 +178,7 @@ export class RunStatusJournal {
         );
     }
 
-    async requestedStop(session: Session, kind: RunStopKind, reason: string): Promise<void> {
+    public async requestedStop(session: Session, kind: RunStopKind, reason: string): Promise<void> {
         await this.#update(session, (snapshot) => {
             if (snapshot.current?.state === 'running' || snapshot.current?.state === 'suspended') {
                 snapshot.current.requestedStop = { kind, reason };
@@ -188,7 +188,7 @@ export class RunStatusJournal {
     }
 
     /** Record native events in order, including failures that occur before an assistant message exists. */
-    event(session: Session, event: AgentControllerEvent): void {
+    public event(session: Session, event: AgentControllerEvent): void {
         if (event.type === 'agent_start') {
             void this.begin(session, true).catch(this.#onError);
             return;
@@ -259,7 +259,7 @@ export class RunStatusJournal {
         }).catch(this.#onError);
     }
 
-    read(session: Session): Promise<RunStatusSnapshot> {
+    public read(session: Session): Promise<RunStatusSnapshot> {
         return this.#update(session, async (snapshot) => {
             if (snapshot.current?.state === 'running' && snapshot.current.runtimeId !== RUNTIME_ID) {
                 finish(
@@ -276,6 +276,15 @@ export class RunStatusJournal {
             ) {
                 // Older sessions have no application marker; use native stored error metadata where available.
                 const messages = await session.thread.listActiveMessages({ limit: 20 });
+                const currentSnapshot: RunStatusSnapshot = snapshot;
+                if (
+                    currentSnapshot.current ||
+                    session.run.isRunning() ||
+                    session.approval.isArmed() ||
+                    session.suspensions.hasPending()
+                ) {
+                    return structuredClone(snapshot);
+                }
                 const last = messages.at(-1);
                 const metadata = last?.role === 'assistant' ? last.content.metadata : undefined;
                 const reason = typeof metadata?.errorMessage === 'string' ? metadata.errorMessage : undefined;
@@ -290,22 +299,22 @@ export class RunStatusJournal {
                         stopReason === 'aborted' ||
                         (incomplete && (!stopReason || stopReason === 'tool-calls' || stopReason === 'tool_use')))
                 ) {
-                    snapshot.current = {
+                    currentSnapshot.current = {
                         id: `legacy:${last.id}`,
                         runtimeId: RUNTIME_ID,
                         startedAt: new Date(last.createdAt).toISOString(),
                         state: 'running',
                     };
                     if (reason || stopReason === 'error') {
-                        snapshot.current.lastError = {
+                        currentSnapshot.current.lastError = {
                             message: reason ?? 'The run ended with an error, but no precise reason was recorded.',
                             recoverable: true,
                         };
-                        const error = classifyError(snapshot.current);
-                        finish(snapshot, error.kind, error.reason, error.recoverable);
+                        const error = classifyError(currentSnapshot.current);
+                        finish(currentSnapshot, error.kind, error.reason, error.recoverable);
                     } else {
                         finish(
-                            snapshot,
+                            currentSnapshot,
                             'interrupted',
                             'The previous run has no recorded completion or precise stop reason. Review pending work before continuing.',
                         );
@@ -316,7 +325,7 @@ export class RunStatusJournal {
         });
     }
 
-    async interrupt(session: Session, reason: string): Promise<void> {
+    public async interrupt(session: Session, reason: string): Promise<void> {
         await this.#update(session, (snapshot) => {
             if (snapshot.current?.state === 'running') {
                 finish(snapshot, 'interrupted', reason);
@@ -325,7 +334,7 @@ export class RunStatusJournal {
         });
     }
 
-    async interruptResource(resourceId: string | undefined, reason: string): Promise<void> {
+    public async interruptResource(resourceId: string | undefined, reason: string): Promise<void> {
         for (const [threadId, session] of this.#sessions) {
             if (resourceId === undefined || session.identity.getResourceId() === resourceId) {
                 try {
@@ -339,7 +348,7 @@ export class RunStatusJournal {
         }
     }
 
-    async flush(): Promise<void> {
+    public async flush(): Promise<void> {
         await Promise.all([...this.#writes.values()]);
         await Promise.all([...this.#pending.values()].map(({ session }) => this.#update(session, () => undefined)));
     }

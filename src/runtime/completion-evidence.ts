@@ -93,18 +93,23 @@ function resolveReference(
         ),
     );
     if (!invocations.length) {
+        let integrity: ResolvedGoalEvidence['integrity'] = 'missing';
+        let detail = 'No matching result was found in the bounded legacy window.';
+        if (archiveUnavailable) {
+            integrity = 'unavailable';
+            detail = 'Recorded-message storage could not be read.';
+        } else {
+            if (!reference.messageId && legacyTruncated) {
+                integrity = 'not_found_in_window';
+            }
+            if (reference.messageId) {
+                detail = 'The referenced message or tool result is absent.';
+            }
+        }
         return {
             ...base,
-            integrity: archiveUnavailable
-                ? 'unavailable'
-                : !reference.messageId && legacyTruncated
-                  ? 'not_found_in_window'
-                  : 'missing',
-            detail: archiveUnavailable
-                ? 'Recorded-message storage could not be read.'
-                : reference.messageId
-                  ? 'The referenced message or tool result is absent.'
-                  : 'No matching result was found in the bounded legacy window.',
+            integrity,
+            detail,
         };
     }
     if (invocations.length > 1) {
@@ -140,10 +145,16 @@ function resolveReference(
         result.success === false ||
         !!result.error ||
         (exitCode !== undefined && exitCode !== 0);
+    let classification: ResolvedGoalEvidence['classification'] = 'unclassified';
+    if (failed) {
+        classification = 'reported_failure';
+    } else if (exitCode === 0) {
+        classification = 'exited_zero';
+    }
     return {
         ...base,
         integrity: 'matched',
-        classification: failed ? 'reported_failure' : exitCode === 0 ? 'exited_zero' : 'unclassified',
+        classification,
         exitCode,
         resultExcerpt: excerpt(invocation.result),
     };
@@ -154,12 +165,12 @@ export class CompletionEvidence {
     readonly #storage: MastraCompositeStore;
     readonly #progress: GoalProgress;
 
-    constructor(storage: MastraCompositeStore, progress: GoalProgress) {
+    public constructor(storage: MastraCompositeStore, progress: GoalProgress) {
         this.#storage = storage;
         this.#progress = progress;
     }
 
-    async summary(threadId: string, live?: LiveEvidenceMessages): Promise<CompletionEvidenceSummary> {
+    public async summary(threadId: string, live?: LiveEvidenceMessages): Promise<CompletionEvidenceSummary> {
         const empty = (state: CompletionEvidenceSummary['state'], nextCheck: string): CompletionEvidenceSummary => ({
             state,
             criteria: [],
@@ -251,7 +262,11 @@ export class CompletionEvidence {
                         detail: 'The referenced message belongs to a different thread.',
                     };
                 }
-                candidates = current ? [current] : stored ? [stored] : [];
+                if (current) {
+                    candidates = [current];
+                } else {
+                    candidates = stored ? [stored] : [];
+                }
                 location = current ? 'live' : 'archive';
             } else {
                 candidates = [...new Map([...legacy, ...scopedLive].map((message) => [message.id, message])).values()];
@@ -290,7 +305,7 @@ export class CompletionEvidence {
         };
     }
 
-    async tools(requestContext?: RequestContext): Promise<ToolsInput> {
+    public async tools(requestContext?: RequestContext): Promise<ToolsInput> {
         const threadId = mainThread(requestContext);
         if (!threadId) {
             return {};

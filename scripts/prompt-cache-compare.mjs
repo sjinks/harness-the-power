@@ -88,7 +88,12 @@ export async function runPromptCacheComparison({ model, tokenBudget, requests = 
         report.trials.push(trial);
         // Keep identical calls adjacent, then append once, then repeat the appended input: A, A, B, B.
         const appended = index % 4 >= 2;
-        trial.control = index % 4 === 0 ? 'baseline' : index % 4 === 2 ? 'append-only' : 'identical';
+        trial.control = 'identical';
+        if (index % 4 === 0) {
+            trial.control = 'baseline';
+        } else if (index % 4 === 2) {
+            trial.control = 'append-only';
+        }
         const prompt = appended
             ? [...base, { role: 'user', content: [{ type: 'text', text: 'Still reply with exactly OK.' }] }]
             : base;

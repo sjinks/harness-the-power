@@ -86,7 +86,7 @@ export function TelegramSettingsForm({
         try {
             const saved = await app.api.updateTelegramSettings({
                 enabled: token === '' ? false : enabled,
-                senderIds: senderText.split(/[,\s]+/).filter(Boolean),
+                senderIds: senderText.split(/[,\s]+/u).filter(Boolean),
                 workspacePath,
                 modeId,
                 botToken: token,
@@ -214,7 +214,9 @@ export function TelegramSettingsForm({
                         <button
                             type="button"
                             className="cyber-btn cyber-btn--ghost cyber-btn--sm"
-                            onClick={() => void save('')}
+                            onClick={() => {
+                                void save('');
+                            }}
                         >
                             Remove bot token
                         </button>
@@ -229,7 +231,9 @@ export function TelegramSettingsForm({
                         <button
                             type="button"
                             className="cyber-btn cyber-btn--ghost cyber-btn--sm"
-                            onClick={() => void refreshFailures()}
+                            onClick={() => {
+                                void refreshFailures();
+                            }}
                         >
                             Refresh
                         </button>
@@ -249,7 +253,9 @@ export function TelegramSettingsForm({
                                     <button
                                         type="button"
                                         className="cyber-btn cyber-btn--ghost cyber-btn--sm"
-                                        onClick={() => void copyReply(message)}
+                                        onClick={() => {
+                                            void copyReply(message);
+                                        }}
                                     >
                                         Copy reply
                                     </button>

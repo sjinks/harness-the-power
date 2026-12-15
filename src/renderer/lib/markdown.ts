@@ -55,7 +55,7 @@ const ALIASES: Record<string, string> = {
 };
 
 function escapeHtml(text: string): string {
-    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return text.replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;').replace(/"/gu, '&quot;');
 }
 
 marked.use({
@@ -70,20 +70,21 @@ marked.use({
             return `<a href="${fileLinkHref(href)}"${tooltip}>${this.parser.parseInline(tokens)}</a>`;
         },
         code({ text, lang }) {
-            const requested = lang?.split(/\s+/)[0]?.toLowerCase();
+            const requested = lang?.split(/\s+/u)[0]?.toLowerCase();
             const known =
                 requested && hljs.getLanguage(ALIASES[requested] ?? requested)
                     ? (ALIASES[requested] ?? requested)
                     : undefined;
             const highlighted = known ? hljs.highlight(text, { language: known }).value : escapeHtml(text);
             const label = escapeHtml(known ?? requested ?? 'text');
-            return `<div class="md-code"><div class="md-code__bar"><span>${label}</span><button type="button" class="md-code__copy">Copy</button></div><pre><code class="hljs${known ? ` language-${known}` : ''}">${highlighted}</code></pre></div>`;
+            const language = known ? ` language-${known}` : '';
+            return `<div class="md-code"><div class="md-code__bar"><span>${label}</span><button type="button" class="md-code__copy">Copy</button></div><pre><code class="hljs${language}">${highlighted}</code></pre></div>`;
         },
     },
 });
 
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
-    if (node.tagName === 'A' && /^https?:\/\//i.test(node.getAttribute('href') ?? '')) {
+    if (node.tagName === 'A' && /^https?:\/\//u.test((node.getAttribute('href') ?? '').toLowerCase())) {
         node.setAttribute('target', '_blank');
         node.setAttribute('rel', 'noopener noreferrer');
     }

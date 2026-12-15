@@ -60,28 +60,13 @@ export interface RunningRuntime {
     shutdown: () => Promise<void>;
 }
 
-/**
- * The agent runtime: one Mastra instance with storage, memory and one AgentController per workspace, served over
- * HTTP on loopback. It has no Electron dependency, so it also runs headless for tests and CLI use.
- */
-export async function startRuntime(options: RuntimeOptions): Promise<RunningRuntime> {
-    if (options.logLevel) {
-        setLogLevel(options.logLevel);
-    }
-    const log = createLogger('runtime');
-    const paths = options.dataDir
-        ? { ...resolvePaths(), dataDir: options.dataDir, appRoot: options.appRoot ?? resolvePaths().appRoot }
-        : resolvePaths();
-    if (options.appRoot) {
-        paths.appRoot = options.appRoot;
-    }
-    mkdirSync(paths.dataDir, { recursive: true });
-    const diagnosticAttachmentRoot = await initializeDiagnosticAttachmentRoot(paths.dataDir);
+function readAppVersion(appRoot: string): string {
     try {
-        return await startInitializedRuntime(options, paths, log, diagnosticAttachmentRoot);
-    } catch (error) {
-        await diagnosticAttachmentRoot.handle?.close();
-        throw error;
+        const parsed: unknown = JSON.parse(readFileSync(join(appRoot, 'package.json'), 'utf8'));
+        const version = (parsed as { version?: unknown }).version;
+        return typeof version === 'string' ? version : '0.0.0';
+    } catch {
+        return '0.0.0';
     }
 }
 
@@ -258,7 +243,7 @@ async function startInitializedRuntime(
     }
     const port = (http.address() as { port: number }).port;
 
-    services.mcp = new McpManager({
+    const mcp = new McpManager({
         oauthRedirectUrl: `http://127.0.0.1:${port}/oauth/callback`,
         tokenDir: join(paths.dataDir, 'mcp-oauth'),
         legacyWorkspacePaths: (config) => {
@@ -296,12 +281,14 @@ async function startInitializedRuntime(
             });
         },
     });
+    const initializedServices = services;
+    initializedServices.mcp = mcp;
     services.workspaces = new WorkspaceManager({
         mastra,
         storage,
         memory,
         agentMemory: services.agentMemory,
-        mcp: services.mcp,
+        mcp,
         ollama,
         gateways,
         modelDisplayName: chatGpt && ((modelId) => chatGpt.displayName(modelId)),
@@ -367,12 +354,27 @@ async function startInitializedRuntime(
     };
 }
 
-function readAppVersion(appRoot: string): string {
+/**
+ * The agent runtime: one Mastra instance with storage, memory and one AgentController per workspace, served over
+ * HTTP on loopback. It has no Electron dependency, so it also runs headless for tests and CLI use.
+ */
+export async function startRuntime(options: RuntimeOptions): Promise<RunningRuntime> {
+    if (options.logLevel) {
+        setLogLevel(options.logLevel);
+    }
+    const log = createLogger('runtime');
+    const paths = options.dataDir
+        ? { ...resolvePaths(), dataDir: options.dataDir, appRoot: options.appRoot ?? resolvePaths().appRoot }
+        : resolvePaths();
+    if (options.appRoot) {
+        paths.appRoot = options.appRoot;
+    }
+    mkdirSync(paths.dataDir, { recursive: true });
+    const diagnosticAttachmentRoot = await initializeDiagnosticAttachmentRoot(paths.dataDir);
     try {
-        const parsed: unknown = JSON.parse(readFileSync(join(appRoot, 'package.json'), 'utf8'));
-        const version = (parsed as { version?: unknown }).version;
-        return typeof version === 'string' ? version : '0.0.0';
-    } catch {
-        return '0.0.0';
+        return await startInitializedRuntime(options, paths, log, diagnosticAttachmentRoot);
+    } catch (error) {
+        await diagnosticAttachmentRoot.handle?.close();
+        throw error;
     }
 }

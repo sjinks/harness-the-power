@@ -4,7 +4,7 @@ const nonempty = z.string().trim().min(1);
 const optionalText = z.string().trim().optional();
 const modelId = nonempty
     .regex(/^[^/\s]+\/[^/\s]\S*$/u, 'Use an exact provider/model ID')
-    .refine((id) => !/^(?:router|model-router)(?:[:/])/i.test(id), 'Model routers cannot reference other routers');
+    .refine((id) => !/^(?:router|model-router)(?:[:/])/iu.test(id), 'Model routers cannot reference other routers');
 const route = z.strictObject({
     name: nonempty,
     model: z.union([modelId, z.array(modelId).min(1)]),

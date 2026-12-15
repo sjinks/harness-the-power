@@ -36,27 +36,13 @@ export async function collectFileContext(workspacePath: string, requested: unkno
         throw new RouteError('Secure file-context collection currently requires Linux with /proc mounted.', 400);
     }
     const root = resolve(workspacePath);
-    const selections = [...new Set(requested.map((path) => resolve(path)))].sort();
+    const selections = [...new Set(requested.map((path) => resolve(path)))].sort(
+        (a, b) => Number(a > b) - Number(a < b),
+    );
     for (const path of selections) {
         if (!inside(root, path)) {
             throw new RouteError('Context selections must be inside the current workspace.', 403);
         }
-    }
-    const rootDirectory = await open(root, READ_FLAGS | constants.O_DIRECTORY);
-    try {
-        // All descendant lookups use a retained directory descriptor, never the original ancestor path.
-        // The configured root's ancestors and the mount namespace are trusted by the application.
-        try {
-            await lstat(descriptorPath(rootDirectory));
-        } catch {
-            throw new RouteError(
-                'Secure file-context collection requires an accessible /proc descriptor filesystem.',
-                400,
-            );
-        }
-        return await collect(rootDirectory);
-    } finally {
-        await rootDirectory.close();
     }
 
     async function collect(anchor: FileHandle): Promise<FileContextSnapshot> {
@@ -275,5 +261,21 @@ export async function collectFileContext(workspacePath: string, requested: unkno
             );
         }
         return snapshot;
+    }
+    const rootDirectory = await open(root, READ_FLAGS | constants.O_DIRECTORY);
+    try {
+        // All descendant lookups use a retained directory descriptor, never the original ancestor path.
+        // The configured root's ancestors and the mount namespace are trusted by the application.
+        try {
+            await lstat(descriptorPath(rootDirectory));
+        } catch {
+            throw new RouteError(
+                'Secure file-context collection requires an accessible /proc descriptor filesystem.',
+                400,
+            );
+        }
+        return await collect(rootDirectory);
+    } finally {
+        await rootDirectory.close();
     }
 }

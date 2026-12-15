@@ -10,11 +10,13 @@ const renderer = join(process.cwd(), 'src', 'renderer');
 function sources(folder) {
     return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
         const path = join(folder, entry.name);
-        return entry.isDirectory()
-            ? sources(path)
-            : /\.(ts|tsx)$/.test(entry.name)
-              ? [[path, readFileSync(path, 'utf8')]]
-              : [];
+        if (entry.isDirectory()) {
+            return sources(path);
+        }
+        if (/\.(ts|tsx)$/.test(entry.name)) {
+            return [[path, readFileSync(path, 'utf8')]];
+        }
+        return [];
     });
 }
 

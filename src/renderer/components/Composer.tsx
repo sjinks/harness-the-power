@@ -89,7 +89,7 @@ function buildCommands(state: AppState, skills: SkillInfo[], selectMode: (modeId
 /** Turns `/skill-name request` into an explicit request to use that skill, as Copilot's slash invocation does. */
 function expandSlash(text: string, skills: SkillInfo[]): string {
     // The name, then everything else, which is trimmed below. The two character classes do not overlap, so nothing backtracks.
-    const match = /^\/([a-z0-9_-]+)([^a-z0-9_-][\s\S]*)?$/.exec(text);
+    const match = /^\/([a-z0-9_-]+)([^a-z0-9_-][\s\S]*)?$/u.exec(text);
     if (!match) {
         return text;
     }
@@ -97,7 +97,7 @@ function expandSlash(text: string, skills: SkillInfo[]): string {
     if (!skill) {
         return text;
     }
-    const request = (match[2] ?? '').trim();
+    const request = (match.at(2) ?? '').trim();
     return [
         `Use the \`${skill.name}\` skill for this request: load it with the \`skill\` tool and follow its instructions.`,
         request,
@@ -148,7 +148,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             ),
         [state.customizations],
     );
-    const slash = dismissed ? null : /^\/([a-zA-Z0-9:_-]*)$/.exec(text);
+    const slash = dismissed ? null : /^\/([a-zA-Z0-9:_-]*)$/u.exec(text);
     const query = slash?.[1].toLowerCase() ?? '';
 
     const selectMode = (modeId: string): void => {
@@ -185,15 +185,6 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         : [];
     const threadId = session?.connection.threadId;
     const commandProgress = threadId && state.commandProgress.get(threadId);
-    const selectCommand = (command: SlashCommand): void => {
-        const action = SESSION_COMMANDS.some(({ id }) => id === command.id);
-        if (action) {
-            void submit(false, command.id);
-        } else {
-            setText(command.apply(text));
-            setDismissed(true);
-        }
-    };
 
     const submit = async (steer = false, input = text): Promise<void> => {
         const raw = input.trim();
@@ -210,7 +201,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         ) {
             return;
         }
-        const [name] = raw.split(/\s/, 1);
+        const [name] = raw.split(/\s/u, 1);
         const command = SESSION_COMMANDS.find(({ id }) => id === name.toLowerCase());
         if (command) {
             if (routerId && command.id === '/daybreak') {
@@ -238,12 +229,14 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     !(command.id === '/export' && args.toLowerCase() === 'debug')) ||
                 (args && command.id !== '/export' && command.id !== '/goal' && command.id !== '/context')
             ) {
-                const detail =
-                    !session || !threadId
-                        ? 'Open a conversation first.'
-                        : running
-                          ? 'Wait for the current turn to finish.'
-                          : `${command.id} takes no arguments.`;
+                let detail;
+                if (!session || !threadId) {
+                    detail = 'Open a conversation first.';
+                } else if (running) {
+                    detail = 'Wait for the current turn to finish.';
+                } else {
+                    detail = `${command.id} takes no arguments.`;
+                }
                 app.toast('info', detail);
                 return;
             }
@@ -289,6 +282,16 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             app.fail(error, steer ? 'Steering the agent' : 'Sending the message');
         } finally {
             finishComposerSubmission(app, scope, request);
+        }
+    };
+
+    const selectCommand = (command: SlashCommand): void => {
+        const action = SESSION_COMMANDS.some(({ id }) => id === command.id);
+        if (action) {
+            void submit(false, command.id);
+        } else {
+            setText(command.apply(text));
+            setDismissed(true);
         }
     };
 
@@ -465,6 +468,41 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         </Dropdown>
     );
 
+    function goalLabel(current: NonNullable<typeof goal>): string {
+        if (current.waitingForUser) {
+            return 'Goal waiting for input';
+        }
+        return current.status === 'done' ? 'Goal completed' : `Goal ${current.status}`;
+    }
+
+    function composerHint(): React.ReactNode {
+        if (commandProgress) {
+            return (
+                <>
+                    <Spinner /> {commandProgress}
+                </>
+            );
+        }
+        if (session?.view.status === 'error') {
+            return 'Reconnecting…';
+        }
+        if (submitting || session?.view.submitting) {
+            return (
+                <>
+                    <Spinner /> Preparing the request…
+                </>
+            );
+        }
+        if (running) {
+            return (
+                <>
+                    <Spinner /> Enter queues · Ctrl/⌘+Enter steers
+                </>
+            );
+        }
+        return 'Enter to send · Shift+Enter for a new line · / for commands';
+    }
+
     return (
         <div className={`htp-composer ${session ? '' : 'htp-composer--welcome'}`}>
             <div className="htp-composer__context">
@@ -504,20 +542,14 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     className="htp-goal"
                     type="button"
                     title={goal.objective}
-                    onClick={() =>
-                        void runGoalCommand(app, session?.connection, 'status').catch((error: unknown) =>
+                    onClick={() => {
+                        runGoalCommand(app, session.connection, 'status').catch((error: unknown) =>
                             app.fail(error, 'Viewing the goal'),
-                        )
-                    }
+                        );
+                    }}
                 >
                     <Icon name="flag" size={14} />
-                    <strong>
-                        {goal.waitingForUser
-                            ? 'Goal waiting for input'
-                            : goal.status === 'done'
-                              ? 'Goal completed'
-                              : `Goal ${goal.status}`}
-                    </strong>
+                    <strong>{goalLabel(goal)}</strong>
                     <span className="htp-truncate">{goal.objective}</span>
                 </button>
             )}
@@ -561,23 +593,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                 />
                 <div className="htp-composer__bar">
                     <span className="htp-composer__hint" role="status">
-                        {commandProgress ? (
-                            <>
-                                <Spinner /> {commandProgress}
-                            </>
-                        ) : session?.view.status === 'error' ? (
-                            'Reconnecting…'
-                        ) : submitting || session?.view.submitting ? (
-                            <>
-                                <Spinner /> Preparing the request…
-                            </>
-                        ) : running ? (
-                            <>
-                                <Spinner /> Enter queues · Ctrl/⌘+Enter steers
-                            </>
-                        ) : (
-                            'Enter to send · Shift+Enter for a new line · / for commands'
-                        )}
+                        {composerHint()}
                     </span>
                     <span className="htp-grow" />
                     {daybreakEnabled && <span className="htp-composer__hint">Daybreak Blue on</span>}
@@ -622,7 +638,9 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                             <ReasoningPicker
                                 efforts={efforts}
                                 value={effort}
-                                onSelect={(selected) => void selectReasoning(selected)}
+                                onSelect={(selected) => {
+                                    void selectReasoning(selected);
+                                }}
                                 disabled={
                                     savingReasoning ||
                                     savingSelection ||
@@ -632,7 +650,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                             />
                         )
                     )}
-                    {running && session ? (
+                    {running ? (
                         <>
                             <button
                                 type="button"
@@ -647,7 +665,9 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                     session.view.submitting ||
                                     session.view.status !== 'live'
                                 }
-                                onClick={() => void submit(true)}
+                                onClick={() => {
+                                    void submit(true);
+                                }}
                             >
                                 <Icon name="arrow-up" size={14} /> Steer
                             </button>
@@ -655,11 +675,11 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                 type="button"
                                 className="cyber-btn cyber-btn--sm cyber-btn--magenta htp-send"
                                 title="Stop the agent (Esc)"
-                                onClick={() =>
-                                    void session.connection
+                                onClick={() => {
+                                    session.connection
                                         .abort()
-                                        .catch((error: unknown) => app.fail(error, 'Stopping the agent'))
-                                }
+                                        .catch((error: unknown) => app.fail(error, 'Stopping the agent'));
+                                }}
                             >
                                 <Icon name="stop" size={14} /> Stop
                             </button>
@@ -678,7 +698,9 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                 savingSelection ||
                                 session?.view.status === 'connecting'
                             }
-                            onClick={() => void submit()}
+                            onClick={() => {
+                                void submit();
+                            }}
                         >
                             <Icon name="arrow-up" size={14} /> Send
                         </button>

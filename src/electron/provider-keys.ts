@@ -3,20 +3,20 @@ import { z } from 'zod';
 import type { ProviderKeyStatus } from '../shared/bridge.js';
 import { type ProtectedStorage, writeEncryptedFile } from './protected-storage.js';
 
-const providerId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/);
+const providerId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/u);
 const apiKey = z
     .string()
     .trim()
     .min(1)
     .max(16384)
-    .regex(/^[^\r\n\0]+$/);
+    .regex(/^[^\r\n\0]+$/u);
 const providerKeys = z.record(providerId, apiKey);
 
 export class ProviderKeys {
     #queue: Promise<unknown> = Promise.resolve();
     #restored = false;
 
-    constructor(
+    public constructor(
         private readonly path: string,
         private readonly storage: ProtectedStorage,
         private readonly onChange: (keys: Record<string, string>) => void,
@@ -57,7 +57,7 @@ export class ProviderKeys {
         await writeEncryptedFile(this.path, await this.storage.encrypt(JSON.stringify(keys)));
     }
 
-    restore(): Promise<void> {
+    public restore(): Promise<void> {
         return this.#serialize(async () => {
             const keys = await this.#load();
             this.#restored = true;
@@ -67,7 +67,7 @@ export class ProviderKeys {
         });
     }
 
-    status(): Promise<ProviderKeyStatus> {
+    public status(): Promise<ProviderKeyStatus> {
         return this.#serialize(async () => {
             if (!(await this.storage.isAvailable())) {
                 return { available: false, savedProviders: [] };
@@ -77,11 +77,11 @@ export class ProviderKeys {
                 this.onChange(keys);
                 this.#restored = true;
             }
-            return { available: true, savedProviders: Object.keys(keys).sort() };
+            return { available: true, savedProviders: Object.keys(keys).sort((a, b) => Number(a > b) - Number(a < b)) };
         });
     }
 
-    update(provider: unknown, value: unknown): Promise<ProviderKeyStatus> {
+    public update(provider: unknown, value: unknown): Promise<ProviderKeyStatus> {
         return this.#serialize(async () => {
             const id = providerId.safeParse(provider);
             const key = apiKey.nullable().safeParse(value);
@@ -105,7 +105,7 @@ export class ProviderKeys {
             }
             this.onChange(next);
             this.#restored = true;
-            return { available: true, savedProviders: [...keys.keys()].sort() };
+            return { available: true, savedProviders: [...keys.keys()].sort((a, b) => Number(a > b) - Number(a < b)) };
         });
     }
 }

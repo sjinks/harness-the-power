@@ -70,7 +70,7 @@ class SerializedResultCache {
     readonly #runs = new WeakMap<RequestContext, string>();
     #characters = 0;
 
-    key(context: CodeContext, resultId: string): string | undefined {
+    public key(context: CodeContext, resultId: string): string | undefined {
         const requestContext = context.requestContext;
         const threadId = requestContext?.get(MASTRA_THREAD_ID_KEY);
         const resourceId = requestContext?.get(MASTRA_RESOURCE_ID_KEY);
@@ -90,7 +90,7 @@ class SerializedResultCache {
         return JSON.stringify(['run', run, resultId]);
     }
 
-    get(key: string | undefined): SerializedResult | undefined {
+    public get(key: string | undefined): SerializedResult | undefined {
         if (key === undefined) {
             return undefined;
         }
@@ -102,7 +102,7 @@ class SerializedResultCache {
         return text;
     }
 
-    remember(key: string | undefined, text: string): SerializedResult {
+    public remember(key: string | undefined, text: string): SerializedResult {
         const result = { text, evidence: new CodePageEvidenceIndex(text) };
         if (key === undefined) {
             return result;
@@ -138,7 +138,7 @@ function resultPage(resultId: string, offset: number, result: SerializedResult, 
     }
     // Offsets are UTF-16 character offsets into the JSON result. Avoid splitting a surrogate pair.
     let end = Math.min(offset + PAGE_CHARACTERS, serialized.length);
-    if (end < serialized.length && /[\uD800-\uDBFF]/.test(serialized[end - 1])) {
+    if (end < serialized.length && /[\uD800-\uDBFF]/u.test(serialized[end - 1])) {
         end--;
     }
     const outcome: CodeOutcome = {
@@ -288,7 +288,7 @@ export interface CodeModeTools {
  * The reading tools a program may call out of `tools`, and of those only what `allowed` leaves when it is a list.
  * Each has its arguments checked, as a converted tool would.
  */
-function nestedOf(tools: ToolsInput, allowed: readonly string[] | undefined): ToolsInput {
+function nestedOf(tools: Partial<ToolsInput>, allowed: readonly string[] | undefined): ToolsInput {
     const nested: ToolsInput = {};
     for (const name of CODE_MODE_TOOLS) {
         const tool = tools[name];
@@ -387,7 +387,8 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
                 const nested = Object.fromEntries(
                     Object.entries(hooked).map(([name, tool]) => [name, recorded(name, tool as RawTool)]),
                 ) as ToolsInput;
-                const made = createCodeMode({ tools: nested }, (transport ??= new QuickJsCodeModeTransport()));
+                transport ??= new QuickJsCodeModeTransport();
+                const made = createCodeMode({ tools: nested }, transport);
                 entry.tool.description = `${SUMMARY}\n\nRead focused file ranges (start with at most 100 lines). Return only useful results; avoid logging whole files. If a nested read is truncated, request missing lines in a smaller range. Large program results are shown as bounded previews with a section index for returned arrays and objects. Use resultId and a section offset to retrieve a hidden batch member, then nextOffset to continue, without rerunning the program or rereading the files.\n\n${createCodeModeInstructions({ tools: nested })}`;
                 // Keep the native execution and schema validation, with an additive page-result shape.
                 entry.tool.outputSchema = z.object({

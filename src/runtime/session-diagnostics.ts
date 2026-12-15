@@ -20,27 +20,27 @@ function record(value: unknown): Record<string, unknown> {
 
 function decodeBase64(value: string): Buffer {
     // Padding is optional, but when present it must complete a four-character group.
-    const validAlphabet = /^[A-Za-z0-9+/]*={0,2}$/.test(value);
+    const validAlphabet = /^[A-Za-z0-9+/]*={0,2}$/u.test(value);
     const validPadding = !value.endsWith('=') || value.length % 4 === 0;
     if (!validAlphabet || !validPadding) {
         throw new Error('Invalid base64 attachment');
     }
     const bytes = Buffer.from(value, 'base64');
-    if (bytes.toString('base64').replace(/={1,2}$/, '') !== value.replace(/={1,2}$/, '')) {
+    if (bytes.toString('base64').replace(/={1,2}$/u, '') !== value.replace(/={1,2}$/u, '')) {
         throw new Error('Invalid base64 attachment');
     }
     return bytes;
 }
 
 function decodePercentBytes(value: string): Buffer {
-    if (/%(?![0-9a-f]{2})/i.test(value)) {
+    if (/%(?![0-9a-f]{2})/iu.test(value)) {
         throw new Error('Invalid percent escape');
     }
     return Buffer.concat(
         value
-            .split(/(%[0-9a-f]{2})/i)
+            .split(/(%[0-9a-f]{2})/iu)
             .map((part) =>
-                /^%[0-9a-f]{2}$/i.test(part)
+                /^%[0-9a-f]{2}$/iu.test(part)
                     ? Buffer.from([Number.parseInt(part.slice(1), 16)])
                     : Buffer.from(part, 'utf8'),
             ),
@@ -202,6 +202,13 @@ async function readAttachment(file: string, protection: AttachmentProtection): P
     }
 }
 
+function attachmentMediaType(part: Record<string, unknown>): string | undefined {
+    if (typeof part.mediaType === 'string') {
+        return part.mediaType;
+    }
+    return typeof part.mimeType === 'string' ? part.mimeType : undefined;
+}
+
 async function attachmentAssets(
     threadId: string,
     messages: unknown[],
@@ -228,32 +235,27 @@ async function attachmentAssets(
                 partIndex,
                 source,
                 filename: typeof part.filename === 'string' ? part.filename : undefined,
-                mediaType:
-                    typeof part.mediaType === 'string'
-                        ? part.mediaType
-                        : typeof part.mimeType === 'string'
-                          ? part.mimeType
-                          : undefined,
+                mediaType: attachmentMediaType(part),
                 status: 'missing',
             };
             try {
                 let bytes: Buffer;
                 if (source?.startsWith('data:')) {
-                    const match = /^data:([^,]*),([\s\S]*)$/.exec(source);
+                    const match = /^data:([^,]*),([\s\S]*)$/u.exec(source);
                     if (!match) {
                         throw new Error('Invalid data URI');
                     }
-                    const base64 = /;base64$/i.test(match[1]);
-                    const mediaType = match[1].replace(/;base64$/i, '');
+                    const base64 = /;[bB][aA][sS][eE]64$/u.test(match[1]);
+                    const mediaType = match[1].replace(/;[bB][aA][sS][eE]64$/u, '');
                     asset.mediaType ??= mediaType || undefined;
                     const payload = decodePercentBytes(match[2]);
                     if (base64) {
-                        const encoded = payload.toString('utf8').replace(/\s/g, '');
+                        const encoded = payload.toString('utf8').replace(/\s/gu, '');
                         bytes = decodeBase64(encoded);
                     } else {
                         bytes = payload;
                     }
-                } else if (source && /^(?:https?:|blob:)/i.test(source)) {
+                } else if (source && /^(?:https?:|blob:)/u.test(source.toLowerCase())) {
                     asset.status = 'external';
                     asset.reason = 'External URLs are not fetched during export.';
                     assets.push(asset);
@@ -304,16 +306,6 @@ export interface DiagnosticExportOptions {
     excludedAttachmentRoots?: readonly DiagnosticAttachmentRoot[];
     isRunning: () => Promise<boolean>;
     retainedContext: (threadId: string, resourceId: string) => Promise<ContextWindowSnapshot>;
-}
-
-/** Hold protected identities across the entire family capture, including failures. */
-export async function exportSessionDiagnostics(options: DiagnosticExportOptions): Promise<SessionDiagnosticBundle> {
-    const protection = await pinAttachmentProtection(options.excludedAttachmentRoots ?? []);
-    try {
-        return await captureSessionDiagnostics(options, protection);
-    } finally {
-        await Promise.all(protection.handles.map((handle) => handle.close()));
-    }
 }
 
 /** Read native storage directly. Never export a rendered text projection or substitute retained memory for history. */
@@ -600,12 +592,11 @@ async function captureSessionDiagnostics(
             session.relationship = 'fork';
         }
     }
-    bundle.traces = [...traceSpans].map(([traceId, spans]) => ({ traceId, spans: [...spans.values()] }));
-    bundle.promptCache =
-        (await optional('Prompt-cache diagnostics', async () => promptCacheDiagnostics(bundle.traces))) ?? undefined;
-    bundle.responsesRequests =
-        (await optional('Responses request diagnostics', async () => responsesRequestDiagnostics(bundle.traces))) ??
-        undefined;
+    const traces = [...traceSpans].map(([traceId, spans]) => ({ traceId, spans: [...spans.values()] }));
+    const promptCache =
+        (await optional('Prompt-cache diagnostics', async () => promptCacheDiagnostics(traces))) ?? undefined;
+    const responsesRequests =
+        (await optional('Responses request diagnostics', async () => responsesRequestDiagnostics(traces))) ?? undefined;
     for (const asset of bundle.assets) {
         if (asset.status !== 'embedded') {
             warn(
@@ -615,13 +606,29 @@ async function captureSessionDiagnostics(
             );
         }
     }
-    bundle.runningAtEnd = await options.isRunning();
-    if (bundle.runningAtStart || bundle.runningAtEnd) {
+    const runningAtEnd = await options.isRunning();
+    if (bundle.runningAtStart || runningAtEnd) {
         warn(
             'running-turn',
             'A turn was running during export. In-flight messages, spans and results may not yet be persisted.',
         );
     }
-    bundle.captureFinishedAt = new Date().toISOString();
-    return bundle;
+    return {
+        ...bundle,
+        traces,
+        promptCache,
+        responsesRequests,
+        runningAtEnd,
+        captureFinishedAt: new Date().toISOString(),
+    };
+}
+
+/** Hold protected identities across the entire family capture, including failures. */
+export async function exportSessionDiagnostics(options: DiagnosticExportOptions): Promise<SessionDiagnosticBundle> {
+    const protection = await pinAttachmentProtection(options.excludedAttachmentRoots ?? []);
+    try {
+        return await captureSessionDiagnostics(options, protection);
+    } finally {
+        await Promise.all(protection.handles.map((handle) => handle.close()));
+    }
 }

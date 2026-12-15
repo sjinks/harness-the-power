@@ -39,7 +39,7 @@ interface BrowserTab {
 export class BrowserTabs {
     readonly #tabs = new Map<string, BrowserTab>();
 
-    handle(owner: WebContents, window: BrowserWindow, payload: unknown): BrowserState | undefined {
+    public handle(owner: WebContents, window: BrowserWindow, payload: unknown): BrowserState | undefined {
         const request = requestSchema.parse(payload);
         let tab = this.#tabs.get(request.id);
         if (request.type === 'open') {
@@ -122,7 +122,7 @@ export class BrowserTabs {
         return tab.state;
     }
 
-    closeFor(owner: number): void {
+    public closeFor(owner: number): void {
         for (const tab of this.#tabs.values()) {
             if (tab.owner.id === owner) {
                 this.#close(tab);

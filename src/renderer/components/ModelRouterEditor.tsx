@@ -137,7 +137,9 @@ export function ModelRouterEditor({
             className="htp-router-editor htp-stack"
             aria-label="Model router editor"
             aria-busy={saving}
-            onSubmit={(event) => void save(event)}
+            onSubmit={(event) => {
+                void save(event);
+            }}
         >
             <h3>{router ? `Edit ${router.displayName}` : 'New model router'}</h3>
             <p className="htp-text-muted">

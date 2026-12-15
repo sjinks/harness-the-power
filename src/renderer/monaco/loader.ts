@@ -106,7 +106,8 @@ export function loadMonaco(): Promise<typeof Monaco> {
                 reject(error instanceof Error ? error : new Error(String(error)));
             }
         };
-        if (typeof window.require?.config === 'function') {
+        const browserWindow: Window = window;
+        if (typeof browserWindow.require?.config === 'function') {
             boot();
             return;
         }
@@ -162,7 +163,7 @@ const LANGUAGE_BY_EXTENSION: Record<string, string> = {
 };
 
 export function languageForPath(path: string): string {
-    const name = path.split(/[\\/]/).at(-1)?.toLowerCase() ?? '';
+    const name = path.split(/[\\/]/u).at(-1)?.toLowerCase() ?? '';
     const extension = name.slice(name.lastIndexOf('.') + 1);
     return LANGUAGE_BY_EXTENSION[extension] ?? (name.startsWith('dockerfile.') ? 'dockerfile' : 'plaintext');
 }

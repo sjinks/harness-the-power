@@ -42,7 +42,7 @@ function perform(app: AppController, target: FileTarget, command: FileCommand): 
 }
 
 function entryIcon(entry: FileEntryInfo): string {
-    return /\.(ts|tsx|js|jsx|mjs|json|css|scss|html|py|go|rs|sh|yml|yaml|toml|md)$/i.test(entry.name)
+    return /\.(ts|tsx|js|jsx|mjs|json|css|scss|html|py|go|rs|sh|yml|yaml|toml|md)$/u.test(entry.name.toLowerCase())
         ? 'file-code'
         : 'file';
 }
@@ -176,9 +176,9 @@ function Directory({
                             onKeyDown={(event) => {
                                 keyboardMenu(event, file, openMenu);
                             }}
-                            onClick={() =>
-                                void app.openFile(entryPath, workspacePath, relativeFilePath(workspacePath, entryPath))
-                            }
+                            onClick={() => {
+                                void app.openFile(entryPath, workspacePath, relativeFilePath(workspacePath, entryPath));
+                            }}
                         >
                             <Icon name={entryIcon(entry)} size={15} />
                             <span className="htp-filerow__name">{entry.name}</span>

@@ -72,7 +72,9 @@ export interface RouterClassifier {
         criteria: Record<string, string>;
         instructions: string;
         signal: AbortSignal;
-    }): Promise<{ answer: { type: 'choice'; choice: string } | { type: 'refusal' }; usage?: RouterClassifierUsage }>;
+    }): Promise<
+        { answer?: { type?: unknown; choice?: unknown } | null; usage?: RouterClassifierUsage } | null | undefined
+    >;
 }
 
 /** The provider factory must not substitute a language model, gateway, or other provider for the requested decision model. */
@@ -174,8 +176,10 @@ function invalidClassifierResponse(error: unknown): boolean {
     }
     return (
         (error instanceof TypeError &&
-            /^(?:The evaluation model|Answer |Choice answer|Refusal answer|Evaluation rounding)/.test(error.message)) ||
-        /^(?:AI_)?(?:InvalidResponseDataError|TypeValidationError|JSONParseError)$/.test(error.name) ||
+            /^(?:The evaluation model|Answer |Choice answer|Refusal answer|Evaluation rounding)/u.test(
+                error.message,
+            )) ||
+        /^(?:AI_)?(?:InvalidResponseDataError|TypeValidationError|JSONParseError)$/u.test(error.name) ||
         ('statusCode' in error && error.statusCode === 200)
     );
 }
@@ -270,11 +274,11 @@ export async function resolveModelRouter({
     } catch (error) {
         // Explicit cancellation takes precedence over all fallback reasons (including a racing timeout).
         signal?.throwIfAborted();
-        fallbackReason = deadline.signal.aborted
-            ? 'timeout'
-            : invalidClassifierResponse(error)
-              ? 'invalid-response'
-              : 'provider-error';
+        if (deadline.signal.aborted) {
+            fallbackReason = 'timeout';
+        } else {
+            fallbackReason = invalidClassifierResponse(error) ? 'invalid-response' : 'provider-error';
+        }
     } finally {
         clearTimeout(timeout);
     }

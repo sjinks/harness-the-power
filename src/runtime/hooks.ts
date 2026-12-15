@@ -73,7 +73,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function snakeCase(name: string): string {
-    return name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+    return name.replace(/[A-Z]/gu, (letter) => `_${letter.toLowerCase()}`);
 }
 
 /** Renames the keys of a payload the way the VS Code format spells them, nested objects included. */
@@ -193,7 +193,7 @@ export function httpHookAddress(
         return { url: url.toString() };
     }
     const loopback =
-        url.hostname === 'localhost' || url.hostname === '[::1]' || /^127(\.\d{1,3}){3}$/.test(url.hostname);
+        url.hostname === 'localhost' || url.hostname === '[::1]' || /^127(\.\d{1,3}){3}$/u.test(url.hostname);
 
     if (HTTPS_ONLY[hook.event]) {
         return { reason: `${hook.event} hooks must use https, because their answer can grant permissions` };
@@ -217,7 +217,7 @@ export function httpHookHeaders(
 ): Record<string, string> {
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(hook.headers ?? {})) {
-        headers[name] = value.replace(/\$\{(\w+)\}/g, (match, variable: string) =>
+        headers[name] = value.replace(/\$\{(\w+)\}/gu, (match, variable: string) =>
             hook.allowedEnvVars?.includes(variable) ? (env[variable] ?? '') : match,
         );
     }
@@ -279,10 +279,15 @@ async function runHttpHook(
         if (options.signal?.aborted) {
             return { status: 'aborted' };
         }
-        return {
-            status: timeout.aborted ? 'timeout' : 'unreachable',
-            message: `HTTP hook ${address.url} ${timeout.aborted ? `timed out after ${Math.round(hook.timeoutMs / 1000)} seconds` : `could not be reached: ${error instanceof Error ? error.message : String(error)}`}`,
-        };
+        const status = timeout.aborted ? 'timeout' : 'unreachable';
+        const url = address.url;
+        let detail: string;
+        if (timeout.aborted) {
+            detail = `timed out after ${Math.round(hook.timeoutMs / 1000)} seconds`;
+        } else {
+            detail = `could not be reached: ${error instanceof Error ? error.message : String(error)}`;
+        }
+        return { status, message: `HTTP hook ${url} ${detail}` };
     }
     if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);

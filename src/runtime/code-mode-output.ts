@@ -117,11 +117,16 @@ function renderOutcome(output: unknown): RenderedOutcome {
     }
     const error = result.error ? `\nError: ${result.error.message.slice(0, 800)}` : '';
     const index = result.resultId ? resultSectionIndex(serialized) : { text: '', prefixes: [] };
-    const retrieval = result.resultId
-        ? index.text
-            ? hiddenSectionsGuidance(result.resultId)
-            : fullResultGuidance(result.resultId)
-        : 'Complete result is in conversation history.';
+    let retrieval;
+    if (result.resultId) {
+        if (index.text) {
+            retrieval = hiddenSectionsGuidance(result.resultId);
+        } else {
+            retrieval = fullResultGuidance(result.resultId);
+        }
+    } else {
+        retrieval = 'Complete result is in conversation history.';
+    }
     const header = `Code Mode ${result.success ? 'succeeded' : 'failed'}. Result truncated (${serialized.length} characters). ${retrieval}${error}\n${index.text}`;
     const jsonPrefix = serialized.slice(0, Math.max(0, PREVIEW_CHARACTERS - header.length));
     return {
@@ -151,7 +156,7 @@ export class CodePageEvidenceIndex {
     #sources: Set<string> | undefined;
     #spans: EvidenceSpan[] = [];
 
-    constructor(text: string) {
+    public constructor(text: string) {
         this.#text = text;
     }
 
@@ -263,11 +268,12 @@ export class CodePageEvidenceIndex {
                 cursor = valueEnd + 1;
             }
         }
-        this.#spans = spans.sort((a, b) => a.start - b.start || b.end - a.end);
+        spans.sort((a, b) => a.start - b.start || b.end - a.end);
+        this.#spans = spans;
         this.#sources = new Set(paths);
     }
 
-    read(page: NonNullable<CodeOutcome['page']>, paths: Set<string>) {
+    public read(page: NonNullable<CodeOutcome['page']>, paths: Set<string>) {
         const lines: { path: string; number: number; text: string }[] = [];
         const fragments: { value: unknown; source?: string }[] = [];
         if (!page.text.length) {
@@ -304,7 +310,7 @@ export class CodePageEvidenceIndex {
                     ? JSON.parse(this.#text.slice(span.start, span.end))
                     : JSON.parse(`"${this.#text.slice(span.start, span.contentEnd)}"`);
             if (span.contentEnd !== undefined && span.source) {
-                const line = /^(\d+)→(.*)$/.exec((value as string).trimStart());
+                const line = /^(\d+)→(.*)$/u.exec((value as string).trimStart());
                 if (line) {
                     lines.push({ path: span.source, number: Number(line[1]), text: line[2] });
                 }
@@ -325,17 +331,14 @@ export class CodePageEvidenceIndex {
 function readJsonPrefix(text: string, partialStrings: WeakSet<object>, partialContainers: WeakSet<object>): unknown {
     const missing = Symbol('missing');
     let cursor = 0;
-    let completeString = false;
-    const string = (partial: boolean): string | typeof missing => {
-        completeString = false;
+    const string = (partial: boolean): { value: string | typeof missing; complete: boolean } => {
         const start = cursor++;
         let end = cursor;
         while (cursor < text.length) {
             const character = text[cursor];
             if (character === '"') {
                 cursor++;
-                completeString = true;
-                return JSON.parse(text.slice(start, cursor)) as string;
+                return { value: JSON.parse(text.slice(start, cursor)) as string, complete: true };
             }
             if (character === '\\') {
                 const length = text[cursor + 1] === 'u' ? 6 : 2;
@@ -349,7 +352,7 @@ function readJsonPrefix(text: string, partialStrings: WeakSet<object>, partialCo
             end = cursor;
         }
         cursor = text.length;
-        return partial ? (JSON.parse(`${text.slice(start, end)}"`) as string) : missing;
+        return { value: partial ? (JSON.parse(`${text.slice(start, end)}"`) as string) : missing, complete: false };
     };
     interface Frame {
         value: unknown[] | Record<string, unknown>;
@@ -383,7 +386,7 @@ function readJsonPrefix(text: string, partialStrings: WeakSet<object>, partialCo
             if (text[cursor] !== '"') {
                 break;
             }
-            const key = string(false);
+            const key = string(false).value;
             if (key === missing || text[cursor++] !== ':') {
                 break;
             }
@@ -402,8 +405,9 @@ function readJsonPrefix(text: string, partialStrings: WeakSet<object>, partialCo
             child = { value: entry as Frame['value'], array, phase: array ? 'value' : 'key' };
             cursor++;
         } else if (character === '"') {
-            entry = string(true);
-            if (!completeString) {
+            const parsed = string(true);
+            entry = parsed.value;
+            if (!parsed.complete) {
                 entry = { text: entry };
                 partialStrings.add(entry as object);
             }

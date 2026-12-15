@@ -44,7 +44,15 @@ export function listDirectory(directory: string, followSymlinks = true): FileEnt
                     : sizeOf(join(directory, entry.name), followSymlinks),
         });
     }
-    return entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));
+    return entries.sort((a, b) => {
+        if (a.type === b.type) {
+            return a.name.localeCompare(b.name);
+        }
+        if (a.type === 'directory') {
+            return -1;
+        }
+        return 1;
+    });
 }
 
 export function readFileContent(file: string): FileContent {

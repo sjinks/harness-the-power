@@ -6,9 +6,9 @@ const MAX_REFERENCES = 256;
 
 /** Fresh reads still execute. Only a later identical, currently visible body is replaced in the model prompt. */
 export class ReadReuseProcessor implements Processor {
-    readonly id = 'htp-read-reuse';
+    public readonly id = 'htp-read-reuse';
 
-    processLLMRequest({ prompt }: ProcessLLMRequestArgs) {
+    public processLLMRequest({ prompt }: ProcessLLMRequestArgs) {
         const calls = new Map<string, string>();
         const ids = new Set<string>();
         for (const message of prompt) {
@@ -37,7 +37,6 @@ export class ReadReuseProcessor implements Processor {
             }
         }
         const references = new Map<string, string>();
-        let changed = false;
         const projected = prompt.map((message) => {
             // User turns and native user-role state/continuation messages are conservative reuse boundaries.
             if (message.role === 'user') {
@@ -52,7 +51,7 @@ export class ReadReuseProcessor implements Processor {
                     part.toolName !== TOOL.view ||
                     !path ||
                     part.output.type !== 'text' ||
-                    !part.output.value.split('\n').some((line) => /^\d+→/.test(line.trimStart()))
+                    !part.output.value.split('\n').some((line) => /^\d+→/u.test(line.trimStart()))
                 ) {
                     return part;
                 }
@@ -74,7 +73,6 @@ export class ReadReuseProcessor implements Processor {
                 if (value.length >= part.output.value.length) {
                     return part;
                 }
-                changed = true;
                 return {
                     ...part,
                     output: {
@@ -84,6 +82,14 @@ export class ReadReuseProcessor implements Processor {
                 };
             });
             return { ...message, content };
+        });
+        const changed = projected.some((message, index) => {
+            const original = prompt[index];
+            return (
+                message.role === 'tool' &&
+                original.role === 'tool' &&
+                message.content.some((part, partIndex) => part !== original.content[partIndex])
+            );
         });
         return changed ? { prompt: projected } : undefined;
     }

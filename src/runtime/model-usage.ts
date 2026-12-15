@@ -5,9 +5,9 @@ import type { ModelUseCounts } from './controller.js';
 /** Persists how often each model was picked so the picker can sort by use across restarts. */
 export class ModelUsageStore implements ModelUseCounts {
     readonly #file: string;
-    readonly counts: Record<string, number> = {};
+    public readonly counts: Record<string, number> = {};
 
-    constructor(file: string) {
+    public constructor(file: string) {
         this.#file = file;
         if (existsSync(file)) {
             try {
@@ -25,7 +25,7 @@ export class ModelUsageStore implements ModelUseCounts {
         }
     }
 
-    track(modelId: string): void {
+    public track(modelId: string): void {
         if (!modelId) {
             return;
         }

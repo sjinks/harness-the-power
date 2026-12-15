@@ -32,39 +32,39 @@ const unsupportedFields = new Set([
 ]);
 
 export class ChatGptGateway implements MastraModelGatewayInterface {
-    readonly id = PROVIDER;
-    readonly name = 'ChatGPT';
+    public readonly id = PROVIDER;
+    public readonly name = 'ChatGPT';
     readonly #log = createLogger('chatgpt');
     #displayNames = new Map<string, string>();
     #catalogGeneration = 0;
 
-    constructor(private readonly access: () => Promise<ChatGptAccess | undefined>) {}
+    public constructor(private readonly access: () => Promise<ChatGptAccess | undefined>) {}
 
-    invalidate(): void {
+    public invalidate(): void {
         this.#catalogGeneration += 1;
         this.#displayNames.clear();
     }
 
-    displayName(modelId: string): string | undefined {
+    public displayName(modelId: string): string | undefined {
         return modelId.startsWith(`${PROVIDER}/`)
             ? this.#displayNames.get(modelId.slice(PROVIDER.length + 1))
             : undefined;
     }
 
-    handlesModel(id: string): boolean {
+    public handlesModel(id: string): boolean {
         return id.startsWith(`${PROVIDER}/`);
     }
 
-    buildUrl(): string {
+    public buildUrl(): string {
         return API;
     }
 
-    async getApiKey(): Promise<string> {
+    public async getApiKey(): Promise<string> {
         // Mastra checks this value for availability and uses it as a model cache key.
         return (await this.access())?.accountId ?? '';
     }
 
-    async fetchProviders(): Promise<Record<string, ProviderConfig>> {
+    public async fetchProviders(): Promise<Record<string, ProviderConfig>> {
         const generation = this.#catalogGeneration;
         try {
             const access = await this.access();
@@ -102,12 +102,19 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
         }
     }
 
-    resolveLanguageModel({ modelId, apiKey: accountId }: { modelId: string; apiKey: string }) {
+    public resolveLanguageModel({ modelId, apiKey: accountId }: { modelId: string; apiKey: string }) {
         const model = createOpenAI({
             apiKey: 'chatgpt',
             baseURL: API,
             fetch: async (url, init) => {
-                const target = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+                let target;
+                if (typeof url === 'string') {
+                    target = url;
+                } else if (url instanceof URL) {
+                    target = url.href;
+                } else {
+                    target = url.url;
+                }
                 if (target !== `${API}/responses` || typeof init?.body !== 'string') {
                     throw new Error('Unexpected ChatGPT model request.');
                 }
@@ -135,7 +142,9 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
                 throw new Error('ChatGPT plan usage supports streaming requests only.');
             },
             doStream(options: Parameters<typeof model.doStream>[0]) {
-                const openai = options.providerOptions?.openai;
+                const providerOptions: Partial<NonNullable<typeof options.providerOptions>> | undefined =
+                    options.providerOptions;
+                const openai = providerOptions?.openai;
                 // The SDK requests a summary automatically only when an effort is supplied.
                 const requestSummary =
                     openai?.reasoningEffort === undefined && reasoningEfforts(`${PROVIDER}/${modelId}`);
@@ -145,8 +154,8 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
                     topP: _topP,
                     ...streamOptions
                 } = options;
-                const affinity = options.providerOptions?.htp?.chatGptSessionId;
-                if (typeof affinity === 'string' && /^[a-f0-9]{64}$/.test(affinity)) {
+                const affinity = providerOptions?.htp?.chatGptSessionId;
+                if (typeof affinity === 'string' && /^[a-f0-9]{64}$/u.test(affinity)) {
                     // Avoid duplicate case variants when the caller already supplied this header.
                     streamOptions.headers = {
                         ...Object.fromEntries(

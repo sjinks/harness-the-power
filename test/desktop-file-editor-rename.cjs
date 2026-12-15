@@ -22,7 +22,7 @@ const app = new AppController();
 const initial = Array.from({length: 160}, (_, index) => 'const value' + index + ' = ' + index + ';').join('\\n');
 const original = '/project/pkg/src/a.txt';
 const files = new Map([[original, initial]]);
-const fixture = window.fixture = { app, initial, files, queries: [], writes: [], runFileCommand };
+const fixture = window.fixture = { app, initial, files, queries: [], writes: [], pendingDiagnostics: [], runFileCommand };
 Object.defineProperty(app, 'api', {value: {
     async readFile(path) {
         if (!files.has(path)) throw new Error('Missing fixture file: ' + path);
@@ -38,7 +38,13 @@ Object.defineProperty(app, 'api', {value: {
             }
         }
     },
-    async lsp(query) { fixture.queries.push(query); return {kind: 'diagnostics', diagnostics: []}; },
+    async lsp(query) {
+        fixture.queries.push(query);
+        if (fixture.deferDiagnostics && query.kind === 'diagnostics') {
+            return new Promise((resolve) => fixture.pendingDiagnostics.push({query, resolve}));
+        }
+        return {kind: 'diagnostics', diagnostics: []};
+    },
     async gitStatus() { return {entries: []}; },
 }});
 await app.openFile(original, '/project', 'pkg/src/a.txt');
@@ -158,6 +164,22 @@ async function run() {
             await f.app.openFile('/project/pkg/src/a.txt', '/project', 'pkg/src/a.txt');
             await wait(() => f.monaco.editor.getEditors().length === 2);
             check(f.monaco.editor.getEditors().some((editor) => editor.getValue() === 'new file at the old path'), 'old path collides with the renamed model');
+
+            // Resolve the newer diagnostic first; an older response must not replace it.
+            const editor = f.monaco.editor.getEditors().find((item) => item.getValue() === 'new file at the old path');
+            const model = editor.getModel();
+            f.deferDiagnostics = true;
+            editor.executeEdits('fixture', [{range: new f.monaco.Range(1, 1, 1, 1), text: 'first '}]);
+            await wait(() => f.pendingDiagnostics.some(({query}) => query.content.startsWith('first ')));
+            editor.executeEdits('fixture', [{range: new f.monaco.Range(1, 1, 1, 1), text: 'second '}]);
+            await wait(() => f.pendingDiagnostics.some(({query}) => query.content.startsWith('second first ')));
+            const respond = (prefix, message) => f.pendingDiagnostics.find(({query}) => query.content.startsWith(prefix))
+                .resolve({kind: 'diagnostics', diagnostics: [{line: 1, character: 1, severity: 'error', message}]});
+            respond('second first ', 'new diagnostic');
+            await wait(() => f.monaco.editor.getModelMarkers({resource: model.uri}).some((marker) => marker.message === 'new diagnostic'));
+            respond('first ', 'stale diagnostic');
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            check(f.monaco.editor.getModelMarkers({resource: model.uri}).every((marker) => marker.message !== 'stale diagnostic'), 'late diagnostics replaced the current result');
             return {tabs: f.app.state.tabs.map(({id, path, relativePath}) => ({id, path, relativePath})), writes: f.writes.length};
         })()`);
         assert.equal(result.tabs.length, 2);

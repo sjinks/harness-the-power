@@ -73,6 +73,10 @@ test('discovery reads actual YAML, derives ID from filename, normalizes models a
 
 test('invalid files are excluded and diagnosed individually, while valid unavailable IDs remain selectable', async (context) => {
     const sources = await fixture(context);
+    const excessiveRoutes = Array.from(
+        { length: 11 },
+        (_, i) => `  - name: route-${i}\n    model: openai/gpt-5\n    when: Example ${i}`,
+    ).join('\n');
     const malformed = [
         ['bad-yaml', 'routes: [', /Cannot read model router/],
         ['version', validYaml.replace('version: 1', 'version: 2'), /version:/],
@@ -84,11 +88,7 @@ test('invalid files are excluded and diagnosed individually, while valid unavail
         ['nested', validYaml.replace('openai/gpt-4o', 'router:daily'), /routes\.1\.model/],
         ['empty-name', validYaml.replace('display-name: Daily Driver', 'display-name: " "'), /display-name:/],
         ['empty-routes', 'version: 1\ndisplay-name: Empty\nroutes: []', /routes:/],
-        [
-            'too-many',
-            `version: 1\ndisplay-name: Big\nroutes:\n${Array.from({ length: 11 }, (_, i) => `  - name: route-${i}\n    model: openai/gpt-5\n    when: Example ${i}`).join('\n')}`,
-            /routes:/,
-        ],
+        ['too-many', `version: 1\ndisplay-name: Big\nroutes:\n${excessiveRoutes}`, /routes:/],
     ];
     for (const [name, contents] of malformed) {
         await writeFile(join(sources.agentsDir, `${name}.model-router.yaml`), contents);
@@ -306,6 +306,8 @@ for (const [description, decide, reason] of [
     ['refusal', async () => ({ answer: { type: 'refusal' } }), 'refusal'],
     ['unknown choice', async () => ({ answer: { type: 'choice', choice: 'other' } }), 'invalid-response'],
     ['malformed response', async () => ({ answer: { type: 'unexpected' } }), 'invalid-response'],
+    ['missing response', async () => undefined, 'invalid-response'],
+    ['null answer', async () => ({ answer: null }), 'invalid-response'],
     [
         'provider failure',
         async () => {

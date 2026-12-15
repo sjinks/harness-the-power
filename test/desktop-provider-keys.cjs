@@ -19,7 +19,12 @@ const fixture = window.fixture = {savedProviders:[]};
 // Fake the desktop credential transport only; render the real settings and store.
 window.htp = {
     providerKeys: async () => ({available:true,savedProviders:fixture.savedProviders}),
-    chatGpt: async () => ({accounts:[]}),
+    chatGpt: async (action) => {
+        if (action === 'sign-in') {
+            return new Promise((resolve, reject) => { fixture.rejectSignIn = reject; });
+        }
+        return {accounts:[]};
+    },
     onChatGptChanged: () => () => {},
 };
 fixture.app = new AppController();
@@ -118,6 +123,32 @@ async function run() {
         await selectProvider('google');
         await wait(`${label} === 'Saved securely'`, 'saved credential precedence');
         assert.equal(await evaluate(label), 'Saved securely');
+
+        // The transport is controlled so sign-in rejection can be delivered before or after cancellation.
+        const signIn = 'document.querySelector("[data-oai-siwc-button]")';
+        const cancel =
+            '[...document.querySelectorAll(".htp-chatgpt-settings button")].find(button => button.textContent.trim() === "Cancel")';
+        await wait(`Boolean(${signIn})`, 'ChatGPT sign-in button');
+        await evaluate(`${signIn}.click()`);
+        await wait(`Boolean(${cancel})`, 'pending ChatGPT sign-in');
+        await evaluate('fixture.rejectSignIn(new Error("visible sign-in failure"))');
+        await wait(
+            'document.querySelector(".htp-chatgpt-settings").textContent.includes("visible sign-in failure")',
+            'sign-in failure',
+        );
+        await wait(`${signIn} && !${signIn}.disabled`, 'sign-in to finish');
+
+        await evaluate(`${signIn}.click()`);
+        await wait(`Boolean(${cancel})`, 'second pending ChatGPT sign-in');
+        await evaluate(`${cancel}.click()`);
+        await evaluate('fixture.rejectSignIn(new Error("cancelled sign-in failure"))');
+        await wait(`Boolean(${signIn})`, 'cancelled sign-in to finish');
+        assert.equal(
+            await evaluate(
+                'document.querySelector(".htp-chatgpt-settings").textContent.includes("cancelled sign-in failure")',
+            ),
+            false,
+        );
         console.log('Provider credentials: classifier-only, missing, unrelated, chat and saved-key labels passed.');
     } finally {
         window.destroy();

@@ -5,15 +5,15 @@ export class Store<T extends object> {
     #state: T;
     readonly #listeners = new Set<() => void>();
 
-    constructor(initial: T) {
+    public constructor(initial: T) {
         this.#state = initial;
     }
 
-    get state(): T {
+    public get state(): T {
         return this.#state;
     }
 
-    set(patch: Partial<T> | ((current: T) => Partial<T>)): void {
+    public set(patch: Partial<T> | ((current: T) => Partial<T>)): void {
         const update = typeof patch === 'function' ? patch(this.#state) : patch;
         this.#state = { ...this.#state, ...update };
         for (const listener of this.#listeners) {
@@ -21,7 +21,7 @@ export class Store<T extends object> {
         }
     }
 
-    subscribe = (listener: () => void): (() => void) => {
+    public subscribe = (listener: () => void): (() => void) => {
         this.#listeners.add(listener);
         return (): void => {
             this.#listeners.delete(listener);

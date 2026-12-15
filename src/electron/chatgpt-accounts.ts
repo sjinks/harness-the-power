@@ -25,7 +25,7 @@ export class ChatGptAccounts {
     #signIn: AbortController | undefined;
     #notice: ChatGptStatus['notice'];
 
-    constructor(
+    public constructor(
         private readonly path: string,
         private readonly storage: ProtectedStorage,
         private readonly openBrowser: (url: string) => Promise<void>,
@@ -86,7 +86,7 @@ export class ChatGptAccounts {
         this.#profile = profile;
     }
 
-    async status(): Promise<ChatGptStatus> {
+    public async status(): Promise<ChatGptStatus> {
         const profile = await this.#serialize(() => this.#load());
         return {
             activeId: profile.activeId,
@@ -101,7 +101,7 @@ export class ChatGptAccounts {
         };
     }
 
-    async signIn(id?: string): Promise<void> {
+    public async signIn(id?: string): Promise<void> {
         if (this.#signIn) {
             throw new Error('A ChatGPT sign-in is already in progress.');
         }
@@ -153,11 +153,11 @@ export class ChatGptAccounts {
         }
     }
 
-    cancel(): void {
+    public cancel(): void {
         this.#signIn?.abort();
     }
 
-    async select(id: string): Promise<void> {
+    public async select(id: string): Promise<void> {
         await this.#serialize(async () => {
             const profile = await this.#load();
             if (!profile.accounts.some((account) => account.id === id)) {
@@ -169,7 +169,7 @@ export class ChatGptAccounts {
         });
     }
 
-    async signOut(): Promise<void> {
+    public async signOut(): Promise<void> {
         await this.#serialize(async () => {
             const profile = await this.#load();
             const account = profile.accounts.find((entry) => entry.id === profile.activeId);
@@ -183,7 +183,7 @@ export class ChatGptAccounts {
         });
     }
 
-    async access(): Promise<ChatGptAccess | undefined> {
+    public async access(): Promise<ChatGptAccess | undefined> {
         return this.#serialize(async () => {
             const profile = await this.#load();
             const account = profile.accounts.find((entry) => entry.id === profile.activeId);

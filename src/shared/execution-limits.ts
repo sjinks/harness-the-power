@@ -23,8 +23,8 @@ export const EXECUTION_SETTING_RANGES = {
 // Use its practical ceiling for an unlimited budget; keep 0 at the application boundary.
 const UNLIMITED_GOAL_RUNS = Number.MAX_SAFE_INTEGER;
 
-export function nativeGoalMaxRuns(limit: number, runsUsed = 0): number {
-    return limit === 0 ? UNLIMITED_GOAL_RUNS : runsUsed + limit;
+export function nativeGoalMaxRuns(limit: number, runsUsed?: number | null): number {
+    return limit === 0 ? UNLIMITED_GOAL_RUNS : (runsUsed ?? 0) + limit;
 }
 
 export function goalMaxRunsFromNative(maxRuns: number): number {

@@ -53,6 +53,12 @@ export function ProviderKeySettings({
     const configured =
         models.some((entry) => entry.provider === provider && entry.hasApiKey) ||
         classifierModels.some((entry) => entry.id.startsWith(`${provider}/`) && entry.configured);
+    let statusLabel = 'No API key';
+    if (saved) {
+        statusLabel = 'Saved securely';
+    } else if (configured) {
+        statusLabel = 'Using environment or .env';
+    }
     const providerName = providers.get(provider);
     const update = async (key: string | null): Promise<void> => {
         setBusy(true);
@@ -107,7 +113,7 @@ export function ProviderKeySettings({
                 </select>
                 {provider && (
                     <span role="status" className="htp-text-muted">
-                        {saved ? 'Saved securely' : configured ? 'Using environment or .env' : 'No API key'}
+                        {statusLabel}
                     </span>
                 )}
             </div>
@@ -136,7 +142,9 @@ export function ProviderKeySettings({
                             type="button"
                             className="cyber-btn cyber-btn--sm cyber-btn--ghost"
                             disabled={busy}
-                            onClick={() => void update(null)}
+                            onClick={() => {
+                                void update(null);
+                            }}
                         >
                             Remove saved key
                         </button>

@@ -66,13 +66,20 @@ parentPort?.on('message', (event) => {
     }
 });
 
+function configuredLogLevel(): 'debug' | 'warn' | 'info' {
+    if (process.env.HTP_LOG_LEVEL === 'debug') {
+        return 'debug';
+    }
+    return process.env.HTP_LOG_LEVEL === 'warn' ? 'warn' : 'info';
+}
+
 const runtime = await startRuntime({
     token: process.env.HTP_TOKEN ?? 'dev-token',
     rendererOrigin: process.env.HTP_RENDERER_ORIGIN ?? 'http://localhost:5173',
     port: process.env.HTP_PORT ? Number(process.env.HTP_PORT) : undefined,
     dataDir: process.env.HTP_DATA_DIR,
     appRoot: process.env.HTP_APP_ROOT,
-    logLevel: process.env.HTP_LOG_LEVEL === 'debug' ? 'debug' : process.env.HTP_LOG_LEVEL === 'warn' ? 'warn' : 'info',
+    logLevel: configuredLogLevel(),
     chatGptAccess: parentPort ? requestChatGptAccess : undefined,
     providerApiKey: parentPort ? (provider) => providerKeys.get(provider) : undefined,
 }).catch((error: unknown) => {

@@ -41,11 +41,14 @@ for (const strategy of ['pi', 'codex']) {
                         else workerPrompts.push(JSON.stringify(options.prompt));
                         const index = workerPrompts.length;
                         const tool = !summary && index <= 2;
-                        const text = summary
-                            ? 'CONTROLLER_CHECKPOINT: inspected earlier items.'
-                            : index === 3
-                              ? 'Finished both inspections.'
-                              : 'Later turn completed.';
+                        let text;
+                        if (summary) {
+                            text = 'CONTROLLER_CHECKPOINT: inspected earlier items.';
+                        } else if (index === 3) {
+                            text = 'Finished both inspections.';
+                        } else {
+                            text = 'Later turn completed.';
+                        }
                         return {
                             stream: new ReadableStream({
                                 start(controller) {

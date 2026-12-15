@@ -28,16 +28,16 @@ export function describeSchedule(automation: ScheduleInfo): string {
     if (!automation.cron) {
         return automation.status === 'completed' ? 'Ran once' : 'Runs once';
     }
-    const [minute = '', hour = '', , , day = '*'] = automation.cron.split(/\s+/);
+    const [minute = '', hour = '', , , day = '*'] = automation.cron.split(/\s+/u);
     const time = `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`;
     const every = (unit: string, step: string): string => (step === '1' ? `Every ${unit}` : `Every ${step} ${unit}s`);
-    if (/^\*\/\d+$/.test(minute) && hour === '*') {
+    if (/^\*\/\d+$/u.test(minute) && hour === '*') {
         return every('minute', minute.slice(2));
     }
     if (minute === '0' && hour === '*') {
         return 'Every hour';
     }
-    if (/^\*\/\d+$/.test(hour) && day === '*') {
+    if (/^\*\/\d+$/u.test(hour) && day === '*') {
         return every('hour', hour.slice(2));
     }
     if (!hour.includes('*') && day === '*') {
@@ -46,7 +46,7 @@ export function describeSchedule(automation: ScheduleInfo): string {
     if (!hour.includes('*') && day === '1-5') {
         return `Weekdays at ${time}`;
     }
-    const weekday = /^\d$/.test(day) ? WEEKDAYS[Number(day)] : undefined;
+    const weekday = /^\d$/u.test(day) ? WEEKDAYS[Number(day)] : undefined;
     return weekday && !hour.includes('*') ? `${weekday}s at ${time}` : `Cron ${automation.cron}`;
 }
 
@@ -90,7 +90,9 @@ function AutomationRow({
                     <button
                         type="button"
                         className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                        onClick={() => void app.openAutomationSession(automation)}
+                        onClick={() => {
+                            void app.openAutomationSession(automation);
+                        }}
                     >
                         <Icon name="message" size={14} /> Open session
                     </button>
@@ -184,7 +186,12 @@ function NewAutomationForm({
     };
 
     return (
-        <form className="htp-automations__form cyber-card" onSubmit={(event) => void submit(event)}>
+        <form
+            className="htp-automations__form cyber-card"
+            onSubmit={(event) => {
+                void submit(event);
+            }}
+        >
             <h3 className="htp-automations__form-title">New automation</h3>
             <label className="htp-automations__field">
                 <span>Name</span>
@@ -257,18 +264,26 @@ function NewAutomationForm({
                 {repeat === 'cron' ? (
                     <>
                         <div className="cyber-tabs cyber-tabs--pills htp-pills" role="tablist" aria-label="Schedule">
-                            {[...CRON_PRESETS, { label: 'Custom', cron: '' }].map((preset) => (
-                                <button
-                                    key={preset.label}
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={preset.label === 'Custom' ? !isPreset : preset.cron === cron}
-                                    className={`cyber-tab cyber-tab--sm htp-pill ${preset.label === 'Custom' ? !isPreset : preset.cron === cron ? 'htp-pill--active' : ''}`}
-                                    onClick={() => setCron(preset.cron)}
-                                >
-                                    {preset.label}
-                                </button>
-                            ))}
+                            {[...CRON_PRESETS, { label: 'Custom', cron: '' }].map((preset) => {
+                                let activeClass: boolean | string;
+                                if (preset.label === 'Custom') {
+                                    activeClass = !isPreset;
+                                } else {
+                                    activeClass = preset.cron === cron ? 'htp-pill--active' : '';
+                                }
+                                return (
+                                    <button
+                                        key={preset.label}
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={preset.label === 'Custom' ? !isPreset : preset.cron === cron}
+                                        className={`cyber-tab cyber-tab--sm htp-pill ${activeClass}`}
+                                        onClick={() => setCron(preset.cron)}
+                                    >
+                                        {preset.label}
+                                    </button>
+                                );
+                            })}
                         </div>
                         <input
                             className="cyber-input htp-font-mono"

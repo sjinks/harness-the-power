@@ -7,13 +7,14 @@ import type {
     ResponsesRequestDiagnostic,
     SessionDiagnosticBundle,
 } from '../shared/session-diagnostics.js';
+import { stringifyJson } from './util.js';
 
 export const RESPONSES_REQUEST_EVENT = 'htp.responses-request';
 const MAX_SCOPES = 64;
 const MAX_ITEMS = 2048;
 const fingerprintSchema = z.object({
     bytes: z.number().int().nonnegative(),
-    fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    fingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
 });
 const requestSchema = z.object({
     source: z.literal('openai-responses-wire'),
@@ -75,7 +76,7 @@ export class ResponsesRequestRecorder {
     #sequence = 0;
     readonly #previous = new Map<string, { row: ResponsesRequestDiagnostic; items: string[] }>();
 
-    capture(scope: string, body: string): ResponsesRequestDiagnostic | undefined {
+    public capture(scope: string, body: string): ResponsesRequestDiagnostic | undefined {
         const payload: unknown = JSON.parse(body);
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
             return undefined;
@@ -89,7 +90,7 @@ export class ResponsesRequestRecorder {
             bytes: Buffer.byteLength(text),
             fingerprint: createHmac('sha256', key).update(text).digest('hex'),
         });
-        const jsonHash = (value: unknown) => hash(JSON.stringify(value) ?? '');
+        const jsonHash = (value: unknown) => hash(stringifyJson(value) ?? '');
         const row: ResponsesRequestDiagnostic = {
             source: 'openai-responses-wire',
             version: 1,
@@ -150,7 +151,14 @@ export function withResponsesRequestCapture<T>(context: CaptureContext, fn: () =
 /** Called after all gateway transformations, immediately before fetch. Never touches the response stream. */
 export function recordResponsesRequest(input: string | URL | Request, init?: RequestInit): void {
     try {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        let url;
+        if (typeof input === 'string') {
+            url = input;
+        } else if (input instanceof URL) {
+            url = input.href;
+        } else {
+            url = input.url;
+        }
         if (url !== 'https://api.openai.com/v1/responses' || typeof init?.body !== 'string') {
             return;
         }

@@ -93,13 +93,13 @@ export interface HarnessState {
 class HookWorkspace extends Workspace {
     #plain = false;
 
-    override getToolsConfig() {
+    public override getToolsConfig() {
         const config = super.getToolsConfig();
         return config && this.#plain ? { ...config, hooks: undefined } : config;
     }
 
     /** The workspace tools without the hooks. */
-    async plainTools(): Promise<Record<string, { execute?: Execute } | undefined>> {
+    public async plainTools(): Promise<Record<string, { execute?: Execute } | undefined>> {
         this.#plain = true;
         try {
             return await createWorkspaceTools(this, { workspace: this });
@@ -409,7 +409,7 @@ function createLspDiagnosticsTool(workspacePath: string) {
             paths: z.array(z.string().describe('Workspace-relative file paths')).min(1),
         }),
         outputSchema: diagnosticsOutputSchema,
-        execute: async (input, context) => {
+        execute: async (input, context: ToolExecuteContext<{ workspace?: Workspace }> | null | undefined) => {
             const workspace = context?.workspace;
             const lsp = workspace?.lsp;
             if (!workspace || !lsp) {
@@ -486,6 +486,11 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const progress = new GoalProgress(inputs.storage);
     const goalProgressProcessor = new GoalProgressProcessor(progress);
     const completionEvidence = new CompletionEvidence(inputs.storage, progress);
+    // `RequestContext.get` types its result as `{}`, which has no properties to read. The controller puts its session there.
+    const controllerOf = (requestContext?: RequestContext): ControllerLink | undefined =>
+        requestContext?.get('controller');
+    const sessionOf = (requestContext?: RequestContext): ControllerSession | undefined =>
+        controllerOf(requestContext)?.session;
     const modelDiscovery = createTool({
         id: TOOL.subagentModels,
         description:
@@ -494,7 +499,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             query: z.string().optional().describe('Case-insensitive ID or display name filter.'),
             offset: z.number().int().min(0).optional().describe('Zero-based offset; use nextOffset for another page.'),
         }),
-        execute: async ({ query, offset }, context) => {
+        execute: async ({ query, offset }, context: ToolExecuteContext<unknown> | null | undefined) => {
             if (!inputs.subagentModels) {
                 return { error: 'Model catalog is unavailable.' };
             }
@@ -607,6 +612,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
 
     // A subagent's call of a workspace tool runs on the tool without the hooks, with the hooks around it, as a call
     // from a Code Mode program does.
+    let hookWorkspace: HookWorkspace | undefined;
     let plainTools: Promise<ToolsInput> | undefined;
     /** The workspace's tools without the hooks, and the diagnostics tool; read once. */
     const plainToolsOf = (): Promise<ToolsInput> => {
@@ -621,7 +627,6 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         return tool?.execute;
     });
     const codeMode = createCodeModeTools({ plainTools: plainToolsOf, hooks: inputs.hooks, storage: inputs.storage });
-    let hookWorkspace: HookWorkspace | undefined;
     if (workspacePath) {
         hookWorkspace = new HookWorkspace({
             id: `ws:${inputs.controllerId}`,
@@ -699,6 +704,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             ),
         reasoningEffort: subagentReasoningEffort,
     });
+    // These callbacks are registered before construction completes and run only after the bindings are ready.
+    const bindings: { nestedHost?: NestedSubagentHost; controller?: AgentController<HarnessState> } = {};
     const inputProcessorsList: InputProcessor[] = [
         ...instructionProcessors,
         skillsGuidance,
@@ -734,11 +741,14 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                 }
                                 const target = allSubagents.find(({ id }) => id === input.agentType)!;
                                 if (!(input.forked ?? target.forked)) {
+                                    if (!bindings.nestedHost) {
+                                        throw new Error('Subagent host is not initialized.');
+                                    }
                                     return runFreshSubagent(
                                         defaultStarter,
                                         target,
                                         input,
-                                        nestedHost,
+                                        bindings.nestedHost,
                                         context as ToolExecuteContext<unknown>,
                                     );
                                 }
@@ -806,11 +816,6 @@ export function buildController(inputs: ControllerInputs): BuiltController {
 
     // The model follows the session's selection, which the controller exposes on the request context of every run.
     let fallbackModel: string | undefined;
-    // `RequestContext.get` types its result as `{}`, which has no properties to read. The controller puts its session there.
-    const controllerOf = (requestContext?: RequestContext): ControllerLink | undefined =>
-        requestContext?.get('controller');
-    const sessionOf = (requestContext?: RequestContext): ControllerSession | undefined =>
-        controllerOf(requestContext)?.session;
     const chatGptAffinity = createChatGptAffinity();
 
     const agent = createCodingAgent({
@@ -830,7 +835,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             }
             return modelId;
         },
-        defaultOptions: async ({ requestContext }) => {
+        defaultOptions: async ({ requestContext }: { requestContext?: RequestContext }) => {
             const controller = controllerOf(requestContext);
             const modelId = firstNonEmpty(controller?.session?.modelId, fallbackModel);
             const effort = requestContext?.get(SUBAGENT_REASONING_EFFORT);
@@ -855,7 +860,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             }
             return providerOptions ? { maxSteps, providerOptions } : { maxSteps };
         },
-        instructions: async ({ requestContext }) => {
+        instructions: async ({ requestContext }: { requestContext?: RequestContext }) => {
             const session = sessionOf(requestContext);
             const decision = await controllerOf(requestContext)?.getThreadSetting?.('htpRouterDecision');
             const routeGuidance =
@@ -930,7 +935,10 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         genericProcessors: instructionProcessors,
         genericWorkspaceTools: async (starter, requestContext) => {
             const { sessionId, modeId } = scopeOf(requestContext);
-            const session = await controller.getSession(sessionId);
+            if (!bindings.controller) {
+                throw new Error('Agent controller is not initialized.');
+            }
+            const session = await bindings.controller.getSession(sessionId);
             const mode = modes.find(({ id }) => id === modeId);
             if (!session || !mode) {
                 return [];
@@ -943,6 +951,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         },
         hooks: inputs.hooks,
     };
+    bindings.nestedHost = nestedHost;
     // Mastra builds the `subagent` tool for a session's agent only, one that starts any agent. An agent whose file
     // allows the agent tool is given one that starts only what the file allows. That goes for a subagent as well,
     // which is how subagents come to delegate.
@@ -1002,7 +1011,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         defaultModeId: 'build',
         // Subagents run the controller's tools without the processor, so those carry the hooks for that path. With
         // Code Mode on, the agent of a session has its tool when the tools of its mode name it.
-        tools: async ({ requestContext }) => {
+        tools: async ({ requestContext }: { requestContext?: RequestContext }) => {
             const shared = Object.fromEntries(inputs.hooks.patchTools(controllerTools)) as ToolsInput;
             if (!requestContext?.get(FORKED_SUBAGENT)) {
                 Object.assign(shared, externalFileTools);
@@ -1033,6 +1042,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         // Explicit picker actions are counted by WorkspaceManager, not automatic native model switches.
         modelUseCountProvider: () => ({ ...inputs.modelUseCount.counts }),
     });
+    bindings.controller = controller;
     const built: BuiltController = {
         controller,
         agent,
@@ -1072,5 +1082,5 @@ export function pickDefaultModel(
         .sort((a, b) => b.useCount - a.useCount);
     const local = available.find((model) => model.id.startsWith('ollama/'));
     const newest = [...available].sort((a, b) => (b.releaseDate ?? '').localeCompare(a.releaseDate ?? ''));
-    return used[0]?.id ?? local?.id ?? newest[0]?.id;
+    return used.at(0)?.id ?? local?.id ?? newest.at(0)?.id;
 }

@@ -68,6 +68,31 @@ export function ContextStatus({
     const label = usage
         ? `Retained context ~${Math.round(percent)}% · ${formatTokens(usage.estimatedTokens)} / ${formatTokens(usage.workingContextTokens ?? usage.contextWindowTokens)}`
         : 'Context unavailable';
+    function compactionStatus(): React.ReactNode {
+        if (compacting) {
+            return (
+                <>
+                    <Spinner />{' '}
+                    {feedback.phase === 'reflecting' ? 'Compressing context summaries…' : 'Compacting context…'}
+                </>
+            );
+        }
+        if (feedback?.phase === 'complete') {
+            return (
+                <>
+                    <Icon name="check" size={13} /> Compaction finished
+                </>
+            );
+        }
+        if (feedback?.phase === 'failed') {
+            return (
+                <>
+                    <Icon name="warning" size={13} /> Compaction failed
+                </>
+            );
+        }
+        return null;
+    }
     return (
         <div className="htp-context-status">
             <span
@@ -75,20 +100,7 @@ export function ContextStatus({
                 role="status"
                 title={feedback?.error}
             >
-                {compacting ? (
-                    <>
-                        <Spinner />{' '}
-                        {feedback.phase === 'reflecting' ? 'Compressing context summaries…' : 'Compacting context…'}
-                    </>
-                ) : feedback?.phase === 'complete' ? (
-                    <>
-                        <Icon name="check" size={13} /> Compaction finished
-                    </>
-                ) : feedback?.phase === 'failed' ? (
-                    <>
-                        <Icon name="warning" size={13} /> Compaction failed
-                    </>
-                ) : null}
+                {compactionStatus()}
             </span>
             <button
                 type="button"
@@ -97,11 +109,11 @@ export function ContextStatus({
                 aria-label={loading ? 'Reading retained context' : 'Inspect context window usage'}
                 aria-busy={loading}
                 disabled={state.commandProgress.has(connection.threadId)}
-                onClick={() =>
-                    void runSessionCommand(app, connection, '/context', '').catch((error: unknown) =>
+                onClick={() => {
+                    runSessionCommand(app, connection, '/context', '').catch((error: unknown) =>
                         app.fail(error, 'Reading context'),
-                    )
-                }
+                    );
+                }}
             >
                 {loading && <Spinner size={13} />}
                 <span role={loading ? 'status' : undefined}>{loading ? 'Reading context…' : label}</span>

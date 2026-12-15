@@ -209,7 +209,13 @@ function FileContextPicker({
                 <button type="button" onClick={onClose}>
                     Cancel
                 </button>
-                <button type="button" disabled={collecting || !paths.size} onClick={() => void collect()}>
+                <button
+                    type="button"
+                    disabled={collecting || !paths.size}
+                    onClick={() => {
+                        void collect();
+                    }}
+                >
                     {collecting ? 'Collecting context…' : 'Add context'}
                 </button>
             </footer>

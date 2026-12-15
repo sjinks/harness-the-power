@@ -232,8 +232,14 @@ for (const shape of ['key', 'path', 'unidentified']) {
         const fact = '2→SHARED_FACT';
         const source = `1→${'a'.repeat(9000)}\n${fact}\n3→${'b'.repeat(9000)}`;
         const f = await fixture('view', { path: 'a.ts' }, async () => source);
-        const expression =
-            shape === 'key' ? "{'a.ts':a, 'b.ts':b}" : shape === 'path' ? "{content:a, path:'a.ts', other:b}" : 'a';
+        let expression;
+        if (shape === 'key') {
+            expression = "{'a.ts':a, 'b.ts':b}";
+        } else if (shape === 'path') {
+            expression = "{content:a, path:'a.ts', other:b}";
+        } else {
+            expression = 'a';
+        }
         const outcome = await f.program(
             `const a=await external_view({path:'a.ts'}); const b=await external_view({path:'b.ts'}); return ${expression};`,
         );
@@ -266,7 +272,13 @@ for (const shape of ['key', 'path', 'unidentified']) {
 
 for (const mode of ['unique', 'ambiguous', 'header']) {
     const ambiguous = mode === 'ambiguous';
-    test(`paged reader text ${ambiguous ? 'preserves ambiguous source identity' : mode === 'header' ? 'uses its file header' : 'uses unique fetched structural identity'}`, async () => {
+    let description = 'uses unique fetched structural identity';
+    if (ambiguous) {
+        description = 'preserves ambiguous source identity';
+    } else if (mode === 'header') {
+        description = 'uses its file header';
+    }
+    test(`paged reader text ${description}`, async () => {
         const value =
             mode === 'header'
                 ? 'a.ts\nFORMATTED_FACT'

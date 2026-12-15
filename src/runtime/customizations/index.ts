@@ -33,7 +33,7 @@ export interface CustomizationSnapshot {
 
 function fingerprintOf(paths: string[]): string {
     const parts: string[] = [];
-    for (const path of [...new Set(paths)].sort()) {
+    for (const path of [...new Set(paths)].sort((a, b) => Number(a > b) - Number(a < b))) {
         try {
             const stats = statSync(path);
             parts.push(`${path}:${Math.trunc(stats.mtimeMs)}:${stats.size}`);
