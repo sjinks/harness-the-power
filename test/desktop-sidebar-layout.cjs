@@ -25,9 +25,11 @@ async function run() {
         const { Sidebar } = await server.ssrLoadModule('/src/renderer/components/Sidebar.tsx');
         const { Store } = await server.ssrLoadModule('/src/renderer/state/store.ts');
         const { initialState } = await server.ssrLoadModule('/src/renderer/state/app.ts');
+        const updatedAt = new Date(Date.now() - 21 * 60 * 60 * 1000).toISOString();
         const state = {
             ...initialState(),
             phase: 'ready',
+            activeSessionId: 'workspace-chat',
             workspaces: ['main', 'fix/reconciliation-scheduling', 'fix/operational-disclosure'].map(
                 (branch, index) => ({
                     path: `/projects/workspace-with-an-extremely-long-name-${index}`,
@@ -36,6 +38,21 @@ async function run() {
                     trusted: false,
                 }),
             ),
+            sessions: [
+                {
+                    id: 'quick-chat',
+                    title: 'A conversation title long enough to compete with the timestamp',
+                    status: 'idle',
+                    updatedAt,
+                },
+                {
+                    id: 'workspace-chat',
+                    workspacePath: '/projects/workspace-with-an-extremely-long-name-0',
+                    title: 'A workspace conversation with a similarly long title',
+                    status: 'idle',
+                    updatedAt,
+                },
+            ],
         };
         const markup = renderToStaticMarkup(createElement(Sidebar, { app: { store: new Store(state) } }));
         const css = ['node_modules/cybercore-css/dist/cybercore.min.css', 'src/renderer/app.css']
@@ -76,6 +93,30 @@ async function run() {
             }
             return results;
         })()`);
+        const times = await window.webContents.executeJavaScript(`(() => {
+            const sidebar = document.querySelector('.htp-sidebar');
+            const rows = [...sidebar.querySelectorAll('.htp-session')];
+            return [220, 260, 400].flatMap((width) => {
+                sidebar.style.width = width + 'px';
+                return rows.map((row) => {
+                    const title = row.querySelector('.htp-session__title');
+                    const time = row.querySelector('.htp-session__time');
+                    const menu = row.querySelector('.htp-session__menu');
+                    const range = document.createRange();
+                    range.selectNodeContents(time);
+                    const text = range.getBoundingClientRect();
+                    const bounds = time.getBoundingClientRect();
+                    return {
+                        width, label: time.textContent, tooltip: time.title,
+                        fits: text.width <= bounds.width + 1,
+                        room: title.getBoundingClientRect().width,
+                        iconInset: row.firstElementChild.getBoundingClientRect().left - row.getBoundingClientRect().left,
+                        disjoint: title.getBoundingClientRect().right <= bounds.left + 1 &&
+                            text.right <= menu.getBoundingClientRect().left + 1,
+                    };
+                });
+            });
+        })()`);
         assert.equal(results.length, 9);
         for (const result of results) {
             const context = `${result.width}px / ${result.branch}`;
@@ -94,7 +135,18 @@ async function run() {
             // The original branch value must remain available even when its rendered text is truncated.
             assert.equal(result.tooltip, result.branch);
         }
-        console.log('PASS: workspace headers remain bounded at 220, 260, and 400 pixels');
+        assert.equal(times.length, 6);
+        const compactTime = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' }).format(
+            -21,
+            'hour',
+        );
+        for (const time of times) {
+            assert.equal(time.label, compactTime);
+            assert.equal(time.tooltip, new Date(updatedAt).toLocaleString());
+            assert.ok(time.fits && time.disjoint && time.room > 15, `session labels fit at ${time.width}px`);
+            assert.ok(time.iconInset >= 8, `the session icon clears the accent border at ${time.width}px`);
+        }
+        console.log('PASS: workspace headers and session timestamps fit at 220, 260, and 400 pixels');
     } finally {
         window.destroy();
         await server.close();

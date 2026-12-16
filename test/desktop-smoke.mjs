@@ -531,8 +531,10 @@ try {
     const newSessionHoverContrast = await evaluate(`(() => {
         const button = document.querySelector('.htp-new-session');
         const luminance = (color) => color.match(/[\\d.]+/g).slice(0, 3).map(Number).map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; }).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-        const [hi, lo] = [luminance(getComputedStyle(button).color), luminance(getComputedStyle(button).getPropertyValue('--btn-color'))].sort((a, b) => b - a);
-        return { hovered: button.matches(':hover'), ratio: (hi + 0.05) / (lo + 0.05) };
+        const foreground = getComputedStyle(button).color;
+        const background = getComputedStyle(button, '::before').backgroundColor;
+        const [hi, lo] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+        return { hovered: button.matches(':hover'), ratio: (hi + 0.05) / (lo + 0.05), foreground, background };
     })()`);
     if (!newSessionHoverContrast.hovered || newSessionHoverContrast.ratio < 4.5) {
         throw new Error(`New session is unreadable on hover: ${JSON.stringify(newSessionHoverContrast)}`);

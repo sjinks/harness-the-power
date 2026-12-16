@@ -46,7 +46,7 @@ function SessionTitle({
     if (editing) {
         return (
             <form
-                className="htp-grow"
+                className="htp-chat__rename"
                 onSubmit={(event) => {
                     event.preventDefault();
                     setEditing(false);
@@ -245,7 +245,20 @@ function SessionPane({
                         className={session.status === 'needs-input' ? 'cyber-text-yellow' : 'htp-text-muted'}
                     />
                 )}
-                <SessionTitle app={app} id={session.id} title={session.title} />
+                <div className="htp-chat__identity">
+                    <SessionTitle app={app} id={session.id} title={session.title} />
+                    {workspace && (
+                        <span className="htp-chat__workspace" title={workspace.path}>
+                            <Icon name="folder" size={13} />
+                            <span className="htp-truncate">{workspaceName(workspace.path)}</span>
+                            {workspace.branch && (
+                                <span className="htp-chat__branch htp-truncate" title={workspace.branch}>
+                                    {workspace.branch}
+                                </span>
+                            )}
+                        </span>
+                    )}
+                </div>
                 {!running && stop && (
                     <span className="cyber-badge cyber-badge--sm" role="status" title={stop.reason}>
                         {stop.kind}
@@ -260,17 +273,9 @@ function SessionPane({
                         void copySessionId();
                     }}
                 >
-                    <span>ID: {session.id.slice(0, 8)}</span>
                     <Icon name="clipboard" size={13} />
+                    <span className="htp-session-id__text">ID: {session.id.slice(0, 8)}</span>
                 </button>
-                <span className="htp-grow" />
-                {workspace && (
-                    <span className="htp-chat__workspace" title={workspace.path}>
-                        <Icon name="folder" size={14} />
-                        {workspaceName(workspace.path)}
-                        {workspace.branch && <span className="htp-text-muted">{workspace.branch}</span>}
-                    </span>
-                )}
             </header>
             <Transcript app={app} connection={connection} view={transcriptView} />
             <ContextStatus app={app} connection={connection} view={view} settings={state.settings} />

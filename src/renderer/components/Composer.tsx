@@ -398,7 +398,11 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                 <>
                     <Icon name="folder" size={15} />
                     <span className="htp-truncate">{workspace ? workspaceName(workspace.path) : 'No workspace'}</span>
-                    {workspace?.branch && <span className="htp-chip__hint">{workspace.branch}</span>}
+                    {!session && workspace?.branch && (
+                        <span className="htp-chip__hint htp-truncate" title={workspace.branch}>
+                            {workspace.branch}
+                        </span>
+                    )}
                 </>
             }
         >
@@ -513,6 +517,43 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     onSelect={selectMode}
                     disabled={savingReasoning || savingSelection || running}
                 />
+                <ModelPicker
+                    models={state.models}
+                    value={modelId}
+                    defaultModelId={state.defaultModelId}
+                    routers={state.modelRouters}
+                    routerId={routerId}
+                    routerName={routingDecision?.routerName}
+                    disabled={savingReasoning || savingSelection || running || session?.view.status === 'connecting'}
+                    onSelect={(id) => selectModel({ kind: 'model', modelId: id })}
+                    onSelectRouter={(id) => selectModel({ kind: 'router', routerId: id })}
+                />
+                {routerId ? (
+                    <span
+                        className="htp-chip htp-chip--readonly"
+                        title={
+                            routingDecision
+                                ? `${routingDecision.routeName} · ${routingDecision.modelId}`
+                                : 'The router chooses reasoning effort on the first request'
+                        }
+                    >
+                        Reasoning · {routingDecision ? effortLabel(routingDecision.effort ?? null) : 'By router'}
+                    </span>
+                ) : (
+                    efforts &&
+                    efforts.length > 0 && (
+                        <ReasoningPicker
+                            efforts={efforts}
+                            value={effort}
+                            onSelect={(selected) => {
+                                void selectReasoning(selected);
+                            }}
+                            disabled={
+                                savingReasoning || savingSelection || running || session?.view.status === 'connecting'
+                            }
+                        />
+                    )
+                )}
                 <PermissionPicker
                     value={permissions}
                     onSelect={(preset) => {
@@ -523,20 +564,20 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                         }
                     }}
                 />
+                <ComposerFileContext
+                    key={scope}
+                    app={app}
+                    scope={scope}
+                    workspacePath={workspacePath}
+                    snapshot={contextSnapshot}
+                    pending={collectingContext}
+                />
             </div>
             {collectingContext && (
                 <p role="status">
                     <Spinner /> Collecting file context…
                 </p>
             )}
-            <ComposerFileContext
-                key={scope}
-                app={app}
-                scope={scope}
-                workspacePath={workspacePath}
-                snapshot={contextSnapshot}
-                pending={collectingContext}
-            />
             {goal && (
                 <button
                     className="htp-goal"
@@ -592,119 +633,80 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     onKeyDown={onKeyDown}
                 />
                 <div className="htp-composer__bar">
-                    <span className="htp-composer__hint" role="status">
-                        {composerHint()}
-                    </span>
-                    <span className="htp-grow" />
-                    {daybreakEnabled && <span className="htp-composer__hint">Daybreak Blue on</span>}
-                    {usingChatGptPlan && (
-                        <a
-                            className="htp-link"
-                            href={CHATGPT_USAGE_URL}
-                            target="_blank"
-                            rel="noreferrer"
-                            title="Manage ChatGPT usage"
-                        >
-                            Using ChatGPT plan
-                        </a>
-                    )}
-                    <ModelPicker
-                        models={state.models}
-                        value={modelId}
-                        defaultModelId={state.defaultModelId}
-                        routers={state.modelRouters}
-                        routerId={routerId}
-                        routerName={routingDecision?.routerName}
-                        disabled={
-                            savingReasoning || savingSelection || running || session?.view.status === 'connecting'
-                        }
-                        onSelect={(id) => selectModel({ kind: 'model', modelId: id })}
-                        onSelectRouter={(id) => selectModel({ kind: 'router', routerId: id })}
-                    />
-                    {routerId ? (
-                        <span
-                            className="htp-chip htp-chip--readonly"
-                            title={
-                                routingDecision
-                                    ? `${routingDecision.routeName} · ${routingDecision.modelId}`
-                                    : 'The router chooses reasoning effort on the first request'
-                            }
-                        >
-                            Reasoning · {routingDecision ? effortLabel(routingDecision.effort ?? null) : 'By router'}
+                    <div className="htp-composer__feedback">
+                        <span className="htp-composer__hint" role="status">
+                            {composerHint()}
                         </span>
-                    ) : (
-                        efforts &&
-                        efforts.length > 0 && (
-                            <ReasoningPicker
-                                efforts={efforts}
-                                value={effort}
-                                onSelect={(selected) => {
-                                    void selectReasoning(selected);
-                                }}
-                                disabled={
-                                    savingReasoning ||
-                                    savingSelection ||
-                                    running ||
-                                    session?.view.status === 'connecting'
-                                }
-                            />
-                        )
-                    )}
-                    {running ? (
-                        <>
+                        {daybreakEnabled && <span className="htp-composer__hint">Daybreak Blue on</span>}
+                        {usingChatGptPlan && (
+                            <a
+                                className="htp-link"
+                                href={CHATGPT_USAGE_URL}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Manage ChatGPT usage"
+                            >
+                                Using ChatGPT plan
+                            </a>
+                        )}
+                    </div>
+                    <div className="htp-composer__actions">
+                        {running ? (
+                            <>
+                                <button
+                                    type="button"
+                                    className="cyber-btn cyber-btn--sm cyber-btn--filled htp-send"
+                                    title="Interrupt the current turn and send this direction (Ctrl/⌘+Enter)"
+                                    disabled={
+                                        !text.trim() ||
+                                        collectingContext ||
+                                        savingReasoning ||
+                                        savingSelection ||
+                                        submitting ||
+                                        session.view.submitting ||
+                                        session.view.status !== 'live'
+                                    }
+                                    onClick={() => {
+                                        void submit(true);
+                                    }}
+                                >
+                                    <Icon name="arrow-up" size={14} /> Steer
+                                </button>
+                                <button
+                                    type="button"
+                                    className="cyber-btn cyber-btn--sm cyber-btn--magenta htp-send"
+                                    title="Stop the agent (Esc)"
+                                    onClick={() => {
+                                        session.connection
+                                            .abort()
+                                            .catch((error: unknown) => app.fail(error, 'Stopping the agent'));
+                                    }}
+                                >
+                                    <Icon name="stop" size={14} /> Stop
+                                </button>
+                            </>
+                        ) : (
                             <button
                                 type="button"
                                 className="cyber-btn cyber-btn--sm cyber-btn--filled htp-send"
-                                title="Interrupt the current turn and send this direction (Ctrl/⌘+Enter)"
+                                title="Send (Enter)"
                                 disabled={
+                                    !!commandProgress ||
+                                    submitting ||
                                     !text.trim() ||
                                     collectingContext ||
                                     savingReasoning ||
                                     savingSelection ||
-                                    submitting ||
-                                    session.view.submitting ||
-                                    session.view.status !== 'live'
+                                    session?.view.status === 'connecting'
                                 }
                                 onClick={() => {
-                                    void submit(true);
+                                    void submit();
                                 }}
                             >
-                                <Icon name="arrow-up" size={14} /> Steer
+                                <Icon name="arrow-up" size={14} /> Send
                             </button>
-                            <button
-                                type="button"
-                                className="cyber-btn cyber-btn--sm cyber-btn--magenta htp-send"
-                                title="Stop the agent (Esc)"
-                                onClick={() => {
-                                    session.connection
-                                        .abort()
-                                        .catch((error: unknown) => app.fail(error, 'Stopping the agent'));
-                                }}
-                            >
-                                <Icon name="stop" size={14} /> Stop
-                            </button>
-                        </>
-                    ) : (
-                        <button
-                            type="button"
-                            className="cyber-btn cyber-btn--sm cyber-btn--filled htp-send"
-                            title="Send (Enter)"
-                            disabled={
-                                !!commandProgress ||
-                                submitting ||
-                                !text.trim() ||
-                                collectingContext ||
-                                savingReasoning ||
-                                savingSelection ||
-                                session?.view.status === 'connecting'
-                            }
-                            onClick={() => {
-                                void submit();
-                            }}
-                        >
-                            <Icon name="arrow-up" size={14} /> Send
-                        </button>
-                    )}
+                        )}
+                    </div>
                 </div>
             </div>
         </div>
