@@ -1633,6 +1633,10 @@ button {
     border-inline-start: 2px solid var(--cyber-violet-500, var(--htp-accent-700));
 }
 
+.htp-subagent__tools {
+    list-style: none;
+}
+
 .htp-interaction {
     --card-bg: var(--htp-panel);
     --card-border: var(--htp-accent-700);
