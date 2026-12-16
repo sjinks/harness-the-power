@@ -592,7 +592,17 @@ try {
     await waitFor('the bundled TypeScript server in the table', async () =>
         /typescript/i.test(await rowText('typescript')) ? true : false,
     );
-    console.log('✓ language servers table lists the bundled TypeScript server');
+    const lspCount = await evaluate(`(() => {
+        const activeTab = document.querySelector('.htp-sections [role="tab"][aria-selected="true"]');
+        return {
+            badge: activeTab?.querySelector('.cyber-tab__badge')?.textContent,
+            rows: document.querySelectorAll('.htp-view__body > table > tbody > tr').length,
+        };
+    })()`);
+    if (lspCount.rows === 0 || lspCount.badge !== String(lspCount.rows)) {
+        throw new Error(`Language server count should match the table rows: ${JSON.stringify(lspCount)}`);
+    }
+    console.log('✓ language servers table lists the bundled TypeScript server and the badge counts all rows');
     // The row of the workspace hook, as the text of its cells without the space between them.
     const hookRow = async () => (await rowText('htp-smoke.json')).replace(/\s+/g, '').toLowerCase();
     if (workspaceHooksWritten) {
