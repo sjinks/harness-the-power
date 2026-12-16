@@ -612,13 +612,18 @@ try {
         throw new Error('Expected visible timestamps on the latest question and streaming reply');
     }
     console.log('✓ both questions stay visible exactly once while the second reply streams');
-    await evaluate("document.querySelector('.htp-composer__input').focus()");
-    await type('Desktop queued follow-up');
-    await press('Enter', 'Enter', 13);
+    const submitDuringRun = async (prompt, modifiers = 0) => {
+        await evaluate("document.querySelector('.htp-composer__input').focus()");
+        await type(prompt);
+        // Stop can appear before the previous send is acknowledged. Steer becomes enabled once Enter can submit.
+        await waitFor(`the active composer to accept ${prompt}`, () =>
+            centerOf('.htp-composer .htp-send:enabled', 'Steer'),
+        );
+        await press('Enter', 'Enter', 13, modifiers);
+    };
+    await submitDuringRun('Desktop queued follow-up');
     await waitFor('Enter to show a queued follow-up', () => centerOf('.htp-queued__item', 'Desktop queued follow-up'));
-    await type('Desktop steering direction');
-    await waitFor('the Steer button while a turn is active', () => centerOf('.htp-composer .htp-send', 'Steer'));
-    await press('Enter', 'Enter', 13, process.platform === 'darwin' ? 4 : 2);
+    await submitDuringRun('Desktop steering direction', primaryModifier);
     await waitFor('the steering reply to replace the slow run', async () =>
         (await text()).includes('you said: desktop steering direction'),
     );
@@ -642,13 +647,13 @@ try {
     const nextPrompt = 'Keep this queued until the next turn';
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type(stoppedPrompt);
+    await waitFor('the idle composer to accept the original prompt', () =>
+        centerOf('.htp-composer .htp-send:enabled', 'Send'),
+    );
     await press('Enter', 'Enter', 13);
-    await waitFor('the original run to start', () => centerOf('.htp-composer button', 'Stop'));
-    await type(queuedPrompt);
-    await press('Enter', 'Enter', 13);
+    await submitDuringRun(queuedPrompt);
     await waitFor('the follow-up to be queued before stopping', () => centerOf('.htp-queued__item', queuedPrompt));
-    await type(nextPrompt);
-    await press('Enter', 'Enter', 13);
+    await submitDuringRun(nextPrompt);
     await waitFor('both follow-ups to be queued', () => centerOf('.htp-queued__item', nextPrompt));
     await click('.htp-composer button', 'Stop');
     await waitFor('the queued message to reach the transcript', () => centerOf('.htp-msg--user', queuedPrompt));
