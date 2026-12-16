@@ -250,7 +250,9 @@ function ToolCard({
                 <>
                     {statusIcon()}
                     <Icon name={toolIcon(invocation.toolName)} size={14} />
-                    <span className="htp-tool__name">{invocation.toolName}</span>
+                    <span className="htp-tool__name htp-truncate" title={invocation.toolName}>
+                        {invocation.toolName}
+                    </span>
                     {summary && <span className="htp-tool__summary">{summary}</span>}
                     <span
                         className={`htp-tool__status ${!running && failed ? 'cyber-text-magenta' : 'htp-text-muted'}`}
@@ -343,7 +345,9 @@ function SubagentCard({
                         <Icon name={state.status === 'error' ? 'error' : 'check'} size={14} />
                     )}
                     <Icon name="users" size={14} />
-                    <span className="htp-tool__name">{name}</span>
+                    <span className="htp-tool__name htp-truncate" title={name}>
+                        {name}
+                    </span>
                     <span className="htp-tool__summary">{truncate(state.task, 120)}</span>
                     {state.toolCalls && state.toolCalls.length > 0 && (
                         <span className="htp-text-muted">{state.toolCalls.length} tool calls</span>
@@ -379,6 +383,34 @@ function SubagentCard({
     );
 }
 
+function CopyMessageButton({
+    app,
+    markdown,
+    kind,
+}: {
+    readonly app: AppController;
+    readonly markdown: string;
+    readonly kind: 'question' | 'response';
+}): React.ReactNode {
+    async function copy(): Promise<void> {
+        try {
+            await (window.htp ? window.htp.copyText(markdown) : navigator.clipboard.writeText(markdown));
+            app.toast('success', kind === 'question' ? 'Question copied as Markdown' : 'Response copied as Markdown');
+        } catch (error) {
+            app.fail(error, `Copying the ${kind}`);
+        }
+    }
+    return (
+        <IconButton
+            icon="clipboard"
+            label={`Copy ${kind} as Markdown`}
+            onClick={() => {
+                void copy();
+            }}
+        />
+    );
+}
+
 function AssistantMessage({
     app,
     message,
@@ -394,22 +426,9 @@ function AssistantMessage({
     readonly streaming: boolean;
     readonly routingDecision?: import('../../shared/model-router').ModelRouterDecision;
 }): React.ReactNode {
-    const canCopy = !streaming && message.content.parts.some((part) => part.type === 'text' && part.text.trim());
-    async function copyResponse(): Promise<void> {
-        const markdown = message.content.parts
-            .flatMap((part) => (part.type === 'text' ? [part.text] : []))
-            .join('\n\n');
-        try {
-            if (window.htp) {
-                await window.htp.copyText(markdown);
-            } else {
-                await navigator.clipboard.writeText(markdown);
-            }
-            app.toast('success', 'Response copied as Markdown');
-        } catch (error) {
-            app.fail(error, 'Copying the response');
-        }
-    }
+    const markdown = streaming
+        ? ''
+        : message.content.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n\n');
     return (
         <div className="htp-msg htp-msg--assistant">
             <div className="htp-msg__avatar" aria-hidden="true">
@@ -482,15 +501,7 @@ function AssistantMessage({
                     return null;
                 })}
                 <div className="htp-msg__actions">
-                    {canCopy && (
-                        <IconButton
-                            icon="clipboard"
-                            label="Copy response as Markdown"
-                            onClick={() => {
-                                void copyResponse();
-                            }}
-                        />
-                    )}
+                    {markdown.trim() && <CopyMessageButton app={app} markdown={markdown} kind="response" />}
                     <MessageTimestamp createdAt={message.createdAt} />
                 </div>
                 {routingDecision && (
@@ -943,14 +954,21 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                     }
                     const { message } = item;
                     if (isUserMessage(message)) {
+                        const parts = userMessageTextParts(message);
+                        const markdown = parts.join('\n\n');
                         return (
                             <div key={message.id} className="htp-msg htp-msg--user">
                                 <div className="htp-msg__bubble">
-                                    {userMessageTextParts(message).map((text, index) => (
+                                    {parts.map((text, index) => (
                                         <Markdown key={index} text={text} />
                                     ))}
                                 </div>
-                                <MessageTimestamp createdAt={message.createdAt} />
+                                <div className="htp-msg__actions">
+                                    {markdown.trim() && (
+                                        <CopyMessageButton app={app} markdown={markdown} kind="question" />
+                                    )}
+                                    <MessageTimestamp createdAt={message.createdAt} />
+                                </div>
                             </div>
                         );
                     }

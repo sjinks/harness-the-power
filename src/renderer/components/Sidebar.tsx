@@ -46,9 +46,8 @@ function SessionRow({
             <span className="htp-session__title" title={session.title}>
                 {session.title}
             </span>
-            <span className="htp-session__spacer" />
             <span className="htp-session__time" title={new Date(session.updatedAt).toLocaleString()}>
-                {relativeTime(session.updatedAt)}
+                {relativeTime(session.updatedAt, undefined, 'short')}
             </span>
             <Dropdown
                 align="end"
@@ -277,7 +276,7 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
             <div className="htp-sidebar__top">
                 <button
                     type="button"
-                    className="cyber-btn cyber-btn--sm htp-new-session"
+                    className="cyber-btn cyber-btn--sm cyber-btn--filled htp-new-session"
                     title="New session (Ctrl+N)"
                     onClick={() => app.selectSession()}
                 >
