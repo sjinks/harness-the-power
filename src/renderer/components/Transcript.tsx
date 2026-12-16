@@ -363,7 +363,7 @@ function SubagentCard({
                 </div>
             )}
             {state.toolCalls && state.toolCalls.length > 0 && (
-                <ul className="htp-pre htp-pre--scroll">
+                <ul className="htp-pre htp-pre--scroll htp-subagent__tools" role="list">
                     {state.toolCalls.map((call, index) => (
                         <li key={index}>
                             {call.isError ? '✗' : '✓'} {call.name}
