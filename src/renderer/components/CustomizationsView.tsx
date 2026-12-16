@@ -54,11 +54,7 @@ const SECTIONS: { id: Section; label: string; count: (view: Customizations) => n
     { id: 'agents', label: 'Agents', count: (view) => view.agents.length },
     { id: 'routers', label: 'Model Routers', count: (view) => view.modelRouters.length },
     { id: 'mcp', label: 'MCP servers', count: (view) => view.mcpServers.length },
-    {
-        id: 'lsp',
-        label: 'Language servers',
-        count: (view) => view.lspServers.filter((server) => server.scope !== 'builtin').length,
-    },
+    { id: 'lsp', label: 'Language servers', count: (view) => view.lspServers.length },
     { id: 'hooks', label: 'Hooks', count: (view) => view.hooks.length },
     {
         id: 'tools',
