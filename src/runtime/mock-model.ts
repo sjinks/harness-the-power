@@ -30,6 +30,8 @@ interface Scenario {
     initialDelayInMs?: number;
     /** Bounded repeated tool calls for stagnation-guard integration fixtures. */
     repeatSteps?: number;
+    /** Text streamed before the tool call in the same model step. */
+    textBeforeTool?: string;
 }
 
 /** Reports, for each double-quoted phrase in the user's message, whether the conversation given to the model contains it. */
@@ -291,6 +293,17 @@ const SCENARIOS: Record<string, Scenario> = {
         tool: 'subagent',
         args: { agentType: 'agent:reviewer', task: '[mock:delegate] Review the change.', maxSteps: 1 },
         reply: asText,
+    },
+    'subagent-partial-review': {
+        tool: 'subagent',
+        args: { agentType: 'agent:reviewer', task: '[mock:partial-review]', maxSteps: 1 },
+        reply: asText,
+    },
+    'partial-review': {
+        tool: 'view',
+        args: { path: 'src/feature/feature.ts' },
+        textBeforeTool: 'I found a missing validation check.',
+        reply: () => 'The review finished.',
     },
     'subagent-nested-one-step': {
         tool: 'subagent',
@@ -733,6 +746,7 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                               { type: 'reasoning-end', id: 'reasoning-without-summary' },
                           ]
                         : []),
+                    ...(scenario.textBeforeTool ? textParts(`text-${steps}`, scenario.textBeforeTool) : []),
                     ...toolCallParts(
                         scenario.repeatSteps ? `call-${scenarioName}-${steps}` : `call-${scenarioName}`,
                         scenario.tool,
