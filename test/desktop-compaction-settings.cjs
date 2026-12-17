@@ -293,6 +293,43 @@ async function run() {
         );
         assert.equal(await evaluate('fixture.saved.compactionContextTokens'), 19000);
 
+        await evaluate(`{
+            fixture.app.set({workspaces:[{path:'/fixture/workspace',name:'Fixture'}]});
+            Array.from(document.querySelectorAll('[role="tab"]'))
+                .find((tab) => tab.textContent.trim() === 'Workspace & data').click();
+            fixture.hold = true;
+        }`);
+        const tempSwitch = `document.querySelector('[aria-label="Allow access to the system temporary directory"]')`;
+        await wait(`Boolean(${tempSwitch})`, 'temporary directory switch');
+        await evaluate(`{
+            const path = document.querySelector('[aria-label="External folder path"]');
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(path,'/fixture/external');
+            path.dispatchEvent(new Event('input',{bubbles:true}));
+        }`);
+        await wait(
+            `Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Add folder')?.disabled === false`,
+            'external folder form ready',
+        );
+        await evaluate(
+            `Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Add folder').click()`,
+        );
+        await wait('fixture.pending.length === 1', 'pending folder grant');
+        await evaluate(`${tempSwitch}.click()`);
+        await wait('fixture.pending.length === 2', 'pending temporary directory toggle');
+        await evaluate('fixture.pending.splice(1,1)[0]()');
+        await wait(`${tempSwitch}.checked`, 'temporary directory enabled');
+        await evaluate('fixture.pending.splice(0,1)[0]()');
+        await wait(
+            `fixture.app.state.settings.externalFolderGrants?.[0]?.path === '/fixture/external'`,
+            'external folder grant saved',
+        );
+        assert.equal(await evaluate('fixture.app.state.settings.allowTemporaryDirectoryAccess'), true);
+        assert.equal(
+            await evaluate(`${tempSwitch}.checked`),
+            true,
+            'A delayed folder response must preserve the switch',
+        );
+
         console.log(
             'Working context settings: Auto, custom default and saved value, invalid edits, reopening and restoring Auto passed.',
         );

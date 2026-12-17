@@ -217,9 +217,12 @@ function ExternalFolders({ app }: { readonly app: AppController }): React.ReactN
     const save = async (next: ExternalFolderGrant[]): Promise<boolean> => {
         setSaving(true);
         try {
-            app.set({
-                settings: await app.api.updateSettings({ externalFolderGrants: next }),
-            });
+            const response = await app.api.updateSettings({ externalFolderGrants: next });
+            app.set((current) => ({
+                settings: current.settings
+                    ? { ...current.settings, externalFolderGrants: response.externalFolderGrants }
+                    : response,
+            }));
             return true;
         } catch (error) {
             app.fail(error, 'Saving external folders');
@@ -460,10 +463,16 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
     }));
     const tabsId = useId();
     const settings = state.settings;
+    const temporaryDirectoryAccess = settings?.allowTemporaryDirectoryAccess === true;
+    const temporaryDirectoryAccessLabel = temporaryDirectoryAccess ? 'On' : 'Off';
     const coAuthor = settings?.gitCoAuthor ?? DEFAULT_GIT_CO_AUTHOR;
     const save = (patch: Partial<AppSettings>): void => {
         const versions = new Map<keyof AppSettings, number>();
-        for (const key of Object.keys(patch) as (keyof AppSettings)[]) {
+        const keys = Object.keys(patch) as (keyof AppSettings)[];
+        if (patch.allowTemporaryDirectoryAccess !== undefined) {
+            keys.push('temporaryDirectoryAvailable');
+        }
+        for (const key of keys) {
             const version = (saveTracker.versions.get(key) ?? 0) + 1;
             saveTracker.versions.set(key, version);
             let outcomes = saveTracker.outcomes.get(key);
@@ -1054,21 +1063,23 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                 <Section title="External folders">
                     <Row
                         label="Allow access to the system temporary directory"
-                        hint="Grants workspace file tools read/write access to the entire system temporary directory in every workspace."
+                        hint="Grants read/write access to the entire system temporary directory in every workspace, even if a folder inside it is listed as read-only or has no individual grant."
                     >
                         <label className="cyber-switch">
                             <input
                                 type="checkbox"
                                 role="switch"
                                 aria-label="Allow access to the system temporary directory"
-                                checked={settings?.allowTemporaryDirectoryAccess === true}
+                                checked={temporaryDirectoryAccess}
                                 onChange={(event) =>
                                     save({ allowTemporaryDirectoryAccess: event.currentTarget.checked })
                                 }
                             />
                             <span className="cyber-switch__track" />
                             <span className="cyber-switch__label">
-                                {settings?.allowTemporaryDirectoryAccess ? 'On' : 'Off'}
+                                {settings?.temporaryDirectoryAvailable === false
+                                    ? 'Directory unavailable'
+                                    : temporaryDirectoryAccessLabel}
                             </span>
                         </label>
                     </Row>
