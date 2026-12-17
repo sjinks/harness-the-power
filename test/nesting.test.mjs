@@ -157,6 +157,7 @@ describe('an agent starting other agents', () => {
             lifecycle.map(({ type }) => type),
             ['subagent_start', 'subagent_start', 'subagent_end', 'subagent_end'],
         );
+        assert.equal(new Set(lifecycle.slice(0, 2).map(({ toolCallId }) => toolCallId)).size, 2);
         assert.ok(lifecycle.slice(2).every(({ isError }) => isError === false));
         assert.match(readFileSync(join(workspace.root, 'mock-note.md'), 'utf8'), /^# Mock note\n/);
     });
@@ -227,7 +228,8 @@ describe('an agent starting other agents', () => {
 
     it('lets a subagent start an agent on its list, two layers below the main agent', async () => {
         const session = await newSession();
-        const text = await answerOf(session, '[mock:nesting-run]');
+        const events = [];
+        const text = await answerOf(session, '[mock:nesting-run]', events);
         // The reviewer repeated the task it was given; the delegator passed the answer on.
         assert.equal(
             text.trim(),
@@ -240,6 +242,8 @@ describe('an agent starting other agents', () => {
         const delegation = messages
             .flatMap(({ content }) => content.parts)
             .find(({ type, toolInvocation }) => type === 'tool-invocation' && toolInvocation.toolName === 'subagent');
+        const start = events.find((event) => event.type === 'subagent_start' && event.agentType === 'agent:delegator');
+        assert.equal(start?.toolCallId, delegation.toolInvocation.toolCallId);
         const stats = delegation.toolInvocation.result.subagentUsage;
         assert.equal(stats.modelId, 'mock/scripted');
         assert.equal(stats.children[0].modelId, 'mock/alternate');

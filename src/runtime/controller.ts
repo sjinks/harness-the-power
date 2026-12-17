@@ -743,6 +743,18 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                 if (!parsed.success) {
                                     return { content: 'Invalid subagent arguments.', isError: true };
                                 }
+                                // The step processor receives a flat call ID, while Mastra's subagent tools read it
+                                // from the agent context. Keep start events and transcript tool messages keyed alike.
+                                const toolContext =
+                                    typeof context.toolCallId === 'string'
+                                        ? {
+                                              ...context,
+                                              agent: {
+                                                  ...(context.agent as object | undefined),
+                                                  toolCallId: context.toolCallId,
+                                              },
+                                          }
+                                        : context;
                                 const input = parsed.data;
                                 if (input.agentType === EXPLORER.id || input.agentType === GENERIC_SUBAGENT_ID) {
                                     input.forked = false;
@@ -757,11 +769,11 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                         target,
                                         input,
                                         bindings.nestedHost,
-                                        context as ToolExecuteContext<unknown>,
+                                        toolContext as ToolExecuteContext<unknown>,
                                     );
                                 }
-                                if (input.forked && context.requestContext instanceof RequestContext) {
-                                    const forkContext = new RequestContext(context.requestContext.entries());
+                                if (input.forked && toolContext.requestContext instanceof RequestContext) {
+                                    const forkContext = new RequestContext(toolContext.requestContext.entries());
                                     const modelId = sessionOf(forkContext)?.modelId;
                                     if (
                                         input.reasoningEffort &&
@@ -779,7 +791,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                     const stats = subagentUsage(target.name);
                                     forkContext.set(SUBAGENT_USAGE, stats);
                                     const result = await execute.call(subagent, input, {
-                                        ...context,
+                                        ...toolContext,
                                         requestContext: forkContext,
                                     });
                                     if (typeof result !== 'object' || result === null) {
@@ -790,7 +802,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                     }
                                     return { ...result, subagentUsage: stats };
                                 }
-                                return execute.call(subagent, input, context);
+                                return execute.call(subagent, input, toolContext);
                             },
                         },
                     },
