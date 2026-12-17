@@ -259,6 +259,32 @@ describe('an agent starting other agents', () => {
         );
     });
 
+    it('keeps a nested call distinct from a historical call with the same model tool ID', async () => {
+        const session = await newSession();
+        await answerOf(session, '[mock:nested]');
+        const messages = await runtime.client
+            .getAgentController(controllerId)
+            .session(session.id)
+            .listMessages(session.id);
+        const previousCall = messages
+            .flatMap(({ content }) => content.parts)
+            .find(({ type, toolInvocation }) => type === 'tool-invocation' && toolInvocation.toolName === 'subagent');
+        assert.equal(previousCall.toolInvocation.toolCallId, 'call-nested');
+
+        const events = [];
+        await answerOf(session, '[mock:nesting-run]', events);
+        const lifecycle = events.filter(
+            ({ type, agentType }) =>
+                agentType === 'agent:reviewer' && ['subagent_start', 'subagent_end'].includes(type),
+        );
+        assert.deepEqual(
+            lifecycle.map(({ type }) => type),
+            ['subagent_start', 'subagent_end'],
+        );
+        assert.notEqual(lifecycle[0].toolCallId, previousCall.toolInvocation.toolCallId);
+        assert.equal(lifecycle[1].toolCallId, lifecycle[0].toolCallId);
+    });
+
     it('refuses a subagent an agent that is not on its list', async () => {
         const text = await answerOf(await newSession(), '[mock:nesting-explorer]');
         assert.equal(

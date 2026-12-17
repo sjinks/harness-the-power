@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Agent, type ToolsInput } from '@mastra/core/agent';
 import type {
     AgentControllerEvent,
@@ -101,10 +102,10 @@ function controllerLinkOf(context: RequestContext): AgentControllerRequestContex
     return typeof link === 'object' && link !== null ? (link as AgentControllerRequestContext) : undefined;
 }
 
-/** The id of the `subagent` call a run answers to, which tells the controller's stream one start from another. */
-function callIdOf(context: ToolExecuteContext<unknown>, definition: NestedSubagentDefinition): string {
+/** Nested model calls are outside the main transcript and can reuse its tool call IDs. */
+function callIdOf(context: ToolExecuteContext<unknown>, nested: boolean): string {
     const toolCallId = (context as { agent?: { toolCallId?: unknown } }).agent?.toolCallId;
-    return typeof toolCallId === 'string' ? toolCallId : `nested-${definition.id}`;
+    return !nested && typeof toolCallId === 'string' && toolCallId ? toolCallId : `subagent:${randomUUID()}`;
 }
 
 /**
@@ -237,7 +238,7 @@ async function runSubagent(
     });
     const link = controllerLinkOf(requestContext);
     const emit = (event: AgentControllerEvent): void => link?.emitEvent?.(event);
-    const toolCallId = callIdOf(context, definition);
+    const toolCallId = callIdOf(context, starter.isSubagent);
     const agentType = definition.id;
     const startedAt = Date.now();
     emit({ type: 'subagent_start', toolCallId, agentType, task, modelId, forked: false });
