@@ -22,11 +22,11 @@ const server = await createServer({
 after(() => server.close());
 const { Transcript } = await server.ssrLoadModule('/src/renderer/components/Transcript.tsx');
 
-function renderReasoning(part) {
+function renderPart(part, display = null) {
     const message = { id: 'message', role: 'assistant', createdAt: new Date(0), content: { format: 2, parts: [part] } };
     const view = {
         status: 'live',
-        display: null,
+        display,
         messages: [message],
         liveMessages: [],
         routing: { turns: [] },
@@ -39,7 +39,7 @@ function renderReasoning(part) {
 }
 
 test('reasoning text takes precedence over details', () => {
-    const html = renderReasoning({
+    const html = renderPart({
         type: 'reasoning',
         reasoning: 'Primary reasoning',
         details: [{ type: 'text', text: 'Fallback detail' }],
@@ -49,7 +49,7 @@ test('reasoning text takes precedence over details', () => {
 });
 
 test('empty reasoning falls back to textual details', () => {
-    const html = renderReasoning({
+    const html = renderPart({
         type: 'reasoning',
         reasoning: '   ',
         details: [{ type: 'text', text: 'Fallback detail' }],
@@ -58,5 +58,42 @@ test('empty reasoning falls back to textual details', () => {
 });
 
 test('empty reasoning without details produces no reasoning card', () => {
-    assert.doesNotMatch(renderReasoning({ type: 'reasoning', reasoning: '' }), /Thinking/);
+    assert.doesNotMatch(renderPart({ type: 'reasoning', reasoning: '' }), /Thinking/);
+});
+
+function delegation(result) {
+    return {
+        type: 'tool-invocation',
+        toolInvocation: {
+            state: result ? 'result' : 'call',
+            toolCallId: 'agent-call',
+            toolName: 'subagent',
+            args: { agentType: 'generic', task: 'Review a change', modelId: 'mock/requested' },
+            result,
+        },
+    };
+}
+
+test('a running subagent card shows the model from the start event', () => {
+    const html = renderPart(delegation(), {
+        activeSubagents: {
+            'agent-call': { agentType: 'generic', task: 'Review a change', status: 'running', modelId: 'mock/live' },
+        },
+    });
+    assert.match(html, />mock\/live<\/span>/);
+    assert.doesNotMatch(html, /mock\/requested/);
+});
+
+test('a saved subagent card shows the recorded model', () => {
+    const html = renderPart(
+        delegation({ content: 'Review complete', subagentUsage: { modelId: 'mock/saved', usage: {}, children: [] } }),
+    );
+    assert.match(html, />mock\/saved<\/span>/);
+    assert.doesNotMatch(html, /mock\/requested/);
+});
+
+test('a saved subagent card without recorded model metadata omits the requested model', () => {
+    const html = renderPart(delegation({ content: 'Review complete' }));
+    assert.match(html, /Review a change/);
+    assert.doesNotMatch(html, /mock\/requested/);
 });

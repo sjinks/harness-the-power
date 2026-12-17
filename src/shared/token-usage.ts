@@ -7,6 +7,7 @@ export interface TokenBreakdown {
 
 export interface SubagentUsage {
     name: string;
+    modelId?: string;
     usage: TokenBreakdown;
     children: SubagentUsage[];
 }

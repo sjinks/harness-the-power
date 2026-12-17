@@ -307,6 +307,16 @@ const SCENARIOS: Record<string, Scenario> = {
         args: { agentType: 'generic', task: '[mock:command]' },
         reply: asText,
     },
+    'generic-skill': {
+        tool: 'subagent',
+        args: (text) => ({ agentType: 'generic', task: text.replace('[mock:generic-skill]', '[mock:load-skill]') }),
+        reply: asText,
+    },
+    'load-skill': {
+        tool: 'skill',
+        args: (text) => ({ name: /\[mock:load-skill\] ([\w-]+)/u.exec(text)?.[1] }),
+        reply: asText,
+    },
     'generic-parallel': {
         tool: 'subagent',
         args: { agentType: 'generic', task: '[mock:write]' },

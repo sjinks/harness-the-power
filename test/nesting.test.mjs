@@ -1,6 +1,6 @@
 // End-to-end tests of an agent starting another agent: which agents get the agent tool, which agents their front
 // matter lets them start, and how deep the nesting may go. The scripted model reports the tools a run is offered.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -19,8 +19,20 @@ describe('an agent starting other agents', () => {
     before(async () => {
         userHome = mkdtempSync(join(tmpdir(), 'htp-test-home-'));
         workspace = createWorkspace();
+        for (const name of ['user-test-skill', 'disabled-test-skill', 'audit']) {
+            const skillDir = join(userHome, '.agents', 'skills', name);
+            mkdirSync(skillDir, { recursive: true });
+            writeFileSync(
+                join(skillDir, 'SKILL.md'),
+                `---\nname: ${name}\ndescription: User fixture skill\n---\n\nUse personal fixture instructions.\n`,
+            );
+        }
         runtime = await startRuntime({ env: { HOME: userHome, COPILOT_HOME: join(userHome, '.copilot') } });
         await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root, trusted: true });
+        const query = new URLSearchParams({ workspace: workspace.root });
+        const { skills } = await runtime.call('GET', `/htp/customizations?${query}`);
+        const { toggleId } = skills.find(({ name }) => name === 'disabled-test-skill');
+        await runtime.call('PUT', `/htp/customizations/enabled?${query}`, { id: toggleId, enabled: false });
         controllerId = (await runtime.call('GET', '/htp/bootstrap')).workspaces.find(
             (candidate) => candidate.path === workspace.root,
         ).controllerId;
@@ -149,6 +161,31 @@ describe('an agent starting other agents', () => {
         assert.match(readFileSync(join(workspace.root, 'mock-note.md'), 'utf8'), /^# Mock note\n/);
     });
 
+    it('lets Generic load a user skill through the skill tool in a workspace', async () => {
+        const answer = await answerOf(await newSession(), '[mock:generic-skill] user-test-skill');
+        assert.match(answer, /Use personal fixture instructions\./);
+    });
+
+    it('lets Generic load a user skill through the skill tool in Quick Chat', async () => {
+        const answer = await answerOf(
+            await newSession({ workspacePath: undefined }),
+            '[mock:generic-skill] user-test-skill',
+        );
+        assert.match(answer, /Use personal fixture instructions\./);
+    });
+
+    it('prefers a workspace skill over a user skill of the same name in Generic', async () => {
+        const answer = await answerOf(await newSession(), '[mock:generic-skill] audit');
+        assert.match(answer, /Check the diff\./);
+        assert.doesNotMatch(answer, /Use personal fixture instructions\./);
+    });
+
+    it('keeps disabled user skills unavailable in Generic', async () => {
+        const answer = await answerOf(await newSession(), '[mock:generic-skill] disabled-test-skill');
+        assert.match(answer, /Skill "disabled-test-skill" not found\./);
+        assert.doesNotMatch(answer, /Use personal fixture instructions\./);
+    });
+
     it('rejects an effort when the child model has no known reasoning settings', async () => {
         const events = [];
         const answer = await answerOf(await newSession(), '[mock:unsupported-effort]', events);
@@ -204,6 +241,8 @@ describe('an agent starting other agents', () => {
             .flatMap(({ content }) => content.parts)
             .find(({ type, toolInvocation }) => type === 'tool-invocation' && toolInvocation.toolName === 'subagent');
         const stats = delegation.toolInvocation.result.subagentUsage;
+        assert.equal(stats.modelId, 'mock/scripted');
+        assert.equal(stats.children[0].modelId, 'mock/alternate');
         assert.deepEqual(stats.usage, {
             promptTokens: 26,
             completionTokens: 40,
