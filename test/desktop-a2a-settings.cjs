@@ -52,8 +52,9 @@ const controller = {
     fail(error) { fixture.errors.push(String(error)); },
 };
 const root = createRoot(document.getElementById('root'));
-fixture.render = () => root.render(React.createElement(A2aSettings, {
-    app: controller, workspaces: fixture.workspaces,
+const otherController = { ...controller };
+fixture.render = (otherApp = false) => root.render(React.createElement(A2aSettings, {
+    app: otherApp ? otherController : controller, workspaces: fixture.workspaces,
 }));
 fixture.navigateAway = () => root.render(React.createElement('div', { id: 'other-tab' }, 'Other tab'));
 fixture.render();
@@ -202,6 +203,14 @@ async function run() {
         await evaluate(`${callerForm}.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))`);
         assert.equal(await evaluate('fixture.issuanceCalls.length'), 1);
         await navigateAway();
+        await evaluate('fixture.render(true)');
+        await wait(`${callerForm} !== null`, 'distinct app settings');
+        assert.equal(
+            await evaluate(`${callerForm}.querySelector('fieldset').disabled`),
+            false,
+            'another app must not inherit pending issuance',
+        );
+        await navigateAway();
         await evaluate(`fixture.failSettings = true; fixture.resolveIssuance({ token: 'fixture-navigation-token' })`);
         await wait('fixture.errors.length === 1', 'post-issuance refresh failure');
         await evaluate('fixture.render()');
@@ -237,6 +246,18 @@ async function run() {
         await evaluate(`fixture.resolveIssuance({ token: 'fixture-retry-token' })`);
         await wait(`${tokenPanel} !== null`, 'retry token');
         assert.equal(await evaluate(`${tokenPanel}.querySelector('code').textContent`), 'fixture-retry-token');
+        await navigateAway();
+        await evaluate('fixture.render(true)');
+        await wait(`${callerForm} !== null`, 'distinct app without token');
+        assert.equal(await evaluate(`${tokenPanel} === null`), true, 'another app must not receive the token');
+        assert.equal(await evaluate(`${callerForm}.querySelector('fieldset').disabled`), false);
+        await navigateAway();
+        await remount();
+        assert.equal(
+            await evaluate(`${tokenPanel}.querySelector('code').textContent`),
+            'fixture-retry-token',
+            'switching apps must preserve the originating app token',
+        );
         await dismissToken();
         assert.deepEqual(await evaluate('fixture.errors'), [
             'Error: Settings unavailable',
