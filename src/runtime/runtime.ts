@@ -10,6 +10,7 @@ import type { ProviderConfig } from '@mastra/core/llm';
 import { SimpleAuth } from '@mastra/core/server';
 import { MastraStorageExporter, Observability, SamplingStrategyType } from '@mastra/observability';
 import { AgentMemory } from './agent-memory.js';
+import { A2aListener } from './a2a-listener.js';
 import { AutomationService } from './automations.js';
 import { CompactionMemory } from './compaction.js';
 import { runtimeEvents } from './events.js';
@@ -151,6 +152,20 @@ async function startInitializedRuntime(
     });
 
     const app = new Hono<{ Bindings: HonoBindings; Variables: HonoVariables }>();
+    // Native Mastra A2A must never bypass HtP publication, ownership, and caller checks.
+    // Register directly before MastraServer.init(): configured middleware skips framework-public routes.
+    app.use('*', async (c, next) => {
+        let path: string;
+        try {
+            path = decodeURIComponent(c.req.path);
+        } catch {
+            return c.json({ error: 'Not found' }, 404);
+        }
+        if (/^\/api\/(?:a2a|\.well-known)(?:\/|$)/u.test(path)) {
+            return c.json({ error: 'Not found' }, 404);
+        }
+        return next();
+    });
     // The renderer and the runtime have different origins, so every route answers preflights for the renderer only.
     app.use(
         '*',
@@ -161,6 +176,14 @@ async function startInitializedRuntime(
             maxAge: 3600,
         }),
     );
+    // Allow renderer CORS preflights above, but require the runtime token for every administrative operation.
+    app.use('*', async (c, next) => {
+        const path = decodeURIComponent(c.req.path);
+        if (/^\/htp\/a2a(?:\/|$)/u.test(path) && c.req.header('Authorization') !== `Bearer ${options.token}`) {
+            return c.json({ error: 'Unauthorized' }, 401);
+        }
+        return next();
+    });
     // Keep SDK model switches on the same serialized path as the chat picker.
     // This middleware precedes Mastra's routes, so authenticate it explicitly.
     app.use('/api/agent-controller/:controllerId/sessions/:sessionId/*', async (c, next) => {
@@ -248,149 +271,192 @@ async function startInitializedRuntime(
     }
     const port = (http.address() as { port: number }).port;
 
-    const mcp = new McpManager({
-        oauthRedirectUrl: `http://127.0.0.1:${port}/oauth/callback`,
-        tokenDir: join(paths.dataDir, 'mcp-oauth'),
-        legacyWorkspacePaths: (config) => {
-            const { recentWorkspaces, trustedWorkspaces } = settings.get();
-            return [...new Set([...recentWorkspaces, ...trustedWorkspaces])].filter((workspaceRoot) => {
-                try {
-                    const { servers, errors } = loadMcpServers({
-                        workspaceRoot,
-                        dataDir: paths.dataDir,
-                        copilotHome: paths.copilotHome,
-                        variables: process.env,
-                        trusted: false,
-                    });
-                    return (
-                        errors.length === 0 &&
-                        servers.some(
-                            (server) =>
-                                server.name === config.name &&
-                                server.scope === 'user' &&
-                                server.sourceFile === config.sourceFile,
-                        )
-                    );
-                } catch {
-                    return false;
-                }
-            });
-        },
-        appVersion,
-        onAuthUrl: (url) => {
-            openInBrowser(url);
-            runtimeEvents.emit({
-                type: 'log',
-                level: 'info',
-                message: `Sign in to the MCP server in your browser: ${url}`,
-            });
-        },
-    });
-    const initializedServices = services;
-    initializedServices.mcp = mcp;
-    services.workspaces = new WorkspaceManager({
-        mastra,
-        storage,
-        memory,
-        agentMemory: services.agentMemory,
-        mcp,
-        ollama,
-        gateways,
-        modelDisplayName: chatGpt && ((modelId) => chatGpt.displayName(modelId)),
-        providerApiKey: options.providerApiKey,
-        settings,
-        modelUsage: new ModelUsageStore(join(paths.dataDir, 'model-usage.json')),
-        appRoot: paths.appRoot,
-        dataDir: paths.dataDir,
-        diagnosticAttachmentRoot,
-        copilotHome: paths.copilotHome,
-        home: paths.home,
-        appVersion,
-        log,
-    });
-    await services.workspaces.open(undefined, { backgroundMcp: true });
-    services.telegram = new TelegramService(
-        join(paths.dataDir, 'telegram.json'),
-        services.workspaces,
-        log.child({ source: 'telegram' }),
-        options.telegramApiUrl,
-    );
-    void services.telegram.start();
-    services.automations = new AutomationService(mastra, services.workspaces, log.child({ source: 'automations' }));
-    services.automations.register();
-    // Schedules only fire in a process whose background workers run.
-    await mastra.startWorkers();
+    try {
+        const mcp = new McpManager({
+            oauthRedirectUrl: `http://127.0.0.1:${port}/oauth/callback`,
+            tokenDir: join(paths.dataDir, 'mcp-oauth'),
+            legacyWorkspacePaths: (config) => {
+                const { recentWorkspaces, trustedWorkspaces } = settings.get();
+                return [...new Set([...recentWorkspaces, ...trustedWorkspaces])].filter((workspaceRoot) => {
+                    try {
+                        const { servers, errors } = loadMcpServers({
+                            workspaceRoot,
+                            dataDir: paths.dataDir,
+                            copilotHome: paths.copilotHome,
+                            variables: process.env,
+                            trusted: false,
+                        });
+                        return (
+                            errors.length === 0 &&
+                            servers.some(
+                                (server) =>
+                                    server.name === config.name &&
+                                    server.scope === 'user' &&
+                                    server.sourceFile === config.sourceFile,
+                            )
+                        );
+                    } catch {
+                        return false;
+                    }
+                });
+            },
+            appVersion,
+            onAuthUrl: (url) => {
+                openInBrowser(url);
+                runtimeEvents.emit({
+                    type: 'log',
+                    level: 'info',
+                    message: `Sign in to the MCP server in your browser: ${url}`,
+                });
+            },
+        });
+        const initializedServices = services;
+        initializedServices.mcp = mcp;
+        services.workspaces = new WorkspaceManager({
+            mastra,
+            storage,
+            memory,
+            agentMemory: services.agentMemory,
+            mcp,
+            ollama,
+            gateways,
+            modelDisplayName: chatGpt && ((modelId) => chatGpt.displayName(modelId)),
+            providerApiKey: options.providerApiKey,
+            settings,
+            modelUsage: new ModelUsageStore(join(paths.dataDir, 'model-usage.json')),
+            appRoot: paths.appRoot,
+            dataDir: paths.dataDir,
+            diagnosticAttachmentRoot,
+            copilotHome: paths.copilotHome,
+            home: paths.home,
+            appVersion,
+            log,
+        });
+        await services.workspaces.open(undefined, { backgroundMcp: true });
+        const a2a = await A2aListener.create({
+            dataDir: paths.dataDir,
+            workspaces: services.workspaces,
+            log: log.child({ source: 'a2a' }),
+        });
+        initializedServices.a2a = a2a;
+        services.telegram = new TelegramService(
+            join(paths.dataDir, 'telegram.json'),
+            services.workspaces,
+            log.child({ source: 'telegram' }),
+            options.telegramApiUrl,
+        );
+        void services.telegram.start();
+        services.automations = new AutomationService(mastra, services.workspaces, log.child({ source: 'automations' }));
+        services.automations.register();
+        // Schedules only fire in a process whose background workers run.
+        await mastra.startWorkers();
 
-    const traceRetentionAbort = new AbortController();
-    let tracePrune: Promise<void> | undefined;
-    const pruneTraces = (): void => {
-        tracePrune ??= storage
-            .flushDeletedTelemetry()
-            .catch((error: unknown) => log.warn('Could not delete conversation telemetry', { error: String(error) }))
-            .then(() =>
-                storage.prune({
-                    retention: {
-                        observability: {
-                            spans: {
-                                maxAge: `${settings.get().traceRetentionDays ?? DEFAULT_TRACE_RETENTION_DAYS}d`,
-                                batchSize: 200,
+        const traceRetentionAbort = new AbortController();
+        let tracePrune: Promise<void> | undefined;
+        const pruneTraces = (): void => {
+            tracePrune ??= storage
+                .flushDeletedTelemetry()
+                .catch((error: unknown) =>
+                    log.warn('Could not delete conversation telemetry', { error: String(error) }),
+                )
+                .then(() =>
+                    storage.prune({
+                        retention: {
+                            observability: {
+                                spans: {
+                                    maxAge: `${settings.get().traceRetentionDays ?? DEFAULT_TRACE_RETENTION_DAYS}d`,
+                                    batchSize: 200,
+                                },
                             },
                         },
-                    },
-                    maxBatches: 10,
-                    pauseMs: 100,
-                    signal: traceRetentionAbort.signal,
-                }),
-            )
-            .then(() => undefined)
-            .catch((error: unknown) => log.warn('Could not apply trace retention', { error: String(error) }))
-            .finally(() => {
-                tracePrune = undefined;
-            });
-    };
-    const initialTracePrune = setTimeout(pruneTraces, 0).unref();
-    const tracePruneInterval = setInterval(pruneTraces, 60_000).unref();
-
-    let closing: Promise<void> | undefined;
-    const shutdown = (): Promise<void> => {
-        closing ??= (async () => {
-            try {
-                clearTimeout(initialTracePrune);
-                clearInterval(tracePruneInterval);
-                traceRetentionAbort.abort();
-                await tracePrune;
-                await services.telegram.shutdown();
-                await services.workspaces.shutdown().catch(() => undefined);
-                await mastra.shutdown().catch(() => undefined);
-                await new Promise<void>((resolve) => {
-                    http.close(() => resolve());
+                        maxBatches: 10,
+                        pauseMs: 100,
+                        signal: traceRetentionAbort.signal,
+                    }),
+                )
+                .then(() => undefined)
+                .catch((error: unknown) => log.warn('Could not apply trace retention', { error: String(error) }))
+                .finally(() => {
+                    tracePrune = undefined;
                 });
-                log.info('Runtime stopped');
-            } finally {
-                await diagnosticAttachmentRoot.handle?.close();
+        };
+        const initialTracePrune = setTimeout(pruneTraces, 0).unref();
+        const tracePruneInterval = setInterval(pruneTraces, 60_000).unref();
+
+        let closing: Promise<void> | undefined;
+        const shutdown = (): Promise<void> => {
+            closing ??= (async () => {
+                try {
+                    clearTimeout(initialTracePrune);
+                    clearInterval(tracePruneInterval);
+                    traceRetentionAbort.abort();
+                    await tracePrune;
+                    const failures: unknown[] = [];
+                    // Stop protocol ingress and drain A2A persistence before tearing down its workspace dependency.
+                    await services.a2a.close().catch((error: unknown) => failures.push(error));
+                    await services.telegram.shutdown().catch((error: unknown) => failures.push(error));
+                    await services.workspaces.shutdown().catch(() => undefined);
+                    await mastra.shutdown().catch(() => undefined);
+                    await new Promise<void>((resolve) => {
+                        http.close(() => resolve());
+                    });
+                    log.info('Runtime stopped');
+                    if (failures.length) {
+                        throw new AggregateError(failures, 'Runtime service shutdown failed.');
+                    }
+                } finally {
+                    await diagnosticAttachmentRoot.handle?.close();
+                }
+            })();
+            return closing;
+        };
+        log.info('Runtime listening', { port, dataDir: paths.dataDir });
+        const refreshProviderModels = (): void => {
+            void services.workspaces.models({ refresh: true });
+        };
+        const refreshChatGptModels = (): void => {
+            chatGpt?.invalidate();
+            refreshProviderModels();
+        };
+        return {
+            url: `http://127.0.0.1:${port}`,
+            port,
+            paths,
+            log,
+            mastra,
+            services,
+            shutdown,
+            refreshChatGptModels,
+            refreshProviderModels,
+        };
+    } catch (error) {
+        const failures: unknown[] = [error];
+        const cleanup = async (action: () => Promise<unknown>): Promise<void> => {
+            try {
+                await action();
+            } catch (cleanupError) {
+                failures.push(cleanupError);
             }
-        })();
-        return closing;
-    };
-    log.info('Runtime listening', { port, dataDir: paths.dataDir });
-    const refreshProviderModels = (): void => {
-        void services.workspaces.models({ refresh: true });
-    };
-    const refreshChatGptModels = (): void => {
-        chatGpt?.invalidate();
-        refreshProviderModels();
-    };
-    return {
-        url: `http://127.0.0.1:${port}`,
-        port,
-        paths,
-        log,
-        mastra,
-        services,
-        shutdown,
-        refreshChatGptModels,
-        refreshProviderModels,
-    };
+        };
+        const started = services as Partial<RuntimeServices>;
+        await cleanup(async () => started.a2a?.close());
+        await cleanup(async () => started.telegram?.shutdown());
+        await cleanup(async () => started.workspaces?.shutdown());
+        await cleanup(() => mastra.shutdown());
+        await cleanup(
+            () =>
+                new Promise<void>((resolve, reject) => {
+                    http.close((closeError) => (closeError ? reject(closeError) : resolve()));
+                    if ('closeAllConnections' in http) {
+                        http.closeAllConnections();
+                    }
+                }),
+        );
+        if (failures.length > 1) {
+            throw new AggregateError(failures, 'Runtime startup and cleanup failed.', { cause: error });
+        }
+        throw error;
+    }
 }
 
 /**

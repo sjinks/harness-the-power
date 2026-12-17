@@ -25,6 +25,7 @@ import {
 import { loadTheme, saveTheme } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
+import { A2aSettings } from './A2aSettings';
 import { ChatGptSettings } from './ChatGptSettings';
 import { ProviderKeySettings } from './ProviderKeySettings';
 import { TelegramSettingsForm } from './TelegramSettings';
@@ -73,6 +74,7 @@ const SETTINGS_TABS = [
     { id: 'compaction', label: 'Compaction' },
     { id: 'models', label: 'Models' },
     { id: 'telegram', label: 'Telegram' },
+    { id: 'a2a', label: 'A2A' },
     { id: 'workspace', label: 'Workspace & data' },
     { id: 'interface', label: 'Interface' },
 ] as const;
@@ -1183,6 +1185,9 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
             </SettingsPanel>
             <SettingsPanel id={`${tabsId}-telegram`} active={activeTab === 'telegram'}>
                 {state.runtime && <TelegramSettingsForm app={app} workspaces={state.workspaces} />}
+            </SettingsPanel>
+            <SettingsPanel id={`${tabsId}-a2a`} active={activeTab === 'a2a'}>
+                {state.runtime && activeTab === 'a2a' && <A2aSettings app={app} workspaces={state.workspaces} />}
             </SettingsPanel>
             <SettingsPanel id={`${tabsId}-workspace`} active={activeTab === 'workspace'}>
                 <Section title="External folders">

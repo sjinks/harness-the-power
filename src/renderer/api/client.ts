@@ -1,4 +1,12 @@
 import { MastraClient } from '@mastra/client-js';
+import type {
+    A2aCallerInput,
+    A2aConfiguration,
+    A2aIssuedCaller,
+    A2aPublicationInput,
+    A2aSettingsView,
+    A2aStatus,
+} from '../../shared/a2a';
 import type { FileMutationResult, FileMutationTab } from '../../shared/file-mutations';
 import type { FileContextSnapshot } from '../../shared/file-context';
 import type { AgentMemoryView, MemoryOwner } from '../../shared/agent-memory';
@@ -189,6 +197,30 @@ export class Api {
         signal?: AbortSignal,
     ): Promise<AppSettings> {
         return this.#request('PUT', '/htp/settings', { ...patch, expectedTemporaryDirectory }, signal);
+    }
+
+    public a2aSettings(): Promise<A2aSettingsView> {
+        return this.#request('GET', '/htp/a2a');
+    }
+
+    public updateA2aSettings(settings: A2aConfiguration): Promise<A2aStatus> {
+        return this.#request('PUT', '/htp/a2a', settings);
+    }
+
+    public publishA2aAgent(publication: A2aPublicationInput): Promise<A2aStatus> {
+        return this.#request('POST', '/htp/a2a/publications', publication);
+    }
+
+    public unpublishA2aAgent(id: string): Promise<A2aStatus> {
+        return this.#request('DELETE', `/htp/a2a/publications/${encodeURIComponent(id)}`);
+    }
+
+    public issueA2aCaller(caller: A2aCallerInput): Promise<A2aIssuedCaller> {
+        return this.#request('POST', '/htp/a2a/callers', caller);
+    }
+
+    public revokeA2aCaller(id: string): Promise<A2aStatus> {
+        return this.#request('DELETE', `/htp/a2a/callers/${encodeURIComponent(id)}`);
     }
 
     public telegramSettings(): Promise<TelegramSettingsView> {
