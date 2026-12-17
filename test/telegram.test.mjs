@@ -167,6 +167,11 @@ async function waitFor(predicate, label) {
     assert.fail(`Timed out waiting for ${label}`);
 }
 
+async function waitForPollingAfterRestart(bot) {
+    const previousPolls = bot.polls.length;
+    await waitFor(() => bot.polls.length > previousPolls, 'polling after runtime restart');
+}
+
 async function harness(t, bot) {
     const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'htp-telegram-')));
     const environment = process.env;
@@ -246,6 +251,7 @@ test(
         assert.match(await send(1, 'Remember my review preference. [mock:memory-save]'), /Amber orchard/);
         assert.match(await send(2, '[mock:memory-read]', secondUser), /"notes":\s*\{\s*\}/);
         await restart();
+        await waitForPollingAfterRestart(bot);
         assert.match(await send(3, '/new'), /New conversation started/);
         assert.match(await send(4, '[mock:memory-read]'), /Amber orchard/);
 
@@ -276,7 +282,7 @@ test(
         assert.match(bot.sent[1].text, /requires approval/);
         assert.equal(bot.sent[1].reply_markup.inline_keyboard.flat()[0].text, 'Approve once');
         tap(bot, 3, bot.sent[1], 0);
-        await waitFor(() => bot.sent.length === 3, 'scratch shell result');
+        await waitFor(() => bot.sent.length === 3 && bot.polls.some((offset) => offset > 3), 'scratch shell result');
         assert.match(bot.sent[2].text, /The shell replied[\s\S]*hello from the agent shell/);
         assert.ok(statSync(scratchPath).isDirectory());
         const sessionsUrl = `/htp/sessions?workspace=${encodeURIComponent(scratchPath)}`;
@@ -284,6 +290,7 @@ test(
         assert.equal(initialSessions.length, 1);
 
         await restart();
+        await waitForPollingAfterRestart(bot);
         push(bot, 4, 'Now check https://github.com/example/second/pull/2. [mock:prompt] "blue orchard"');
         await waitFor(() => bot.sent.length === 4, 'scratch follow-up after restart');
         assert.deepEqual(
@@ -333,8 +340,7 @@ test(
         assert.match(await send(2, '[mock:prompt] "blue orchard"', secondUser), /"blue orchard": absent/);
         await send(3, 'Private fixture phrase: green valley.', secondUser);
         await restart();
-        const previousPolls = bot.polls.length;
-        await waitFor(() => bot.polls.length > previousPolls, 'polling after runtime restart');
+        await waitForPollingAfterRestart(bot);
         assert.match(await send(4, '[mock:prompt] "blue orchard"'), /"blue orchard": present/);
         assert.match(await send(5, '/new'), /New conversation started/);
         assert.match(await send(6, '[mock:prompt] "blue orchard"'), /"blue orchard": absent/);
@@ -417,8 +423,7 @@ test(
         assert.equal(restored.enabled, true);
         assert.deepEqual(restored.senderIds, [String(owner)]);
         assert.equal(restored.tokenConfigured, true);
-        const previousPolls = bot.polls.length;
-        await waitFor(() => bot.polls.length > previousPolls, 'polling after runtime restart');
+        await waitForPollingAfterRestart(bot);
         push(bot, 1, 'Message after restart.');
         await waitFor(() => bot.sent.length > 0, 'reply after runtime restart');
         assert.match(bot.sent[0].text, /Message after restart/);
