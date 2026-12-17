@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createClient } from '@libsql/client';
 import { A2aService } from '../dist/runtime/a2a.js';
+import { metadataSchema } from '../dist/runtime/a2a-ledger.js';
 
 const { Request } = globalThis;
 
@@ -151,6 +152,69 @@ async function fixture(t, { enabled = true, anonymous = false } = {}) {
     f.send = async (id, text, options) => f.rpc('message/send', message(id, text), options);
     return f;
 }
+
+test('publication capacity counts active entries across replacement, reactivation and restart', async (t) => {
+    const f = await fixture(t);
+    for (let index = 1; index < 64; index++) {
+        await f.service.publish({ id: `agent-${index}`, workspacePath, name: 'Capacity fixture' });
+    }
+    const replacement = { id: 'replacement', workspacePath, name: 'Replacement' };
+    await assert.rejects(f.service.publish(replacement), /publication capacity/u);
+    await f.service.publish({ id: 'agent', workspacePath, name: 'Updated at capacity' });
+    assert.equal(f.service.status().publications.find(({ id }) => id === 'agent').name, 'Updated at capacity');
+
+    await f.service.unpublish('agent');
+    await f.service.publish(replacement);
+    await assert.rejects(
+        f.service.publish({ id: 'agent', workspacePath, name: 'Reactivated' }),
+        /publication capacity/u,
+    );
+    await f.service.unpublish('replacement');
+    await f.service.publish({ id: 'agent', workspacePath, name: 'Reactivated' });
+
+    const stored = JSON.parse((await f.db.execute('SELECT value FROM a2a_metadata')).rows[0].value);
+    assert.equal(stored.publications.length, 65, 'inactive ID bindings remain durable');
+    const overCapacity = structuredClone(stored);
+    overCapacity.publications.find(({ id }) => id === 'replacement').active = true;
+    assert.equal(metadataSchema.safeParse(overCapacity).success, false, 'storage also rejects 65 active entries');
+
+    await f.service.close();
+    f.service = await A2aService.create({ workspaces: f.workspaces, dataDir: f.dir });
+    assert.equal(f.service.status().publications.length, 64);
+    assert.equal((await f.card()).status, 200);
+    assert.equal((await f.card(f.caller.token, 'replacement')).status, 404);
+    await assert.rejects(f.service.publish(replacement), /publication capacity/u);
+});
+
+test('caller capacity counts non-revoked credentials across rotation and restart', async (t) => {
+    const f = await fixture(t);
+    const input = { name: 'Capacity caller', agentIds: ['agent'] };
+    for (let index = 1; index < 256; index++) {
+        await f.service.issueCaller(input);
+    }
+    await assert.rejects(f.service.issueCaller(input), /caller capacity/u);
+    await f.service.revokeCaller(f.caller.id);
+    await f.service.revokeCaller(f.caller.id);
+    const replacement = await f.service.issueCaller(input);
+    assert.equal((await f.card()).status, 401, 'rotated credential remains revoked');
+    assert.equal((await f.card(replacement.token)).status, 200);
+    await assert.rejects(f.service.issueCaller(input), /caller capacity/u);
+
+    const stored = JSON.parse((await f.db.execute('SELECT value FROM a2a_metadata')).rows[0].value);
+    assert.equal(stored.callers.length, 257, 'revoked caller metadata remains durable');
+    const overCapacity = structuredClone(stored);
+    overCapacity.callers.find(({ id }) => id === f.caller.id).revoked = false;
+    assert.equal(metadataSchema.safeParse(overCapacity).success, false, 'storage also rejects 257 active callers');
+
+    await f.service.close();
+    f.service = await A2aService.create({ workspaces: f.workspaces, dataDir: f.dir });
+    const callers = f.service.status().callers;
+    assert.equal(callers.length, 257);
+    assert.equal(callers.filter(({ revoked }) => !revoked).length, 256);
+    assert.equal((await f.card()).status, 401);
+    assert.equal((await f.card(replacement.token)).status, 200);
+    await assert.rejects(f.service.issueCaller(input), /caller capacity/u);
+});
 
 function output(session, text) {
     session.emit({ type: 'message_start', message: { id: 'assistant', role: 'assistant' } });

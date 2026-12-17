@@ -37,8 +37,20 @@ const callerSchema = z.object({
 export const metadataSchema = z.object({
     enabled: z.boolean(),
     requireAuthentication: z.boolean(),
-    publications: z.array(publicationSchema).max(A2A_LIMITS.publications),
-    callers: z.array(callerSchema).max(A2A_LIMITS.callers),
+    publications: z
+        .array(publicationSchema)
+        .refine(
+            (publications) =>
+                publications.filter((publication) => publication.active).length <= A2A_LIMITS.publications,
+            {
+                error: 'A2A active publication capacity exceeded.',
+            },
+        ),
+    callers: z
+        .array(callerSchema)
+        .refine((callers) => callers.filter((caller) => !caller.revoked).length <= A2A_LIMITS.callers, {
+            error: 'A2A active caller capacity exceeded.',
+        }),
 });
 export type A2aMetadata = z.infer<typeof metadataSchema>;
 export type A2aPublication = z.infer<typeof publicationSchema>;

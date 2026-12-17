@@ -365,6 +365,9 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         }),
         route('/htp/a2a', 'GET', async (c) => c.json(await services.a2a.status())),
         route('/htp/a2a', 'PUT', async (c) => c.json(await services.a2a.configure(await body<A2aConfiguration>(c)))),
+        route('/htp/a2a/reset', 'POST', async (c) =>
+            c.json(await services.a2a.resetStorage(await body<{ confirmation?: unknown }>(c))),
+        ),
         route('/htp/a2a/publications', 'POST', async (c) =>
             c.json(await services.a2a.publish(await body<A2aPublicationInput>(c))),
         ),

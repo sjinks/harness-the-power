@@ -203,6 +203,10 @@ export class Api {
         return this.#request('GET', '/htp/a2a');
     }
 
+    public resetA2aStorage(confirmation: string): Promise<A2aSettingsView> {
+        return this.#request('POST', '/htp/a2a/reset', { confirmation });
+    }
+
     public updateA2aSettings(settings: A2aConfiguration): Promise<A2aStatus> {
         return this.#request('PUT', '/htp/a2a', settings);
     }

@@ -25,6 +25,19 @@ const settings = {
 };
 const controller = {
     api: {
+        resetA2aStorage(confirmation) {
+            fixture.resetConfirmation = confirmation;
+            return new Promise((resolve, reject) => {
+                fixture.rejectReset = () => reject(new Error('Reset unavailable'));
+                fixture.completeReset = () => {
+                    Object.assign(settings, {
+                        enabled: false, requireAuthentication: true, status: 'off',
+                        storageUnavailable: false, publications: [], callers: [],
+                    });
+                    resolve(structuredClone(settings));
+                };
+            });
+        },
         async a2aSettings() {
             if (fixture.failSettings) throw new Error('Settings unavailable');
             return structuredClone(settings);
@@ -77,6 +90,9 @@ fixture.completeCaller = () => {
     settings.callers = [{ id: 'remounted-caller', name: 'Remounted caller', agentIds: ['published-reviewer'], revoked: false }];
     fixture.resolveIssuance({ token: 'fixture-remounted-token' });
 };
+fixture.storageUnavailable = () => Object.assign(settings, {
+    enabled: false, status: 'error', storageUnavailable: true,
+});
 fixture.render();
 `;
 
@@ -303,7 +319,7 @@ async function run() {
         await wait(`${callerRow}?.textContent.includes('Revoked')`, 'revoked caller status');
         await dismissToken();
 
-        const serviceForm = `document.querySelector('[aria-label="A2A service"] form')`;
+        const serviceForm = `document.querySelector('[aria-label="A2A service"] > form')`;
         const serviceToggle = (index) => `${serviceForm}.querySelectorAll('input[type="checkbox"]')[${index}]`;
         const serviceStatus = `document.querySelector('[aria-label="A2A service status"]').textContent.trim()`;
         const save = () => evaluate(`${serviceForm}.requestSubmit()`);
@@ -354,9 +370,41 @@ async function run() {
         await wait(`${serviceStatus} === 'Ready'`, 'successful save after failure');
         assert.equal(await evaluate(`${serviceToggle(0)}.checked`), true);
         assert.equal(await evaluate(`${serviceToggle(1)}.checked`), false);
-        console.log(
-            'A2A settings: publications, remounted caller revocation, token recovery, save rollback, and retry passed.',
+        // Disabled A2A must still disclose unavailable storage and require explicit reset consent.
+        await navigateAway();
+        await evaluate('fixture.storageUnavailable()');
+        await remount();
+        const warning = `document.querySelector('[aria-label="A2A service"] [role="alert"]')`;
+        const resetButton = `${warning}.querySelector('button')`;
+        await wait(`${warning} !== null`, 'storage warning while disabled');
+        assert.match(
+            await evaluate(`${warning}.textContent`),
+            /Conversation deletion is blocked even when A2A is disabled/,
         );
+        assert.match(await evaluate(`${warning}.textContent`), /Local conversations are not removed/);
+        assert.equal(await evaluate(`${serviceToggle(0)}.checked`), false);
+        for (const confirmation of ['', 'reset a2a storage', 'RESET A2A STORAGE ']) {
+            await setValue('Type RESET A2A STORAGE to confirm', confirmation);
+            assert.equal(await evaluate(`${resetButton}.disabled`), true);
+        }
+        assert.equal(await evaluate('fixture.resetConfirmation'), undefined);
+        await setValue('Type RESET A2A STORAGE to confirm', 'RESET A2A STORAGE');
+        assert.equal(await evaluate(`${resetButton}.disabled`), false);
+        await evaluate(`${resetButton}.click()`);
+        await wait(`${resetButton}.disabled`, 'reset in flight');
+        assert.equal(await evaluate('fixture.resetConfirmation'), 'RESET A2A STORAGE');
+        await evaluate('fixture.rejectReset()');
+        await wait('fixture.errors.at(-1) === "Error: Reset unavailable"', 'reset failure');
+        await wait(`!${resetButton}.disabled`, 'explicit retry enabled');
+        assert.equal(await evaluate(`${warning} !== null`), true);
+        await evaluate(`${resetButton}.click()`);
+        await wait(`${resetButton}.disabled`, 'reset retry in flight');
+        await evaluate('fixture.completeReset()');
+        await wait(`${warning} === null && ${serviceStatus} === 'Off'`, 'reset state applied');
+        assert.equal(await evaluate(`${serviceToggle(0)}.checked`), false);
+        assert.equal(await evaluate(`${serviceToggle(1)}.checked`), true);
+        assert.equal(await evaluate(`document.querySelectorAll('[aria-label="Callers"] li').length`), 0);
+        console.log('A2A settings: publications, caller recovery, save rollback, and explicit storage reset passed.');
     } finally {
         window.destroy();
         await server.close();

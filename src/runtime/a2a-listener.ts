@@ -1,4 +1,6 @@
 import { once } from 'node:events';
+import { mkdtemp, rename } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { inspect } from 'node:util';
 import { serve } from '@hono/node-server';
@@ -28,7 +30,7 @@ export class A2aListener {
             return await A2aListener.create(options);
         } catch (error) {
             options.log?.error(
-                'A2A startup failed; local runtime remains available. Retry A2A settings after repair.',
+                'A2A storage is unavailable, even if A2A was disabled. Conversation deletion is blocked until storage is repaired or explicitly reset in A2A settings.',
                 {
                     error: inspect(error),
                 },
@@ -97,6 +99,7 @@ export class A2aListener {
                 callers: [],
                 limits: { ...A2A_LIMITS },
                 url: null,
+                storageUnavailable: true,
             };
         }
         const status = this.#service.status();
@@ -111,6 +114,39 @@ export class A2aListener {
 
     public status(): Promise<A2aSettingsView> {
         return this.#serialize(async () => this.#view());
+    }
+
+    public resetStorage(input: { confirmation?: unknown }): Promise<A2aSettingsView> {
+        return this.#serialize(async () => {
+            if (input.confirmation !== 'RESET A2A STORAGE') {
+                throw new RouteError('Explicit A2A storage reset confirmation is required.', 400);
+            }
+            if (this.#service || !this.#options) {
+                throw new RouteError('Only unavailable A2A storage can be reset.', 409);
+            }
+
+            try {
+                const dataDir = this.#options.dataDir;
+                const archive = await mkdtemp(join(dataDir, 'a2a-reset-'));
+                for (const filename of ['a2a.db', 'a2a.db-wal', 'a2a.db-shm']) {
+                    try {
+                        await rename(join(dataDir, filename), join(archive, filename));
+                    } catch (error) {
+                        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+                            throw error;
+                        }
+                    }
+                }
+                this.#service = await A2aService.create(this.#options);
+                this.#failure = false;
+            } catch (error) {
+                this.#options.log?.error('Confirmed A2A storage reset failed; local deletion remains blocked.', {
+                    error: inspect(error),
+                });
+                throw new RouteError('A2A storage reset failed. Inspect storage and retry recovery.', 503);
+            }
+            return this.#view();
+        });
     }
 
     public configure(input: A2aConfiguration): Promise<A2aSettingsView> {

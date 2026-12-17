@@ -71,6 +71,7 @@ export function A2aSettings({
     const issuance = callerIssuanceFor(app);
     const { token, pending } = useStore(issuance);
     const [actionBusy, setBusy] = useState(false);
+    const [resetConfirmation, setResetConfirmation] = useState('');
     const busy = actionBusy || pending;
 
     useEffect(() => {
@@ -224,6 +225,45 @@ export function A2aSettings({
                     <span className={`cyber-badge cyber-badge--sm cyber-badge--${status.tone}`}>{status.label}</span>
                     {settings.url && <code>{settings.url}</code>}
                 </div>
+                {settings.storageUnavailable && (
+                    <div className="cyber-alert cyber-alert--warning" role="alert">
+                        <p>
+                            A2A storage is unavailable. Conversation deletion is blocked even when A2A is disabled.
+                            Repair the storage and save settings to retry, or explicitly reset it below.
+                        </p>
+                        <p>
+                            Reset archives the old storage and removes all active A2A publications, caller credentials,
+                            tasks, and retry history. Local conversations are not removed. A2A remains disabled.
+                        </p>
+                        <form
+                            onSubmit={(event) => {
+                                event.preventDefault();
+                                void run(
+                                    () => app.api.resetA2aStorage(resetConfirmation),
+                                    'Resetting A2A storage',
+                                    true,
+                                );
+                            }}
+                        >
+                            <label>
+                                Type RESET A2A STORAGE to confirm
+                                <input
+                                    value={resetConfirmation}
+                                    onChange={(event) => setResetConfirmation(event.target.value)}
+                                    disabled={busy}
+                                    autoComplete="off"
+                                />
+                            </label>
+                            <button
+                                className="cyber-btn cyber-btn--sm"
+                                type="submit"
+                                disabled={busy || resetConfirmation !== 'RESET A2A STORAGE'}
+                            >
+                                Reset A2A storage
+                            </button>
+                        </form>
+                    </div>
+                )}
                 <form
                     onSubmit={(event) => {
                         event.preventDefault();

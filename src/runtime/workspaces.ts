@@ -2263,10 +2263,23 @@ export class WorkspaceManager {
                     if (!(queue && queuedMessageId)) {
                         await this.#runStatus.begin(session);
                     }
-                    abort.signal.throwIfAborted();
                     const generation = this.dispatchGeneration(session) + 1;
-                    if (beforeSend && typeof beforeSend !== 'function') {
-                        beforeSend.beforeDispatch(session, generation);
+                    try {
+                        abort.signal.throwIfAborted();
+                        if (beforeSend && typeof beforeSend !== 'function') {
+                            beforeSend.beforeDispatch(session, generation);
+                        }
+                    } catch (error) {
+                        // begin() may have reserved an idle run that will never receive native terminal events.
+                        // A rejected queued/steering turn must not stop an already executing run's journal.
+                        if (!session.run.isRunning()) {
+                            await this.#runStatus.requestedStop(
+                                session,
+                                'failed',
+                                'Message dispatch was rejected before execution.',
+                            );
+                        }
+                        throw error;
                     }
                     this.#dispatchGenerations.set(session, generation);
                     // Keep selection stable from handoff through run/queue setup, before Mastra reports a live run.

@@ -388,7 +388,7 @@ test('recoverable startup exposes storage failure and configuration retries afte
     assert.equal(failed.url, null);
     assert.equal(failed.enabled, false);
     assert.equal(errors.length, 1);
-    assert.match(errors[0][0], /Retry A2A settings after repair/u);
+    assert.match(errors[0][0], /Conversation deletion is blocked until storage is repaired or explicitly reset/u);
     assert.match(errors[0][1].error, /Error/u);
     await assert.rejects(listener.publish({ id: 'fixture', workspacePath: f.options.dataDir, name: 'Fixture' }), {
         status: 503,
