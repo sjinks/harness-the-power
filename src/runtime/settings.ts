@@ -170,19 +170,23 @@ function normalizeFolderGrants(value: unknown, existing: readonly ExternalFolder
     return grants;
 }
 
+type StoredSettings = AppSettings & { approvedTemporaryDirectory?: string };
+
 /** Application preferences in the data directory. Sessions live in Mastra storage. */
 export class SettingsStore {
     readonly #file: string;
     readonly #temporaryDirectoryPath: string;
-    #canonicalTemporaryDirectory: string | undefined;
+    #approvedTemporaryDirectory: string | undefined;
     #value: AppSettings;
     readonly #listeners = new Set<(settings: AppSettings) => void>();
 
     public constructor(file: string, temporaryDirectoryPath = tmpdir()) {
         this.#file = file;
         this.#temporaryDirectoryPath = temporaryDirectoryPath;
-        this.#temporaryDirectory();
-        const saved = this.#read();
+        const { approvedTemporaryDirectory, ...saved } = this.#read();
+        if (typeof approvedTemporaryDirectory === 'string' && isAbsolute(approvedTemporaryDirectory)) {
+            this.#approvedTemporaryDirectory = approvedTemporaryDirectory;
+        }
         this.#value = this.#withTemporaryDirectoryStatus({
             ...DEFAULTS,
             ...saved,
@@ -244,7 +248,7 @@ export class SettingsStore {
         });
     }
 
-    #read(): Partial<AppSettings> {
+    #read(): Partial<StoredSettings> {
         if (!existsSync(this.#file)) {
             return {};
         }
@@ -263,18 +267,15 @@ export class SettingsStore {
     #withTemporaryDirectoryStatus(settings: AppSettings): AppSettings {
         return Object.defineProperty(settings, 'temporaryDirectoryAvailable', {
             enumerable: true,
-            get: () => this.#temporaryDirectory() !== undefined,
+            get: () => this.#temporaryDirectory(settings.allowTemporaryDirectoryAccess === true) !== undefined,
         });
     }
 
-    #temporaryDirectory(): string | undefined {
+    #temporaryDirectory(requireApproval: boolean): string | undefined {
         try {
             const path = canonicalFolder(this.#temporaryDirectoryPath);
-            if (dirname(path) !== path) {
-                this.#canonicalTemporaryDirectory ??= path;
-                if (path === this.#canonicalTemporaryDirectory) {
-                    return path;
-                }
+            if (dirname(path) !== path && (!requireApproval || path === this.#approvedTemporaryDirectory)) {
+                return path;
             }
         } catch {
             // Availability is reported separately from the saved preference.
@@ -286,7 +287,7 @@ export class SettingsStore {
         if (!workspacePath) {
             return [];
         }
-        const temp = this.#value.allowTemporaryDirectoryAccess ? this.#temporaryDirectory() : undefined;
+        const temp = this.#value.allowTemporaryDirectoryAccess ? this.#temporaryDirectory(true) : undefined;
         const grants = (this.#value.externalFolderGrants ?? []).filter(
             (grant) => grant.workspacePath === workspacePath && (!temp || !containsFolder(temp, grant.path)),
         );
@@ -303,8 +304,14 @@ export class SettingsStore {
         ) {
             throw new RouteError('Temporary directory access must be true or false.', 400);
         }
-        if (patch.allowTemporaryDirectoryAccess && !this.#temporaryDirectory()) {
-            throw new RouteError('The system temporary directory is unavailable.', 400);
+        let approvedTemporaryDirectory = this.#approvedTemporaryDirectory;
+        if (patch.allowTemporaryDirectoryAccess === true) {
+            approvedTemporaryDirectory = this.#temporaryDirectory(this.#value.allowTemporaryDirectoryAccess === true);
+            if (!approvedTemporaryDirectory) {
+                throw new RouteError('The system temporary directory is unavailable or needs renewed approval.', 400);
+            }
+        } else if (patch.allowTemporaryDirectoryAccess === false) {
+            approvedTemporaryDirectory = undefined;
         }
         const terminal = terminalSettingsSchema.partial().safeParse(patch);
         if (!terminal.success) {
@@ -350,7 +357,14 @@ export class SettingsStore {
         if (!disabled.success) {
             throw new RouteError('Invalid disabled customizations', 400);
         }
-        const next = { ...this.#value, ...patch, ...validated.data, ...execution.data, ...terminal.data };
+        const next: StoredSettings = {
+            ...this.#value,
+            ...patch,
+            ...validated.data,
+            ...execution.data,
+            ...terminal.data,
+        };
+        delete next.approvedTemporaryDirectory;
         delete next.temporaryDirectoryAvailable;
         if (coAuthor.data !== undefined) {
             next.gitCoAuthor = coAuthor.data;
@@ -366,8 +380,9 @@ export class SettingsStore {
         }
         mkdirSync(dirname(this.#file), { recursive: true });
         const temporary = `${this.#file}.tmp`;
-        writeFileSync(temporary, JSON.stringify(next, null, 4));
+        writeFileSync(temporary, JSON.stringify({ ...next, approvedTemporaryDirectory }, null, 4));
         renameSync(temporary, this.#file);
+        this.#approvedTemporaryDirectory = approvedTemporaryDirectory;
         this.#value = this.#withTemporaryDirectoryStatus(next);
         for (const listener of this.#listeners) {
             listener(this.#value);
