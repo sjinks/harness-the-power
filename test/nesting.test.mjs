@@ -287,6 +287,25 @@ describe('an agent starting other agents', () => {
         }
     });
 
+    it('preserves partial review text in the end event and tool result when the step limit is reached', async () => {
+        const session = await newSession();
+        const events = [];
+        await answerOf(session, '[mock:subagent-partial-review]', events);
+        const review = events.find(({ type, agentType }) => type === 'subagent_end' && agentType === 'agent:reviewer');
+        const expected =
+            'The subagent reached its 1-step limit (observed steps: 1).\n\nPartial output:\nI found a missing validation check.';
+        assert.equal(review?.result, expected);
+
+        const messages = await runtime.client
+            .getAgentController(controllerId)
+            .session(session.id)
+            .listMessages(session.id);
+        const invocation = messages
+            .flatMap(({ content }) => content.parts)
+            .find(({ toolInvocation }) => toolInvocation?.toolCallId === review.toolCallId)?.toolInvocation;
+        assert.equal(invocation?.result?.content, expected);
+    });
+
     it('lets a custom review finish beyond 40 steps within the session budget', async () => {
         const answer = await answerOf(await newSession(), '[mock:subagent-long-review]');
         assert.match(answer, /The long review finished\./);
