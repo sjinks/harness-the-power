@@ -5,7 +5,7 @@
 - Boundary: Opt-in A2A facade over HtP workspace sessions. Native Mastra agent execution is not exposed.
 - Consumers: A2A clients, including a future Mergery adapter; local HtP settings UI manages access.
 - Versioning posture: versioned — initial JSON-RPC A2A 0.3 subset; removing methods or changing task ownership, error semantics, or accepted message forms is breaking.
-- Ordering and concurrency: task mutations are serialized; message IDs are scoped to caller and published agent. No ordering between unrelated tasks. One initial user message per task; follow-up, streaming, push notifications, and remote approval resolution are not supported initially.
+- Ordering and concurrency: protocol admission and local administration have independent queues; bounded request bodies are read before protocol serialization, with a five-second deadline starting on arrival. Enablement, caller authorization, and publication binding are rechecked after queueing and before accepting new execution. Task writes are serialized per task; message IDs are scoped to caller and published agent. No ordering between unrelated tasks. One initial user message per task; follow-up, streaming, push notifications, and remote approval resolution are not supported initially.
 
 ### Operations
 
@@ -14,7 +14,7 @@
 - Name: GET agent card — describe an explicitly published trusted workspace.
 - Inputs: published agent ID, required, validated by boundary; bearer credential unless loopback-only anonymous mode is enabled.
 - Outputs: curated card with endpoint and supported capabilities; no internal prompts, tool descriptions, workspace paths, or session IDs.
-- Errors: unauthorized (401); unavailable or unpublished agent (404).
+- Errors: unauthorized (401); unavailable or unpublished agent (404); protocol capacity or service/storage failure (503, HTTP error object, never an HTTP-200 JSON-RPC error).
 - Idempotency: idempotent
 - Side effects: none.
 
@@ -23,7 +23,7 @@
 - Name: message/send — accept one text-only user message into a new owned task.
 - Inputs: published agent ID; message.messageId (nonempty bounded string); message.role=user; text parts; authenticated caller. Boundary validates shape and published workspace trust. Caller context IDs, task IDs, files, and data parts are rejected in this initial subset. Bounds are implementation limits, advertised in operator documentation.
 - Outputs: durable task ID, state, and available text artifact. Request acceptance is not completion.
-- Errors: invalid params (-32602); unsupported method (-32601); inaccessible agent/task (-32001); idempotency conflict (-32009); capacity or workspace unavailable (-32003); persistence/internal failure (-32603). Cross-caller and nonexistent task access share one error to avoid an ownership oracle.
+- Errors: invalid params (-32602); unsupported method (-32601); inaccessible agent/task (-32001); idempotency conflict (-32009); expired original result (-32010, original message ID remains reserved); capacity or workspace unavailable (-32003); persistence/internal failure (-32603). Cross-caller and nonexistent task access share one error to avoid an ownership oracle.
 - Idempotency: idempotent-with-key — caller + published agent + messageId identifies the original task; identical canonical message text returns it, different content is rejected. JSON-RPC request IDs are not deduplication keys. User approved this policy.
 - Side effects: task and server-owned session association persisted before message dispatch; session may execute tools subject to local HtP approval policy. Session startup hooks may execute before the association is saved; creation is never blindly retried after an uncertain failure.
 
@@ -34,7 +34,7 @@
 - Outputs: persisted task state and available final text artifact. No session history or internal session ID.
 - Errors: invalid params (-32602); inaccessible or absent task (-32001); persistence/internal failure (-32603).
 - Idempotency: idempotent
-- Side effects: none.
+- Side effects: none. Locally deleted conversations have their copied A2A output removed; an owned redacted task remains failed without artifacts.
 
 #### Cancel task
 
@@ -62,6 +62,15 @@
 - Recheck availability after session creation and verify the live session mode at dispatch, because HtP creation can otherwise fall back when a mode disappears. Startup hooks may already have executed during creation; an uncertain failure is persisted and never automatically replayed.
 - Binding updates affect only new messages. Existing task ownership, deduplication, saved results, and cancellation remain unchanged. An identical message ID still returns its original task even after rebinding or agent deletion. Cancellation requires the original trusted workspace/session, not continued availability of the configured agent.
 - Public protocol cards and task responses do not expose the internal agent ID; it is present in local administrative publication status.
+
+### Retention and local deletion
+
+- At most 4,096 full task rows are retained, including at most 16 active tasks. Before admitting a new task at the full-result bound, the oldest terminal rows (by reservation order) are compacted into durable deduplication tombstones; active tasks are never evicted. This is a result-retention bound, not a lifetime execution quota.
+- Tombstones retain only task ID, caller ID, publication ID, message ID, and canonical content digest. They contain no answer, workspace path, or session ID. Deduplication metadata grows with accepted historical message IDs; permanent duplicate prevention does not imply bounded total database size.
+- `tasks/get` for an evicted task returns inaccessible/absent (-32001). Reusing its original message ID with the same text returns explicit result-expired (-32010); changed text still returns conflict (-32009). Neither case executes again, including after restart. Use a genuinely new message ID only when intentionally requesting new work.
+- The local deletion path must await `A2aService.sessionDeleted(workspacePath, sessionId)` before acknowledging conversation deletion. This clears copied output even for terminal tasks, detaches active observers, and persists a session tombstone that prevents late association/event writes from restoring it. A redacted task remains failed with no artifacts and its original message key remains reserved. This deliberate deletion override is the sole exception to ordinary terminal-state immutability.
+- An unavailable/deleted session status fails only its affected task; a healthy A2A ledger and administration remain available. Errors and end events quarantine output until same-generation continuation is confirmed. A newer local generation is never adopted as the remote task.
+- Shutdown drains both queues and every task-write chain with all-settled aggregation, then recovers uncertain tasks and closes the ledger. Cleanup failures are aggregated and propagated only after outstanding writes finish.
 
 ### Invariants
 

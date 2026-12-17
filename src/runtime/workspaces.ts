@@ -195,6 +195,11 @@ function builtIfReady(workspace: { built?: BuiltController }): BuiltController |
     return workspace.built;
 }
 
+/** Runs synchronously after all preparation, with no await before the native handoff. */
+export interface SessionDispatchGuard {
+    beforeDispatch: (session: Session, generation: number) => void;
+}
+
 export interface WorkspaceManagerOptions {
     mastra: Mastra;
     storage: MastraCompositeStore;
@@ -297,6 +302,7 @@ export class WorkspaceManager {
     readonly #mutatingWorkspaces = new Map<OpenWorkspace, number>();
     readonly #dispatchedTurns = new Map<string, { count: number; workspace: OpenWorkspace }>();
     readonly #queuedMessages = new WeakMap<OpenWorkspace, Map<string, Map<string, QueuedMessage>>>();
+    readonly #dispatchGenerations = new WeakMap<Session, number>();
     readonly #routingAborts = new Map<string, Set<AbortController>>();
     readonly #historyWrites = new Map<string, Promise<void>>();
     readonly #options: WorkspaceManagerOptions;
@@ -2120,6 +2126,29 @@ export class WorkspaceManager {
         await this.#abortWithStatus(session, 'cancelled', 'The user cancelled the run.', begin);
     }
 
+    /** Identifies native dispatches, including local sends, steering and queued turns. */
+    public dispatchGeneration(session: Session): number {
+        return this.#dispatchGenerations.get(session) ?? 0;
+    }
+
+    /** Unlike local stop, this must not cancel routing or a newer dispatch before ownership is checked. */
+    public async abortSessionIf(
+        workspace: OpenWorkspace,
+        threadId: string,
+        ownsSession: (session: Session) => boolean,
+    ): Promise<boolean> {
+        return this.#serializeSession(threadId, async () => {
+            const session = await WorkspaceManager.resume(workspace, threadId);
+            if (!session || !ownsSession(session)) {
+                return false;
+            }
+            // No await between ownership validation and native abort inside #abortWithStatus.
+            const begin = (session.suspensions.hasPending() || session.approval.isArmed()) && !session.run.isRunning();
+            await this.#abortWithStatus(session, 'cancelled', 'The user cancelled the run.', begin);
+            return true;
+        });
+    }
+
     public async continueSession(workspace: OpenWorkspace, threadId: string, stopId: string): Promise<void> {
         if (this.#continuations.has(threadId)) {
             throw new RouteError('Continuation is already starting.', 409);
@@ -2166,9 +2195,9 @@ export class WorkspaceManager {
         workspacePath: string | undefined,
         threadId: string,
         content: string,
-        beforeSend?: (session: Session) => void | Promise<void>,
+        beforeSend?: ((session: Session) => void | Promise<void>) | SessionDispatchGuard,
         steer = false,
-        routeUserTurn = beforeSend === undefined,
+        routeUserTurn = typeof beforeSend !== 'function',
         queue = false,
         queuedMessageId?: string,
     ): Promise<void> {
@@ -2219,7 +2248,9 @@ export class WorkspaceManager {
                         });
                         await session.thread.setSetting({ key: 'htpSnippet', value: true });
                     }
-                    await beforeSend?.(session);
+                    if (typeof beforeSend === 'function') {
+                        await beforeSend(session);
+                    }
                     await announcePrompt(workspace, session, content);
                     abort.signal.throwIfAborted();
                     if (steer && session.run.isRunning()) {
@@ -2233,6 +2264,11 @@ export class WorkspaceManager {
                         await this.#runStatus.begin(session);
                     }
                     abort.signal.throwIfAborted();
+                    const generation = this.dispatchGeneration(session) + 1;
+                    if (beforeSend && typeof beforeSend !== 'function') {
+                        beforeSend.beforeDispatch(session, generation);
+                    }
+                    this.#dispatchGenerations.set(session, generation);
                     // Keep selection stable from handoff through run/queue setup, before Mastra reports a live run.
                     const count = (this.#dispatchedTurns.get(threadId)?.count ?? 0) + 1;
                     this.#dispatchedTurns.set(threadId, { count, workspace });

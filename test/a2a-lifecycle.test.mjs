@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,8 +8,9 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createClient } from '@libsql/client';
 import { A2aService } from '../dist/runtime/a2a.js';
+import { A2aLedger } from '../dist/runtime/a2a-ledger.js';
 
-const { Request } = globalThis;
+const { Request, ReadableStream, TextEncoder } = globalThis;
 
 /** Minimal controlled HtP boundary for persistence failures and deliberately ordered late events. */
 async function fixture(t) {
@@ -19,7 +22,7 @@ async function fixture(t) {
     const session = {
         thread: { getId: () => 'internal-session' },
         identity: { getResourceId: () => 'resource' },
-        run: { isRunning: () => false },
+        run: { isRunning: () => false, getRunId: () => undefined },
         approval: { isArmed: () => false },
         suspensions: { hasPending: () => false },
         subscribe: (listener) => {
@@ -34,8 +37,9 @@ async function fixture(t) {
     };
     const workspaces = {
         find: () => workspace,
+        dispatchGeneration: () => 1,
         createSession: async () => ({ id: 'internal-session', workspacePath: dir }),
-        sendMessage: async (_path, _id, _content, beforeSend) => beforeSend(session),
+        sendMessage: async (_path, _id, _content, beforeSend) => beforeSend.beforeDispatch(session, 1),
         runStatus: async () => ({ current: { id: 'run', state: 'complete' }, stops: [] }),
     };
     const f = { db, workspaces, session, logs };
@@ -190,4 +194,662 @@ test('an inaccessible publication error echoes the JSON-RPC request ID', async (
     const response = await f.rpc('tasks/get', { id: f.accepted.id }, 'request-42');
     assert.equal(response.id, 'request-42');
     assert.equal(response.error.code, -32001);
+});
+
+for (const variant of ['omitted retryability', 'nested terminal retryability', 'cyclic error cause']) {
+    test(`${variant} quarantines output while terminal status is pending`, async (t) => {
+        const f = await fixture(t);
+        const started = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        f.workspaces.runStatus = async () => {
+            started.resolve();
+            await release.promise;
+            return { current: { id: 'private-run', state: 'suspended' }, stops: [] };
+        };
+        let error = new Error('Fixture terminal error');
+        if (variant === 'nested terminal retryability') {
+            error = new Error('Outer error', {
+                cause: Object.assign(new Error('Inner error'), { isRetryable: false }),
+            });
+            f.session.run.isRunning = () => true;
+        } else if (variant === 'cyclic error cause') {
+            error.cause = error;
+        }
+        f.session.emit({ type: 'error', error });
+        await started.promise;
+        f.session.emit({ type: 'agent_start' });
+        f.session.emit({ type: 'message_start', message: { id: 'private', role: 'assistant' } });
+        f.session.emit({
+            type: 'message_update',
+            id: 'private',
+            event: { type: 'text-delta', delta: 'private local text' },
+        });
+        release.resolve();
+        const saved = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
+        assert.equal(saved.status.state, 'failed');
+        assert.match(saved.status.message.parts[0].text, /new local run/u);
+        assert.equal(saved.artifacts, undefined);
+        const row = (await f.db.execute('SELECT value FROM a2a_tasks')).rows[0];
+        assert.equal(JSON.parse(row.value).output, '');
+        assert.equal(f.service.status().status, 'ready');
+    });
+}
+
+test('retryable errors on a live run allow original-task output after reconciliation', async (t) => {
+    const f = await fixture(t);
+    f.session.run.isRunning = () => true;
+    f.workspaces.runStatus = async () => ({ current: { id: 'run', state: 'running' }, stops: [] });
+    f.session.emit({ type: 'error', retryable: true, error: new Error('Transient fixture error') });
+    assert.equal((await f.rpc('tasks/get', { id: f.accepted.id })).result.status.state, 'working');
+    f.session.emit({ type: 'message_start', message: { id: 'answer', role: 'assistant' } });
+    f.session.emit({ type: 'message_update', id: 'answer', event: { type: 'text-delta', delta: 'Original result' } });
+    f.workspaces.runStatus = async () => ({ current: { id: 'run', state: 'complete' }, stops: [] });
+    f.session.emit({ type: 'agent_end', reason: 'complete' });
+    const saved = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
+    assert.equal(saved.status.state, 'completed');
+    assert.equal(saved.artifacts[0].parts[0].text, 'Original result');
+});
+
+const continuationEvents = [
+    { name: 'retryable error', event: { type: 'error', retryable: true, error: 'Transient fixture error' } },
+    { name: 'live ambiguous error', event: { type: 'error', error: 'Unclassified fixture error' } },
+    { name: 'suspended ending', event: { type: 'agent_end', reason: 'suspended' } },
+];
+
+for (const { name, event } of continuationEvents) {
+    for (const reconciledState of ['continuing', 'complete']) {
+        test(`${name} preserves same-run completion during a status read reporting ${reconciledState}`, async (t) => {
+            const f = await fixture(t);
+            const started = Promise.withResolvers();
+            const release = Promise.withResolvers();
+            f.session.run.isRunning = () => true;
+            f.session.run.getRunId = () => 'original-native-run';
+            f.session.emit({ type: 'agent_start' });
+            let firstRead = true;
+            f.workspaces.runStatus = async () => {
+                if (firstRead) {
+                    firstRead = false;
+                    started.resolve();
+                    await release.promise;
+                    let state = 'complete';
+                    if (reconciledState === 'continuing') {
+                        state = event.type === 'agent_end' ? 'suspended' : 'running';
+                    }
+                    return { current: { id: 'run', state }, stops: [] };
+                }
+                return { current: { id: 'run', state: 'complete' }, stops: [] };
+            };
+            f.session.emit({ type: 'message_start', message: { id: 'earlier-answer', role: 'assistant' } });
+            f.session.emit({
+                type: 'message_update',
+                id: 'earlier-answer',
+                event: { type: 'text-delta', delta: 'Superseded partial answer' },
+            });
+            f.session.emit(event);
+            await started.promise;
+            try {
+                // Mastra emits agent_start again when resuming the same suspended run.
+                if (event.type === 'agent_end') {
+                    f.session.emit({ type: 'agent_start' });
+                }
+                f.session.emit({ type: 'message_start', message: { id: 'final-answer', role: 'assistant' } });
+                f.session.emit({
+                    type: 'message_update',
+                    id: 'final-answer',
+                    event: { type: 'text-delta', delta: 'Original task ' },
+                });
+                f.session.emit({
+                    type: 'message_update',
+                    id: 'final-answer',
+                    event: { type: 'text-delta', delta: 'finished during reconciliation' },
+                });
+                f.session.emit({ type: 'agent_end', reason: 'complete' });
+            } finally {
+                release.resolve();
+            }
+            const saved = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
+            assert.equal(saved.status.state, 'completed');
+            assert.equal(saved.artifacts[0].parts[0].text, 'Original task finished during reconciliation');
+            const row = (await f.db.execute('SELECT value FROM a2a_tasks')).rows[0];
+            assert.equal(JSON.parse(row.value).output, 'Original task finished during reconciliation');
+        });
+    }
+
+    for (const identity of ['same', 'different', 'missing', 'null']) {
+        test(`${name} accepts only the same known run after reconciliation settles (${identity})`, async (t) => {
+            const f = await fixture(t);
+            let nativeRunId = 'original-native-run';
+            f.session.run.getRunId = () => nativeRunId;
+            f.session.run.isRunning = () => true;
+            f.session.emit({ type: 'agent_start' });
+            f.workspaces.runStatus = async () => ({
+                current: { id: 'run', state: event.type === 'agent_end' ? 'suspended' : 'running' },
+                stops: [],
+            });
+            f.session.emit(event);
+            const paused = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
+            assert.equal(paused.status.state, event.type === 'agent_end' ? 'input-required' : 'working');
+
+            if (identity === 'different') {
+                nativeRunId = 'private-native-run';
+            } else if (identity === 'missing') {
+                nativeRunId = undefined;
+            } else if (identity === 'null') {
+                nativeRunId = null;
+            }
+            f.session.emit({ type: 'agent_start' });
+            f.session.emit({ type: 'message_start', message: { id: 'resumed-answer', role: 'assistant' } });
+            f.session.emit({
+                type: 'message_update',
+                id: 'resumed-answer',
+                event: { type: 'text-delta', delta: 'Resumed output' },
+            });
+            f.workspaces.runStatus = async () => ({ current: { id: 'run', state: 'complete' }, stops: [] });
+            f.session.emit({ type: 'agent_end', reason: 'complete' });
+
+            const saved = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
+            const row = (await f.db.execute('SELECT value FROM a2a_tasks')).rows[0];
+            const persisted = JSON.parse(row.value);
+            if (identity === 'same') {
+                assert.equal(saved.status.state, 'completed');
+                assert.equal(saved.artifacts[0].parts[0].text, 'Resumed output');
+                assert.equal(persisted.output, 'Resumed output');
+            } else {
+                assert.equal(saved.status.state, 'failed');
+                assert.equal(saved.artifacts, undefined);
+                assert.equal(persisted.output, '');
+            }
+        });
+    }
+
+    test(`${name} never adopts a new local run during reconciliation`, async (t) => {
+        const f = await fixture(t);
+        const started = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        f.session.run.isRunning = () => true;
+        f.session.run.getRunId = () => 'original-native-run';
+        f.session.emit({ type: 'agent_start' });
+        f.workspaces.runStatus = async () => {
+            started.resolve();
+            await release.promise;
+            return { current: { id: 'private-run', state: 'complete' }, stops: [] };
+        };
+        f.session.emit(event);
+        await started.promise;
+        try {
+            f.session.run.getRunId = () => 'private-native-run';
+            f.session.emit({ type: 'agent_start' });
+            f.session.emit({ type: 'message_start', message: { id: 'private-answer', role: 'assistant' } });
+            f.session.emit({
+                type: 'message_update',
+                id: 'private-answer',
+                event: { type: 'text-delta', delta: 'Private new-run output' },
+            });
+            f.session.emit({ type: 'agent_end', reason: 'complete' });
+        } finally {
+            release.resolve();
+        }
+        const saved = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
+        assert.equal(saved.status.state, 'failed');
+        assert.match(saved.status.message.parts[0].text, /new local run/u);
+        assert.equal(saved.artifacts, undefined);
+        assert.equal(JSON.stringify(saved).includes('Private new-run output'), false);
+        const row = (await f.db.execute('SELECT value FROM a2a_tasks')).rows[0];
+        assert.equal(JSON.parse(row.value).output, '');
+    });
+}
+
+test('terminal errors do not collect later same-generation output during reconciliation', async (t) => {
+    const f = await fixture(t);
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    f.session.run.isRunning = () => true;
+    f.workspaces.runStatus = async () => {
+        started.resolve();
+        await release.promise;
+        return { current: { id: 'run', state: 'complete' }, stops: [] };
+    };
+    f.session.emit({ type: 'message_start', message: { id: 'answer', role: 'assistant' } });
+    f.session.emit({ type: 'message_update', id: 'answer', event: { type: 'text-delta', delta: 'Confirmed answer' } });
+    f.session.emit({ type: 'error', retryable: false, error: 'Terminal fixture error' });
+    await started.promise;
+    try {
+        f.session.emit({ type: 'message_start', message: { id: 'late-answer', role: 'assistant' } });
+        f.session.emit({
+            type: 'message_update',
+            id: 'late-answer',
+            event: { type: 'text-delta', delta: 'Unowned late output' },
+        });
+        f.session.emit({ type: 'agent_end', reason: 'complete' });
+    } finally {
+        release.resolve();
+    }
+    const saved = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
+    assert.equal(saved.status.state, 'completed');
+    assert.equal(saved.artifacts[0].parts[0].text, 'Confirmed answer');
+});
+
+test('unavailable session status fails its task without disabling healthy storage or administration', async (t) => {
+    const f = await fixture(t);
+    f.workspaces.runStatus = async () => {
+        throw new Error('Session deleted or unavailable');
+    };
+    f.session.emit({ type: 'agent_end', reason: 'complete' });
+    const saved = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
+    assert.equal(saved.status.state, 'failed');
+    assert.match(saved.status.message.parts[0].text, /session status is unavailable/u);
+    assert.equal(saved.artifacts, undefined);
+    assert.equal(f.service.status().status, 'ready');
+    await f.service.unpublish('agent');
+    assert.equal(f.service.status().publications.length, 0);
+});
+
+for (const completed of [true, false]) {
+    test(`session deletion redacts ${completed ? 'completed' : 'active'} task output and preserves deduplication`, async (t) => {
+        const f = await fixture(t);
+        f.session.emit({ type: 'message_start', message: { id: 'answer', role: 'assistant' } });
+        f.session.emit({
+            type: 'message_update',
+            id: 'answer',
+            event: { type: 'text-delta', delta: 'Delete this result' },
+        });
+        if (completed) {
+            f.session.emit({ type: 'agent_end', reason: 'complete' });
+            assert.equal(
+                (await f.rpc('tasks/get', { id: f.accepted.id })).result.artifacts[0].parts[0].text,
+                'Delete this result',
+            );
+        }
+        await f.service.sessionDeleted(f.dir, 'internal-session');
+        // A late native completion cannot restore the deleted copy.
+        f.session.emit({ type: 'agent_end', reason: 'complete' });
+        f.workspaces.createSession = async () => assert.fail('a deleted message must not execute again');
+        const replay = await f.rpc('message/send', {
+            message: { messageId: 'message', role: 'user', parts: [{ kind: 'text', text: 'Original task' }] },
+        });
+        assert.equal(replay.result.id, f.accepted.id);
+        assert.equal(replay.result.status.state, 'failed');
+        assert.equal(replay.result.artifacts, undefined);
+        assert.match(replay.result.status.message.parts[0].text, /deleted/u);
+        const row = JSON.parse((await f.db.execute('SELECT value FROM a2a_tasks')).rows[0].value);
+        assert.equal(row.output, '');
+        assert.equal(row.sessionId, null);
+        await f.service.close();
+        f.service = await A2aService.create({ workspaces: f.workspaces, dataDir: f.dir });
+        assert.equal((await f.rpc('tasks/get', { id: f.accepted.id })).result.artifacts, undefined);
+    });
+}
+
+test('shutdown drains a delayed task after another task write fails, before closing storage', async (t) => {
+    const f = await fixture(t);
+    const secondSession = { ...f.session, thread: { getId: () => 'second-session' } };
+    f.workspaces.createSession = async () => ({ id: 'second-session', workspacePath: f.dir });
+    f.workspaces.sendMessage = async (_path, _id, _content, beforeSend) => beforeSend.beforeDispatch(secondSession, 1);
+    const second = (
+        await f.rpc('message/send', {
+            message: { messageId: 'second', role: 'user', parts: [{ kind: 'text', text: 'Second task' }] },
+        })
+    ).result;
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    f.workspaces.runStatus = async (_workspace, sessionId) => {
+        if (sessionId === 'second-session') {
+            started.resolve();
+            await release.promise;
+        }
+        return { current: { id: 'run', state: 'complete' }, stops: [] };
+    };
+    await f.db.execute(`CREATE TRIGGER reject_first BEFORE UPDATE ON a2a_tasks
+        WHEN OLD.id = '${f.accepted.id}' BEGIN SELECT RAISE(ABORT, 'Fixture first write failure'); END`);
+    f.session.emit({ type: 'agent_end', reason: 'complete' });
+    await started.promise;
+    assert.equal((await f.rpc('tasks/get', { id: f.accepted.id })).error.code, -32603);
+    let settled = false;
+    const closing = f.service.close();
+    void closing.then(
+        () => {
+            settled = true;
+        },
+        () => {
+            settled = true;
+        },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    try {
+        assert.equal(settled, false, 'close must wait for the delayed second task');
+    } finally {
+        release.resolve();
+    }
+    await assert.rejects(closing, (error) => error instanceof AggregateError && error.errors.length === 2);
+    const row = (await f.db.execute({ sql: 'SELECT state FROM a2a_tasks WHERE id = ?', args: [second.id] })).rows[0];
+    assert.equal(row.state, 'completed', 'second task persistence must finish before ledger close');
+    await f.db.execute('DROP TRIGGER reject_first');
+    f.service = await A2aService.create({ workspaces: f.workspaces, dataDir: f.dir });
+});
+
+function requestBody(method, params) {
+    return JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
+}
+
+function sendParams(messageId = 'new-message', text = 'New task') {
+    return { message: { messageId, role: 'user', parts: [{ kind: 'text', text }] } };
+}
+
+function slowRequest(service, token) {
+    let controller;
+    const body = new ReadableStream({
+        start: (stream) => {
+            controller = stream;
+        },
+    });
+    const headers = { 'content-type': 'application/json' };
+    if (token) {
+        headers.authorization = `Bearer ${token}`;
+    }
+    const response = service.handle(
+        new Request('http://127.0.0.1:4567/api/a2a/agent', {
+            method: 'POST',
+            headers,
+            body,
+            duplex: 'half',
+        }),
+    );
+    return {
+        response,
+        finish: (value) => {
+            controller.enqueue(new TextEncoder().encode(value));
+            controller.close();
+        },
+    };
+}
+
+test('saturated slow protocol bodies cannot block local disablement and discovery capacity is HTTP 503', async (t) => {
+    const f = await fixture(t);
+    const requests = Array.from({ length: 64 }, () => slowRequest(f.service));
+    let card;
+    let disabledBeforeRelease;
+    try {
+        card = await f.service.handle(new Request('http://127.0.0.1:4567/api/.well-known/agent/agent-card.json'));
+        disabledBeforeRelease = await Promise.race([
+            f.service.configure({ enabled: false, requireAuthentication: false }).then(() => true),
+            delay(2000, false, { ref: false }),
+        ]);
+    } finally {
+        for (const request of requests) {
+            request.finish(requestBody('tasks/get', { id: f.accepted.id }));
+        }
+        await Promise.all(requests.map((request) => request.response));
+    }
+    assert.equal(disabledBeforeRelease, true, 'local disablement must not wait for protocol bodies');
+    assert.equal(card.status, 503);
+    assert.deepEqual(await card.json(), { error: 'A2A service unavailable' });
+    assert.equal(f.service.status().enabled, false);
+});
+
+test('caller revocation while a body is arriving is enforced before task reservation', async (t) => {
+    const f = await fixture(t);
+    const caller = await f.service.issueCaller({ name: 'Fixture caller', agentIds: ['agent'] });
+    await f.service.configure({ enabled: true, requireAuthentication: true });
+    const request = slowRequest(f.service, caller.token);
+    let revokedBeforeRelease;
+    try {
+        revokedBeforeRelease = await Promise.race([
+            f.service.revokeCaller(caller.id).then(() => true),
+            delay(2000, false, { ref: false }),
+        ]);
+    } finally {
+        request.finish(requestBody('message/send', sendParams()));
+    }
+    const response = await request.response;
+    assert.equal(revokedBeforeRelease, true);
+    assert.equal(response.status, 401);
+    assert.equal((await f.db.execute('SELECT COUNT(*) AS total FROM a2a_tasks')).rows[0].total, 1);
+});
+
+test('revocation during session setup is independent and prevents native send admission', async (t) => {
+    const f = await fixture(t);
+    const caller = await f.service.issueCaller({ name: 'Fixture caller', agentIds: ['agent'] });
+    await f.service.configure({ enabled: true, requireAuthentication: true });
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    let dispatched = false;
+    f.workspaces.createSession = async () => {
+        started.resolve();
+        await release.promise;
+        return { id: 'internal-session', workspacePath: f.dir };
+    };
+    f.workspaces.sendMessage = async () => {
+        dispatched = true;
+    };
+    const sending = f.service.handle(
+        new Request('http://127.0.0.1:4567/api/a2a/agent', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${caller.token}` },
+            body: requestBody('message/send', sendParams()),
+        }),
+    );
+    await started.promise;
+    let revokedBeforeRelease;
+    try {
+        revokedBeforeRelease = await Promise.race([
+            f.service.revokeCaller(caller.id).then(() => true),
+            delay(2000, false, { ref: false }),
+        ]);
+    } finally {
+        release.resolve();
+    }
+    await sending;
+    assert.equal(revokedBeforeRelease, true);
+    assert.equal(dispatched, false);
+    const row = (await f.db.execute("SELECT state FROM a2a_tasks WHERE message_id = 'new-message'")).rows[0];
+    assert.equal(row.state, 'failed');
+});
+
+test('discovery returns HTTP 503 rather than a successful RPC envelope when ledger writes fail', async (t) => {
+    const f = await fixture(t);
+    await f.db.execute(
+        "CREATE TRIGGER reject_terminal BEFORE UPDATE ON a2a_tasks BEGIN SELECT RAISE(ABORT, 'Fixture storage failure'); END",
+    );
+    f.session.emit({ type: 'agent_end', reason: 'complete' });
+    assert.equal((await f.rpc('tasks/get', { id: f.accepted.id })).error.code, -32603);
+    const card = await f.service.handle(new Request('http://127.0.0.1:4567/api/.well-known/agent/agent-card.json'));
+    assert.equal(card.status, 503);
+    assert.deepEqual(await card.json(), { error: 'A2A service unavailable' });
+    await assert.rejects(f.service.close());
+    await f.db.execute('DROP TRIGGER reject_terminal');
+    f.service = await A2aService.create({ workspaces: f.workspaces, dataDir: f.dir });
+});
+
+async function fillTerminalHistory(f) {
+    const base = JSON.parse((await f.db.execute('SELECT value FROM a2a_tasks')).rows[0].value);
+    // Real SQLite rows at the advertised boundary; no mock capacity predicate.
+    await f.db.batch(
+        Array.from({ length: 4095 }, (_, index) => {
+            const task = { ...base, id: randomUUID(), messageId: `historical-${index}` };
+            return {
+                sql: 'INSERT INTO a2a_tasks (id, caller_id, agent_id, message_id, state, value) VALUES (?, ?, ?, ?, ?, ?)',
+                args: [task.id, task.callerId, task.agentId, task.messageId, task.state, JSON.stringify(task)],
+            };
+        }),
+        'write',
+    );
+}
+
+test('full terminal-result retention reclaims capacity but archived message IDs never execute again, including after restart', async (t) => {
+    const f = await fixture(t);
+    f.session.emit({ type: 'message_start', message: { id: 'answer', role: 'assistant' } });
+    f.session.emit({ type: 'message_update', id: 'answer', event: { type: 'text-delta', delta: 'Old saved output' } });
+    f.session.emit({ type: 'agent_end', reason: 'complete' });
+    await f.rpc('tasks/get', { id: f.accepted.id });
+    await fillTerminalHistory(f);
+    const accepted = await f.rpc('message/send', sendParams());
+    assert.ok(accepted.result, 'terminal history must not permanently exhaust new-task capacity');
+    assert.equal(accepted.result.status.state, 'working');
+    assert.equal((await f.db.execute('SELECT COUNT(*) AS total FROM a2a_tasks')).rows[0].total, 4096);
+    const tombstones = (await f.db.execute('SELECT * FROM a2a_tombstones')).rows;
+    assert.equal(tombstones.length, 1);
+    assert.equal(tombstones[0].id, f.accepted.id);
+    assert.equal(JSON.stringify(tombstones).includes('Old saved output'), false);
+    assert.equal((await f.rpc('tasks/get', { id: f.accepted.id })).error.code, -32001);
+    f.workspaces.createSession = async () => assert.fail('archived keys must not create sessions');
+    assert.equal((await f.rpc('message/send', sendParams('message', 'Original task'))).error.code, -32010);
+    assert.equal((await f.rpc('message/send', sendParams('message', 'Changed text'))).error.code, -32009);
+    await f.service.close();
+    f.service = await A2aService.create({ workspaces: f.workspaces, dataDir: f.dir });
+    assert.equal((await f.rpc('message/send', sendParams('message', 'Original task'))).error.code, -32010);
+    assert.equal((await f.rpc('message/send', sendParams('message', 'Changed text'))).error.code, -32009);
+});
+
+test('a deletion tombstone prevents a late session association from dispatching or restoring output', async (t) => {
+    const f = await fixture(t);
+    f.workspaces.createSession = async () => {
+        // Faithful ordering: session exists, but its A2A association is not persisted yet.
+        await f.service.sessionDeleted(f.dir, 'deleted-during-creation');
+        return { id: 'deleted-during-creation', workspacePath: f.dir };
+    };
+    f.workspaces.sendMessage = async () => assert.fail('a deleted session must not dispatch');
+    const sending = await f.rpc('message/send', sendParams());
+    assert.equal(sending.error.code, -32003);
+    const replay = await f.rpc('message/send', sendParams());
+    assert.equal(replay.result.status.state, 'failed');
+    assert.match(replay.result.status.message.parts[0].text, /deleted/u);
+    assert.equal(replay.result.artifacts, undefined);
+    const row = JSON.parse(
+        (await f.db.execute("SELECT value FROM a2a_tasks WHERE message_id = 'new-message'")).rows[0].value,
+    );
+    assert.equal(row.sessionId, null);
+    assert.equal(row.output, '');
+});
+
+test('retention failure rolls back archival and preserves the original result and deduplication key', async (t) => {
+    const f = await fixture(t);
+    f.session.emit({ type: 'agent_end', reason: 'complete' });
+    await f.rpc('tasks/get', { id: f.accepted.id });
+    await fillTerminalHistory(f);
+    await f.db.execute(
+        "CREATE TRIGGER reject_eviction BEFORE DELETE ON a2a_tasks BEGIN SELECT RAISE(ABORT, 'Fixture eviction failure'); END",
+    );
+    f.workspaces.createSession = async () => assert.fail('failed reclamation must not start new execution');
+    const failed = await f.rpc('message/send', sendParams());
+    assert.equal(failed.error.code, -32603);
+    assert.equal((await f.db.execute('SELECT COUNT(*) AS total FROM a2a_tombstones')).rows[0].total, 0);
+    assert.equal((await f.db.execute('SELECT COUNT(*) AS total FROM a2a_tasks')).rows[0].total, 4096);
+    const original = await f.rpc('message/send', sendParams('message', 'Original task'));
+    assert.equal(original.result.id, f.accepted.id);
+    assert.equal(original.result.status.state, 'completed');
+    await f.db.execute('DROP TRIGGER reject_eviction');
+});
+
+for (const method of ['tasks/get', 'message/send']) {
+    for (const redactionFails of [false, true]) {
+        for (const phase of ['pending', 'settled']) {
+            test(`already-admitted ${method} withholds fetched output across ${phase} ${redactionFails ? 'failing' : 'successful'} session deletion`, async (t) => {
+                const f = await fixture(t);
+                const output = 'Private completed output before deletion';
+                f.session.emit({ type: 'message_start', message: { id: 'answer', role: 'assistant' } });
+                f.session.emit({
+                    type: 'message_update',
+                    id: 'answer',
+                    event: { type: 'text-delta', delta: output },
+                });
+                f.session.emit({ type: 'agent_end', reason: 'complete' });
+                const params = method === 'tasks/get' ? { id: f.accepted.id } : sendParams('message', 'Original task');
+                const completed = await f.rpc(method, params);
+                assert.equal(completed.result.status.state, 'completed');
+                assert.equal(completed.result.artifacts[0].parts[0].text, output);
+
+                if (redactionFails) {
+                    await f.db.execute(
+                        "CREATE TRIGGER reject_redaction BEFORE UPDATE ON a2a_tasks BEGIN SELECT RAISE(ABORT, 'Fixture deletion failure'); END",
+                    );
+                }
+
+                const fetched = Promise.withResolvers();
+                const releaseFetch = Promise.withResolvers();
+                const deleting = Promise.withResolvers();
+                const releaseDeletion = Promise.withResolvers();
+                const get = A2aLedger.prototype.get;
+                const redactSession = A2aLedger.prototype.redactSession;
+                // Gate the final read for both RPCs: duplicate sends read original(), then get().
+                // Capture the real persisted value first so deletion cannot sanitize this snapshot.
+                t.mock.method(A2aLedger.prototype, 'get', async function (id) {
+                    const task = await get.call(this, id);
+                    if (id === f.accepted.id) {
+                        fetched.resolve(task);
+                        await releaseFetch.promise;
+                    }
+                    return task;
+                });
+                t.mock.method(A2aLedger.prototype, 'redactSession', async function (...args) {
+                    deleting.resolve();
+                    await releaseDeletion.promise;
+                    return redactSession.apply(this, args);
+                });
+
+                const reading = f.rpc(method, params);
+                let deletion;
+                try {
+                    const snapshot = await fetched.promise;
+                    assert.equal(snapshot.output, output);
+                    deletion = f.service.sessionDeleted(f.dir, 'internal-session').then(
+                        () => 'succeeded',
+                        () => 'failed',
+                    );
+                    await deleting.promise;
+                    if (phase === 'settled') {
+                        releaseDeletion.resolve();
+                        assert.equal(await deletion, redactionFails ? 'failed' : 'succeeded');
+                    }
+                    releaseFetch.resolve();
+                    const response = await reading;
+                    assert.equal(response.error.code, -32001);
+                    assert.equal(response.result, undefined);
+                    assert.equal(response.artifacts, undefined);
+                    assert.equal(JSON.stringify(response).includes(output), false);
+                } finally {
+                    releaseFetch.resolve();
+                    releaseDeletion.resolve();
+                    await Promise.allSettled([reading, deletion]);
+                    if (redactionFails) {
+                        await f.db.execute('DROP TRIGGER reject_redaction');
+                    }
+                }
+                assert.equal(await deletion, redactionFails ? 'failed' : 'succeeded');
+            });
+        }
+    }
+}
+
+test('redaction persistence failure is not acknowledged and blocks access until repair', async (t) => {
+    const f = await fixture(t);
+    f.session.emit({ type: 'agent_end', reason: 'complete' });
+    await f.rpc('tasks/get', { id: f.accepted.id });
+    await f.db.execute(
+        "CREATE TRIGGER reject_redaction BEFORE UPDATE ON a2a_tasks BEGIN SELECT RAISE(ABORT, 'Fixture deletion failure'); END",
+    );
+    await assert.rejects(f.service.sessionDeleted(f.dir, 'internal-session'));
+    assert.equal(f.service.status().status, 'error');
+    assert.equal((await f.rpc('tasks/get', { id: f.accepted.id })).error.code, -32603);
+    assert.equal((await f.db.execute('SELECT COUNT(*) AS total FROM a2a_deleted_sessions')).rows[0].total, 1);
+    await f.db.execute('DROP TRIGGER reject_redaction');
+    await f.service.close();
+    f.service = await A2aService.create({ workspaces: f.workspaces, dataDir: f.dir });
+    assert.equal((await f.rpc('tasks/get', { id: f.accepted.id })).result.status.state, 'failed');
+});
+
+test('session deletion is scoped to both workspace and session identity', async (t) => {
+    const f = await fixture(t);
+    await f.service.sessionDeleted(`${f.dir}/different-workspace`, 'internal-session');
+    await f.service.sessionDeleted(f.dir, 'different-session');
+    assert.equal((await f.rpc('tasks/get', { id: f.accepted.id })).result.status.state, 'working');
+    f.session.emit({ type: 'message_start', message: { id: 'answer', role: 'assistant' } });
+    f.session.emit({
+        type: 'message_update',
+        id: 'answer',
+        event: { type: 'text-delta', delta: 'Unrelated task result' },
+    });
+    f.session.emit({ type: 'agent_end', reason: 'complete' });
+    const saved = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
+    assert.equal(saved.status.state, 'completed');
+    assert.equal(saved.artifacts[0].parts[0].text, 'Unrelated task result');
 });

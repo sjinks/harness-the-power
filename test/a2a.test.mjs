@@ -75,7 +75,7 @@ async function fixture(t, { enabled = true, anonymous = false } = {}) {
                 thread: { getId: () => id },
                 identity: { getResourceId: () => workspace.resourceId },
                 mode: { get: () => f.createdMode ?? request.modeId ?? 'build' },
-                run: { isRunning: () => session.running },
+                run: { isRunning: () => session.running, getRunId: () => undefined },
                 approval: { isArmed: () => session.approvalPending },
                 suspensions: { hasPending: () => session.suspensionPending },
                 subscribe: (listener) => {
@@ -94,16 +94,22 @@ async function fixture(t, { enabled = true, anonymous = false } = {}) {
         sendMessage: async (path, id, content, beforeSend, steer, routeUserTurn) => {
             const session = sessions.get(id);
             f.beforeDispatch(session);
-            const returned = beforeSend(session);
-            assert.equal(returned, undefined, 'beforeSend subscribes synchronously');
+            session.dispatchGeneration = (session.dispatchGeneration ?? 0) + 1;
+            const returned = beforeSend.beforeDispatch(session, session.dispatchGeneration);
+            assert.equal(returned, undefined, 'final dispatch guard subscribes synchronously');
             assert.equal(session.listeners.size, 1, 'subscription exists before dispatch');
             sends.push({ path, id, content, steer, routeUserTurn });
             await f.onSend(session);
         },
         runStatus: async (_workspace, id) => sessions.get(id).snapshot,
-        abortSession: async (_workspace, id) => {
+        dispatchGeneration: (session) => session.dispatchGeneration,
+        abortSessionIf: async (_workspace, id, ownsSession) => {
+            if (!ownsSession(sessions.get(id))) {
+                return false;
+            }
             aborts.push(id);
             await f.onAbort(sessions.get(id));
+            return true;
         },
     };
     f.workspaces = workspaces;
@@ -243,11 +249,14 @@ test('only open named trusted workspaces can be published or execute, and IDs ca
     await f.service.unpublish('agent');
     assert.equal((await f.card()).status, 404);
     await f.service.publish({ id: 'agent', workspacePath, name: 'Again' });
-    f.workspace.path = '/different';
-    await assert.rejects(
-        f.service.publish({ id: 'agent', workspacePath: '/different', name: 'Moved' }),
-        /open named trusted|reassigned/u,
-    );
+    const secondWorkspace = { ...f.workspace, path: '/different', name: 'Second trusted workspace' };
+    const originalFind = f.workspaces.find;
+    f.workspaces.find = (path) => (path === secondWorkspace.path ? secondWorkspace : originalFind(path));
+    await f.service.publish({ id: 'second', workspacePath: secondWorkspace.path, name: 'Second' });
+    await assert.rejects(f.service.publish({ id: 'agent', workspacePath: '/different', name: 'Moved' }), {
+        message: 'A publication ID cannot be reassigned to a different workspace.',
+        status: 400,
+    });
     assert.equal(f.creates.length, 0);
 });
 

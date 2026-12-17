@@ -57,6 +57,12 @@ export const taskSchema = z.object({
     timestamp: z.iso.datetime(),
 });
 export type A2aTask = z.infer<typeof taskSchema>;
+export interface A2aTombstone {
+    id: string;
+    contentDigest: string;
+    expired: true;
+}
+
 export type A2aTaskState = A2aTask['state'];
 
 export function terminal(state: A2aTaskState): boolean {
@@ -91,6 +97,19 @@ export class A2aLedger {
                     value TEXT NOT NULL,
                     UNIQUE (caller_id, agent_id, message_id)
                 )`,
+                    `CREATE TABLE IF NOT EXISTS a2a_deleted_sessions (
+                        workspace_path TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        PRIMARY KEY (workspace_path, session_id)
+                    )`,
+                    `CREATE TABLE IF NOT EXISTS a2a_tombstones (
+                        id TEXT PRIMARY KEY,
+                        caller_id TEXT NOT NULL,
+                        agent_id TEXT NOT NULL,
+                        message_id TEXT NOT NULL,
+                        content_digest TEXT NOT NULL,
+                        UNIQUE (caller_id, agent_id, message_id)
+                    )`,
                 ],
                 'write',
             );
@@ -120,6 +139,11 @@ export class A2aLedger {
     }
 
     public async recover(): Promise<void> {
+        // Replay durable deletion intents before any saved result becomes accessible.
+        const deleted = await this.#client.execute('SELECT workspace_path, session_id FROM a2a_deleted_sessions');
+        for (const row of deleted.rows) {
+            await this.redactSession(z.string().parse(row.workspace_path), z.string().parse(row.session_id));
+        }
         const rows = await this.#client.execute(
             "SELECT value FROM a2a_tasks WHERE state NOT IN ('completed', 'failed', 'canceled')",
         );
@@ -146,20 +170,86 @@ export class A2aLedger {
         return result.rows.length ? taskSchema.parse(JSON.parse(z.string().parse(result.rows[0].value))) : undefined;
     }
 
-    public async original(callerId: string, agentId: string, messageId: string): Promise<A2aTask | undefined> {
+    public async original(
+        callerId: string,
+        agentId: string,
+        messageId: string,
+    ): Promise<A2aTask | A2aTombstone | undefined> {
         const result = await this.#client.execute({
             sql: 'SELECT value FROM a2a_tasks WHERE caller_id = ? AND agent_id = ? AND message_id = ?',
             args: [callerId, agentId, messageId],
         });
-        return result.rows.length ? taskSchema.parse(JSON.parse(z.string().parse(result.rows[0].value))) : undefined;
+        if (result.rows.length) {
+            return taskSchema.parse(JSON.parse(z.string().parse(result.rows[0].value)));
+        }
+        const archived = await this.#client.execute({
+            sql: 'SELECT id, content_digest FROM a2a_tombstones WHERE caller_id = ? AND agent_id = ? AND message_id = ?',
+            args: [callerId, agentId, messageId],
+        });
+        if (!archived.rows.length) {
+            return undefined;
+        }
+        return {
+            id: z.string().parse(archived.rows[0].id),
+            contentDigest: z.string().parse(archived.rows[0].content_digest),
+            expired: true,
+        };
+    }
+
+    public async redactSession(workspacePath: string, sessionId: string): Promise<void> {
+        // Commit the intent separately: a failed output update must not roll it back.
+        await this.#client.execute({
+            sql: 'INSERT OR IGNORE INTO a2a_deleted_sessions (workspace_path, session_id) VALUES (?, ?)',
+            args: [workspacePath, sessionId],
+        });
+        await this.#client.batch(
+            [
+                {
+                    sql: `UPDATE a2a_tasks SET state = 'failed', value = json_set(value,
+                        '$.state', 'failed', '$.output', '', '$.sessionId', NULL,
+                        '$.statusMessage', ?, '$.timestamp', ?)
+                        WHERE json_extract(value, '$.workspacePath') = ? AND json_extract(value, '$.sessionId') = ?`,
+                    args: [
+                        'The local conversation was deleted. Its saved result was removed; this message will not be replayed.',
+                        new Date().toISOString(),
+                        workspacePath,
+                        sessionId,
+                    ],
+                },
+            ],
+            'write',
+        );
     }
 
     public async capacity(): Promise<boolean> {
         const result = await this.#client.execute(`SELECT COUNT(*) AS total,
             SUM(CASE WHEN state NOT IN ('completed', 'failed', 'canceled') THEN 1 ELSE 0 END) AS active FROM a2a_tasks`);
-        return (
-            Number(result.rows[0].total) < A2A_LIMITS.tasks && Number(result.rows[0].active) < A2A_LIMITS.activeTasks
-        );
+        if (Number(result.rows[0].active) >= A2A_LIMITS.activeTasks) {
+            return false;
+        }
+        const reclaim = Number(result.rows[0].total) - A2A_LIMITS.tasks + 1;
+        if (reclaim > 0) {
+            // Atomically retain every idempotency key before removing its full result.
+            await this.#client.batch(
+                [
+                    {
+                        sql: `INSERT INTO a2a_tombstones (id, caller_id, agent_id, message_id, content_digest)
+                            SELECT id, caller_id, agent_id, message_id, json_extract(value, '$.contentDigest')
+                            FROM a2a_tasks WHERE state IN ('completed', 'failed', 'canceled')
+                            ORDER BY rowid LIMIT ?`,
+                        args: [reclaim],
+                    },
+                    {
+                        sql: `DELETE FROM a2a_tasks WHERE rowid IN (
+                            SELECT rowid FROM a2a_tasks WHERE state IN ('completed', 'failed', 'canceled')
+                            ORDER BY rowid LIMIT ?)`,
+                        args: [reclaim],
+                    },
+                ],
+                'write',
+            );
+        }
+        return true;
     }
 
     public async reserve(task: A2aTask): Promise<void> {
@@ -177,10 +267,34 @@ export class A2aLedger {
     }
 
     public async save(task: A2aTask): Promise<void> {
-        // Conditional update also protects terminal states against queued or late SDK events.
+        const value = JSON.stringify(taskSchema.parse(task));
+        const redacted = JSON.stringify({
+            ...task,
+            state: 'failed',
+            output: '',
+            sessionId: null,
+            statusMessage:
+                'The local conversation was deleted. Its saved result was removed; this message will not be replayed.',
+        });
+        // Conditional update preserves ordinary terminal states. The atomic tombstone check
+        // prevents a late association or event write from restoring a deleted conversation.
         await this.#client.execute({
-            sql: "UPDATE a2a_tasks SET state = ?, value = ? WHERE id = ? AND state NOT IN ('completed', 'failed', 'canceled')",
-            args: [task.state, JSON.stringify(taskSchema.parse(task)), task.id],
+            sql: `UPDATE a2a_tasks SET
+                state = CASE WHEN EXISTS (SELECT 1 FROM a2a_deleted_sessions WHERE workspace_path = ? AND session_id = ?)
+                    THEN 'failed' ELSE ? END,
+                value = CASE WHEN EXISTS (SELECT 1 FROM a2a_deleted_sessions WHERE workspace_path = ? AND session_id = ?)
+                    THEN ? ELSE ? END
+                WHERE id = ? AND state NOT IN ('completed', 'failed', 'canceled')`,
+            args: [
+                task.workspacePath,
+                task.sessionId,
+                task.state,
+                task.workspacePath,
+                task.sessionId,
+                redacted,
+                value,
+                task.id,
+            ],
         });
     }
 

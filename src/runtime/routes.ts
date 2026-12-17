@@ -685,7 +685,15 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ path: file, plan: readFileContent(file).content });
         }),
         route('/htp/sessions/:threadId', 'DELETE', async (c) => {
-            await services.workspaces.deleteSession(queryWorkspace(c), c.req.param('threadId'));
+            const requestedPath = queryWorkspace(c);
+            const workspacePath = requestedPath
+                ? (services.workspaces.find(requestedPath)?.path ?? requestedPath)
+                : undefined;
+            const threadId = c.req.param('threadId');
+            if (workspacePath) {
+                await services.a2a.sessionDeleted(workspacePath, threadId);
+            }
+            await services.workspaces.deleteSession(requestedPath, threadId);
             return c.json({ ok: true });
         }),
 

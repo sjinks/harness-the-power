@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { startRuntime } from './helpers/runtime.mjs';
 
 const adminPath = '/htp/a2a';
@@ -10,7 +11,7 @@ const cardPath = '/api/.well-known/fixture/agent-card.json';
 const rpcPath = '/api/a2a/fixture';
 const configuration = { enabled: true, requireAuthentication: true };
 
-async function fixture(t) {
+async function fixture(t, { corruptA2aStorage = false } = {}) {
     const root = await mkdtemp(join(tmpdir(), 'htp-a2a-integration-'));
     let runtime;
     t.after(async () => {
@@ -27,8 +28,15 @@ async function fixture(t) {
     await writeFile(join(workspacePath, 'README.md'), '# A2A integration fixture\n');
     // Only the provider is mocked by startRuntime: HTTP routers, listener, workspace service and storage are real.
     // An empty HOME and workspace avoid personal configuration, MCP servers and external bridges.
-    runtime = await startRuntime({ env: { HOME: home, USERPROFILE: home, HTP_PORT: '0' } });
-    return { runtime, workspacePath };
+    const dataDir = join(root, 'data');
+    await mkdir(dataDir);
+    if (corruptA2aStorage) {
+        await writeFile(join(dataDir, 'a2a.db'), 'Not a SQLite database');
+    }
+    runtime = await startRuntime({
+        env: { HOME: home, USERPROFILE: home, HTP_PORT: '0', HTP_DATA_DIR: dataDir },
+    });
+    return { runtime, workspacePath, dataDir };
 }
 
 async function manage(runtime, method, path = adminPath, body) {
@@ -66,6 +74,34 @@ async function publish(runtime, workspacePath) {
         name: 'Published fixture',
     });
 }
+
+// Regression: optional protocol storage must not prevent local work or require a runtime restart after repair.
+test('corrupt A2A storage leaves local sessions available and settings can recover after repair', async (t) => {
+    const { runtime, workspacePath, dataDir } = await fixture(t, { corruptA2aStorage: true });
+    const failed = await manage(runtime, 'GET');
+    assert.equal(failed.status, 'error');
+    assert.equal(failed.url, null);
+
+    const opened = await runtime.call('POST', '/htp/workspaces/open', { path: workspacePath, trusted: true });
+    assert.equal(opened.trusted, true);
+    const session = await runtime.call('POST', '/htp/sessions', { workspacePath });
+    assert.equal(typeof session.id, 'string');
+    const sessions = await runtime.call('GET', `/htp/sessions?workspace=${encodeURIComponent(workspacePath)}`);
+    assert.ok(sessions.some((entry) => entry.id === session.id));
+
+    const retry = await runtime.call('PUT', adminPath, configuration, { raw: true });
+    assert.equal(retry.status, 503);
+    assert.equal((await manage(runtime, 'GET')).status, 'error');
+
+    // Preserve the corrupt fixture for inspection rather than silently replacing real user data.
+    await rename(join(dataDir, 'a2a.db'), join(dataDir, 'a2a.corrupt.db'));
+    const recovered = await manage(runtime, 'PUT', adminPath, configuration);
+    assert.equal(recovered.status, 'ready');
+    assert.ok(recovered.url.startsWith('http://127.0.0.1:'));
+    await publish(runtime, workspacePath);
+    const caller = await manage(runtime, 'POST', `${adminPath}/callers`, { name: 'Recovered', agentIds: ['fixture'] });
+    assert.equal((await request(recovered.url, cardPath, { token: caller.token })).status, 200);
+});
 
 // Regression: framework-public routes must not make any A2A administration operation public.
 test('runtime A2A defaults to off and every administrative endpoint requires the local bearer', async (t) => {
@@ -250,4 +286,105 @@ test('runtime wires publication, caller allowlists, revocation and unpublication
     );
     assert.equal((await request(enabled.url, cardPath, { token: second.token })).status, 404);
     assert.equal((await request(enabled.url, otherCardPath, { token: second.token })).status, 200);
+});
+
+// Regression: decoded native prefixes and malformed escapes must fail closed before authentication/routing.
+test('runtime blocks encoded native routes and malformed escapes but preserves valid escaped ordinary routes', async (t) => {
+    const { runtime } = await fixture(t);
+    const agents = await runtime.call('GET', '/api/agents');
+    const agentIds = Object.keys(agents);
+    assert.ok(agentIds.length > 0);
+    const paths = [
+        ...agentIds.flatMap((id) => [
+            { method: 'POST', path: `/api/%612a/${id}` },
+            { method: 'POST', path: `/api%2Fa2a/${id}` },
+            { method: 'GET', path: `/api/%2Ewell-known/${id}/agent-card.json` },
+            { method: 'GET', path: `/api%2F.well-known/${id}/agent-card.json` },
+        ]),
+        { method: 'GET', path: '/htp/%' },
+        { method: 'GET', path: '/htp/%GG' },
+        { method: 'GET', path: '/htp/%E0%A4' },
+        { method: 'POST', path: '/api/a2a/%' },
+    ];
+    for (const { method, path } of paths) {
+        assert.equal(
+            (await request(runtime.baseUrl, path, { method })).status,
+            404,
+            `${method} ${path} unauthenticated`,
+        );
+        const authenticated = await runtime.call(method, path, method === 'POST' ? {} : undefined, { raw: true });
+        assert.equal(authenticated.status, 404, `${method} ${path} authenticated`);
+    }
+    const ordinary = await runtime.call('GET', '/htp/a2a', undefined, { raw: true });
+    const escaped = await runtime.call('GET', '/htp/%612a', undefined, { raw: true });
+    assert.equal(ordinary.status, 200);
+    assert.equal(escaped.status, 200);
+    assert.deepEqual(escaped.body, ordinary.body);
+    assert.equal((await request(runtime.baseUrl, '/htp/%612a')).status, 401);
+});
+
+// Regression: exercise publication binding through real WorkspaceManager execution, not injected session events.
+test('bound publication executes its configured agent and returns a completed artifact through HTTP', async (t) => {
+    const { runtime, workspacePath } = await fixture(t);
+    await mkdir(join(workspacePath, '.github', 'agents'), { recursive: true });
+    await writeFile(
+        join(workspacePath, '.github', 'agents', 'reviewer.agent.md'),
+        '---\nname: Reviewer\ndescription: A2A bound agent fixture\nmodel: mock/scripted\ntools: []\n---\nA2A_REVIEWER_CONTEXT_MARKER\n',
+    );
+    await publish(runtime, workspacePath);
+    const published = await manage(runtime, 'POST', `${adminPath}/publications`, {
+        id: 'fixture',
+        workspacePath,
+        name: 'Bound reviewer',
+        internalAgentId: 'agent:reviewer',
+    });
+    assert.equal(published.publications[0].internalAgentId, 'agent:reviewer');
+    const caller = await manage(runtime, 'POST', `${adminPath}/callers`, { name: 'Executor', agentIds: ['fixture'] });
+    const enabled = await manage(runtime, 'PUT', adminPath, configuration);
+    const rpc = async (method, params) => {
+        const response = await request(enabled.url, rpcPath, {
+            method: 'POST',
+            token: caller.token,
+            body: { jsonrpc: '2.0', id: 'execution', method, params },
+        });
+        assert.equal(response.status, 200);
+        const envelope = JSON.parse(response.text);
+        assert.equal(envelope.id, 'execution');
+        assert.equal(envelope.error, undefined, JSON.stringify(envelope.error));
+        return envelope.result;
+    };
+    let task = await rpc('message/send', {
+        message: {
+            kind: 'message',
+            messageId: 'bound-execution',
+            role: 'user',
+            parts: [
+                { kind: 'text', text: '[mock:prompt] Check "A2A_REVIEWER_CONTEXT_MARKER" and "A2A_ABSENT_MARKER".' },
+            ],
+        },
+    });
+    const taskId = task.id;
+    assert.equal(typeof taskId, 'string');
+    const deadline = Date.now() + 20000;
+    while (['submitted', 'working'].includes(task.status.state) && Date.now() < deadline) {
+        await delay(50);
+        task = await rpc('tasks/get', { id: taskId });
+    }
+    assert.equal(task.id, taskId);
+    assert.equal(task.status.state, 'completed', JSON.stringify(task.status));
+    assert.deepEqual(task.artifacts, [
+        {
+            artifactId: `${taskId}-result`,
+            parts: [
+                {
+                    kind: 'text',
+                    text: 'The conversation context I received contains:\n\n- "A2A_REVIEWER_CONTEXT_MARKER": present\n- "A2A_ABSENT_MARKER": absent',
+                },
+            ],
+        },
+    ]);
+    const sessions = await runtime.call('GET', `/htp/sessions?workspace=${encodeURIComponent(workspacePath)}`);
+    assert.equal(sessions.length, 1, 'one A2A request creates one real HtP session');
+    assert.equal(sessions[0].modeId, 'agent:reviewer');
+    assert.equal(sessions[0].modelId, 'mock/scripted');
 });

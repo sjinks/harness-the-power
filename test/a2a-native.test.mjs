@@ -62,8 +62,9 @@ test('native Session bus and durable HtP journal support synchronous subscriptio
             return { id, workspacePath: dir };
         },
         sendMessage: async (_path, _id, _content, beforeSend) => {
-            assert.equal(beforeSend(live), undefined);
+            assert.equal(beforeSend.beforeDispatch(live, 1), undefined);
             await journal.begin(live);
+            live.run.setRunId({ runId: 'native-fixture-run' });
             live.emit({ type: 'agent_start' });
             // This event is emitted inside send, before its promise resolves.
             live.emit({ type: 'agent_end', reason: 'suspended' });
