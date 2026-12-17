@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, request, Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,6 +31,11 @@ async function fixture(t) {
         forget: (owner) => owners.delete(owner),
         async listener() {
             const listener = await A2aListener.create(options);
+            owners.add(listener);
+            return listener;
+        },
+        async recoverable(overrides = {}) {
+            const listener = await A2aListener.createRecoverable({ ...options, ...overrides });
             owners.add(listener);
             return listener;
         },
@@ -295,4 +300,134 @@ test('close propagates socket cleanup failure while still closing its service', 
     cleanup.mock.restore();
     const reopened = await f.service();
     assert.equal(reopened.status().enabled, true);
+});
+
+// Regression 4960538887: failed socket cleanup must not replace the bind error.
+test('listen preserves bind and socket cleanup failures', { timeout: 10000 }, async (t) => {
+    const f = await fixture(t);
+    const listener = await f.listener();
+    const port = await occupyPort(t);
+    const bind = failBind(t, port);
+    const cleanupError = new Error('socket cleanup failed after bind');
+    // An unbound server has no sockets; report a deterministic teardown failure once, then allow retry.
+    const close = Server.prototype.close;
+    const cleanup = t.mock.method(Server.prototype, 'close', function (callback) {
+        cleanup.mock.restore();
+        return close.call(this, () => callback(cleanupError));
+    });
+    await assert.rejects(listener.configure(enabled), (error) => {
+        assert.ok(error instanceof AggregateError);
+        assert.equal(error.errors.length, 2);
+        assert.equal(error.errors[0].code, 'EADDRINUSE');
+        assert.equal(error.errors[1], cleanupError);
+        assert.equal(error.cause, cleanupError);
+        return true;
+    });
+    assert.equal((await listener.status()).status, 'error');
+    bind.mock.restore();
+    assert.equal((await listener.configure(enabled)).status, 'ready');
+});
+
+// Regression 4960538932: both teardown failures survive and duplicate callers share the same rejection.
+test('close retains socket and service errors together', { timeout: 10000 }, async (t) => {
+    const f = await fixture(t);
+    const servers = captureServers(t);
+    const listener = await f.listener();
+    const ready = await listener.configure(enabled);
+    const socketError = new Error('socket close failed');
+    const serviceError = new Error('service close failed');
+    const server = servers[0];
+    const close = server.close;
+    // Complete real cleanup before injecting failures so the fixture cannot leak sockets or storage.
+    t.mock.method(server, 'close', function (callback) {
+        return close.call(this, () => callback(socketError));
+    });
+    const serviceClose = A2aService.prototype.close;
+    const serviceCleanup = t.mock.method(A2aService.prototype, 'close', async function () {
+        await serviceClose.call(this);
+        throw serviceError;
+    });
+    const closing = listener.close();
+    assert.equal(listener.close(), closing);
+    await assert.rejects(closing, (error) => {
+        assert.ok(error instanceof AggregateError);
+        assert.deepEqual(error.errors, [socketError, serviceError]);
+        assert.equal(error.cause, socketError);
+        return true;
+    });
+    f.forget(listener);
+    assert.equal(serviceCleanup.mock.callCount(), 1);
+    await assertDisconnected(ready.url);
+});
+
+// Single-error identity is part of 4960538932, not just compound aggregation.
+test('close preserves a lone service cleanup error', async (t) => {
+    const f = await fixture(t);
+    const listener = await f.listener();
+    const failure = new Error('service-only cleanup failure');
+    const close = A2aService.prototype.close;
+    t.mock.method(A2aService.prototype, 'close', async function () {
+        await close.call(this);
+        throw failure;
+    });
+    await assert.rejects(listener.close(), (error) => error === failure);
+    f.forget(listener);
+});
+
+// Regression 4960538623: a corrupt optional store remains visibly unavailable and explicitly recoverable.
+test('recoverable startup exposes storage failure and configuration retries after repair', async (t) => {
+    const f = await fixture(t);
+    const database = join(f.options.dataDir, 'a2a.db');
+    await writeFile(database, 'not a sqlite database');
+    const errors = [];
+    const listener = await f.recoverable({
+        log: { error: (...args) => errors.push(args) },
+    });
+    const failed = await listener.status();
+    assert.equal(failed.status, 'error');
+    assert.equal(failed.url, null);
+    assert.equal(failed.enabled, false);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0][0], /Retry A2A settings after repair/u);
+    assert.match(errors[0][1].error, /Error/u);
+    await assert.rejects(listener.publish({ id: 'fixture', workspacePath: f.options.dataDir, name: 'Fixture' }), {
+        status: 503,
+    });
+    await assert.rejects(listener.configure(enabled));
+    assert.equal((await listener.status()).status, 'error');
+    // Simulate an operator quarantining the corrupt database; application recovery must never delete it.
+    await rename(database, `${database}.quarantined`);
+    const ready = await listener.configure(enabled);
+    assert.equal(ready.status, 'ready');
+    await f.publish(listener);
+    assert.equal((await get(ready.url)).status, 200);
+});
+
+// Bind startup failure must retain persisted publications and allow settings-driven recovery.
+test('recoverable startup preserves settings after bind failure', { timeout: 10000 }, async (t) => {
+    const f = await fixture(t);
+    const seed = await f.service();
+    await f.publish(seed);
+    await seed.configure(enabled);
+    await seed.close();
+    const port = await occupyPort(t);
+    const bind = failBind(t, port);
+    const listener = await f.recoverable();
+    assert.equal((await listener.status()).status, 'error');
+    assert.equal((await listener.status()).url, null);
+    bind.mock.restore();
+    const ready = await listener.configure(enabled);
+    assert.equal(ready.publications[0].id, 'fixture');
+    assert.equal((await get(ready.url)).status, 200);
+});
+
+// A failed factory still returns an owner whose close is safe without successful recovery.
+test('unavailable listener closes once and rejects late recovery', async (t) => {
+    const f = await fixture(t);
+    await writeFile(join(f.options.dataDir, 'a2a.db'), 'not a sqlite database');
+    const listener = await f.recoverable();
+    const closing = listener.close();
+    assert.equal(listener.close(), closing);
+    await closing;
+    await assert.rejects(listener.configure(enabled), { status: 503 });
 });

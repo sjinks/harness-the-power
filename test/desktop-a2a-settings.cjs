@@ -27,7 +27,7 @@ const controller = {
     api: {
         async a2aSettings() {
             if (fixture.failSettings) throw new Error('Settings unavailable');
-            return settings;
+            return structuredClone(settings);
         },
         issueA2aCaller(payload) {
             fixture.issuanceCalls.push(payload);
@@ -35,6 +35,22 @@ const controller = {
                 fixture.resolveIssuance = resolve;
                 fixture.rejectIssuance = () => reject(new Error('Issuance unavailable'));
             });
+        },
+        async updateA2aSettings(payload) {
+            fixture.savePayload = payload;
+            if (fixture.failSave) {
+                settings.enabled = false;
+                settings.requireAuthentication = true;
+                settings.status = 'error';
+                throw new Error('Listener bind failed');
+            }
+            Object.assign(settings, payload, { status: payload.enabled ? 'ready' : 'off' });
+            return structuredClone(settings);
+        },
+        async revokeA2aCaller(id) {
+            fixture.revokedCaller = id;
+            settings.callers = settings.callers.map((caller) => caller.id === id ? { ...caller, revoked: true } : caller);
+            return structuredClone(settings);
         },
         async customizations() {
             return { agents: [
@@ -46,7 +62,7 @@ const controller = {
         async publishA2aAgent(payload) {
             fixture.publications.push(payload);
             settings.publications = [{ ...payload }];
-            return settings;
+            return structuredClone(settings);
         },
     },
     fail(error) { fixture.errors.push(String(error)); },
@@ -57,6 +73,10 @@ fixture.render = (otherApp = false) => root.render(React.createElement(A2aSettin
     app: otherApp ? otherController : controller, workspaces: fixture.workspaces,
 }));
 fixture.navigateAway = () => root.render(React.createElement('div', { id: 'other-tab' }, 'Other tab'));
+fixture.completeCaller = () => {
+    settings.callers = [{ id: 'remounted-caller', name: 'Remounted caller', agentIds: ['published-reviewer'], revoked: false }];
+    fixture.resolveIssuance({ token: 'fixture-remounted-token' });
+};
 fixture.render();
 `;
 
@@ -264,8 +284,78 @@ async function run() {
             'Error: Settings unavailable',
             'Error: Issuance unavailable',
         ]);
+
+        // Completion must refresh the currently mounted list, not just the component that submitted.
+        await fillCaller();
+        await createCaller();
+        await wait('fixture.issuanceCalls.length === 4', 'issuance before remount completion');
+        await navigateAway();
+        await remount();
+        await evaluate('fixture.completeCaller()');
+        await wait(
+            `${tokenPanel} !== null && !document.querySelector('[aria-label="A2A service"] fieldset').disabled`,
+            'remounted completion',
+        );
+        const callerRow = `[...document.querySelectorAll('[aria-label="Callers"] li')].find((row) => row.textContent.includes('Remounted caller'))`;
+        assert.equal(await evaluate(`${callerRow}?.querySelector('button')?.textContent.trim()`), 'Revoke');
+        await evaluate(`${callerRow}.querySelector('button').click()`);
+        await wait(`fixture.revokedCaller === 'remounted-caller'`, 'revoke remounted caller');
+        await wait(`${callerRow}?.textContent.includes('Revoked')`, 'revoked caller status');
+        await dismissToken();
+
+        const serviceForm = `document.querySelector('[aria-label="A2A service"] form')`;
+        const serviceToggle = (index) => `${serviceForm}.querySelectorAll('input[type="checkbox"]')[${index}]`;
+        const serviceStatus = `document.querySelector('[aria-label="A2A service status"]').textContent.trim()`;
+        const save = () => evaluate(`${serviceForm}.requestSubmit()`);
+        const toggleConfiguration = () => evaluate(`${serviceToggle(0)}.click(); ${serviceToggle(1)}.click()`);
+        const waitForIdle = () =>
+            wait(`!${serviceForm}.querySelector('fieldset').disabled`, 'service action completion');
+
+        // Non-save refreshes must not erase configuration or publication drafts.
+        await toggleConfiguration();
+        await setValue('Trusted workspace', '/initial');
+        await wait(`${agent} && !${agent}.disabled`, 'draft publication agents');
+        await setValue('Agent ID', 'unsaved-publication');
+        await setValue('Published name', 'Unsaved publication');
+        await publish();
+        await wait('fixture.publications.length === 4', 'publication with configuration draft');
+        await waitForIdle();
+        assert.equal(await evaluate(`${serviceToggle(0)}.checked`), true);
+        assert.equal(await evaluate(`${serviceToggle(1)}.checked`), false);
+
+        // A listener-bind rollback changes both fields and the authoritative status.
+        await evaluate('fixture.failSave = true');
+        await save();
+        await wait('fixture.errors.length === 4', 'save failure');
+        await waitForIdle();
+        assert.deepEqual(await evaluate('fixture.savePayload'), { enabled: true, requireAuthentication: false });
+        assert.equal(await evaluate(serviceStatus), 'Error');
+        assert.equal(await evaluate(`${serviceToggle(0)}.checked`), false);
+        assert.equal(await evaluate(`${serviceToggle(1)}.checked`), true);
+        assert.equal(await evaluate(`${control('Agent ID')}.value`), 'unsaved-publication');
+        assert.equal(await evaluate(`${control('Published name')}.value`), 'Unsaved publication');
+
+        // A failed reconciliation is reported separately and must still release the form.
+        await toggleConfiguration();
+        await evaluate('fixture.failSettings = true');
+        await save();
+        await wait('fixture.errors.length >= 5', 'second save failure');
+        await waitForIdle();
+        assert.deepEqual(await evaluate('fixture.errors.slice(3)'), [
+            'Error: Listener bind failed',
+            'Error: Listener bind failed',
+            'Error: Settings unavailable',
+        ]);
+        assert.equal(await evaluate(`${serviceToggle(0)}.checked`), true);
+        assert.equal(await evaluate(`${serviceToggle(1)}.checked`), false);
+        await evaluate('fixture.failSettings = false; fixture.failSave = false');
+        await save();
+        await waitForIdle();
+        await wait(`${serviceStatus} === 'Ready'`, 'successful save after failure');
+        assert.equal(await evaluate(`${serviceToggle(0)}.checked`), true);
+        assert.equal(await evaluate(`${serviceToggle(1)}.checked`), false);
         console.log(
-            'A2A settings: publications, pending navigation, token recovery/dismissal, and failure/retry passed.',
+            'A2A settings: publications, remounted caller revocation, token recovery, save rollback, and retry passed.',
         );
     } finally {
         window.destroy();

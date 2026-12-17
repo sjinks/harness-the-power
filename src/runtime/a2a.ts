@@ -106,11 +106,16 @@ function taskView(task: A2aTask) {
 interface Watcher {
     unsubscribe: () => void;
     session: Session;
+    workspacePath: string;
     answer: string;
     assistantMessageId?: string;
     truncated: boolean;
     ended: boolean;
+    reconciliation?: symbol;
+    nativeRunId?: string;
+    nativeStarted: boolean;
     generation: number;
+    dispatchGeneration: number;
 }
 
 /**
@@ -125,11 +130,14 @@ export class A2aService {
     readonly #log?: Pick<Logger, 'error'>;
     #metadata: A2aMetadata;
     #operation: Promise<unknown> = Promise.resolve();
+    #protocolOperation: Promise<unknown> = Promise.resolve();
     readonly #writes = new Map<string, Promise<void>>();
     readonly #watchers = new Map<string, Watcher>();
     #pending = 0;
     #closed = false;
     #storageFailed = false;
+    readonly #pendingRedactions = new Set<string>();
+    #redactionGeneration = 0;
     #closing?: Promise<void>;
 
     private constructor(options: {
@@ -192,34 +200,30 @@ export class A2aService {
         if (this.#closed) {
             return 'closed';
         }
-        if (this.#storageFailed) {
+        if (this.#storageFailed || this.#pendingRedactions.size > 0) {
             return 'error';
         }
         return this.#metadata.enabled ? 'ready' : 'off';
     }
 
-    async #serialize<T>(action: () => Promise<T>): Promise<T> {
-        if (this.#closed || this.#storageFailed) {
+    async #serialize<T>(action: () => Promise<T>, protocol = false): Promise<T> {
+        if (this.#closed || this.#storageFailed || (protocol && this.#pendingRedactions.size > 0)) {
             throw new RouteError('A2A service is unavailable.', 503);
         }
-        if (this.#pending >= A2A_LIMITS.pendingRequests) {
-            throw new RpcError(-32003, 'A2A request capacity reached.');
-        }
-        this.#pending++;
-        const operation = this.#operation
+        const operation = (protocol ? this.#protocolOperation : this.#operation)
             .catch(() => undefined)
             .then(async () => {
-                if (this.#closed || this.#storageFailed) {
+                if (this.#closed || this.#storageFailed || (protocol && this.#pendingRedactions.size > 0)) {
                     throw new RouteError('A2A service is unavailable.', 503);
                 }
                 return action();
             });
-        this.#operation = operation;
-        try {
-            return await operation;
-        } finally {
-            this.#pending--;
+        if (protocol) {
+            this.#protocolOperation = operation;
+        } else {
+            this.#operation = operation;
         }
+        return operation;
     }
 
     async #saveMetadata(metadata: A2aMetadata): Promise<void> {
@@ -389,12 +393,25 @@ export class A2aService {
         if (!agentId || !agentIdSchema.safeParse(agentId).success || url.search) {
             return json({ error: 'Not found' }, 404);
         }
-        // Reject capacity before reading a body; bound simultaneous slow readers too.
+        // Protocol readers and queued requests have their own bound; local controls never share it.
         if (this.#pending >= A2A_LIMITS.pendingRequests) {
-            return rpcFailure(null, -32003, 'A2A request capacity reached.');
+            return card
+                ? json({ error: 'A2A service unavailable' }, 503)
+                : rpcFailure(null, -32003, 'A2A request capacity reached.');
         }
+        this.#pending++;
         let id: unknown = null;
         try {
+            const initialCaller = this.#authorize(request, agentId);
+            if (typeof initialCaller !== 'string') {
+                return initialCaller;
+            }
+            // Start the deadline on arrival, not when a slow predecessor releases the queue.
+            const body = card ? undefined : envelopeSchema.safeParse(await A2aService.#body(request));
+            if (body && !body.success) {
+                throw new RpcError(-32600, 'Invalid JSON-RPC request.');
+            }
+            id = body?.data.id ?? null;
             return await this.#serialize(async () => {
                 if (!this.#metadata.enabled) {
                     return json({ error: 'Not found' }, 404);
@@ -412,24 +429,39 @@ export class A2aService {
                     }
                     return json(this.#agentCard(publication, url.origin));
                 }
-                const body = await A2aService.#body(request);
-                const parsed = envelopeSchema.safeParse(body);
-                if (!parsed.success) {
-                    throw new RpcError(-32600, 'Invalid JSON-RPC request.');
-                }
-                id = parsed.data.id;
-                if (!publication) {
+                if (!publication || !body?.success) {
                     throw new RpcError(-32001, 'Agent or task is inaccessible.');
                 }
-                const result = await this.#rpc(caller, publication, parsed.data.method, parsed.data.params);
+                const redactionGeneration = this.#redactionGeneration;
+                const admitted = () =>
+                    !this.#closed &&
+                    !this.#storageFailed &&
+                    this.#pendingRedactions.size === 0 &&
+                    this.#redactionGeneration === redactionGeneration &&
+                    this.#metadata.enabled &&
+                    this.#authorize(request, agentId) === caller &&
+                    this.#metadata.publications.some((candidate) => candidate === publication && candidate.active);
+                const result = await this.#rpc(caller, publication, body.data.method, body.data.params, admitted);
+                const currentCaller = this.#authorize(request, agentId);
+                if (typeof currentCaller !== 'string') {
+                    return currentCaller;
+                }
+                if (!admitted()) {
+                    throw new RpcError(-32001, 'Agent or task is inaccessible.');
+                }
                 return json({ jsonrpc: '2.0', id, result });
-            });
+            }, true);
         } catch (error) {
+            if (card) {
+                return json({ error: 'A2A service unavailable' }, 503);
+            }
             if (error instanceof RpcError) {
                 return rpcFailure(id, error.code, error.message);
             }
             this.#log?.error('A2A request failed. Details withheld to protect credentials and session data.');
             return rpcFailure(id, -32603, 'A2A operation failed. No automatic retry or replay was performed.');
+        } finally {
+            this.#pending--;
         }
     }
 
@@ -514,7 +546,13 @@ export class A2aService {
         }
     }
 
-    async #rpc(callerId: string, publication: A2aPublication, method: string, params: unknown) {
+    async #rpc(
+        callerId: string,
+        publication: A2aPublication,
+        method: string,
+        params: unknown,
+        admitted: () => boolean,
+    ) {
         if (method === 'message/send') {
             const parsed = sendSchema.safeParse(params);
             if (!parsed.success) {
@@ -524,7 +562,7 @@ export class A2aService {
             if (!content.trim() || content.length > A2A_LIMITS.textCharacters) {
                 throw new RpcError(-32602, 'Message text is empty or exceeds the limit.');
             }
-            return taskView(await this.#send(callerId, publication, parsed.data.message.messageId, content));
+            return taskView(await this.#send(callerId, publication, parsed.data.message.messageId, content, admitted));
         }
         if (method !== 'tasks/get' && method !== 'tasks/cancel') {
             throw new RpcError(-32601, 'Method not supported.');
@@ -538,8 +576,11 @@ export class A2aService {
         if (task?.callerId !== callerId || task.agentId !== publication.id) {
             throw new RpcError(-32001, 'Agent or task is inaccessible.');
         }
+        if (!admitted()) {
+            throw new RpcError(-32001, 'Agent or task is inaccessible.');
+        }
         if (method === 'tasks/cancel' && !terminal(task.state)) {
-            await this.#cancel(task, publication);
+            await this.#cancel(task, publication, admitted);
             const saved = await this.#ledger.get(task.id);
             if (!saved) {
                 throw new RpcError(-32603, 'Task persistence is unavailable.');
@@ -549,19 +590,31 @@ export class A2aService {
         return taskView(task);
     }
 
-    async #send(callerId: string, publication: A2aPublication, messageId: string, content: string): Promise<A2aTask> {
+    async #send(
+        callerId: string,
+        publication: A2aPublication,
+        messageId: string,
+        content: string,
+        admitted: () => boolean,
+    ): Promise<A2aTask> {
         const contentDigest = digest(content);
         const original = await this.#ledger.original(callerId, publication.id, messageId);
         if (original) {
             if (original.contentDigest !== contentDigest) {
                 throw new RpcError(-32009, 'Message ID was already used with different text.');
             }
+            if ('expired' in original) {
+                throw new RpcError(
+                    -32010,
+                    'The original task result expired. This message ID remains reserved and will not execute again.',
+                );
+            }
             await this.#writes.get(original.id);
             return (await this.#ledger.get(original.id)) ?? original;
         }
         await this.#refreshBinding(publication);
         const workspace = this.#available(publication);
-        if (!workspace || !(await this.#ledger.capacity())) {
+        if (!workspace || !(await this.#ledger.capacity()) || !admitted()) {
             throw new RpcError(-32003, 'Workspace unavailable or A2A task capacity reached.');
         }
         const task: A2aTask = {
@@ -581,7 +634,7 @@ export class A2aService {
         // The durable reservation precedes session creation, whose startup hooks can execute work.
         await this.#ledger.reserve(task);
         try {
-            if (this.#available(publication) !== workspace) {
+            if (!admitted() || this.#available(publication) !== workspace) {
                 throw new Error('Published agent changed before session creation.');
             }
             const session = await this.#workspaces.createSession({
@@ -598,30 +651,35 @@ export class A2aService {
                 this.#storageFailed = true;
                 throw error;
             }
-            if (this.#available(publication) !== workspace) {
-                throw new Error('Published workspace changed during task creation.');
+            if (
+                !admitted() ||
+                this.#available(publication) !== workspace ||
+                (await this.#ledger.get(task.id))?.sessionId !== session.id
+            ) {
+                throw new Error('Published workspace or session changed during task creation.');
             }
             await this.#workspaces.sendMessage(
                 publication.workspacePath,
                 session.id,
                 content,
-                (live) => {
-                    if (
-                        this.#closed ||
-                        this.#storageFailed ||
-                        this.#available(publication) !== workspace ||
-                        (publication.internalAgentId !== undefined &&
-                            live.mode.get() !== publication.internalAgentId) ||
-                        live.thread.getId() !== session.id ||
-                        live.identity.getResourceId() !== task.resourceId ||
-                        live.run.isRunning() ||
-                        live.approval.isArmed() ||
-                        live.suspensions.hasPending()
-                    ) {
-                        throw new Error('Workspace session is busy or unavailable.');
-                    }
-                    // Deliberately synchronous: no await may leave a window before the first native event.
-                    this.#watch(task, workspace, live);
+                {
+                    beforeDispatch: (live, generation) => {
+                        if (
+                            !admitted() ||
+                            this.#available(publication) !== workspace ||
+                            (publication.internalAgentId !== undefined &&
+                                live.mode.get() !== publication.internalAgentId) ||
+                            live.thread.getId() !== session.id ||
+                            live.identity.getResourceId() !== task.resourceId ||
+                            live.run.isRunning() ||
+                            live.approval.isArmed() ||
+                            live.suspensions.hasPending()
+                        ) {
+                            throw new Error('Workspace session is busy or unavailable.');
+                        }
+                        // Deliberately synchronous: no await may leave a window before the first native event.
+                        this.#watch(task, workspace, live, generation);
+                    },
                 },
                 false,
                 true,
@@ -648,13 +706,16 @@ export class A2aService {
         return saved;
     }
 
-    #watch(task: A2aTask, workspace: OpenWorkspace, session: Session): void {
+    #watch(task: A2aTask, workspace: OpenWorkspace, session: Session, dispatchGeneration: number): void {
         const watcher: Watcher = {
             session,
+            workspacePath: task.workspacePath,
             answer: '',
             truncated: false,
             ended: false,
+            nativeStarted: false,
             generation: 0,
+            dispatchGeneration,
             unsubscribe: () => undefined,
         };
         this.#watchers.set(task.id, watcher);
@@ -666,17 +727,53 @@ export class A2aService {
             return;
         }
         if (event.type === 'agent_start') {
-            watcher.generation++;
+            const nativeRunId = watcher.session.run.getRunId();
+            const sameRun = typeof nativeRunId === 'string' && nativeRunId === watcher.nativeRunId;
+            if (!watcher.nativeStarted) {
+                // The watcher is installed before handoff; only the first start owns the new native ID.
+                watcher.nativeStarted = true;
+                watcher.nativeRunId = nativeRunId ?? undefined;
+                watcher.generation++;
+            } else if (!sameRun) {
+                // Ownership survives reconciliation: unknown or different runs must never be adopted.
+                watcher.generation++;
+                watcher.ended = true;
+                this.#background(
+                    this.#transition(
+                        task.id,
+                        'failed',
+                        'A different or unidentified local run started. This task will not adopt its output.',
+                    ),
+                );
+                return;
+            }
         }
         if (watcher.ended) {
             return;
         }
-        if (
-            (event.type === 'agent_end' && event.reason !== 'suspended') ||
-            (event.type === 'error' && (event.retryable === false || event.finishReason === 'tripwire'))
-        ) {
-            // Do not collect messages from a later local turn while terminal persistence is pending.
-            watcher.ended = true;
+        let terminalError = false;
+        if (event.type === 'error') {
+            let retryable = event.retryable;
+            let error: unknown = event.error;
+            const seen = new Set<object>();
+            while (retryable === undefined && error && typeof error === 'object' && !seen.has(error)) {
+                seen.add(error);
+                if ('isRetryable' in error && typeof error.isRetryable === 'boolean') {
+                    retryable = error.isRetryable;
+                }
+                error = 'cause' in error ? error.cause : undefined;
+            }
+            terminalError =
+                event.finishReason === 'tripwire' ||
+                retryable === false ||
+                (!watcher.session.run.isRunning() && retryable !== true);
+        }
+        const continuing =
+            (event.type === 'error' && !terminalError) || (event.type === 'agent_end' && event.reason === 'suspended');
+        if (event.type === 'agent_end' || event.type === 'error') {
+            // Retry and suspension can continue in the same native run during the status read.
+            // Collection remains bounded, and agent_start quarantines any newer run synchronously.
+            watcher.ended = !continuing;
         }
         if (event.type === 'message_start' && event.message.role === 'assistant') {
             watcher.assistantMessageId = event.message.id;
@@ -702,29 +799,42 @@ export class A2aService {
             const answer = watcher.answer;
             const truncated = watcher.truncated;
             const generation = watcher.generation;
+            const reconciliation = Symbol();
+            watcher.reconciliation = reconciliation;
             // runStatus reads after the journal's queued event write; native agent_end alone is insufficient.
             this.#background(
                 this.#write(task.id, async () => {
-                    const status = await this.#workspaces.runStatus(workspace, task.sessionId!);
+                    let status;
+                    try {
+                        status = await this.#workspaces.runStatus(workspace, task.sessionId!);
+                    } catch {
+                        await this.#update(
+                            task.id,
+                            'failed',
+                            'The local session status is unavailable. This task will not be replayed.',
+                        );
+                        return;
+                    }
                     if (watcher.generation !== generation) {
-                        if (watcher.ended) {
-                            await this.#update(
-                                task.id,
-                                'failed',
-                                'A new local run started before this task completion could be confirmed. It was not replayed.',
-                            );
-                        }
+                        await this.#update(
+                            task.id,
+                            'failed',
+                            'A new local run started before this task completion could be confirmed. It was not replayed.',
+                        );
                         return;
                     }
                     const state = status.current?.state;
                     if (state === 'complete') {
+                        // A retry or suspension may have produced its answer while runStatus was pending.
+                        const completedAnswer = continuing ? watcher.answer : answer;
+                        const completedTruncated = continuing ? watcher.truncated : truncated;
                         await this.#update(
                             task.id,
                             'completed',
-                            truncated
+                            completedTruncated
                                 ? 'Task completed. Output was truncated to the configured limit.'
                                 : 'Task completed.',
-                            answer,
+                            completedAnswer,
                         );
                     } else if (state === 'stopped') {
                         const stop = status.stops.find((candidate) => candidate.id === status.current?.id);
@@ -742,18 +852,24 @@ export class A2aService {
                     ) {
                         // This end event paused the existing task rather than finishing it.
                         // Keep the generation guard above: a newer local run must never be adopted.
-                        watcher.ended = false;
+                        if (watcher.reconciliation === reconciliation) {
+                            watcher.reconciliation = undefined;
+                            watcher.ended = false;
+                        }
                         await this.#update(
                             task.id,
                             'input-required',
                             'Local approval or input is required in Harness the Power.',
                         );
-                    } else if (event.type === 'agent_end' && event.reason !== 'suspended') {
+                    } else if (terminalError || (event.type === 'agent_end' && event.reason !== 'suspended')) {
                         await this.#update(
                             task.id,
                             'failed',
                             'Execution ended without a durable completion status. It was not replayed.',
                         );
+                    } else if (watcher.reconciliation === reconciliation) {
+                        watcher.reconciliation = undefined;
+                        watcher.ended = false;
                     }
                 }),
             );
@@ -814,18 +930,53 @@ export class A2aService {
         }
     }
 
-    async #cancel(task: A2aTask, publication: A2aPublication): Promise<void> {
+    async #cancel(task: A2aTask, publication: A2aPublication, admitted: () => boolean): Promise<void> {
         const workspace = this.#availableWorkspace(publication);
         if (workspace?.resourceId !== task.resourceId || workspace.path !== task.workspacePath || !task.sessionId) {
             throw new RpcError(-32003, 'Workspace unavailable for cancellation.');
         }
         try {
-            await this.#workspaces.abortSession(workspace, task.sessionId);
+            const watcher = this.#watchers.get(task.id);
+            if (!watcher) {
+                throw new Error('Task no longer owns a live session.');
+            }
+            const aborted = await this.#workspaces.abortSessionIf(
+                workspace,
+                task.sessionId,
+                (live) =>
+                    admitted() &&
+                    this.#watchers.get(task.id) === watcher &&
+                    live === watcher.session &&
+                    this.#availableWorkspace(publication) === workspace &&
+                    live.thread.getId() === task.sessionId &&
+                    live.identity.getResourceId() === task.resourceId &&
+                    this.#workspaces.dispatchGeneration(live) === watcher.dispatchGeneration,
+            );
+            if (!aborted) {
+                throw new Error('Task no longer owns the current dispatch.');
+            }
         } catch {
             throw new RpcError(-32003, 'Cancellation failed; cancellation was not acknowledged.');
         }
         // An agent_end can arrive synchronously during abort, or while awaiting it. Queue behind it.
         await this.#transition(task.id, 'canceled', 'Task canceled through Harness the Power.');
+    }
+
+    /** Parent must await this before acknowledging deletion of the associated local conversation. */
+    public sessionDeleted(workspacePath: string, sessionId: string): Promise<void> {
+        return this.#serialize(async () => {
+            for (const [id, watcher] of this.#watchers) {
+                if (watcher.workspacePath === workspacePath && watcher.session.thread.getId() === sessionId) {
+                    watcher.unsubscribe();
+                    this.#watchers.delete(id);
+                }
+            }
+            const key = JSON.stringify([workspacePath, sessionId]);
+            this.#pendingRedactions.add(key);
+            this.#redactionGeneration++;
+            await this.#ledger.redactSession(workspacePath, sessionId);
+            this.#pendingRedactions.delete(key);
+        });
     }
 
     public close(): Promise<void> {
@@ -837,17 +988,35 @@ export class A2aService {
     }
 
     async #close(): Promise<void> {
-        try {
-            await this.#operation.catch(() => undefined);
-            for (const watcher of this.#watchers.values()) {
+        const errors: unknown[] = [];
+        // Queued invalid requests are not cleanup failures, but both queues must finish first.
+        await Promise.allSettled([this.#operation, this.#protocolOperation]);
+        for (const watcher of this.#watchers.values()) {
+            try {
                 watcher.unsubscribe();
+            } catch (error) {
+                errors.push(error);
             }
-            this.#watchers.clear();
-            await Promise.all(this.#writes.values());
-            // This facade owns subscriptions/storage, not the WorkspaceManager's session lifetime.
+        }
+        this.#watchers.clear();
+        const writes = await Promise.allSettled(this.#writes.values());
+        for (const result of writes) {
+            if (result.status === 'rejected') {
+                errors.push(result.reason);
+            }
+        }
+        try {
             await this.#ledger.recover();
-        } finally {
+        } catch (error) {
+            errors.push(error);
+        }
+        try {
             this.#ledger.close();
+        } catch (error) {
+            errors.push(error);
+        }
+        if (errors.length) {
+            throw new AggregateError(errors, 'A2A cleanup failed after all task writes settled.');
         }
     }
 }

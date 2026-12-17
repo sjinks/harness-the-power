@@ -14,6 +14,7 @@ const SERVICE_STATUS: Record<A2aStatus['status'], { label: string; tone: string 
 interface CallerIssuanceState {
     pending: boolean;
     token: string;
+    refreshedSettings?: A2aSettingsView;
 }
 
 // Keep secrets outside persisted app state, but retain them across settings-tab unmounts.
@@ -74,9 +75,26 @@ export function A2aSettings({
 
     useEffect(() => {
         let current = true;
+        let initialized = false;
+        let previousSettings = issuance.state.refreshedSettings;
+        const unsubscribe = issuance.subscribe(() => {
+            const refreshed = issuance.state.refreshedSettings;
+            if (refreshed && refreshed !== previousSettings) {
+                previousSettings = refreshed;
+                // A completed issuance supersedes any older mount-time settings request.
+                current = false;
+                setSettings(refreshed);
+                if (!initialized) {
+                    setEnabled(refreshed.enabled);
+                    setRequireAuthentication(refreshed.requireAuthentication);
+                    initialized = true;
+                }
+            }
+        });
         void app.api.a2aSettings().then(
             (loaded) => {
                 if (current) {
+                    initialized = true;
                     setSettings(loaded);
                     setEnabled(loaded.enabled);
                     setRequireAuthentication(loaded.requireAuthentication);
@@ -90,8 +108,9 @@ export function A2aSettings({
         );
         return () => {
             current = false;
+            unsubscribe();
         };
-    }, [app]);
+    }, [app, issuance]);
 
     useEffect(() => {
         if (!workspacePath) {
@@ -138,13 +157,29 @@ export function A2aSettings({
         return tokenPanel;
     }
 
-    const run = async (action: () => Promise<A2aStatus>, context: string): Promise<void> => {
+    const run = async (
+        action: () => Promise<A2aStatus>,
+        context: string,
+        reconcileConfiguration = false,
+    ): Promise<void> => {
         setBusy(true);
         try {
-            const status = await action();
-            setSettings((current) => current && { ...current, ...status });
+            try {
+                const status = await action();
+                setSettings((current) => current && { ...current, ...status });
+            } catch (error) {
+                app.fail(error, context);
+                if (!reconcileConfiguration) {
+                    return;
+                }
+            }
+
             const refreshed = await app.api.a2aSettings();
             setSettings(refreshed);
+            if (reconcileConfiguration) {
+                setEnabled(refreshed.enabled);
+                setRequireAuthentication(refreshed.requireAuthentication);
+            }
         } catch (error) {
             app.fail(error, context);
         } finally {
@@ -167,7 +202,7 @@ export function A2aSettings({
             setCallerName('');
             setAgentIds([]);
             const refreshed = await app.api.a2aSettings();
-            setSettings(refreshed);
+            issuance.set({ refreshedSettings: refreshed });
         } catch (error) {
             app.fail(error, 'Creating A2A caller');
         } finally {
@@ -195,6 +230,7 @@ export function A2aSettings({
                         void run(
                             () => app.api.updateA2aSettings({ enabled, requireAuthentication }),
                             'Saving A2A settings',
+                            true,
                         );
                     }}
                 >

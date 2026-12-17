@@ -1,21 +1,49 @@
 import { once } from 'node:events';
 import type { Server } from 'node:http';
+import { inspect } from 'node:util';
 import { serve } from '@hono/node-server';
 import type { A2aConfiguration, A2aSettingsView } from '../shared/a2a.js';
 import { A2aService } from './a2a.js';
+import { A2A_LIMITS } from './a2a-ledger.js';
 import { RouteError } from './util.js';
 
 /** Owns the protocol-only loopback socket and serializes it with local administration. */
 export class A2aListener {
-    readonly #service: A2aService;
+    #service?: A2aService;
+    readonly #options?: Parameters<typeof A2aService.create>[0];
     #server?: Server;
     #url: string | null = null;
     #failure = false;
     #operation: Promise<unknown> = Promise.resolve();
     #closing?: Promise<void>;
 
-    private constructor(service: A2aService) {
+    private constructor(service?: A2aService, options?: Parameters<typeof A2aService.create>[0]) {
         this.#service = service;
+        this.#options = options;
+    }
+
+    /** Keep local settings available when the optional protocol cannot initialize. Configure retries recovery. */
+    public static async createRecoverable(options: Parameters<typeof A2aService.create>[0]): Promise<A2aListener> {
+        try {
+            return await A2aListener.create(options);
+        } catch (error) {
+            options.log?.error(
+                'A2A startup failed; local runtime remains available. Retry A2A settings after repair.',
+                {
+                    error: inspect(error),
+                },
+            );
+            const listener = new A2aListener(undefined, options);
+            listener.#failure = true;
+            return listener;
+        }
+    }
+
+    #requireService(): A2aService {
+        if (!this.#service) {
+            throw new RouteError('A2A is unavailable. Repair its storage and retry A2A settings.', 503);
+        }
+        return this.#service;
     }
 
     public static async create(options: Parameters<typeof A2aService.create>[0]): Promise<A2aListener> {
@@ -47,7 +75,30 @@ export class A2aListener {
         return operation;
     }
 
+    /** Await durable task redaction before acknowledging local conversation deletion. */
+    public sessionDeleted(workspacePath: string, sessionId: string): Promise<void> {
+        return this.#serialize(async () => {
+            if (!this.#service) {
+                throw new RouteError('A2A task storage is unavailable; deletion redaction was not acknowledged.', 503);
+            }
+            await this.#service.sessionDeleted(workspacePath, sessionId);
+        });
+    }
+
     #view(): A2aSettingsView {
+        if (!this.#service) {
+            return {
+                enabled: false,
+                requireAuthentication: true,
+                status: 'error',
+                loopbackOnly: true,
+                anonymousIdentity: null,
+                publications: [],
+                callers: [],
+                limits: { ...A2A_LIMITS },
+                url: null,
+            };
+        }
         const status = this.#service.status();
         return {
             ...status,
@@ -64,11 +115,22 @@ export class A2aListener {
 
     public configure(input: A2aConfiguration): Promise<A2aSettingsView> {
         return this.#serialize(async () => {
+            if (!this.#service && this.#options) {
+                try {
+                    this.#service = await A2aService.create(this.#options);
+                } catch (error) {
+                    this.#options.log?.error('A2A recovery failed; repair its storage before retrying.', {
+                        error: inspect(error),
+                    });
+                    throw new RouteError('A2A is unavailable. Repair its storage and retry A2A settings.', 503);
+                }
+            }
             // Validate and persist through the service, never interpret unvalidated remote-binding fields.
-            const previous = this.#service.status();
-            await this.#service.configure(input);
+            const service = this.#requireService();
+            const previous = service.status();
+            await service.configure(input);
             try {
-                if (this.#service.status().enabled) {
+                if (service.status().enabled) {
                     if (!this.#server || this.#failure) {
                         await this.#stop();
                         await this.#listen();
@@ -81,7 +143,7 @@ export class A2aListener {
                 this.#failure = true;
                 // A failed bind must not leave an acknowledged enabled configuration without a listener.
                 try {
-                    await this.#service.configure({
+                    await service.configure({
                         enabled: false,
                         requireAuthentication: previous.requireAuthentication,
                     });
@@ -97,19 +159,19 @@ export class A2aListener {
     }
 
     public publish(input: Parameters<A2aService['publish']>[0]) {
-        return this.#serialize(() => this.#service.publish(input));
+        return this.#serialize(() => this.#requireService().publish(input));
     }
 
     public unpublish(id: string) {
-        return this.#serialize(() => this.#service.unpublish(id));
+        return this.#serialize(() => this.#requireService().unpublish(id));
     }
 
     public issueCaller(input: Parameters<A2aService['issueCaller']>[0]) {
-        return this.#serialize(() => this.#service.issueCaller(input));
+        return this.#serialize(() => this.#requireService().issueCaller(input));
     }
 
     public revokeCaller(id: string) {
-        return this.#serialize(() => this.#service.revokeCaller(id));
+        return this.#serialize(() => this.#requireService().revokeCaller(id));
     }
 
     async #listen(): Promise<void> {
@@ -121,7 +183,7 @@ export class A2aListener {
                 if (!this.#url || this.#closing || this.#failure) {
                     return new Response(null, { status: 503 });
                 }
-                return this.#service.handle(request);
+                return this.#requireService().handle(request);
             },
         }) as Server;
         this.#server = server;
@@ -140,7 +202,13 @@ export class A2aListener {
             this.#failure = false;
             this.#url = `http://127.0.0.1:${address.port}`;
         } catch (error) {
-            await this.#stop();
+            try {
+                await this.#stop();
+            } catch (cleanupError) {
+                throw new AggregateError([error, cleanupError], 'A2A listen and socket cleanup failed.', {
+                    cause: cleanupError,
+                });
+            }
             throw error;
         }
     }
@@ -167,10 +235,22 @@ export class A2aListener {
 
     public close(): Promise<void> {
         this.#closing ??= this.#operation.then(async () => {
+            const failures: unknown[] = [];
             try {
                 await this.#stop();
-            } finally {
-                await this.#service.close();
+            } catch (error) {
+                failures.push(error);
+            }
+            try {
+                await this.#service?.close();
+            } catch (error) {
+                failures.push(error);
+            }
+            if (failures.length > 1) {
+                throw new AggregateError(failures, 'A2A socket and service cleanup failed.', { cause: failures[0] });
+            }
+            if (failures.length === 1) {
+                throw failures[0];
             }
         });
         return this.#closing;

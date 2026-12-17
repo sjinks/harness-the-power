@@ -333,7 +333,7 @@ async function startInitializedRuntime(
             log,
         });
         await services.workspaces.open(undefined, { backgroundMcp: true });
-        const a2a = await A2aListener.create({
+        const a2a = await A2aListener.createRecoverable({
             dataDir: paths.dataDir,
             workspaces: services.workspaces,
             log: log.child({ source: 'a2a' }),

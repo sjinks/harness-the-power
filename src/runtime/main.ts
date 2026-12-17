@@ -89,11 +89,27 @@ const runtime = await startRuntime({
 
 report({ type: 'ready', port: runtime.port, url: runtime.url });
 
+let shuttingDown = false;
+
+function shutdownAndExit(): void {
+    if (shuttingDown) {
+        return;
+    }
+    shuttingDown = true;
+    void runtime.shutdown().then(
+        () => process.exit(0),
+        (error: unknown) => {
+            console.error('[htp] Runtime shutdown failed:', error);
+            process.exit(1);
+        },
+    );
+}
+
 parentPort?.on('message', (event) => {
     const message = event.data as { type?: string; keys?: Record<string, string> } | undefined;
     const type = message?.type;
     if (type === 'shutdown') {
-        void runtime.shutdown().then(() => process.exit(0));
+        shutdownAndExit();
     } else if (type === 'chatgpt-changed') {
         runtime.refreshChatGptModels();
     } else if (type === 'provider-keys' && message?.keys) {
@@ -102,10 +118,10 @@ parentPort?.on('message', (event) => {
     }
 });
 parentPort?.once('disconnect', () => {
-    void runtime.shutdown().then(() => process.exit(0));
+    shutdownAndExit();
 });
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => {
-        void runtime.shutdown().then(() => process.exit(0));
+        shutdownAndExit();
     });
 }
