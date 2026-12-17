@@ -205,7 +205,15 @@ const SHORTCUTS: [string, string][] = [
     ['/', 'Skills and agent commands in the prompt box'],
 ];
 
-type UpdateSettings = (patch: Partial<AppSettings>) => Promise<AppSettings>;
+type UpdateSettings = (patch: Partial<AppSettings>, expectedTemporaryDirectory?: string) => Promise<AppSettings>;
+
+const tempDirectoryRequests = new WeakMap<AppController, { revision: number; writes: number; reading: number }>();
+
+function tempRequestsFor(app: AppController) {
+    const requests = tempDirectoryRequests.get(app) ?? { revision: 0, writes: 0, reading: 0 };
+    tempDirectoryRequests.set(app, requests);
+    return requests;
+}
 
 function ExternalFolders({
     app,
@@ -475,19 +483,23 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
     }));
     const tabsId = useId();
     const settings = state.settings;
-    const tempRequests = useRef({ revision: 0, writes: 0, reading: 0 });
+    const tempView = useRef<AbortSignal>(undefined);
     const [tempSaving, setTempSaving] = useState(false);
-    const [tempUnknown, setTempUnknown] = useState(false);
-    const updateSettings: UpdateSettings = async (patch) => {
-        const requests = tempRequests.current;
+    const [tempUnknown, setTempUnknown] = useState(true);
+    const updateSettings: UpdateSettings = async (patch, expectedTemporaryDirectory) => {
+        const requests = tempRequestsFor(app);
         const revision = ++requests.revision;
         ++requests.writes;
         try {
-            const response = await app.api.updateSettings(patch);
+            const response = await app.api.updateSettings(patch, expectedTemporaryDirectory);
             if (requests.revision === revision) {
                 app.set((current) => ({
                     settings: current.settings
-                        ? { ...current.settings, temporaryDirectoryAvailable: response.temporaryDirectoryAvailable }
+                        ? {
+                              ...current.settings,
+                              temporaryDirectoryAvailable: response.temporaryDirectoryAvailable,
+                              temporaryDirectoryPath: response.temporaryDirectoryPath,
+                          }
                         : response,
                 }));
             }
@@ -498,21 +510,27 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
     };
     const refreshTemporaryDirectory = useCallback(
         async (reconcile = false, signal?: AbortSignal) => {
-            const requests = tempRequests.current;
+            const requests = tempRequestsFor(app);
             if (!reconcile && (requests.writes || requests.reading)) {
+                return;
+            }
+            if (signal?.aborted) {
                 return;
             }
             const revision = ++requests.revision;
             requests.reading = revision;
             try {
-                const response = await app.api.getSettings();
-                if (requests.revision === revision && !signal?.aborted) {
+                const timeout = AbortSignal.timeout(5000);
+                const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+                const response = await app.api.getSettings(requestSignal);
+                if (requests.revision === revision && !requestSignal.aborted) {
                     app.set((current) => ({
                         settings: current.settings
                             ? {
                                   ...current.settings,
                                   allowTemporaryDirectoryAccess: response.allowTemporaryDirectoryAccess,
                                   temporaryDirectoryAvailable: response.temporaryDirectoryAvailable,
+                                  temporaryDirectoryPath: response.temporaryDirectoryPath,
                               }
                             : response,
                     }));
@@ -533,6 +551,7 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
             return undefined;
         }
         const abort = new AbortController();
+        tempView.current = abort.signal;
         const refresh = () => {
             void refreshTemporaryDirectory(false, abort.signal);
         };
@@ -540,14 +559,19 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
         const timer = setInterval(refresh, 2000);
         return () => {
             abort.abort();
+            tempView.current = undefined;
             clearTimeout(initial);
             clearInterval(timer);
         };
     }, [activeTab, refreshTemporaryDirectory]);
     const saveTemporaryDirectory = async (enabled: boolean): Promise<void> => {
+        const view = tempView.current;
         setTempSaving(true);
         try {
-            const response = await updateSettings({ allowTemporaryDirectoryAccess: enabled });
+            const response = await updateSettings(
+                { allowTemporaryDirectoryAccess: enabled },
+                enabled ? settings?.temporaryDirectoryPath : undefined,
+            );
             app.set((current) => ({
                 settings: current.settings
                     ? { ...current.settings, allowTemporaryDirectoryAccess: response.allowTemporaryDirectoryAccess }
@@ -555,7 +579,7 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
             }));
         } catch (error) {
             setTempUnknown(true);
-            await refreshTemporaryDirectory(true);
+            await refreshTemporaryDirectory(true, view);
             app.fail(error, 'Saving temporary directory access');
         } finally {
             setTempSaving(false);
@@ -1172,7 +1196,11 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                                 role="switch"
                                 aria-label="Allow access to the system temporary directory"
                                 checked={temporaryDirectoryAccess}
-                                disabled={tempSaving || tempUnknown}
+                                disabled={
+                                    tempSaving ||
+                                    tempUnknown ||
+                                    (!temporaryDirectoryAccess && !settings?.temporaryDirectoryPath)
+                                }
                                 onChange={(event) => {
                                     void saveTemporaryDirectory(event.currentTarget.checked);
                                 }}
@@ -1180,6 +1208,9 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             <span className="cyber-switch__track" />
                             <span className="cyber-switch__label">{temporaryDirectoryAccessLabel}</span>
                         </label>
+                        {!tempUnknown && settings?.temporaryDirectoryPath && (
+                            <code aria-label="System temporary directory path">{settings.temporaryDirectoryPath}</code>
+                        )}
                     </Row>
                     <ExternalFolders app={app} updateSettings={updateSettings} />
                 </Section>

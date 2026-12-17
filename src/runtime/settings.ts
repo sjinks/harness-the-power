@@ -265,9 +265,15 @@ export class SettingsStore {
     }
 
     #withTemporaryDirectoryStatus(settings: AppSettings): AppSettings {
-        return Object.defineProperty(settings, 'temporaryDirectoryAvailable', {
-            enumerable: true,
-            get: () => this.#temporaryDirectory(settings.allowTemporaryDirectoryAccess === true) !== undefined,
+        return Object.defineProperties(settings, {
+            temporaryDirectoryAvailable: {
+                enumerable: true,
+                get: () => this.#temporaryDirectory(settings.allowTemporaryDirectoryAccess === true) !== undefined,
+            },
+            temporaryDirectoryPath: {
+                enumerable: true,
+                get: () => this.#temporaryDirectory(false),
+            },
         });
     }
 
@@ -297,7 +303,7 @@ export class SettingsStore {
         return grants;
     }
 
-    public update(patch: Partial<AppSettings>): AppSettings {
+    public update(patch: Partial<AppSettings>, expectedTemporaryDirectory?: string): AppSettings {
         if (
             patch.allowTemporaryDirectoryAccess !== undefined &&
             typeof patch.allowTemporaryDirectoryAccess !== 'boolean'
@@ -309,6 +315,12 @@ export class SettingsStore {
             approvedTemporaryDirectory = this.#temporaryDirectory(this.#value.allowTemporaryDirectoryAccess === true);
             if (!approvedTemporaryDirectory) {
                 throw new RouteError('The system temporary directory is unavailable or needs renewed approval.', 400);
+            }
+            if (approvedTemporaryDirectory !== expectedTemporaryDirectory) {
+                throw new RouteError(
+                    'The system temporary directory has changed. Review its path before enabling access.',
+                    409,
+                );
             }
         } else if (patch.allowTemporaryDirectoryAccess === false) {
             approvedTemporaryDirectory = undefined;
@@ -366,6 +378,7 @@ export class SettingsStore {
         };
         delete next.approvedTemporaryDirectory;
         delete next.temporaryDirectoryAvailable;
+        delete next.temporaryDirectoryPath;
         if (coAuthor.data !== undefined) {
             next.gitCoAuthor = coAuthor.data;
         }

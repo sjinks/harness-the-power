@@ -143,11 +143,12 @@ export class Api {
 
     readonly #headers: Record<string, string>;
 
-    async #request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    async #request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
         const response = await fetch(`${this.serverUrl}${path}`, {
             method,
             headers: this.#headers,
             body: body === undefined ? undefined : JSON.stringify(body),
+            signal,
         });
         return parseJson<T>(response);
     }
@@ -177,12 +178,12 @@ export class Api {
         return this.#request('DELETE', `/htp/memories${query({ workspace: workspacePath, owner })}`);
     }
 
-    public getSettings(): Promise<AppSettings> {
-        return this.#request('GET', '/htp/settings');
+    public getSettings(signal?: AbortSignal): Promise<AppSettings> {
+        return this.#request('GET', '/htp/settings', undefined, signal);
     }
 
-    public updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
-        return this.#request('PUT', '/htp/settings', patch);
+    public updateSettings(patch: Partial<AppSettings>, expectedTemporaryDirectory?: string): Promise<AppSettings> {
+        return this.#request('PUT', '/htp/settings', { ...patch, expectedTemporaryDirectory });
     }
 
     public telegramSettings(): Promise<TelegramSettingsView> {

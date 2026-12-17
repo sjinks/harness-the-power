@@ -18,18 +18,30 @@ import {AppController} from '/src/renderer/state/controller.ts';
 import '/src/renderer/app.css';
 
 const root = createRoot(document.getElementById('root'));
-const fixture = window.fixture = {requests:[],saved:{workingContextTokens:null,compactionStrategy:'observational',temporaryDirectoryAvailable:true},generation:0,hold:false,pending:[],failNext:false,loseNextResponse:false,failRead:false};
+const fixture = window.fixture = {requests:[],approvedPaths:[],saved:{workingContextTokens:null,compactionStrategy:'observational',temporaryDirectoryAvailable:true,temporaryDirectoryPath:'/fixture/temp'},generation:0,hold:false,pending:[],failNext:false,loseNextResponse:false,failRead:false,stallNextRead:false,stalledReads:0,abortedReads:0};
 // Fake only the settings transport and its persisted response. Keep the real
 // SettingsView, AppController, store, input validation and React event handling.
+fixture.render = () => root.render(React.createElement('div',{'data-generation':++fixture.generation},React.createElement(SettingsView,{app:fixture.app,key:fixture.generation})));
 fixture.mount = () => {
     const app = fixture.app = new AppController();
     Object.defineProperty(app,'api',{value:{
-    async getSettings() {
+    async getSettings(signal) {
         if (fixture.failRead) throw new Error('fixture read failure');
+        if (fixture.stallNextRead) {
+            fixture.stallNextRead = false;
+            ++fixture.stalledReads;
+            return new Promise((_, reject) => {
+                signal.addEventListener('abort', () => {
+                    ++fixture.abortedReads;
+                    reject(signal.reason);
+                }, {once:true});
+            });
+        }
         return structuredClone(fixture.saved);
     },
-    async updateSettings(patch) {
+    async updateSettings(patch, expectedTemporaryDirectory) {
         fixture.requests.push(structuredClone(patch));
+        if (patch.allowTemporaryDirectoryAccess) fixture.approvedPaths.push(expectedTemporaryDirectory);
         if (fixture.failNext) { fixture.failNext = false; throw new Error('fixture save failure'); }
         fixture.saved = {...fixture.saved,...structuredClone(patch)};
         if (fixture.loseNextResponse) { fixture.loseNextResponse = false; throw new Error('fixture lost response'); }
@@ -38,7 +50,7 @@ fixture.mount = () => {
         return snapshot;
     }}});
     app.set({settings:structuredClone(fixture.saved)});
-    root.render(React.createElement('div',{'data-generation':++fixture.generation},React.createElement(SettingsView,{app,key:fixture.generation})));
+    fixture.render();
 };
 fixture.mount();
 `;
@@ -306,7 +318,11 @@ async function run() {
             fixture.hold = true;
         }`);
         const tempSwitch = `document.querySelector('[aria-label="Allow access to the system temporary directory"]')`;
-        await wait(`Boolean(${tempSwitch})`, 'temporary directory switch');
+        await wait(`${tempSwitch}?.disabled === false`, 'temporary directory switch confirmed by the runtime');
+        assert.equal(
+            await evaluate(`document.querySelector('[aria-label="System temporary directory path"]').textContent`),
+            '/fixture/temp',
+        );
         await evaluate(`{
             const path = document.querySelector('[aria-label="External folder path"]');
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(path,'/fixture/external');
@@ -322,6 +338,7 @@ async function run() {
         await wait('fixture.pending.length === 1', 'pending folder grant');
         await evaluate(`${tempSwitch}.click()`);
         await wait('fixture.pending.length === 2', 'pending temporary directory toggle');
+        assert.equal(await evaluate('fixture.approvedPaths.at(-1)'), '/fixture/temp');
         await evaluate('fixture.pending.splice(1,1)[0]()');
         await wait(`${tempSwitch}.checked`, 'temporary directory enabled');
         await evaluate('fixture.pending.splice(0,1)[0]()');
@@ -381,6 +398,41 @@ async function run() {
             `!${tempSwitch}.checked && !${tempSwitch}.disabled`,
             'poll reconciles access after the read recovers',
         );
+        await evaluate(`fixture.loseNextResponse = true; fixture.failRead = true; ${tempSwitch}.click()`);
+        await wait(`${tempSwitch}.disabled && ${tempLabel} === 'Access unknown'`, 'lost enable leaves access unknown');
+        assert.equal(await evaluate('fixture.saved.allowTemporaryDirectoryAccess'), true);
+        const generation = await evaluate('fixture.generation');
+        await evaluate('fixture.render()');
+        await wait(
+            `Number(document.querySelector('[data-generation]').dataset.generation) > ${generation}`,
+            'settings remounted',
+        );
+        await openTab('Workspace & data');
+        await wait(
+            `${tempSwitch}.disabled && ${tempLabel} === 'Access unknown'`,
+            'reopened settings require a fresh read',
+        );
+        await evaluate('fixture.failRead = false');
+        await wait(`${tempSwitch}.checked && !${tempSwitch}.disabled`, 'reopened settings reconcile saved access');
+
+        await evaluate('fixture.stallNextRead = true');
+        await wait('fixture.stalledReads === 1', 'stalled availability read');
+        await openTab('Agent');
+        await wait('fixture.abortedReads === 1', 'leaving workspace settings cancels its request');
+        await openTab('Workspace & data');
+        await evaluate('fixture.stallNextRead = true');
+        await wait('fixture.stalledReads === 2', 'second stalled availability read');
+        await evaluate('fixture.saved.temporaryDirectoryAvailable = false');
+        await wait('fixture.abortedReads === 2', 'stalled availability request timed out');
+        await wait(`${tempLabel} === 'Access suspended'`, 'poll resumed after the timeout');
+        await evaluate('fixture.saved.temporaryDirectoryAvailable = true');
+        await wait(`${tempLabel} === 'On'`, 'poll reports recovered directory');
+        await evaluate(`${tempSwitch}.click()`);
+        await wait(
+            `!${tempSwitch}.checked && !${tempSwitch}.disabled`,
+            'temporary access disabled after polling checks',
+        );
+
         await evaluate(`${tempSwitch}.click()`);
         await wait(
             `${tempSwitch}.checked && !${tempSwitch}.disabled`,
