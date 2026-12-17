@@ -15,13 +15,37 @@ async function fixture(t) {
     await Promise.all([project, docs, skills, other].map((path) => mkdir(path)));
     const settingsPath = join(directory, 'settings.json');
     const settings = new SettingsStore(settingsPath);
-    const filesystem = new WorkspaceFilesystem(project, () =>
-        (settings.get().externalFolderGrants ?? []).filter(({ workspacePath }) => workspacePath === project),
-    );
+    const filesystem = new WorkspaceFilesystem(project, () => settings.externalFoldersFor(project));
     const workspace = new Workspace({ filesystem, tools: workspaceToolsConfig() });
     const tools = await createWorkspaceTools(workspace);
     return { project, docs, skills, other, settings, settingsPath, filesystem, context: { workspace }, tools };
 }
+
+test('temporary directory access grants live read/write access to every workspace and can be revoked', async (t) => {
+    const { project, docs, other, settings, settingsPath, context, tools } = await fixture(t);
+    const output = join(docs, 'command-output.txt');
+    await writeFile(output, 'build output\n');
+    const view = () => tools.view.execute({ path: output }, context);
+    const write = () => tools.write_file.execute({ path: output, content: 'updated output\n' }, context);
+    const otherFilesystem = new WorkspaceFilesystem(other, () => settings.externalFoldersFor(other));
+    const grant = { workspacePath: project, path: docs, access: 'read' };
+    assert.equal(settings.get().allowTemporaryDirectoryAccess, false);
+    await assert.rejects(view(), { name: 'PermissionError' });
+    await assert.rejects(write(), { name: 'PermissionError' });
+
+    settings.update({ externalFolderGrants: [grant], allowTemporaryDirectoryAccess: true });
+    assert.equal(new SettingsStore(settingsPath).get().allowTemporaryDirectoryAccess, true);
+    assert.match(await view(), /build output/);
+    await write();
+    assert.equal(await otherFilesystem.readFile(output, { encoding: 'utf-8' }), 'updated output\n');
+
+    assert.throws(() => settings.update({ allowTemporaryDirectoryAccess: 'false' }), { status: 400 });
+    assert.equal(settings.get().allowTemporaryDirectoryAccess, true);
+    settings.update({ allowTemporaryDirectoryAccess: false });
+    await assert.rejects(otherFilesystem.readFile(output), { name: 'PermissionError' });
+    assert.match(await view(), /updated output/);
+    await assert.rejects(write(), { name: 'PermissionError' });
+});
 
 test('file tools read and search granted folders, write only with write access, and respect revocation', async (t) => {
     const { project, docs, skills, other, settings, settingsPath, context, tools } = await fixture(t);

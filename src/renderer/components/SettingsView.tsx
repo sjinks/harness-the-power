@@ -1052,6 +1052,26 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
             </SettingsPanel>
             <SettingsPanel id={`${tabsId}-workspace`} active={activeTab === 'workspace'}>
                 <Section title="External folders">
+                    <Row
+                        label="Allow access to the system temporary directory"
+                        hint="Grants workspace file tools read/write access to the entire system temporary directory in every workspace."
+                    >
+                        <label className="cyber-switch">
+                            <input
+                                type="checkbox"
+                                role="switch"
+                                aria-label="Allow access to the system temporary directory"
+                                checked={settings?.allowTemporaryDirectoryAccess === true}
+                                onChange={(event) =>
+                                    save({ allowTemporaryDirectoryAccess: event.currentTarget.checked })
+                                }
+                            />
+                            <span className="cyber-switch__track" />
+                            <span className="cyber-switch__label">
+                                {settings?.allowTemporaryDirectoryAccess ? 'On' : 'Off'}
+                            </span>
+                        </label>
+                    </Row>
                     <ExternalFolders app={app} />
                 </Section>
                 <Section title="Data">
