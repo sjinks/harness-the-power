@@ -43,20 +43,26 @@ async function run() {
         const transcript = document.body.appendChild(document.createElement('div'));
         transcript.style.width = '560px';
         const tasks = ['A short task.', Array.from({ length: 60 }, (_, line) =>
-            'Task line ' + (line + 1) + ' — ' + 'long-path-segment-'.repeat(8)).join('\\n')];
+            'Task line ' + (line + 1) + ' — ' + 'long-path-segment-'.repeat(8)).join('\\n'),
+            'Transport error task.', 'Error without a terminal message.'];
         const view = {
             status: 'live',
             display: { activeSubagents: {
                 'delegate-0': { agentType: 'generic', task: tasks[0], status: 'completed' },
                 'delegate-1': { agentType: 'generic', task: tasks[1], status: 'completed', result: 'Earlier output.' },
+                'delegate-2': { agentType: 'generic', task: tasks[2], status: 'error', result: 'Earlier failure.' },
+                'delegate-3': { agentType: 'generic', task: tasks[3], status: 'error', result: 'Recorded failure.' },
             } },
             messages: tasks.map((task, index) => ({
                 id: 'message-' + index, role: 'assistant', createdAt: new Date(0),
                 content: { format: 2, parts: [{
                     type: 'tool-invocation',
                     toolInvocation: {
-                        toolCallId: 'delegate-' + index, toolName: 'subagent', state: 'result',
-                        args: { agentType: 'generic', task }, result: { content: 'Task complete.' },
+                        toolCallId: 'delegate-' + index, toolName: 'subagent',
+                        state: index < 2 ? 'result' : 'output-error',
+                        args: { agentType: 'generic', task },
+                        result: index < 2 ? { content: 'Task complete.' } : undefined,
+                        errorText: index === 2 ? 'Tool connection closed.' : undefined,
                     },
                 }] },
             })),
@@ -194,7 +200,12 @@ async function run() {
         const finalOutputs = await window.webContents.executeJavaScript(
             "[...document.querySelectorAll('.htp-subagent')].map((card) => card.querySelector('.htp-md')?.textContent.trim())",
         );
-        assert.deepEqual(finalOutputs, ['Task complete.', 'Task complete.']);
+        assert.deepEqual(finalOutputs, [
+            'Task complete.',
+            'Task complete.',
+            'Tool connection closed.',
+            'Recorded failure.',
+        ]);
     } finally {
         window.destroy();
         await server.close();

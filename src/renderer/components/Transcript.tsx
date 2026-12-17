@@ -473,29 +473,41 @@ function AssistantMessage({
                         const args = delegationArgs(invocation);
                         if (args && !suspended.has(callId)) {
                             const active = subagentFor(callId);
-                            const status = statusLabel(invocation.state, invocation.isError);
+                            const toolResult = invocation.result as
+                                { isError?: boolean; subagentUsage?: SubagentUsage } | undefined;
+                            const status = statusLabel(
+                                invocation.state,
+                                invocation.isError === true || toolResult?.isError === true,
+                            );
                             let fallbackStatus = 'completed';
                             if (status.running) {
                                 fallbackStatus = 'running';
                             } else if (status.failed) {
                                 fallbackStatus = 'error';
                             }
-                            const stats = (invocation.result as { subagentUsage?: SubagentUsage } | undefined)
-                                ?.subagentUsage;
                             // The tool result includes any subagentStop rewrite made after the subagent's last event.
                             const finalized = invocation.state === 'result' || invocation.state === 'output-error';
+                            let result = active?.result;
+                            if (invocation.state === 'output-error') {
+                                const errorText = invocation.errorText?.trim()
+                                    ? invocation.errorText
+                                    : textOf(invocation.result);
+                                result = errorText.length > 0 ? errorText : result;
+                            } else if (finalized || !active) {
+                                result = textOf(invocation.result);
+                            }
                             const state = {
                                 ...args,
                                 ...active,
                                 status: finalized ? fallbackStatus : (active?.status ?? fallbackStatus),
-                                result: finalized || !active ? textOf(invocation.result) : active.result,
+                                result,
                             };
                             return (
                                 <SubagentCard
                                     key={invocation.toolCallId || index}
                                     state={state}
                                     label={active ? undefined : status.label}
-                                    stats={stats}
+                                    stats={toolResult?.subagentUsage}
                                 />
                             );
                         }

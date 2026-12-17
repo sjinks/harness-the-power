@@ -105,6 +105,16 @@ test('a saved subagent card without recorded model metadata omits the requested 
     assert.doesNotMatch(html, /mock\/requested/);
 });
 
+test('a completed invocation that returns a subagent error shows failure', () => {
+    const html = renderPart(delegation({ content: 'Review failed', isError: true }), {
+        activeSubagents: {
+            'agent-call': { agentType: 'generic', task: 'Review a change', status: 'error' },
+        },
+    });
+    assert.match(html, /cyber-icon--error/);
+    assert.doesNotMatch(html, /cyber-icon--check/);
+});
+
 test('subagent details stay with the tool call when the message moves from streaming to history', () => {
     const call = assistantMessage('call', 100, delegation({ content: 'Review complete' }));
     const later = assistantMessage('later', 300, { type: 'text', text: 'Later assistant reply' });
