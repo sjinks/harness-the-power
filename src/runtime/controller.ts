@@ -491,6 +491,10 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         requestContext?.get('controller');
     const sessionOf = (requestContext?: RequestContext): ControllerSession | undefined =>
         controllerOf(requestContext)?.session;
+    let fallbackModel: string | undefined;
+    // The controller exposes the session's selection on the request context of every run.
+    const sessionModel = (requestContext?: RequestContext): string | undefined =>
+        firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel);
     const modelDiscovery = createTool({
         id: TOOL.subagentModels,
         description:
@@ -774,7 +778,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                 }
                                 if (input.forked && toolContext.requestContext instanceof RequestContext) {
                                     const forkContext = new RequestContext(toolContext.requestContext.entries());
-                                    const modelId = sessionOf(forkContext)?.modelId;
+                                    const modelId = sessionModel(forkContext);
                                     if (
                                         input.reasoningEffort &&
                                         !reasoningProviderOptions(modelId, { modelId, effort: input.reasoningEffort })
@@ -789,6 +793,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                         forkContext.set(SUBAGENT_REASONING_EFFORT, input.reasoningEffort);
                                     }
                                     const stats = subagentUsage(target.name);
+                                    stats.modelId = modelId;
                                     forkContext.set(SUBAGENT_USAGE, stats);
                                     const result = await execute.call(subagent, input, {
                                         ...toolContext,
@@ -796,9 +801,6 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                     });
                                     if (typeof result !== 'object' || result === null) {
                                         return result;
-                                    }
-                                    if (!('isError' in result && result.isError)) {
-                                        stats.modelId = modelId;
                                     }
                                     return { ...result, subagentUsage: stats };
                                 }
@@ -838,8 +840,6 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         inputProcessorsList.push(new HookToolsProcessor(inputs.hooks));
     }
 
-    // The model follows the session's selection, which the controller exposes on the request context of every run.
-    let fallbackModel: string | undefined;
     const chatGptAffinity = createChatGptAffinity();
 
     const agent = createCodingAgent({
@@ -847,13 +847,13 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         name: 'Harness the Power',
         description: 'Coding agent with workspace tools, Agent Skills, custom agents and MCP tools.',
         goal: {
-            judge: ({ requestContext }) => firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel),
+            judge: ({ requestContext }) => sessionModel(requestContext),
             maxRuns: GOAL_MAX_RUNS,
             tools: ({ requestContext }) => completionEvidence.tools(requestContext),
             prompt: `${DEFAULT_GOAL_JUDGE_PROMPT}\n${GOAL_JUDGE_GUIDANCE}`,
         },
         model: ({ requestContext }) => {
-            const modelId = firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel);
+            const modelId = sessionModel(requestContext);
             if (!modelId) {
                 throw new Error(NO_MODEL_MESSAGE);
             }
@@ -861,7 +861,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         },
         defaultOptions: async ({ requestContext }: { requestContext?: RequestContext }) => {
             const controller = controllerOf(requestContext);
-            const modelId = firstNonEmpty(controller?.session?.modelId, fallbackModel);
+            const modelId = sessionModel(requestContext);
             const effort = requestContext?.get(SUBAGENT_REASONING_EFFORT);
             const selected =
                 effort === undefined ? await controller?.getThreadSetting?.(REASONING_SETTING) : { modelId, effort };
@@ -948,9 +948,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const initialState: HarnessState = { permissionRules: inputs.defaultPermissions };
     /** The model a subagent runs on: the one its file names, else the one the session that asked for it runs on. */
     const subagentModel = (modelId: string | undefined, requestContext?: RequestContext): string | undefined =>
-        modelId?.startsWith(SESSION_MODEL_PREFIX)
-            ? firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel)
-            : modelId;
+        modelId?.startsWith(SESSION_MODEL_PREFIX) ? sessionModel(requestContext) : modelId;
     const nestedHost: NestedSubagentHost = {
         controllerTools: () => Object.fromEntries(inputs.hooks.patchTools(controllerTools)) as ToolsInput,
         workspace: () => workspace,
@@ -1029,8 +1027,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         // The controller passes its own ceiling to initial and resumed runs, overriding agent defaults.
         maxSteps: NATIVE_EXECUTION_MAX_STEPS,
         storage: inputs.storage,
-        memory: ({ requestContext }) =>
-            inputs.memory.forModel(firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel)),
+        memory: ({ requestContext }) => inputs.memory.forModel(sessionModel(requestContext)),
         workspace,
         modes,
         defaultModeId: 'build',
