@@ -482,16 +482,18 @@ function AssistantMessage({
                             }
                             const stats = (invocation.result as { subagentUsage?: SubagentUsage } | undefined)
                                 ?.subagentUsage;
+                            // The tool result includes any subagentStop rewrite made after the subagent's last event.
+                            const finalized = invocation.state === 'result' || invocation.state === 'output-error';
+                            const state = {
+                                ...args,
+                                ...active,
+                                status: finalized ? fallbackStatus : (active?.status ?? fallbackStatus),
+                                result: finalized || !active ? textOf(invocation.result) : active.result,
+                            };
                             return (
                                 <SubagentCard
                                     key={invocation.toolCallId || index}
-                                    state={
-                                        active ?? {
-                                            ...args,
-                                            status: fallbackStatus,
-                                            result: textOf(invocation.result),
-                                        }
-                                    }
+                                    state={state}
                                     label={active ? undefined : status.label}
                                     stats={stats}
                                 />
