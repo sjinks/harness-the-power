@@ -39,11 +39,15 @@ fixture.mount = () => {
         }
         return structuredClone(fixture.saved);
     },
-    async updateSettings(patch, expectedTemporaryDirectory) {
+    async updateSettings(patch, expectedTemporaryDirectory, signal) {
         fixture.requests.push(structuredClone(patch));
         if (patch.allowTemporaryDirectoryAccess) fixture.approvedPaths.push(expectedTemporaryDirectory);
         if (fixture.failNext) { fixture.failNext = false; throw new Error('fixture save failure'); }
         fixture.saved = {...fixture.saved,...structuredClone(patch)};
+        if (fixture.stallNextWrite) {
+            fixture.stallNextWrite = false;
+            return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once:true}));
+        }
         if (fixture.loseNextResponse) { fixture.loseNextResponse = false; throw new Error('fixture lost response'); }
         const snapshot = structuredClone(fixture.saved);
         if (fixture.hold) return new Promise((resolve) => fixture.pending.push(() => resolve(snapshot)));
@@ -442,6 +446,13 @@ async function run() {
         await wait(`${tempLabel} === 'Access suspended'`, 'poll reports unavailable directory');
         await evaluate('fixture.saved.temporaryDirectoryAvailable = true');
         await wait(`${tempLabel} === 'On'`, 'poll reports recovered directory');
+
+        await evaluate(`fixture.stallNextWrite = true; ${tempSwitch}.click()`);
+        await wait(`fixture.saved.allowTemporaryDirectoryAccess === false`, 'stalled save reached the runtime');
+        await wait(
+            `!${tempSwitch}.checked && !${tempSwitch}.disabled`,
+            'timed-out save reconciled the committed setting',
+        );
 
         console.log(
             'Working context settings: Auto, custom default and saved value, invalid edits, reopening and restoring Auto passed.',

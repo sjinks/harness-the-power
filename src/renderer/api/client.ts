@@ -182,8 +182,12 @@ export class Api {
         return this.#request('GET', '/htp/settings', undefined, signal);
     }
 
-    public updateSettings(patch: Partial<AppSettings>, expectedTemporaryDirectory?: string): Promise<AppSettings> {
-        return this.#request('PUT', '/htp/settings', { ...patch, expectedTemporaryDirectory });
+    public updateSettings(
+        patch: Partial<AppSettings>,
+        expectedTemporaryDirectory?: string,
+        signal?: AbortSignal,
+    ): Promise<AppSettings> {
+        return this.#request('PUT', '/htp/settings', { ...patch, expectedTemporaryDirectory }, signal);
     }
 
     public telegramSettings(): Promise<TelegramSettingsView> {

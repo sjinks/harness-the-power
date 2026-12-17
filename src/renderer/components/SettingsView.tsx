@@ -491,7 +491,7 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
         const revision = ++requests.revision;
         ++requests.writes;
         try {
-            const response = await app.api.updateSettings(patch, expectedTemporaryDirectory);
+            const response = await app.api.updateSettings(patch, expectedTemporaryDirectory, AbortSignal.timeout(5000));
             if (requests.revision === revision) {
                 app.set((current) => ({
                     settings: current.settings
