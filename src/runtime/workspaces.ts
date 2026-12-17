@@ -887,10 +887,7 @@ export class WorkspaceManager {
             gitCoAuthor: () => this.#options.settings.get().gitCoAuthor,
             systemPrompt: () => this.#options.settings.get().systemPrompt,
             executionSettings: () => this.#options.settings.get(),
-            externalFolders: () =>
-                (this.#options.settings.get().externalFolderGrants ?? []).filter(
-                    ({ workspacePath }) => workspacePath === workspace.path,
-                ),
+            externalFolders: () => this.#options.settings.externalFoldersFor(workspace.path),
             customizations: workspace.customizations,
             mcpTools: workspace.mcpTools,
             hooks: workspace.hooks,

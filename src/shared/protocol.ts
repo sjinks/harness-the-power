@@ -492,6 +492,7 @@ export interface AppSettings extends ExecutionSettings {
     trustedWorkspaces: string[];
     disabledCustomizations?: string[];
     externalFolderGrants?: ExternalFolderGrant[];
+    allowTemporaryDirectoryAccess?: boolean;
     defaultModelId?: string;
     /** Verified provider-qualified choice decision model; absent disables classification. */
     classifierModelId?: string | null;

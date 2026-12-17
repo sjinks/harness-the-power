@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { z } from 'zod';
 import { DEFAULT_TERMINAL_SETTINGS, terminalSettingsSchema } from '../shared/terminal-settings.js';
@@ -173,11 +173,20 @@ function normalizeFolderGrants(value: unknown, existing: readonly ExternalFolder
 /** Application preferences in the data directory. Sessions live in Mastra storage. */
 export class SettingsStore {
     readonly #file: string;
+    readonly #temporaryDirectory: string | undefined;
     #value: AppSettings;
     readonly #listeners = new Set<(settings: AppSettings) => void>();
 
     public constructor(file: string) {
         this.#file = file;
+        try {
+            const path = canonicalFolder(tmpdir());
+            if (dirname(path) !== path) {
+                this.#temporaryDirectory = path;
+            }
+        } catch {
+            // No temporary directory can be granted on this host.
+        }
         const saved = this.#read();
         this.#value = {
             ...DEFAULTS,
@@ -232,6 +241,8 @@ export class SettingsStore {
             conversationTracing: z.boolean().catch(false).parse(saved.conversationTracing),
             traceRetentionDays: traceRetentionDays.catch(DEFAULT_TRACE_RETENTION_DAYS).parse(saved.traceRetentionDays),
             disabledCustomizations: disabledCustomizations.catch([]).parse(saved.disabledCustomizations),
+            allowTemporaryDirectoryAccess:
+                saved.allowTemporaryDirectoryAccess === true && this.#temporaryDirectory !== undefined,
             externalFolderGrants: externalFolderGrants
                 .catch([])
                 .parse(saved.externalFolderGrants)
@@ -255,7 +266,29 @@ export class SettingsStore {
         return this.#value;
     }
 
+    public externalFoldersFor(workspacePath: string | undefined): ExternalFolderGrant[] {
+        if (!workspacePath) {
+            return [];
+        }
+        const grants = (this.#value.externalFolderGrants ?? []).filter(
+            (grant) => grant.workspacePath === workspacePath,
+        );
+        if (this.#value.allowTemporaryDirectoryAccess && this.#temporaryDirectory) {
+            grants.push({ workspacePath, path: this.#temporaryDirectory, access: 'write' });
+        }
+        return grants;
+    }
+
     public update(patch: Partial<AppSettings>): AppSettings {
+        if (
+            patch.allowTemporaryDirectoryAccess !== undefined &&
+            typeof patch.allowTemporaryDirectoryAccess !== 'boolean'
+        ) {
+            throw new RouteError('Temporary directory access must be true or false.', 400);
+        }
+        if (patch.allowTemporaryDirectoryAccess && !this.#temporaryDirectory) {
+            throw new RouteError('The system temporary directory is unavailable.', 400);
+        }
         const terminal = terminalSettingsSchema.partial().safeParse(patch);
         if (!terminal.success) {
             throw new RouteError('Invalid terminal settings. Choose a shell executable and boolean options.', 400);
