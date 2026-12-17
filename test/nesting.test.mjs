@@ -259,6 +259,39 @@ describe('an agent starting other agents', () => {
         );
     });
 
+    it('reports step exhaustion when either caller requests a one-step review', async () => {
+        for (const prompt of ['[mock:subagent-one-step]', '[mock:subagent-nested-one-step]']) {
+            const events = [];
+            await answerOf(await newSession(), prompt, events);
+            const review = events.find(
+                ({ type, agentType }) => type === 'subagent_end' && agentType === 'agent:reviewer',
+            );
+            assert.equal(review?.isError, true, prompt);
+            assert.match(review.result, /reached its 1-step limit \(observed steps: 1\)/);
+        }
+    });
+
+    it('uses the current session step limit as the default for custom agents', async () => {
+        const { executionMaxSteps } = await runtime.call('GET', '/htp/settings');
+        try {
+            await runtime.call('PUT', '/htp/settings', { executionMaxSteps: 5 });
+            const events = [];
+            await answerOf(await newSession(), '[mock:subagent-long-review]', events);
+            const review = events.find(
+                ({ type, agentType }) => type === 'subagent_end' && agentType === 'agent:reviewer',
+            );
+            assert.equal(review?.isError, true);
+            assert.match(review.result, /reached its 5-step limit \(observed steps: 5\)/);
+        } finally {
+            await runtime.call('PUT', '/htp/settings', { executionMaxSteps });
+        }
+    });
+
+    it('lets a custom review finish beyond 40 steps within the session budget', async () => {
+        const answer = await answerOf(await newSession(), '[mock:subagent-long-review]');
+        assert.match(answer, /The long review finished\./);
+    });
+
     it('keeps a nested call distinct from a historical call with the same model tool ID', async () => {
         const session = await newSession();
         await answerOf(session, '[mock:nested]');
