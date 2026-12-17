@@ -190,9 +190,8 @@ function invocationMessage(id, state, result) {
     };
 }
 
-test('answering a question refreshes its saved invocation state', async (t) => {
+async function openQuestion(t) {
     const question = invocationMessage('assistant-question', 'call');
-    const answered = invocationMessage('assistant-question', 'result', 'User answered: Amber');
     let onEvent;
     const messages = [];
     const session = {
@@ -212,9 +211,6 @@ test('answering a question refreshes its saved invocation state', async (t) => {
         sessionRouting: async () => ({ turns: [] }),
         contextWindow: async () => null,
     };
-    session.respondToToolSuspension = async () => {
-        messages[0] = answered;
-    };
     const connection = new SessionConnection(api, {
         controllerId: 'controller',
         threadId: 'thread',
@@ -228,6 +224,15 @@ test('answering a question refreshes its saved invocation state', async (t) => {
     messages.push(question);
     onEvent({ type: 'message_start', message: question });
     assert.equal(connection.view.state.liveMessages[0].content.parts[0].toolInvocation.state, 'call');
+    return { connection, messages, session };
+}
+
+test('answering a question refreshes its saved invocation state', async (t) => {
+    const { connection, messages, session } = await openQuestion(t);
+    session.respondToToolSuspension = async () => {
+        messages[0] = invocationMessage('assistant-question', 'result', 'User answered: Amber');
+        return { ok: true };
+    };
 
     await connection.respond('question-1', 'Amber');
 
@@ -241,6 +246,34 @@ test('answering a question refreshes its saved invocation state', async (t) => {
         'result',
         'the matching live copy no longer renders as running',
     );
+});
+
+for (const reason of ['no_pending_suspension', 'not_pending']) {
+    test(`a rejected question response reports ${reason} without refreshing history`, async (t) => {
+        const { connection, session } = await openQuestion(t);
+        session.respondToToolSuspension = async () => ({ ok: false, reason });
+        let refreshed = false;
+        session.listMessages = async () => {
+            refreshed = true;
+            return { messages: [] };
+        };
+
+        await assert.rejects(connection.respond('question-1', 'Amber'), { message: new RegExp(reason) });
+        assert.equal(refreshed, false);
+    });
+}
+
+test('an accepted question response stays successful when refreshing history fails', async (t) => {
+    const { connection, session } = await openQuestion(t);
+    session.respondToToolSuspension = async () => ({ ok: true });
+    session.listMessages = async () => {
+        throw new Error('History unavailable');
+    };
+    const before = connection.view.state;
+
+    await connection.respond('question-1', 'Amber');
+
+    assert.equal(connection.view.state, before);
 });
 
 test('a delivered follow-up removes only the matching queued message, even when the text is identical', async (t) => {

@@ -699,7 +699,11 @@ export class SessionConnection {
     }
 
     public async respond(toolCallId: string, resumeData: SuspensionResume): Promise<void> {
-        await this.#session.respondToToolSuspension(toolCallId, resumeData);
+        const ack = await this.#session.respondToToolSuspension(toolCallId, resumeData);
+        if (!ack.ok) {
+            const detail = ack.reason ? ` (${ack.reason})` : '';
+            throw new Error(`The agent declined the response${detail}.`);
+        }
         // The answer has already been accepted. A failed refresh must not invite another submission.
         const history = await this.history().catch(() => undefined);
         if (!history) {
