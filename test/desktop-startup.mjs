@@ -838,11 +838,7 @@ try {
     await type(followUp);
     await press('Enter', 'Enter', 13);
     await waitFor('the full history plus the completed follow-up turn', historyIncludesTurn);
-    const scrollTo = (end) =>
-        evaluate(`(() => {
-            const transcript = document.querySelector('.htp-transcript');
-            transcript.scrollTop = ${end ? 'transcript.scrollHeight' : '0'};
-        })()`);
+    const scrollToTop = () => evaluate("document.querySelector('.htp-transcript').scrollTop = 0");
     const atTranscriptEnd = async () => {
         const scroll = await evaluate(`(() => {
             const transcript = document.querySelector('.htp-transcript');
@@ -857,7 +853,7 @@ try {
         return scroll.content > scroll.height && Math.abs(scroll.top + scroll.height - scroll.content) <= 1;
     };
     const transcriptTop = () => evaluate("document.querySelector('.htp-transcript').scrollTop");
-    await scrollTo(false);
+    await scrollToTop();
     await click('.htp-new-session', 'New session');
     await click('.htp-session', chatTitle);
     await waitFor('the full history plus the saved follow-up turn after reopening', historyIncludesTurn);
@@ -884,12 +880,19 @@ try {
                 ?.textContent.toLowerCase().includes('still working, line ${line} of 60')`),
         );
     await waitForSlowLine('01');
-    await scrollTo(false);
+    await scrollToTop();
     await waitForSlowLine('12');
     if ((await transcriptTop()) > 1) {
         throw new Error('Streaming moved the transcript while the reader was at the top.');
     }
-    await scrollTo(true);
+    // Grow the content in the same browser task as the scroll, before its scroll event can fire.
+    await evaluate(`(() => {
+        const transcript = document.querySelector('.htp-transcript');
+        transcript.scrollTop = transcript.scrollHeight;
+        transcript.querySelector('.htp-transcript__inner').style.paddingBottom = '200px';
+    })()`);
+    await waitFor('follow mode to resume after the transcript grows before the scroll event', atTranscriptEnd);
+    await evaluate("document.querySelector('.htp-transcript__inner').style.removeProperty('padding-bottom')");
     await waitForSlowLine('30');
     await waitFor('the transcript to follow the stream after scrolling back down', atTranscriptEnd);
     await click('.htp-composer .htp-send', 'Stop');
