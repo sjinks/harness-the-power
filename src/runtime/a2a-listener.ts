@@ -128,7 +128,9 @@ export class A2aListener {
             try {
                 const dataDir = this.#options.dataDir;
                 const archive = await mkdtemp(join(dataDir, 'a2a-reset-'));
-                for (const filename of ['a2a.db', 'a2a.db-wal', 'a2a.db-shm']) {
+                // Keep the original database in place until every sidecar is quarantined.
+                // Recovery must never create a fresh database alongside stale WAL state.
+                for (const filename of ['a2a.db-wal', 'a2a.db-shm', 'a2a.db']) {
                     try {
                         await rename(join(dataDir, filename), join(archive, filename));
                     } catch (error) {

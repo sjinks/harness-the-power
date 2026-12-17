@@ -2101,7 +2101,7 @@ export class WorkspaceManager {
     }
 
     async #abortWithStatus(session: Session, kind: RunStopKind, reason: string, begin = false): Promise<void> {
-        const writes: Promise<void>[] = [];
+        const writes: Promise<unknown>[] = [];
         if (begin) {
             writes.push(this.#runStatus.begin(session));
         }
@@ -2260,9 +2260,7 @@ export class WorkspaceManager {
                             'The previous run was stopped to apply a steering message.',
                         );
                     }
-                    if (!(queue && queuedMessageId)) {
-                        await this.#runStatus.begin(session);
-                    }
+                    const reservedRun = !(queue && queuedMessageId) && (await this.#runStatus.begin(session));
                     const generation = this.dispatchGeneration(session) + 1;
                     try {
                         abort.signal.throwIfAborted();
@@ -2270,13 +2268,15 @@ export class WorkspaceManager {
                             beforeSend.beforeDispatch(session, generation);
                         }
                     } catch (error) {
-                        // begin() may have reserved an idle run that will never receive native terminal events.
-                        // A rejected queued/steering turn must not stop an already executing run's journal.
-                        if (!session.run.isRunning()) {
+                        // Only this dispatch's speculative reservation needs a synthetic terminal event.
+                        // Queued turns and no-op begins do not own the existing lifecycle.
+                        if (reservedRun && !session.run.isRunning()) {
                             await this.#runStatus.requestedStop(
                                 session,
-                                'failed',
-                                'Message dispatch was rejected before execution.',
+                                abort.signal.aborted ? 'cancelled' : 'failed',
+                                abort.signal.aborted
+                                    ? 'Message dispatch was cancelled before execution.'
+                                    : 'Message dispatch was rejected before execution.',
                             );
                         }
                         throw error;

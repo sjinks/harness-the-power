@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import fsPromises, { mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { createServer, request, Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -419,6 +420,90 @@ test('recoverable startup preserves settings after bind failure', { timeout: 100
     const ready = await listener.configure(enabled);
     assert.equal(ready.publications[0].id, 'fixture');
     assert.equal((await get(ready.url)).status, 200);
+});
+
+for (const failedFile of ['a2a.db-wal', 'a2a.db-shm', 'a2a.db']) {
+    test(`partial reset at ${failedFile} preserves database until sidecars are archived`, async (t) => {
+        const f = await fixture(t);
+        const database = join(f.options.dataDir, 'a2a.db');
+        await writeFile(database, 'not a sqlite database');
+        const listener = await f.recoverable();
+        await writeFile(`${database}-wal`, 'old wal');
+        await writeFile(`${database}-shm`, 'old shm');
+
+        // Inject only the filesystem failure; real SQLite recovery must remain fail-closed.
+        const originalRename = fsPromises.rename;
+        const fault = t.mock.method(fsPromises, 'rename', async (source, destination) => {
+            if (source === join(f.options.dataDir, failedFile)) {
+                throw Object.assign(new Error('Archive unavailable'), { code: 'EACCES' });
+            }
+            return originalRename(source, destination);
+        });
+        syncBuiltinESMExports();
+        try {
+            await assert.rejects(listener.resetStorage({ confirmation: 'RESET A2A STORAGE' }), { status: 503 });
+            assert.equal(await readFile(database, 'utf8'), 'not a sqlite database');
+            assert.equal((await listener.status()).storageUnavailable, true);
+        } finally {
+            fault.mock.restore();
+            syncBuiltinESMExports();
+        }
+
+        const reset = await listener.resetStorage({ confirmation: 'RESET A2A STORAGE' });
+        assert.equal(reset.enabled, false);
+        assert.equal(reset.status, 'off');
+        const archives = (await readdir(f.options.dataDir)).filter((name) => name.startsWith('a2a-reset-'));
+        for (const [filename, expected] of [
+            ['a2a.db', 'not a sqlite database'],
+            ['a2a.db-wal', 'old wal'],
+            ['a2a.db-shm', 'old shm'],
+        ]) {
+            const contents = await Promise.all(
+                archives.map(async (archive) => {
+                    try {
+                        return await readFile(join(f.options.dataDir, archive, filename), 'utf8');
+                    } catch (error) {
+                        if (error.code === 'ENOENT') {
+                            return null;
+                        }
+                        throw error;
+                    }
+                }),
+            );
+            assert.equal(contents.filter((value) => value === expected).length, 1);
+        }
+    });
+}
+
+test('configuration after partial archival cannot initialize a fresh database beside stale sidecars', async (t) => {
+    const f = await fixture(t);
+    const database = join(f.options.dataDir, 'a2a.db');
+    await writeFile(database, 'not a sqlite database');
+    const listener = await f.recoverable();
+    await writeFile(`${database}-wal`, 'old wal');
+    await writeFile(`${database}-shm`, 'old shm');
+
+    const originalRename = fsPromises.rename;
+    const fault = t.mock.method(fsPromises, 'rename', async (source, destination) => {
+        if (source === `${database}-shm`) {
+            throw Object.assign(new Error('Archive unavailable'), { code: 'EACCES' });
+        }
+        return originalRename(source, destination);
+    });
+    syncBuiltinESMExports();
+    try {
+        await assert.rejects(listener.resetStorage({ confirmation: 'RESET A2A STORAGE' }), { status: 503 });
+    } finally {
+        fault.mock.restore();
+        syncBuiltinESMExports();
+    }
+
+    await assert.rejects(listener.configure({ enabled: false, requireAuthentication: true }), { status: 503 });
+    assert.equal(await readFile(database, 'utf8'), 'not a sqlite database');
+    assert.equal((await listener.status()).storageUnavailable, true);
+    const reset = await listener.resetStorage({ confirmation: 'RESET A2A STORAGE' });
+    assert.equal(reset.status, 'off');
+    assert.equal(reset.enabled, false);
 });
 
 // A failed factory still returns an owner whose close is safe without successful recovery.

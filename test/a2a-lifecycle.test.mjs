@@ -53,16 +53,31 @@ test('final dispatch rejection settles the real workspace run journal without we
     const manager = runtime.services.workspaces;
     const workspace = await manager.open(workspacePath, { trusted: true });
 
-    for (const scenario of ['guard rejection', 'cancellation after begin', 'rejection during live run']) {
+    for (const scenario of [
+        'guard rejection',
+        'cancellation after begin',
+        'rejection during live run',
+        'rejection after no-op begin',
+        'queued rejection while suspended',
+        'queued rejection while running',
+    ]) {
         await t.test(scenario, async (t) => {
             const created = await manager.createSession({ workspacePath, modelId: 'mock/scripted' });
             const session = await workspace.built.controller.getSession(created.id);
             const journal = new RunStatusJournal(assert.fail);
-            const live = scenario === 'rejection during live run';
-            if (live) {
+            const queued = scenario.startsWith('queued');
+            const live = scenario === 'rejection during live run' || scenario === 'queued rejection while running';
+            const existing = live || queued || scenario === 'rejection after no-op begin';
+            if (existing) {
                 await journal.begin(session);
-                t.mock.method(session.run, 'isRunning', () => true);
+                if (scenario === 'queued rejection while suspended') {
+                    journal.event(session, { type: 'agent_end', reason: 'suspended' });
+                }
+                if (live) {
+                    t.mock.method(session.run, 'isRunning', () => true);
+                }
             }
+            const originalStatus = await journal.read(session);
             let began;
             let guardCalls = 0;
             let nativeCalls = 0;
@@ -73,11 +88,12 @@ test('final dispatch rejection settles the real workspace run journal without we
             });
             const begin = RunStatusJournal.prototype.begin;
             t.mock.method(RunStatusJournal.prototype, 'begin', async function (...args) {
-                await begin.apply(this, args);
+                const reserved = await begin.apply(this, args);
                 began = await journal.read(session);
                 if (scenario === 'cancellation after begin') {
                     manager.abortRouting(created.id);
                 }
+                return reserved;
             });
             const rejection = new Error('Fixture authorization changed');
             await assert.rejects(
@@ -88,12 +104,18 @@ test('final dispatch rejection settles the real workspace run journal without we
                     {
                         beforeDispatch() {
                             guardCalls++;
-                            assert.equal(began.current.state, 'running', 'guard runs after the durable begin');
+                            assert.equal(
+                                (queued ? originalStatus : began).current.state,
+                                scenario === 'queued rejection while suspended' ? 'suspended' : 'running',
+                                'the guard observes the existing lifecycle or the durable reservation',
+                            );
                             throw rejection;
                         },
                     },
                     false,
                     false,
+                    queued,
+                    queued ? 'queued-fixture-message' : undefined,
                 ),
                 scenario === 'cancellation after begin' ? /dispatch was cancelled/u : (error) => error === rejection,
             );
@@ -101,15 +123,25 @@ test('final dispatch rejection settles the real workspace run journal without we
             assert.equal(manager.dispatchGeneration(session), 0);
             assert.equal(guardCalls, scenario === 'cancellation after begin' ? 0 : 1);
             const status = await manager.runStatus(workspace, created.id);
-            assert.equal(status.current.id, began.current.id);
-            if (live) {
-                assert.equal(status.current.state, 'running', 'rejecting a new turn must not finish native work');
-                assert.deepEqual(status.stops, []);
+            if (existing) {
+                assert.deepEqual(
+                    status,
+                    originalStatus,
+                    'a rejected turn must preserve a lifecycle it did not reserve',
+                );
+                assert.equal(began === undefined, queued, 'queued dispatch must skip begin entirely');
                 return;
             }
+            assert.equal(status.current.id, began.current.id);
             assert.equal(status.current.state, 'stopped');
-            assert.equal(status.stops.at(-1).kind, 'failed');
-            assert.equal(status.stops.at(-1).reason, 'Message dispatch was rejected before execution.');
+            const cancelled = scenario === 'cancellation after begin';
+            assert.equal(status.stops.at(-1).kind, cancelled ? 'cancelled' : 'failed');
+            assert.equal(
+                status.stops.at(-1).reason,
+                cancelled
+                    ? 'Message dispatch was cancelled before execution.'
+                    : 'Message dispatch was rejected before execution.',
+            );
             assert.equal(status.stops.at(-1).id, status.current.id);
             assert.deepEqual(
                 await new RunStatusJournal(assert.fail).read(session),
