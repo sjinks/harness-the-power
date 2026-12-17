@@ -111,10 +111,12 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             }
             const delegation =
                 last?.role === 'user' &&
-                /Delegate fixture (fresh|forked|allowlisted)/.exec(JSON.stringify(last.content));
+                /Delegate fixture (fresh|forked-fallback|forked-failure|forked|allowlisted)/.exec(
+                    JSON.stringify(last.content),
+                );
             if (delegation) {
                 const kind = delegation[1];
-                const forked = kind === 'forked';
+                const forked = kind.startsWith('forked');
                 const item = {
                     type: 'function_call',
                     id: `fc_reasoning_${kind}`,
@@ -123,7 +125,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                     arguments: JSON.stringify({
                         agentType: forked ? 'agent:fixture-worker' : 'generic',
                         task: `Reasoning fixture assignment for ${kind}`,
-                        reasoningEffort: 'low',
+                        ...(kind === 'forked-fallback' ? {} : { reasoningEffort: 'low' }),
                         ...(forked && { forked: true, modelId: otherModel }),
                     }),
                 };
@@ -132,6 +134,9 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                     { type: 'response.output_item.done', output_index: 0, item: { ...item, status: 'completed' } },
                     { type: 'response.completed', response: {} },
                 ]);
+            }
+            if (last?.role === 'user' && JSON.stringify(last.content).includes('assignment for forked-failure')) {
+                return Response.json({ error: { message: 'Fixture rejected the forked request' } }, { status: 400 });
             }
             const id = `message_${requests.length}`;
             return streamed([
@@ -284,6 +289,11 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         .session(created.id);
     closeSession = () => controller.deleteSession({ sessionId: created.id });
     let session = await WorkspaceManager.resume(workspace, created.id);
+    const delegationResult = async (kind) =>
+        (await messages.listMessages(created.id))
+            .flatMap(({ content }) => content.parts)
+            .find(({ toolInvocation }) => toolInvocation?.toolCallId === `call_reasoning_${kind}`)?.toolInvocation
+            .result;
     async function requestFor(content, expectedModel) {
         const count = requests.length;
         await session.sendMessage({ content, untilIdle: true });
@@ -380,11 +390,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 'a fresh or forked delegate must not borrow root-thread affinity',
             );
             assert.equal(sessionIds[start + sent.length - 1], rootAffinity, 'the parent loop keeps its own affinity');
-            const result = (await messages.listMessages(created.id))
-                .flatMap(({ content }) => content.parts)
-                .filter(({ type }) => type === 'tool-invocation')
-                .find(({ toolInvocation }) => toolInvocation.toolCallId === `call_reasoning_${kind}`)
-                ?.toolInvocation.result;
+            const result = await delegationResult(kind);
             assert.equal(result?.subagentUsage?.modelId, reasoningModel);
             assert.deepEqual(result?.subagentUsage?.usage, {
                 promptTokens: 14,
@@ -395,6 +401,38 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         });
     }
     await session.mode.switch({ modeId: 'build' });
+
+    await context.test('a failed fork saves the model that the provider rejected', async () => {
+        await session.sendMessage({ content: 'Delegate fixture forked-failure', untilIdle: true });
+        const result = await delegationResult('forked-failure');
+        assert.equal(result?.isError, true);
+        assert.match(result.content, /Fixture rejected the forked request/);
+        assert.equal(result.subagentUsage?.modelId, reasoningModel);
+    });
+
+    await context.test('a fork with an empty session model uses and saves the default model', async (t) => {
+        const { agent, setDefaultModel } = workspace.built;
+        setDefaultModel(reasoningModel);
+        t.after(() => setDefaultModel(runtime.services.workspaces.defaultModel()));
+        // Simulate an empty context model at the SDK boundary without modifying the stored session.
+        const stream = agent.stream;
+        t.mock.method(agent, 'stream', function (input, options) {
+            const link = options.requestContext.get('controller');
+            options.requestContext.set('controller', { ...link, session: { ...link.session, modelId: '' } });
+            return stream.call(this, input, options);
+        });
+        const start = requests.length;
+        await session.sendMessage({ content: 'Delegate fixture forked-fallback', untilIdle: true });
+        const delegated = requests
+            .slice(start)
+            .find(({ input }) =>
+                JSON.stringify(input.at(-1)?.content ?? '').includes('assignment for forked-fallback'),
+            );
+        const result = await delegationResult('forked-fallback');
+        assert.equal(result?.isError, false, result?.content);
+        assert.equal(delegated?.model, 'gpt-5');
+        assert.equal(result.subagentUsage?.modelId, reasoningModel);
+    });
 
     await session.model.switch(otherModel);
     assert.equal((await change(reasoningModel, 'low')).status, 409);
