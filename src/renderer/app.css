@@ -1514,6 +1514,12 @@ button {
 }
 
 .htp-queued__item {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-xs);
+    min-width: 0;
+    overflow-wrap: anywhere;
     padding: 0 var(--space-sm);
     border-inline-start: 2px solid var(--cyber-yellow-500);
     color: var(--color-text-secondary);

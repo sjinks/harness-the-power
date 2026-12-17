@@ -1,5 +1,6 @@
 // End-to-end tests of the agent runtime process: its HTTP surface, the controller sessions behind it, and the
 // Copilot-compatible configuration it picks up from a workspace and from the user's home.
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
     existsSync,
@@ -490,6 +491,95 @@ describe('agent runtime', () => {
             assert.doesNotMatch(text, /NESTED_LISTING_CANARY/, 'the root listing does not recurse into folders');
         } finally {
             rmSync(nested, { recursive: true, force: true });
+        }
+    });
+
+    it('cancels and steers individual queued messages while leaving the other follow-up in place', async () => {
+        controllerId ??= (await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root })).controllerId;
+        const session = await newSession();
+        const observed = observe(runtime.client, controllerId, session.id);
+        const endpoint = `/htp/sessions/${session.id}/messages`;
+        const workspacePath = workspace.root;
+        const ids = Array.from({ length: 3 }, () => `htp-follow-up-${randomUUID()}`);
+        const [cancelled, promoted, remaining] = ids;
+        const sharedText = 'Identical follow-up fixture';
+        const steer = () =>
+            runtime.call(
+                'POST',
+                endpoint,
+                { workspacePath, content: sharedText, steer: true, queuedMessageId: promoted },
+                { raw: true },
+            );
+        try {
+            await runtime.call('POST', endpoint, { workspacePath, content: '[mock:slow]' });
+            await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta', {
+                label: 'original reply streaming',
+            });
+            for (const [index, queuedMessageId] of ids.entries()) {
+                const content = index === 2 ? 'Remaining follow-up fixture' : sharedText;
+                await runtime.call('POST', endpoint, { workspacePath, content, queue: true, queuedMessageId });
+            }
+            await observed.waitFor((event) => event.type === 'follow_up_queued' && event.count === 3);
+            const cancelPath = `/htp/sessions/${session.id}/queued-messages/${cancelled}?workspace=${encode(workspacePath)}`;
+            await runtime.call('DELETE', cancelPath);
+            assert.equal((await runtime.call('DELETE', cancelPath, undefined, { raw: true })).status, 410);
+            assert.ok(
+                !observed.events.some((event) => event.type === 'agent_end'),
+                'cancel only removes the queued item',
+            );
+            assert.equal((await steer()).status, 200);
+            await observed.waitFor((event) => event.type === 'agent_end' && event.reason === 'aborted');
+            assert.equal((await steer()).status, 410, 'a repeat must not steer the same item twice');
+            await observed.waitFor((event) => event.type === 'message_start' && event.message.id === remaining);
+            await eventually(
+                () => assistantText(session.id),
+                (text) => text.includes(sharedText) && text.includes('Remaining follow-up fixture'),
+                'the steering reply and remaining queued reply',
+            );
+            const { messages } = await sessionClient(session.id).listMessages(session.id, {
+                orderBy: { field: 'createdAt', direction: 'ASC' },
+            });
+            const input = messages.filter(
+                ({ role, content }) => role === 'user' || content.metadata?.signal?.type === 'user',
+            );
+            assert.ok(
+                input.some(({ id }) => id === remaining),
+                'the retained follow-up was delivered with its original ID',
+            );
+            const matching = input.filter(({ content }) =>
+                content.parts.some(({ type, text }) => type === 'text' && text === sharedText),
+            );
+            assert.equal(matching.length, 1, 'only the steered copy of the identical messages was delivered');
+            assert.ok(input.indexOf(matching[0]) < input.findIndex(({ id }) => id === remaining));
+            assert.ok(!input.some(({ id }) => id === cancelled || id === promoted));
+        } finally {
+            observed.close();
+        }
+    });
+
+    it('delivers a queued request immediately when the session is already idle', async () => {
+        controllerId ??= (await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root })).controllerId;
+        const session = await newSession();
+        const observed = observe(runtime.client, controllerId, session.id);
+        const queuedMessageId = `htp-follow-up-${randomUUID()}`;
+        try {
+            await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
+                workspacePath: workspace.root,
+                content: 'Idle follow-up fixture',
+                queue: true,
+                queuedMessageId,
+            });
+            await observed.waitFor((event) => event.type === 'message_start' && event.message.id === queuedMessageId);
+            await observed.waitFor((event) => event.type === 'agent_end' && event.reason === 'complete');
+            const response = await runtime.call(
+                'DELETE',
+                `/htp/sessions/${session.id}/queued-messages/${queuedMessageId}?workspace=${encode(workspace.root)}`,
+                undefined,
+                { raw: true },
+            );
+            assert.equal(response.status, 410);
+        } finally {
+            observed.close();
         }
     });
 

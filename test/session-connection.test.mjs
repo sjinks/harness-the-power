@@ -83,6 +83,50 @@ test('answering a question refreshes its saved invocation state', async (t) => {
     );
 });
 
+test('a delivered follow-up removes only the matching queued message, even when the text is identical', async (t) => {
+    let onEvent;
+    const session = {
+        state: async () => ({}),
+        listMessages: async () => ({ messages: [] }),
+        getPermissions: async () => ({}),
+        subscribe: async (options) => {
+            onEvent = options.onEvent;
+            return { unsubscribe() {} };
+        },
+    };
+    const api = {
+        mastra: { getAgentController: () => ({ session: () => session }) },
+        resumeSession: async () => undefined,
+        runStatus: async () => ({ version: 1, current: null, stops: [] }),
+        goal: async () => null,
+        sessionRouting: async () => ({ turns: [] }),
+        contextWindow: async () => null,
+        sendMessage: async () => undefined,
+    };
+    const connection = new SessionConnection(api, {
+        controllerId: 'controller',
+        threadId: 'thread',
+        onChanged() {},
+        onError: assert.fail,
+    });
+    t.after(() => connection.close());
+    await connection.open();
+    await connection.followUp('Same text');
+    await connection.followUp('Same text');
+    const [first, second] = connection.view.state.queuedMessages;
+    onEvent({
+        type: 'message_start',
+        message: {
+            id: second.id,
+            role: 'user',
+            createdAt: new Date(),
+            content: { format: 2, parts: [{ type: 'text', text: 'Same text' }] },
+        },
+    });
+    assert.deepEqual(connection.view.state.queuedMessages, [first]);
+    assert.equal(connection.view.state.liveMessages[0].id, second.id);
+});
+
 test(
     'end-of-turn reload prevents an older context refresh from replacing newer usage',
     { timeout: 10000 },

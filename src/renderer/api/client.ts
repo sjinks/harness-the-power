@@ -385,13 +385,22 @@ export class Api {
         content: string,
         steer?: boolean,
         queue?: boolean,
+        queuedMessageId?: string,
     ): Promise<void> {
         return this.#request('POST', `/htp/sessions/${encodeURIComponent(threadId)}/messages`, {
             workspacePath,
             content,
             steer,
             queue,
+            queuedMessageId,
         });
+    }
+
+    public cancelQueuedMessage(threadId: string, workspacePath: string | undefined, id: string): Promise<void> {
+        return this.#request(
+            'DELETE',
+            `/htp/sessions/${encodeURIComponent(threadId)}/queued-messages/${encodeURIComponent(id)}${query({ workspace: workspacePath })}`,
+        );
     }
 
     public markDone(threadId: string, workspacePath: string | undefined, done: boolean): Promise<void> {

@@ -95,6 +95,10 @@ function queryWorkspace(c: RouteContext): string | undefined {
     return blankToUndefined(c.req.query('workspace'));
 }
 
+function isQueuedMessageId(value: unknown): value is string {
+    return typeof value === 'string' && /^htp-follow-up-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
+}
+
 function workspaceOf(services: RuntimeServices, c: RouteContext): OpenWorkspace {
     const path = c.req.query('workspace');
     const workspace = path ? services.workspaces.find(path) : services.workspaces.quick();
@@ -467,11 +471,12 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ ok: true });
         }),
         route('/htp/sessions/:threadId/messages', 'POST', async (c) => {
-            const { workspacePath, content, steer, queue } = await body<{
+            const { workspacePath, content, steer, queue, queuedMessageId } = await body<{
                 workspacePath?: string;
                 content: string;
                 steer?: boolean;
                 queue?: boolean;
+                queuedMessageId?: string;
             }>(c);
             if (typeof content !== 'string' || !content.trim()) {
                 throw new RouteError('The message is empty', 400);
@@ -485,6 +490,9 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             if (queue && steer) {
                 throw new RouteError('A message cannot be both queued and steered', 400);
             }
+            if (queuedMessageId !== undefined && ((!queue && !steer) || !isQueuedMessageId(queuedMessageId))) {
+                throw new RouteError('Invalid queued message ID', 400);
+            }
             await services.workspaces.sendMessage(
                 workspacePath,
                 c.req.param('threadId'),
@@ -493,7 +501,16 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 steer,
                 true,
                 queue,
+                queuedMessageId,
             );
+            return c.json({ ok: true });
+        }),
+        route('/htp/sessions/:threadId/queued-messages/:messageId', 'DELETE', async (c) => {
+            const id = c.req.param('messageId');
+            if (!isQueuedMessageId(id)) {
+                throw new RouteError('Invalid queued message ID', 400);
+            }
+            await services.workspaces.cancelQueuedMessage(queryWorkspace(c), c.req.param('threadId'), id);
             return c.json({ ok: true });
         }),
         route('/htp/sessions/:threadId/reasoning', 'PUT', async (c) => {
