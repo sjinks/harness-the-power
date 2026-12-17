@@ -127,7 +127,11 @@ function WorkspaceGroup({
     readonly sessions: SessionSummary[];
 }): React.ReactNode {
     const [open, setOpen] = useState(true);
-    const needsTrust = workspace.trustReasons.length > 0;
+    const needsTrust = !workspace.trusted;
+    const trustTooltip =
+        workspace.trustReasons.length > 0
+            ? `This folder has ${workspace.trustReasons.join(' and ')}. None of it starts or applies until you trust the folder; trusting it makes its variables part of this app's environment.`
+            : 'Trust this workspace to allow its customizations to run and make it available for trusted-workspace features such as A2A publication.';
     return (
         <section className="htp-group htp-group--workspace">
             <div className="htp-group__header">
@@ -241,7 +245,7 @@ function WorkspaceGroup({
                         <button
                             type="button"
                             className="htp-trust"
-                            title={`This folder has ${workspace.trustReasons.join(' and ')}. None of it starts or applies until you trust the folder; trusting it makes its variables part of this app's environment.`}
+                            title={trustTooltip}
                             onClick={() => {
                                 app.api
                                     .trustWorkspace(workspace.path, true)
