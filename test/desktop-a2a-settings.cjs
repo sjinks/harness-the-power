@@ -17,7 +17,7 @@ import { createRoot } from 'react-dom/client';
 import { A2aSettings } from '/src/renderer/components/A2aSettings.tsx';
 
 // Exercise the real form with synthetic settings and customization transports.
-const fixture = window.fixture = { publications: [], errors: [], workspaces: [
+const fixture = window.fixture = { publications: [], errors: [], issuanceCalls: [], failSettings: false, workspaces: [
     { path: '/initial', name: 'Initial', trusted: true },
 ] };
 const settings = {
@@ -25,7 +25,17 @@ const settings = {
 };
 const controller = {
     api: {
-        async a2aSettings() { return settings; },
+        async a2aSettings() {
+            if (fixture.failSettings) throw new Error('Settings unavailable');
+            return settings;
+        },
+        issueA2aCaller(payload) {
+            fixture.issuanceCalls.push(payload);
+            return new Promise((resolve, reject) => {
+                fixture.resolveIssuance = resolve;
+                fixture.rejectIssuance = () => reject(new Error('Issuance unavailable'));
+            });
+        },
         async customizations() {
             return { agents: [
                 { id: 'reviewer', name: 'Reviewer' },
@@ -35,6 +45,7 @@ const controller = {
         },
         async publishA2aAgent(payload) {
             fixture.publications.push(payload);
+            settings.publications = [{ ...payload }];
             return settings;
         },
     },
@@ -44,6 +55,7 @@ const root = createRoot(document.getElementById('root'));
 fixture.render = () => root.render(React.createElement(A2aSettings, {
     app: controller, workspaces: fixture.workspaces,
 }));
+fixture.navigateAway = () => root.render(React.createElement('div', { id: 'other-tab' }, 'Other tab'));
 fixture.render();
 `;
 
@@ -151,7 +163,89 @@ async function run() {
             workspacePath: '/initial',
         });
         assert.deepEqual(await evaluate('fixture.errors'), []);
-        console.log('A2A settings: live trusted workspace choices and agent/default publication passed.');
+        const callerForm = `document.querySelector('[aria-label="Callers"] form')`;
+        const tokenPanel = `document.querySelector('.htp-a2a-token')`;
+        const createCaller = () => evaluate(`${callerForm}.requestSubmit()`);
+        const navigateAway = async () => {
+            await evaluate('fixture.navigateAway()');
+            await wait(`document.getElementById('other-tab') !== null`, 'settings unmount');
+        };
+        const remount = async () => {
+            await evaluate('fixture.render()');
+            await wait(`${callerForm} !== null`, 'settings remount');
+        };
+        const fillCaller = async () => {
+            await setValue('Caller name', 'Fixture caller');
+            await evaluate(`${callerForm}.querySelector('input[type="checkbox"]').click()`);
+        };
+        const dismissToken = async () => {
+            await evaluate(`${tokenPanel}.querySelector('button').click()`);
+            await wait(`${tokenPanel} === null`, 'token dismissal');
+        };
+
+        // Deferred transport makes navigation and response ordering deterministic.
+        await fillCaller();
+        await createCaller();
+        await wait('fixture.issuanceCalls.length === 1', 'pending issuance');
+        assert.deepEqual(await evaluate('fixture.issuanceCalls[0]'), {
+            name: 'Fixture caller',
+            agentIds: ['published-reviewer'],
+        });
+        await navigateAway();
+        await remount();
+        assert.equal(
+            await evaluate(`${callerForm}.querySelector('fieldset').disabled`),
+            true,
+            'pending issuance must remain disabled after navigation',
+        );
+        // Bypass disabled controls to verify the handler guards duplicate submissions too.
+        await evaluate(`${callerForm}.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))`);
+        assert.equal(await evaluate('fixture.issuanceCalls.length'), 1);
+        await navigateAway();
+        await evaluate(`fixture.failSettings = true; fixture.resolveIssuance({ token: 'fixture-navigation-token' })`);
+        await wait('fixture.errors.length === 1', 'post-issuance refresh failure');
+        await evaluate('fixture.render()');
+        await wait(`${tokenPanel} !== null`, 'token recovery without settings');
+        assert.equal(await evaluate(`${tokenPanel}.querySelector('code').textContent`), 'fixture-navigation-token');
+        await wait('fixture.errors.length === 2', 'remount settings failure');
+
+        await evaluate('fixture.failSettings = false');
+        await navigateAway();
+        await remount();
+        assert.equal(await evaluate(`${tokenPanel}.querySelector('code').textContent`), 'fixture-navigation-token');
+        await fillCaller();
+        await createCaller();
+        assert.equal(await evaluate('fixture.issuanceCalls.length'), 1, 'undismissed token must not be overwritten');
+        await dismissToken();
+        await navigateAway();
+        await remount();
+        assert.equal(await evaluate(`${tokenPanel} === null`), true, 'dismissal must survive remount');
+
+        // A rejected issuance must release the app-lifetime guard, including while unmounted.
+        await fillCaller();
+        await createCaller();
+        await wait('fixture.issuanceCalls.length === 2', 'second issuance');
+        await navigateAway();
+        await evaluate('fixture.rejectIssuance()');
+        await wait('fixture.errors.length === 3', 'issuance failure');
+        await remount();
+        assert.equal(await evaluate(`${callerForm}.querySelector('fieldset').disabled`), false);
+        assert.equal(await evaluate(`${tokenPanel} === null`), true);
+        await fillCaller();
+        await createCaller();
+        await wait('fixture.issuanceCalls.length === 3', 'manual retry');
+        await evaluate(`fixture.resolveIssuance({ token: 'fixture-retry-token' })`);
+        await wait(`${tokenPanel} !== null`, 'retry token');
+        assert.equal(await evaluate(`${tokenPanel}.querySelector('code').textContent`), 'fixture-retry-token');
+        await dismissToken();
+        assert.deepEqual(await evaluate('fixture.errors'), [
+            'Error: Settings unavailable',
+            'Error: Settings unavailable',
+            'Error: Issuance unavailable',
+        ]);
+        console.log(
+            'A2A settings: publications, pending navigation, token recovery/dismissal, and failure/retry passed.',
+        );
     } finally {
         window.destroy();
         await server.close();
