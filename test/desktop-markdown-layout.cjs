@@ -46,6 +46,10 @@ async function run() {
             'Task line ' + (line + 1) + ' — ' + 'long-path-segment-'.repeat(8)).join('\\n')];
         const view = {
             status: 'live',
+            display: { activeSubagents: {
+                'delegate-0': { agentType: 'generic', task: tasks[0], status: 'completed' },
+                'delegate-1': { agentType: 'generic', task: tasks[1], status: 'completed', result: 'Earlier output.' },
+            } },
             messages: tasks.map((task, index) => ({
                 id: 'message-' + index, role: 'assistant', createdAt: new Date(0),
                 content: { format: 2, parts: [{
@@ -187,6 +191,10 @@ async function run() {
         assert.ok(taskLayout.longWraps, 'long subagent task lines wrap inside the panel');
         assert.ok(taskLayout.endReachable, 'the last line of a long subagent task is reachable by scrolling');
         console.log('PASS: long subagent tasks wrap and scroll inside the task panel');
+        const finalOutputs = await window.webContents.executeJavaScript(
+            "[...document.querySelectorAll('.htp-subagent')].map((card) => card.querySelector('.htp-md')?.textContent.trim())",
+        );
+        assert.deepEqual(finalOutputs, ['Task complete.', 'Task complete.']);
     } finally {
         window.destroy();
         await server.close();
