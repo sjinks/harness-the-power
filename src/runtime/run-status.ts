@@ -144,7 +144,8 @@ export class RunStatusJournal {
         }
     }
 
-    public begin(session: Session, startEvent = false): Promise<void> {
+    /** Return true only when this call durably reserves a new lifecycle. */
+    public begin(session: Session, startEvent = false): Promise<boolean> {
         const threadId = session.thread.getId();
         if (threadId) {
             this.#sessions.set(threadId, session);
@@ -155,10 +156,10 @@ export class RunStatusJournal {
             session,
             (snapshot) => {
                 if (!startEvent && snapshot.current && session.run.isRunning()) {
-                    return;
+                    return false;
                 }
                 if (snapshot.current?.state === 'running' && snapshot.current.runtimeId === RUNTIME_ID) {
-                    return;
+                    return false;
                 }
                 if (snapshot.current?.state === 'running') {
                     finish(
@@ -173,6 +174,7 @@ export class RunStatusJournal {
                     startedAt: new Date().toISOString(),
                     state: 'running',
                 };
+                return true;
             },
             startEvent,
         );

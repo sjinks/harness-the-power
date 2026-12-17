@@ -56,6 +56,31 @@ function fixture() {
     };
 }
 
+test('begin reports ownership only for a newly persisted lifecycle', async () => {
+    const f = fixture();
+    assert.equal(await f.journal.begin(f.session), true);
+    const reserved = await f.journal.read(f.session);
+    const writes = f.writes();
+
+    assert.equal(await f.journal.begin(f.session), false, 'an idle speculative reservation is already owned');
+    assert.equal(await f.journal.begin(f.session, true), false, 'agent_start confirms the same reservation');
+    assert.deepEqual(await f.journal.read(f.session), reserved);
+    assert.equal(f.writes(), writes, 'no-op begins must not write metadata');
+
+    f.journal.event(f.session, { type: 'agent_end', reason: 'suspended' });
+    const suspended = await f.journal.read(f.session);
+    f.running(true);
+    assert.equal(await f.journal.begin(f.session), false, 'native execution owns the existing suspended lifecycle');
+    assert.deepEqual(await f.journal.read(f.session), suspended);
+
+    f.running(false);
+    assert.equal(await f.journal.begin(f.session), true, 'a new idle dispatch owns its replacement reservation');
+    const next = await f.journal.read(f.session);
+    assert.notEqual(next.current.id, suspended.current.id);
+    assert.equal(next.current.state, 'running');
+    assert.deepEqual(next.stops, []);
+});
+
 for (const activity of ['run', 'approval', 'suspension']) {
     test(`legacy status recovery does not overwrite new ${activity} activity`, async () => {
         const f = fixture();
@@ -499,7 +524,7 @@ for (const refresh of ['read', 'flush']) {
             await f.journal.flush();
         }
         assert.deepEqual(f.values.get(RUN_STATUS_KEY), stopped);
-        await f.journal.begin(f.session);
+        assert.equal(await f.journal.begin(f.session), true, 'only the acknowledged retry owns a reservation');
         const started = await f.journal.read(f.session);
         assert.equal(started.current.state, 'running');
         assert.notEqual(started.current.id, stopped.current.id);
