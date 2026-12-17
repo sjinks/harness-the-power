@@ -1633,6 +1633,12 @@ button {
     border-inline-start: 2px solid var(--cyber-violet-500, var(--htp-accent-700));
 }
 
+.htp-subagent__model {
+    max-width: 40%;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+}
+
 .htp-subagent__tools {
     list-style: none;
 }

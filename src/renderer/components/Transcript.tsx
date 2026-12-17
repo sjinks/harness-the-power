@@ -306,7 +306,8 @@ function SubagentUsageList({ agents }: { readonly agents: SubagentUsage[] }): Re
         <ul>
             {agents.map((agent, index) => (
                 <li key={index}>
-                    {agent.name} · {tokenSummary(agent.usage) || 'Usage unavailable'}
+                    {agent.name}
+                    {agent.modelId && <> · {agent.modelId}</>} · {tokenSummary(agent.usage) || 'Usage unavailable'}
                     {agent.children.length > 0 && <SubagentUsageList agents={agent.children} />}
                 </li>
             ))}
@@ -322,6 +323,7 @@ function SubagentCard({
     readonly state: {
         agentType?: string;
         displayName?: string;
+        modelId?: string;
         task: string;
         status: string;
         toolCalls?: { name: string; isError?: boolean }[];
@@ -332,6 +334,7 @@ function SubagentCard({
     readonly stats?: SubagentUsage;
 }): React.ReactNode {
     const name = state.displayName ?? (state.agentType === 'explore' ? 'Explorer' : state.agentType);
+    const modelId = state.modelId ?? stats?.modelId;
     const result = state.result ?? state.textDelta;
     const tokens = tokenSummary(stats?.usage);
     return (
@@ -348,6 +351,11 @@ function SubagentCard({
                     <span className="htp-tool__name htp-truncate" title={name}>
                         {name}
                     </span>
+                    {modelId && (
+                        <span className="htp-subagent__model htp-text-muted htp-truncate" title={modelId}>
+                            {modelId}
+                        </span>
+                    )}
                     <span className="htp-tool__summary">{truncate(state.task, 120)}</span>
                     {state.toolCalls && state.toolCalls.length > 0 && (
                         <span className="htp-text-muted">{state.toolCalls.length} tool calls</span>

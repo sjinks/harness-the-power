@@ -374,6 +374,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 .filter(({ type }) => type === 'tool-invocation')
                 .find(({ toolInvocation }) => toolInvocation.toolCallId === `call_reasoning_${kind}`)
                 ?.toolInvocation.result;
+            assert.equal(result?.subagentUsage?.modelId, reasoningModel);
             assert.deepEqual(result?.subagentUsage?.usage, {
                 promptTokens: 14,
                 completionTokens: 4,

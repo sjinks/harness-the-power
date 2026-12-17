@@ -782,9 +782,13 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                         ...context,
                                         requestContext: forkContext,
                                     });
-                                    return typeof result === 'object' && result !== null
-                                        ? { ...result, subagentUsage: stats }
-                                        : result;
+                                    if (typeof result !== 'object' || result === null) {
+                                        return result;
+                                    }
+                                    if (!('isError' in result && result.isError)) {
+                                        stats.modelId = modelId;
+                                    }
+                                    return { ...result, subagentUsage: stats };
                                 }
                                 return execute.call(subagent, input, context);
                             },
@@ -938,6 +942,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const nestedHost: NestedSubagentHost = {
         controllerTools: () => Object.fromEntries(inputs.hooks.patchTools(controllerTools)) as ToolsInput,
         workspace: () => workspace,
+        userSkillDirs,
         mastra: () => agent.getMastraInstance(),
         modelId: (definition, requestContext) => subagentModel(definition.defaultModelId, requestContext),
         genericProcessors: instructionProcessors,

@@ -36,6 +36,8 @@ export interface NestedSubagentHost {
     controllerTools: () => ToolsInput;
     /** The workspace of the controller, whose tools a subagent uses. */
     workspace: () => Workspace | undefined;
+    /** The enabled user skills of the controller, merged with workspace skills by the agent. */
+    userSkillDirs: string[];
     /** The controller's Mastra, which a run has to be registered with to reach the model gateways. */
     mastra: () => Mastra | undefined;
     /** The model a subagent runs on: the one its definition names, else the one the run that started it uses. */
@@ -194,6 +196,7 @@ async function runSubagent(
     if (reasoningEffort !== undefined) {
         validateEffort(modelId, reasoningEffort);
     }
+    stats.modelId = modelId;
     const reasoningOptions = reasoningProviderOptions(modelId, { modelId, effort: reasoningEffort });
     const affinity = chatGptAffinity(modelId, requestContext);
     const providerOptions = affinity ? { ...reasoningOptions, htp: { chatGptSessionId: affinity } } : reasoningOptions;
@@ -227,6 +230,7 @@ async function runSubagent(
         model: modelId,
         tools,
         workspace,
+        skills: host.userSkillDirs,
         skillsFormat: 'markdown',
         mastra: host.mastra(),
         inputProcessors: generic ? [...host.genericProcessors, skillsGuidance] : [skillsGuidance],
