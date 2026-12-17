@@ -103,8 +103,8 @@ function controllerLinkOf(context: RequestContext): AgentControllerRequestContex
 }
 
 /** Nested model calls are outside the main transcript and can reuse its tool call IDs. */
-function callIdOf(context: ToolExecuteContext<unknown>, nested: boolean): string {
-    const toolCallId = (context as { agent?: { toolCallId?: unknown } }).agent?.toolCallId;
+function callIdOf(context: ToolExecuteContext<unknown> | null | undefined, nested: boolean): string {
+    const toolCallId = (context as { agent?: { toolCallId?: unknown } } | null | undefined)?.agent?.toolCallId;
     return !nested && typeof toolCallId === 'string' && toolCallId ? toolCallId : `subagent:${randomUUID()}`;
 }
 
@@ -176,6 +176,7 @@ async function runSubagent(
     host: NestedSubagentHost,
     context: ToolExecuteContext<unknown>,
     stats: SubagentUsage,
+    toolCallId: string,
 ): Promise<string> {
     const { task, reasoningEffort } = input;
     const parent = requestContextOf(context);
@@ -238,7 +239,6 @@ async function runSubagent(
     });
     const link = controllerLinkOf(requestContext);
     const emit = (event: AgentControllerEvent): void => link?.emitEvent?.(event);
-    const toolCallId = callIdOf(context, starter.isSubagent);
     const agentType = definition.id;
     const startedAt = Date.now();
     emit({ type: 'subagent_start', toolCallId, agentType, task, modelId, forked: false });
@@ -311,10 +311,11 @@ export async function runFreshSubagent(
     input: FreshSubagentInput,
     host: NestedSubagentHost,
     context: ToolExecuteContext<unknown>,
+    toolCallId = callIdOf(context, starter.isSubagent),
 ): Promise<{ content: string; isError: boolean; subagentUsage: SubagentUsage }> {
     const stats = subagentUsage(definition.name);
     try {
-        const content = await runSubagent(starter, definition, input, host, context, stats);
+        const content = await runSubagent(starter, definition, input, host, context, stats, toolCallId);
         return { content, isError: false, subagentUsage: stats };
     } catch (error) {
         return {
@@ -367,6 +368,8 @@ export function createNestedSubagentTool(
                     isError: true,
                 };
             }
+            // A stop hook can call start again for the same tool invocation.
+            const toolCallId = callIdOf(context, starter.isSubagent);
             const start: Execute = async (args, context) => {
                 // The hooks may add context in front of the task, so it is read from the arguments they pass on.
                 const passed: { task?: unknown; modelId?: unknown; reasoningEffort?: unknown } =
@@ -382,6 +385,7 @@ export function createNestedSubagentTool(
                     },
                     host,
                     context as ToolExecuteContext<unknown>,
+                    toolCallId,
                 );
             };
             // Mastra runs a subagent's steps without the hooks processor, so a nested start runs the hooks itself.
