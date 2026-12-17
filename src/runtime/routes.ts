@@ -354,9 +354,12 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         }),
 
         route('/htp/settings', 'GET', async (c) => c.json(services.settings.get())),
-        route('/htp/settings', 'PUT', async (c) =>
-            c.json(services.settings.update(await body<Partial<AppSettings>>(c))),
-        ),
+        route('/htp/settings', 'PUT', async (c) => {
+            const { expectedTemporaryDirectory, ...patch } = await body<
+                Partial<AppSettings> & { expectedTemporaryDirectory?: string }
+            >(c);
+            return c.json(services.settings.update(patch, expectedTemporaryDirectory));
+        }),
         route('/htp/settings/telegram', 'GET', async (c) => c.json(services.telegram.view())),
         route('/htp/settings/telegram', 'PUT', async (c) =>
             c.json(await services.telegram.configure(await body<object>(c))),

@@ -495,6 +495,8 @@ export interface AppSettings extends ExecutionSettings {
     allowTemporaryDirectoryAccess?: boolean;
     /** Runtime status returned by the settings API. */
     temporaryDirectoryAvailable?: boolean;
+    /** Canonical host path shown before approval. Omitted when unavailable. */
+    temporaryDirectoryPath?: string;
     defaultModelId?: string;
     /** Verified provider-qualified choice decision model; absent disables classification. */
     classifierModelId?: string | null;

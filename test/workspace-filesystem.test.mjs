@@ -33,7 +33,7 @@ test('temporary directory access grants live read/write access to every workspac
     await assert.rejects(view(), { name: 'PermissionError' });
     await assert.rejects(write(), { name: 'PermissionError' });
 
-    settings.update({ externalFolderGrants: [grant], allowTemporaryDirectoryAccess: true });
+    settings.update({ externalFolderGrants: [grant], allowTemporaryDirectoryAccess: true }, await realpath(tmpdir()));
     assert.equal(new SettingsStore(settingsPath).get().allowTemporaryDirectoryAccess, true);
     assert.deepEqual(settings.externalFoldersFor(project), [
         { workspacePath: project, path: await realpath(tmpdir()), access: 'write' },
@@ -56,7 +56,7 @@ test('an unavailable temp directory suspends access and preserves the saved pref
     const moved = join(dirname(project), 'moved');
     await mkdir(temp);
     const settings = new SettingsStore(settingsPath, temp);
-    settings.update({ allowTemporaryDirectoryAccess: true });
+    settings.update({ allowTemporaryDirectoryAccess: true }, temp);
     await rename(temp, moved);
 
     const reopened = new SettingsStore(settingsPath, temp);
@@ -79,7 +79,7 @@ test('a different canonical temp directory requires renewed approval, including 
     const temp = join(dirname(project), 'temporary');
     await mkdir(temp);
     const settings = new SettingsStore(settingsPath, temp);
-    settings.update({ allowTemporaryDirectoryAccess: true });
+    settings.update({ allowTemporaryDirectoryAccess: true }, temp);
     await rename(temp, join(docs, 'old-temp'));
     const withoutDirectory = new SettingsStore(settingsPath, temp);
     await symlink(other, temp, process.platform === 'win32' ? 'junction' : 'dir');
@@ -91,7 +91,10 @@ test('a different canonical temp directory requires renewed approval, including 
     }
     const reopened = new SettingsStore(settingsPath, temp);
     reopened.update({ allowTemporaryDirectoryAccess: false });
-    reopened.update({ allowTemporaryDirectoryAccess: true });
+    assert.equal(reopened.get().temporaryDirectoryPath, other);
+    assert.throws(() => reopened.update({ allowTemporaryDirectoryAccess: true }, temp), { status: 409 });
+    assert.deepEqual(reopened.externalFoldersFor(project), []);
+    reopened.update({ allowTemporaryDirectoryAccess: true }, other);
     assert.deepEqual(new SettingsStore(settingsPath, temp).externalFoldersFor(project), [
         { workspacePath: project, path: other, access: 'write' },
     ]);

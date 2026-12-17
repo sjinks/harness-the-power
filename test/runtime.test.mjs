@@ -703,7 +703,26 @@ describe('agent runtime', () => {
         try {
             assert.deepEqual(await externalTurn('write', readOnlyFile, true), ['call-external-write:error']);
             assert.equal(readFileSync(readOnlyFile, 'utf8'), 'read-only fixture');
-            await runtime.call('PUT', '/htp/settings', { allowTemporaryDirectoryAccess: true });
+            const { temporaryDirectoryPath } = await runtime.call('GET', '/htp/settings');
+            assert.equal(temporaryDirectoryPath, realpathSync(tmpdir()));
+            assert.equal(
+                (
+                    await runtime.call(
+                        'PUT',
+                        '/htp/settings',
+                        {
+                            allowTemporaryDirectoryAccess: true,
+                            expectedTemporaryDirectory: readOnlyFolder,
+                        },
+                        { raw: true },
+                    )
+                ).status,
+                409,
+            );
+            await runtime.call('PUT', '/htp/settings', {
+                allowTemporaryDirectoryAccess: true,
+                expectedTemporaryDirectory: temporaryDirectoryPath,
+            });
             assert.deepEqual(await externalTurn('write', readOnlyFile, true), ['call-external-write:ok']);
             assert.equal(readFileSync(readOnlyFile, 'utf8'), 'external-file fixture');
             assert.deepEqual(await externalTurn('edit', readOnlyFile, true), ['call-external-edit:ok']);
