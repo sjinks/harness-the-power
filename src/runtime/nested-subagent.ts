@@ -13,6 +13,7 @@ import { type Workspace, createWorkspaceTools } from '@mastra/core/workspace';
 import { z } from 'zod';
 import type { SubagentUsage } from '../shared/token-usage.js';
 import { createChatGptAffinity } from './chatgpt-affinity.js';
+import { NATIVE_EXECUTION_MAX_STEPS } from './execution-progress.js';
 import {
     type AgentScope,
     type CallScope,
@@ -43,6 +44,7 @@ export interface NestedSubagentHost {
     mastra: () => Mastra | undefined;
     /** The model a subagent runs on: the one its definition names, else the one the run that started it uses. */
     modelId: (definition: AgentControllerSubagent, requestContext: RequestContext) => string | undefined;
+    executionMaxSteps: () => number;
     genericWorkspaceTools: (starter: DelegatingAgent, requestContext: RequestContext) => Promise<string[]>;
     genericProcessors: InputProcessor[];
     /** The hooks of a `subagent` call, which a nested start runs itself. */
@@ -69,7 +71,17 @@ export interface FreshSubagentInput {
     task: string;
     modelId?: string;
     reasoningEffort?: string;
+    maxSteps?: number;
 }
+
+export const subagentMaxSteps = z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe(
+        'Maximum model steps for a fresh run. Can lower the configured limit. Custom agents default to the session step budget.',
+    );
 
 function messageOf(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -177,7 +189,7 @@ async function runSubagent(
     context: ToolExecuteContext<unknown>,
     stats: SubagentUsage,
     toolCallId: string,
-): Promise<string> {
+): Promise<{ content: string; isError: boolean }> {
     const { task, reasoningEffort } = input;
     const parent = requestContextOf(context);
     const requestContext = runContext(parent, starter, definition);
@@ -239,14 +251,22 @@ async function runSubagent(
     });
     const link = controllerLinkOf(requestContext);
     const emit = (event: AgentControllerEvent): void => link?.emitEvent?.(event);
+    const configuredMaxSteps = definition.maxSteps ?? host.executionMaxSteps();
+    const maxSteps = Math.min(
+        configuredMaxSteps || NATIVE_EXECUTION_MAX_STEPS,
+        input.maxSteps ?? NATIVE_EXECUTION_MAX_STEPS,
+    );
     const agentType = definition.id;
     const startedAt = Date.now();
     emit({ type: 'subagent_start', toolCallId, agentType, task, modelId, forked: false });
     let partial = '';
+    let steps = 0;
+    let stopCause: string | undefined;
+    let finishReason: string | undefined;
     try {
         const abortSignal = scopeOf(parent).signal;
         const response = await run.stream(task, {
-            maxSteps: definition.maxSteps ?? (definition.stopWhen ? undefined : 50),
+            maxSteps,
             stopWhen: definition.stopWhen,
             abortSignal,
             requireToolApproval: false,
@@ -256,8 +276,12 @@ async function runSubagent(
         });
         for await (const chunk of response.fullStream) {
             if (chunk.type === 'step-finish') {
+                steps++;
                 const payload: Partial<typeof chunk.payload> = chunk.payload;
                 addModelUsage(stats.usage, payload.output?.usage);
+            } else if (chunk.type === 'finish') {
+                stopCause = chunk.payload.stopCause;
+                finishReason = chunk.payload.stepResult.reason;
             } else if (chunk.type === 'text-delta') {
                 partial += chunk.payload.text;
                 emit({ type: 'subagent_text_delta', toolCallId, agentType, textDelta: chunk.payload.text });
@@ -280,18 +304,26 @@ async function runSubagent(
                 });
             }
         }
-        const text = abortSignal?.aborted
-            ? abortedText(partial)
-            : (await response.getFullOutput()).text || partial || 'The subagent returned no text.';
+        const aborted = abortSignal?.aborted;
+        const output = aborted ? abortedText(partial) : (await response.getFullOutput()).text || partial;
+        const exhausted = !aborted && stopCause === 'max_steps';
+        const reason = [stopCause, finishReason].filter(Boolean).join(', ') || 'unknown';
+        let text = output || `The subagent returned no text (observed steps: ${steps}, stop reason: ${reason}).`;
+        if (exhausted) {
+            text = `The subagent reached its ${maxSteps}-step limit (observed steps: ${steps}).`;
+            if (output) {
+                text += `\n\nPartial output:\n${output}`;
+            }
+        }
         emit({
             type: 'subagent_end',
             toolCallId,
             agentType,
             result: text,
-            isError: false,
+            isError: exhausted,
             durationMs: Date.now() - startedAt,
         });
-        return text;
+        return { content: text, isError: exhausted };
     } catch (error) {
         emit({
             type: 'subagent_end',
@@ -315,8 +347,8 @@ export async function runFreshSubagent(
 ): Promise<{ content: string; isError: boolean; subagentUsage: SubagentUsage }> {
     const stats = subagentUsage(definition.name);
     try {
-        const content = await runSubagent(starter, definition, input, host, context, stats, toolCallId);
-        return { content, isError: false, subagentUsage: stats };
+        const result = await runSubagent(starter, definition, input, host, context, stats, toolCallId);
+        return { ...result, subagentUsage: stats };
     } catch (error) {
         return {
             content: `Subagent "${definition.name}" failed: ${messageOf(error)}`,
@@ -359,6 +391,7 @@ export function createNestedSubagentTool(
                     'Exact provider-qualified model ID; call list_subagent_models for choices. If omitted, use the agent file model, otherwise the session model.',
                 ),
             reasoningEffort: subagentReasoningEffort,
+            maxSteps: subagentMaxSteps,
         }),
         execute: async (input, context: ToolExecuteContext<unknown> | null | undefined) => {
             const definition = mayStart.find((agent) => agent.id === input.agentType);
@@ -382,6 +415,7 @@ export function createNestedSubagentTool(
                         modelId: typeof passed.modelId === 'string' ? passed.modelId : undefined,
                         reasoningEffort:
                             typeof passed.reasoningEffort === 'string' ? passed.reasoningEffort : undefined,
+                        maxSteps: input.maxSteps,
                     },
                     host,
                     context as ToolExecuteContext<unknown>,

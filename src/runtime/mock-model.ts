@@ -287,6 +287,27 @@ const SCENARIOS: Record<string, Scenario> = {
         args: { agentType: 'agent:reviewer', task: '[mock:delegate] Review the change.' },
         reply: (output) => `The subagent answered: ${asText(output).trim()}`,
     },
+    'subagent-one-step': {
+        tool: 'subagent',
+        args: { agentType: 'agent:reviewer', task: '[mock:delegate] Review the change.', maxSteps: 1 },
+        reply: asText,
+    },
+    'subagent-nested-one-step': {
+        tool: 'subagent',
+        args: { agentType: 'agent:delegator', task: '[mock:subagent-one-step]' },
+        reply: asText,
+    },
+    'subagent-long-review': {
+        tool: 'subagent',
+        args: { agentType: 'agent:reviewer', task: '[mock:long-review]' },
+        reply: asText,
+    },
+    'long-review': {
+        tool: 'view',
+        args: { path: 'src/feature/feature.ts' },
+        repeatSteps: 41,
+        reply: () => 'The long review finished.',
+    },
     'builtin-explore': {
         tool: 'subagent',
         args: { agentType: 'explore', task: '[mock:tools]' },

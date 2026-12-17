@@ -55,6 +55,7 @@ import {
     type NestedSubagentHost,
     createNestedSubagentTool,
     runFreshSubagent,
+    subagentMaxSteps,
 } from './nested-subagent.js';
 import {
     REASONING_SETTING,
@@ -326,7 +327,6 @@ function toSubagent(agent: AgentInfo, inputs: ControllerInputs): NestedSubagentD
         name: agent.name,
         description: agent.description || `${agent.name} agent`,
         instructions: () => subagentInstructions(agent, inputs.customizations.instructions),
-        maxSteps: 40,
         scope: agent.scope,
     };
     if (allowed) {
@@ -715,6 +715,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 'Copy the parent conversation when the agent supports forking. Generic and Explorer always start fresh.',
             ),
         reasoningEffort: subagentReasoningEffort,
+        maxSteps: subagentMaxSteps,
     });
     // These callbacks are registered before construction completes and run only after the bindings are ready.
     const bindings: { nestedHost?: NestedSubagentHost; controller?: AgentController<HarnessState> } = {};
@@ -775,6 +776,12 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                         bindings.nestedHost,
                                         toolContext as ToolExecuteContext<unknown>,
                                     );
+                                }
+                                if (input.maxSteps !== undefined) {
+                                    return {
+                                        content: 'maxSteps is supported only for fresh subagent runs.',
+                                        isError: true,
+                                    };
                                 }
                                 if (input.forked && toolContext.requestContext instanceof RequestContext) {
                                     const forkContext = new RequestContext(toolContext.requestContext.entries());
@@ -955,6 +962,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         userSkillDirs,
         mastra: () => agent.getMastraInstance(),
         modelId: (definition, requestContext) => subagentModel(definition.defaultModelId, requestContext),
+        executionMaxSteps: () => (inputs.executionSettings?.() ?? DEFAULT_EXECUTION_SETTINGS).executionMaxSteps,
         genericProcessors: instructionProcessors,
         genericWorkspaceTools: async (starter, requestContext) => {
             const { sessionId, modeId } = scopeOf(requestContext);
