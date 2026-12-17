@@ -29,6 +29,8 @@ export interface A2aStatus {
 
 export interface A2aSettingsView extends A2aStatus {
     url: string | null;
+    /** Storage could not initialize; local deletion is blocked until recovery. */
+    storageUnavailable?: boolean;
 }
 
 export interface A2aConfiguration {

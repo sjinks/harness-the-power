@@ -63,6 +63,12 @@
 - Binding updates affect only new messages. Existing task ownership, deduplication, saved results, and cancellation remain unchanged. An identical message ID still returns its original task even after rebinding or agent deletion. Cancellation requires the original trusted workspace/session, not continued availability of the configured agent.
 - Public protocol cards and task responses do not expose the internal agent ID; it is present in local administrative publication status.
 
+### Publication and caller limits
+
+- At most 64 publications may be active at once. Unpublishing frees a slot; updating an active publication does not consume another slot. Reactivating an inactive publication requires a free slot, just like publishing a new ID.
+- At most 256 caller credentials may be non-revoked at once. Revoking a credential frees a slot for rotation; repeated revocation does not free additional slots.
+- Inactive publications and revoked caller metadata remain persisted and do not count toward these caps, including after restart. Publication IDs remain bound to their original workspace, and revoked credentials remain unauthorized. These are concurrent access limits, not lifetime publication or credential quotas.
+
 ### Retention and local deletion
 
 - At most 4,096 full task rows are retained, including at most 16 active tasks. Before admitting a new task at the full-result bound, the oldest terminal rows (by reservation order) are compacted into durable deduplication tombstones; active tasks are never evicted. This is a result-retention bound, not a lifetime execution quota.

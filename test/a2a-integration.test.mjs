@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -103,6 +103,50 @@ test('corrupt A2A storage leaves local sessions available and settings can recov
     assert.equal((await request(recovered.url, cardPath, { token: caller.token })).status, 200);
 });
 
+// Regression: disabled, corrupt protocol storage needs an explicit local recovery path without losing conversations.
+test('confirmed reset archives unavailable A2A storage and restores conversation deletion', async (t) => {
+    const { runtime, workspacePath, dataDir } = await fixture(t, { corruptA2aStorage: true });
+    const failed = await manage(runtime, 'GET');
+    assert.equal(failed.enabled, false);
+    assert.equal(failed.storageUnavailable, true);
+    await runtime.call('POST', '/htp/workspaces/open', { path: workspacePath, trusted: true });
+    const session = await runtime.call('POST', '/htp/sessions', { workspacePath });
+    const deletionPath = `/htp/sessions/${session.id}?workspace=${encodeURIComponent(workspacePath)}`;
+    assert.equal((await runtime.call('DELETE', deletionPath, undefined, { raw: true })).status, 503);
+
+    for (const confirmation of [undefined, 'reset a2a storage', 'RESET A2A STORAGE ']) {
+        const rejected = await runtime.call('POST', `${adminPath}/reset`, { confirmation }, { raw: true });
+        assert.equal(rejected.status, 400);
+        assert.equal(await readFile(join(dataDir, 'a2a.db'), 'utf8'), 'Not a SQLite database');
+    }
+
+    const reset = await manage(runtime, 'POST', `${adminPath}/reset`, { confirmation: 'RESET A2A STORAGE' });
+    assert.equal(reset.enabled, false);
+    assert.equal(reset.status, 'off');
+    assert.equal(reset.url, null);
+    assert.notEqual(reset.storageUnavailable, true);
+    assert.deepEqual(reset.publications, []);
+    assert.deepEqual(reset.callers, []);
+    const archives = (await readdir(dataDir)).filter((name) => name.startsWith('a2a-reset-'));
+    assert.equal(archives.length, 1);
+    assert.equal(await readFile(join(dataDir, archives[0], 'a2a.db'), 'utf8'), 'Not a SQLite database');
+    const sessions = await runtime.call('GET', `/htp/sessions?workspace=${encodeURIComponent(workspacePath)}`);
+    assert.ok(sessions.some((entry) => entry.id === session.id));
+    assert.equal((await runtime.call('DELETE', deletionPath, undefined, { raw: true })).status, 200);
+
+    const duplicate = await runtime.call(
+        'POST',
+        `${adminPath}/reset`,
+        { confirmation: 'RESET A2A STORAGE' },
+        { raw: true },
+    );
+    assert.equal(duplicate.status, 409);
+    assert.deepEqual(
+        (await readdir(dataDir)).filter((name) => name.startsWith('a2a-reset-')),
+        archives,
+    );
+});
+
 // Regression: framework-public routes must not make any A2A administration operation public.
 test('runtime A2A defaults to off and every administrative endpoint requires the local bearer', async (t) => {
     const { runtime, workspacePath } = await fixture(t);
@@ -118,6 +162,7 @@ test('runtime A2A defaults to off and every administrative endpoint requires the
     const operations = [
         { method: 'GET', path: adminPath },
         { method: 'PUT', path: adminPath, body: configuration },
+        { method: 'POST', path: `${adminPath}/reset`, body: { confirmation: 'RESET A2A STORAGE' } },
         {
             method: 'POST',
             path: `${adminPath}/publications`,

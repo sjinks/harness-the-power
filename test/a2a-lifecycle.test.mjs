@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -9,8 +9,143 @@ import { pathToFileURL } from 'node:url';
 import { createClient } from '@libsql/client';
 import { A2aService } from '../dist/runtime/a2a.js';
 import { A2aLedger } from '../dist/runtime/a2a-ledger.js';
+import { RunStatusJournal } from '../dist/runtime/run-status.js';
+import { startRuntime } from '../dist/runtime/runtime.js';
 
 const { Request, ReadableStream, TextEncoder } = globalThis;
+
+test('final dispatch rejection settles the real workspace run journal without weakening the guard', async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'htp-a2a-dispatch-status-'));
+    const workspacePath = join(directory, 'workspace');
+    await mkdir(workspacePath);
+    const env = { HOME: directory, COPILOT_HOME: directory, HTP_MOCK_MODEL: '1' };
+    const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+    Object.assign(process.env, env);
+    let runtime;
+    t.after(async () => {
+        try {
+            await runtime?.shutdown();
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+            for (const [key, value] of Object.entries(previous)) {
+                if (value === undefined) {
+                    delete process.env[key];
+                } else {
+                    process.env[key] = value;
+                }
+            }
+        }
+    });
+    // Replace only remote catalog discovery and the native handoff; preparation and journal storage stay real.
+    const originalFetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', (url, init) => {
+        const hostname = new URL(typeof url === 'string' || url instanceof URL ? url : url.url).hostname;
+        return hostname === '127.0.0.1' || hostname === 'localhost'
+            ? originalFetch(url, init)
+            : Promise.resolve(globalThis.Response.json({ providers: {} }));
+    });
+    runtime = await startRuntime({
+        token: 'dispatch-status-fixture',
+        rendererOrigin: 'http://localhost',
+        dataDir: directory,
+        appRoot: directory,
+    });
+    const manager = runtime.services.workspaces;
+    const workspace = await manager.open(workspacePath, { trusted: true });
+
+    for (const scenario of ['guard rejection', 'cancellation after begin', 'rejection during live run']) {
+        await t.test(scenario, async (t) => {
+            const created = await manager.createSession({ workspacePath, modelId: 'mock/scripted' });
+            const session = await workspace.built.controller.getSession(created.id);
+            const journal = new RunStatusJournal(assert.fail);
+            const live = scenario === 'rejection during live run';
+            if (live) {
+                await journal.begin(session);
+                t.mock.method(session.run, 'isRunning', () => true);
+            }
+            let began;
+            let guardCalls = 0;
+            let nativeCalls = 0;
+            let microtaskPassed = false;
+            t.mock.method(session, 'sendMessage', async () => {
+                assert.equal(microtaskPassed, false, 'no await may separate the final guard and native handoff');
+                nativeCalls++;
+            });
+            const begin = RunStatusJournal.prototype.begin;
+            t.mock.method(RunStatusJournal.prototype, 'begin', async function (...args) {
+                await begin.apply(this, args);
+                began = await journal.read(session);
+                if (scenario === 'cancellation after begin') {
+                    manager.abortRouting(created.id);
+                }
+            });
+            const rejection = new Error('Fixture authorization changed');
+            await assert.rejects(
+                manager.sendMessage(
+                    workspacePath,
+                    created.id,
+                    'Rejected task',
+                    {
+                        beforeDispatch() {
+                            guardCalls++;
+                            assert.equal(began.current.state, 'running', 'guard runs after the durable begin');
+                            throw rejection;
+                        },
+                    },
+                    false,
+                    false,
+                ),
+                scenario === 'cancellation after begin' ? /dispatch was cancelled/u : (error) => error === rejection,
+            );
+            assert.equal(nativeCalls, 0);
+            assert.equal(manager.dispatchGeneration(session), 0);
+            assert.equal(guardCalls, scenario === 'cancellation after begin' ? 0 : 1);
+            const status = await manager.runStatus(workspace, created.id);
+            assert.equal(status.current.id, began.current.id);
+            if (live) {
+                assert.equal(status.current.state, 'running', 'rejecting a new turn must not finish native work');
+                assert.deepEqual(status.stops, []);
+                return;
+            }
+            assert.equal(status.current.state, 'stopped');
+            assert.equal(status.stops.at(-1).kind, 'failed');
+            assert.equal(status.stops.at(-1).reason, 'Message dispatch was rejected before execution.');
+            assert.equal(status.stops.at(-1).id, status.current.id);
+            assert.deepEqual(
+                await new RunStatusJournal(assert.fail).read(session),
+                status,
+                'a fresh journal sees the persisted stop',
+            );
+
+            // A later authorized turn gets a new lifecycle, retaining the rejected turn's diagnostic.
+            t.mock.restoreAll();
+            t.mock.method(session, 'sendMessage', async () => {
+                assert.equal(microtaskPassed, false);
+                nativeCalls++;
+            });
+            await manager.sendMessage(
+                workspacePath,
+                created.id,
+                'Authorized task',
+                {
+                    beforeDispatch() {
+                        globalThis.queueMicrotask(() => {
+                            microtaskPassed = true;
+                        });
+                    },
+                },
+                false,
+                false,
+            );
+            const next = await manager.runStatus(workspace, created.id);
+            assert.equal(nativeCalls, 1);
+            assert.equal(manager.dispatchGeneration(session), 1);
+            assert.equal(next.current.state, 'running');
+            assert.notEqual(next.current.id, status.current.id);
+            assert.deepEqual(next.stops, status.stops);
+        });
+    }
+});
 
 /** Minimal controlled HtP boundary for persistence failures and deliberately ordered late events. */
 async function fixture(t) {

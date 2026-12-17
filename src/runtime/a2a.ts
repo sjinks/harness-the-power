@@ -260,7 +260,8 @@ export class A2aService {
             if (existing && existing.workspacePath !== publication.workspacePath) {
                 throw new RouteError('A publication ID cannot be reassigned to a different workspace.', 400);
             }
-            if (!existing && this.#metadata.publications.length >= A2A_LIMITS.publications) {
+            const activePublications = this.#metadata.publications.filter((candidate) => candidate.active).length;
+            if (!existing?.active && activePublications >= A2A_LIMITS.publications) {
                 throw new RouteError('A2A publication capacity reached.', 400);
             }
             const publications = this.#metadata.publications.filter((candidate) => candidate.id !== publication.id);
@@ -297,7 +298,8 @@ export class A2aService {
             ) {
                 throw new RouteError('Caller allowlist must name published agents.', 400);
             }
-            if (this.#metadata.callers.length >= A2A_LIMITS.callers) {
+            const activeCallers = this.#metadata.callers.filter((caller) => !caller.revoked).length;
+            if (activeCallers >= A2A_LIMITS.callers) {
                 throw new RouteError('A2A caller capacity reached.', 400);
             }
             const token = `htp_a2a_${randomBytes(32).toString('base64url')}`;
