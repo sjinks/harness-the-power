@@ -1,6 +1,5 @@
 // End-to-end tests of the agent runtime process: its HTTP surface, the controller sessions behind it, and the
 // Copilot-compatible configuration it picks up from a workspace and from the user's home.
-import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
     existsSync,
@@ -17,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { queuedMessageId } from '../dist/shared/queued-messages.js';
 import { createWorkspace } from './helpers/fixture.mjs';
 import { delay, observe, startRuntime } from './helpers/runtime.mjs';
 
@@ -494,13 +494,33 @@ describe('agent runtime', () => {
         }
     });
 
+    it('rejects malformed and misplaced queued-message IDs', async () => {
+        const session = await newSession({ workspacePath: undefined });
+        const url = `/htp/sessions/${session.id}`;
+        const id = queuedMessageId();
+        const send = (patch) =>
+            runtime.call('POST', `${url}/messages`, { content: 'Fixture', ...patch }, { raw: true });
+        for (const patch of [
+            { queue: true, queuedMessageId: 'invalid' },
+            { queuedMessageId: id },
+            { queue: true, queuedMessageId: id.replace(/^htp/u, 'other') },
+        ]) {
+            const result = await send(patch);
+            assert.equal(result.status, 400);
+            assert.match(result.body.error, /Invalid queued message ID/);
+        }
+        const deleted = await runtime.call('DELETE', `${url}/queued-messages/invalid`, undefined, { raw: true });
+        assert.equal(deleted.status, 400);
+        assert.match(deleted.body.error, /Invalid queued message ID/);
+    });
+
     it('cancels and steers non-head queued messages while delivering the retained messages in order', async () => {
         controllerId ??= (await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root })).controllerId;
         const session = await newSession();
         const observed = observe(runtime.client, controllerId, session.id);
         const endpoint = `/htp/sessions/${session.id}/messages`;
         const workspacePath = workspace.root;
-        const ids = Array.from({ length: 4 }, () => `htp-follow-up-${randomUUID()}`);
+        const ids = Array.from({ length: 4 }, queuedMessageId);
         const [first, cancelled, promoted, remaining] = ids;
         const sharedText = 'Identical follow-up fixture';
         const steer = (content = sharedText) =>
@@ -582,19 +602,19 @@ describe('agent runtime', () => {
         controllerId ??= (await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root })).controllerId;
         const session = await newSession();
         const observed = observe(runtime.client, controllerId, session.id);
-        const queuedMessageId = `htp-follow-up-${randomUUID()}`;
+        const id = queuedMessageId();
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                 workspacePath: workspace.root,
                 content: 'Idle follow-up fixture',
                 queue: true,
-                queuedMessageId,
+                queuedMessageId: id,
             });
-            await observed.waitFor((event) => event.type === 'message_start' && event.message.id === queuedMessageId);
+            await observed.waitFor((event) => event.type === 'message_start' && event.message.id === id);
             await observed.waitFor((event) => event.type === 'agent_end' && event.reason === 'complete');
             const response = await runtime.call(
                 'DELETE',
-                `/htp/sessions/${session.id}/queued-messages/${queuedMessageId}?workspace=${encode(workspace.root)}`,
+                `/htp/sessions/${session.id}/queued-messages/${id}?workspace=${encode(workspace.root)}`,
                 undefined,
                 { raw: true },
             );

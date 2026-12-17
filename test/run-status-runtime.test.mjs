@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { LibSQLStore } from '@mastra/libsql';
 import { CONTINUATION_PROMPT, RUN_STATUS_KEY, currentRunStop } from '../dist/shared/run-status.js';
+import { queuedMessageId } from '../dist/shared/queued-messages.js';
 import { observe, startRuntime } from './helpers/runtime.mjs';
 
 async function fixture(t, nodeArgs = []) {
@@ -23,6 +23,7 @@ async function fixture(t, nodeArgs = []) {
         await rm(home, { recursive: true, force: true });
     });
     return {
+        home,
         dataDir: join(home, 'data'),
         workspace,
         session,
@@ -45,20 +46,53 @@ async function fixture(t, nodeArgs = []) {
 }
 
 test('queued dispatch failures preserve the previous stop and allow undelivered steering to be retried', async (t) => {
-    // Reject only the two named native inputs, before admission. The HTTP runtime, queue and run journal stay real.
+    // Inject named admission failures and one run handoff. The HTTP runtime, queue and run journal stay real.
     const preload = `
         import { Agent } from ${JSON.stringify(import.meta.resolve('@mastra/core/agent'))};
         import { Session } from ${JSON.stringify(import.meta.resolve('@mastra/core/agent-controller'))};
         const queue = Agent.prototype.queueSignal;
+        let rejectAbort = false;
+        let handoffId;
+        let session;
         Agent.prototype.queueSignal = function (signal, target) {
             if (signal.contents === 'Reject queued dispatch') {
                 return { accepted: Promise.reject(new Error('Fixture queue admission failure')) };
             }
+            if (signal.contents === 'Retry steering fixture') rejectAbort = true;
+            if (signal.contents === 'Run-change steering fixture') handoffId = signal.id;
             return queue.call(this, signal, target);
+        };
+        const abort = Session.prototype.abort;
+        const cancel = Agent.prototype.cancelQueuedMessages;
+        Agent.prototype.cancelQueuedMessages = async function (target) {
+            const result = await cancel.call(this, target);
+            if (!result.cancelledSignalIds.includes(handoffId)) return result;
+            handoffId = undefined;
+            const started = Promise.withResolvers();
+            const timeout = AbortSignal.timeout(10000);
+            timeout.addEventListener('abort', () => started.reject(timeout.reason), { once: true });
+            const unsubscribe = session.subscribe((event) => {
+                if (event.type === 'agent_start') started.resolve();
+            });
+            try {
+                await abort.call(session);
+                await started.promise;
+            } finally {
+                unsubscribe();
+            }
+            return result;
+        };
+        Session.prototype.abort = function (...args) {
+            if (rejectAbort) {
+                rejectAbort = false;
+                return Promise.reject(new Error('Fixture interruption failure'));
+            }
+            return abort.apply(this, args);
         };
         const send = Session.prototype.sendSignal;
         let firstSteer = true;
         Session.prototype.sendSignal = function (signal, options) {
+            session = this;
             if (firstSteer && signal.content === 'Retry steering fixture') {
                 firstSteer = false;
                 return { accepted: Promise.reject(new Error('Fixture steering admission failure')) };
@@ -82,7 +116,7 @@ test('queued dispatch failures preserve the previous stop and allow undelivered 
             { raw: true },
         );
     const snapshot = () => f.runtime.call('GET', `/htp/sessions/${f.session.id}/queued-messages${f.query}`);
-    const failedQueue = await send('Reject queued dispatch', true, `htp-follow-up-${randomUUID()}`);
+    const failedQueue = await send('Reject queued dispatch', true, queuedMessageId());
     assert.equal(failedQueue.status, 500);
     assert.equal(currentRunStop(await f.status())?.id, previous.id);
     assert.deepEqual(await snapshot(), []);
@@ -90,11 +124,30 @@ test('queued dispatch failures preserve the previous stop and allow undelivered 
     await f.settings({ executionMaxSteps: 0 });
     await f.send('[mock:slow]');
     await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta');
-    const id = `htp-follow-up-${randomUUID()}`;
+    const id = queuedMessageId();
     const text = 'Retry steering fixture';
     assert.equal((await send(text, true, id)).status, 200);
     assert.equal((await send(text, false, id)).status, 409);
     assert.deepEqual(await snapshot(), [{ id, text, retry: true }]);
+    assert.ok(!observed.events.some((event) => event !== paused && event.type === 'agent_end'));
+    assert.equal((await send(text, false, id)).status, 409);
+    await observed.waitFor((event) => event !== paused && event.type === 'agent_end' && event.reason === 'aborted');
+    assert.deepEqual(await snapshot(), [{ id, text, retry: true }]);
+    const routers = join(f.home, '.agents', 'model-routers');
+    await mkdir(routers, { recursive: true });
+    await writeFile(
+        join(routers, 'retry.model-router.yaml'),
+        'version: 1\ndisplay-name: Retry router\nroutes:\n  - name: retry\n    model: mock/alternate\n',
+    );
+    const selection = await f.runtime.call(
+        'PUT',
+        `/htp/sessions/${f.session.id}/selection${f.query}`,
+        {
+            selection: { kind: 'router', routerId: 'router:retry' },
+        },
+        { raw: true },
+    );
+    assert.equal(selection.status, 200, JSON.stringify(selection.body));
     assert.equal((await send(text, false, id)).status, 200);
     await observed.waitFor(
         (event) =>
@@ -105,6 +158,23 @@ test('queued dispatch failures preserve the previous stop and allow undelivered 
     );
     await observed.waitFor((event) => event !== paused && event.type === 'agent_end' && event.reason === 'complete');
     assert.deepEqual(await snapshot(), []);
+    const routing = await f.runtime.call('GET', `/htp/sessions/${f.session.id}/routing${f.query}`);
+    assert.equal(routing.decision?.routeName, 'retry');
+
+    const since = observed.events.length;
+    await f.send('Old turn [mock:slow]');
+    await observed.waitFor((event) => observed.events.indexOf(event) >= since && event.type === 'agent_start');
+    const moved = queuedMessageId();
+    const retained = queuedMessageId();
+    const toSteer = 'Run-change steering fixture';
+    assert.equal((await send(toSteer, true, moved)).status, 200);
+    assert.equal((await send('Retained turn [mock:slow]', true, retained)).status, 200);
+    const changed = await send(toSteer, false, moved);
+    assert.equal(changed.status, 409);
+    await observed.waitFor((event) => event.type === 'message_start' && event.message.id === retained);
+    assert.deepEqual(await snapshot(), [{ id: moved, text: toSteer, retry: true }]);
+    assert.equal(observed.events.slice(since).filter((event) => event.type === 'agent_end').length, 1);
+    await f.runtime.call('POST', `/htp/sessions/${f.session.id}/abort${f.query}`, {});
 });
 
 for (const scenario of [

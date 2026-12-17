@@ -832,11 +832,16 @@ function FollowUps({
     return (
         <div className="htp-queued">
             <Icon name="clock" size={14} />
-            Queued for after this turn:
+            {items.some(({ retry }) => retry) ? 'Follow-up messages' : 'Queued for after this turn:'}
             {items.map(({ id, text, pending, retry }) => (
                 <span key={id} className="htp-queued__item">
                     <span title={text}>{truncate(text, 80)}</span>
-                    {retry && <span className="htp-text-muted">Steering failed</span>}
+                    {retry && (
+                        <span className="htp-text-muted">
+                            Steering failed. This message will not send automatically. Choose Steer to retry or Cancel
+                            to remove it.
+                        </span>
+                    )}
                     <button
                         type="button"
                         className="cyber-btn cyber-btn--sm cyber-btn--ghost"

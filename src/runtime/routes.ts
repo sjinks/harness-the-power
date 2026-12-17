@@ -30,6 +30,7 @@ import { type RuntimeServices, editableRoots } from './services.js';
 import { type OpenWorkspace, WorkspaceManager } from './workspaces.js';
 import { RouteError, firstNonEmpty, isAllowedPath, isInside } from './util.js';
 import type { ModelSelection } from '../shared/model-router.js';
+import { isQueuedMessageId } from '../shared/queued-messages.js';
 import { saveModelRouter } from './model-router-editor.js';
 import { ROUTER_CLASSIFIER_MODELS, eligibleModelRoutes } from './model-router.js';
 
@@ -93,10 +94,6 @@ function blankToUndefined(value: string | undefined): string | undefined {
 /** The workspace of a request, `undefined` when the query parameter is absent or empty. */
 function queryWorkspace(c: RouteContext): string | undefined {
     return blankToUndefined(c.req.query('workspace'));
-}
-
-function isQueuedMessageId(value: unknown): value is string {
-    return typeof value === 'string' && /^htp-follow-up-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
 }
 
 function workspaceOf(services: RuntimeServices, c: RouteContext): OpenWorkspace {

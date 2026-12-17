@@ -10,6 +10,7 @@ import type { ModelSelection } from '../../shared/model-router';
 import type { ContextWindowUsage } from '../../shared/context-window';
 import type { RunStatusSnapshot } from '../../shared/run-status';
 import { goalMaxRunsFromNative } from '../../shared/execution-limits';
+import { queuedMessageId } from '../../shared/queued-messages';
 import { type Api, ApiError, type SessionRouting } from '../api/client';
 import { errorMessage } from '../lib/format';
 import { isUserMessage, pendingUserMessage, userMessageTextParts } from '../lib/messages';
@@ -593,7 +594,7 @@ export class SessionConnection {
 
     /** Queues a message for after the current turn; sent immediately when the session is idle. */
     public async followUp(content: string): Promise<void> {
-        const id = `htp-follow-up-${crypto.randomUUID()}`;
+        const id = queuedMessageId();
         this.view.set((current) => ({
             queuedMessages: [...current.queuedMessages, { id, text: content, pending: true }],
         }));
@@ -603,6 +604,8 @@ export class SessionConnection {
         } catch (error) {
             this.#removeQueuedMessage(id);
             throw error;
+        } finally {
+            void this.#refreshQueuedMessages();
         }
     }
 
@@ -640,9 +643,10 @@ export class SessionConnection {
                 this.#removeQueuedMessage(id);
             } else {
                 this.#setQueuedMessagePending(id, false);
-                void this.#refreshQueuedMessages();
             }
             throw error;
+        } finally {
+            void this.#refreshQueuedMessages();
         }
     }
 
