@@ -493,6 +493,8 @@ export interface AppSettings extends ExecutionSettings {
     disabledCustomizations?: string[];
     externalFolderGrants?: ExternalFolderGrant[];
     allowTemporaryDirectoryAccess?: boolean;
+    /** Runtime status returned by the settings API. */
+    temporaryDirectoryAvailable?: boolean;
     defaultModelId?: string;
     /** Verified provider-qualified choice decision model; absent disables classification. */
     classifierModelId?: string | null;

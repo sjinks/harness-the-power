@@ -173,22 +173,17 @@ function normalizeFolderGrants(value: unknown, existing: readonly ExternalFolder
 /** Application preferences in the data directory. Sessions live in Mastra storage. */
 export class SettingsStore {
     readonly #file: string;
-    readonly #temporaryDirectory: string | undefined;
+    readonly #temporaryDirectoryPath: string;
+    #canonicalTemporaryDirectory: string | undefined;
     #value: AppSettings;
     readonly #listeners = new Set<(settings: AppSettings) => void>();
 
-    public constructor(file: string) {
+    public constructor(file: string, temporaryDirectoryPath = tmpdir()) {
         this.#file = file;
-        try {
-            const path = canonicalFolder(tmpdir());
-            if (dirname(path) !== path) {
-                this.#temporaryDirectory = path;
-            }
-        } catch {
-            // No temporary directory can be granted on this host.
-        }
+        this.#temporaryDirectoryPath = temporaryDirectoryPath;
+        this.#temporaryDirectory();
         const saved = this.#read();
-        this.#value = {
+        this.#value = this.#withTemporaryDirectoryStatus({
             ...DEFAULTS,
             ...saved,
             ...Object.fromEntries(
@@ -241,13 +236,12 @@ export class SettingsStore {
             conversationTracing: z.boolean().catch(false).parse(saved.conversationTracing),
             traceRetentionDays: traceRetentionDays.catch(DEFAULT_TRACE_RETENTION_DAYS).parse(saved.traceRetentionDays),
             disabledCustomizations: disabledCustomizations.catch([]).parse(saved.disabledCustomizations),
-            allowTemporaryDirectoryAccess:
-                saved.allowTemporaryDirectoryAccess === true && this.#temporaryDirectory !== undefined,
+            allowTemporaryDirectoryAccess: saved.allowTemporaryDirectoryAccess === true,
             externalFolderGrants: externalFolderGrants
                 .catch([])
                 .parse(saved.externalFolderGrants)
                 .filter(({ path, workspacePath }) => isAbsolute(path) && isAbsolute(workspacePath)),
-        };
+        });
     }
 
     #read(): Partial<AppSettings> {
@@ -266,15 +260,38 @@ export class SettingsStore {
         return this.#value;
     }
 
+    #withTemporaryDirectoryStatus(settings: AppSettings): AppSettings {
+        return Object.defineProperty(settings, 'temporaryDirectoryAvailable', {
+            enumerable: true,
+            get: () => this.#temporaryDirectory() !== undefined,
+        });
+    }
+
+    #temporaryDirectory(): string | undefined {
+        try {
+            const path = canonicalFolder(this.#temporaryDirectoryPath);
+            if (dirname(path) !== path) {
+                this.#canonicalTemporaryDirectory ??= path;
+                if (path === this.#canonicalTemporaryDirectory) {
+                    return path;
+                }
+            }
+        } catch {
+            // Availability is reported separately from the saved preference.
+        }
+        return undefined;
+    }
+
     public externalFoldersFor(workspacePath: string | undefined): ExternalFolderGrant[] {
         if (!workspacePath) {
             return [];
         }
+        const temp = this.#value.allowTemporaryDirectoryAccess ? this.#temporaryDirectory() : undefined;
         const grants = (this.#value.externalFolderGrants ?? []).filter(
-            (grant) => grant.workspacePath === workspacePath,
+            (grant) => grant.workspacePath === workspacePath && (!temp || !containsFolder(temp, grant.path)),
         );
-        if (this.#value.allowTemporaryDirectoryAccess && this.#temporaryDirectory) {
-            grants.push({ workspacePath, path: this.#temporaryDirectory, access: 'write' });
+        if (temp) {
+            grants.push({ workspacePath, path: temp, access: 'write' });
         }
         return grants;
     }
@@ -286,7 +303,7 @@ export class SettingsStore {
         ) {
             throw new RouteError('Temporary directory access must be true or false.', 400);
         }
-        if (patch.allowTemporaryDirectoryAccess && !this.#temporaryDirectory) {
+        if (patch.allowTemporaryDirectoryAccess && !this.#temporaryDirectory()) {
             throw new RouteError('The system temporary directory is unavailable.', 400);
         }
         const terminal = terminalSettingsSchema.partial().safeParse(patch);
@@ -334,6 +351,7 @@ export class SettingsStore {
             throw new RouteError('Invalid disabled customizations', 400);
         }
         const next = { ...this.#value, ...patch, ...validated.data, ...execution.data, ...terminal.data };
+        delete next.temporaryDirectoryAvailable;
         if (coAuthor.data !== undefined) {
             next.gitCoAuthor = coAuthor.data;
         }
@@ -350,7 +368,7 @@ export class SettingsStore {
         const temporary = `${this.#file}.tmp`;
         writeFileSync(temporary, JSON.stringify(next, null, 4));
         renameSync(temporary, this.#file);
-        this.#value = next;
+        this.#value = this.#withTemporaryDirectoryStatus(next);
         for (const listener of this.#listeners) {
             listener(this.#value);
         }

@@ -102,11 +102,16 @@ Choose **Default** to use the provider’s default behavior.
 
 In **Settings → Workspace & data → External folders**, select a workspace and add a folder by absolute path or with `~/`. Choose
 **Read-only** to let agents open, list, and search files there, or **Read/write** to also allow in-place edits.
-Grants apply to that workspace’s file tools, including its Telegram sessions. Remove a grant to revoke access.
+Grants apply to that workspace’s file tools, including its Telegram sessions. Removing a grant revokes the access it provides.
+
+**Allow access to the system temporary directory** grants every workspace read/write access to the host’s temp
+directory. While this option is active, a read-only or removed folder grant inside the temp directory still leaves
+that folder writable under the global grant. Turn off the option to rely on individual folder grants again.
 
 For one-off access, give the agent the full path to an external file. In a workspace chat, `read_external_file`,
 `write_external_file`, and `edit_external_file` ask for confirmation for each operation, including with **Allow All**
-enabled. Ask, Plan and Review offer the read tool. Writes and edits respect read-only folder grants.
+enabled. Ask, Plan and Review offer the read tool. Writes and edits respect read-only folder grants unless the
+global temporary-directory grant covers the file.
 
 ### Agent memory
 
