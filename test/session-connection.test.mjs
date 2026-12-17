@@ -6,6 +6,123 @@ import { createServer } from 'vite';
 const server = await createServer({ configFile: false, server: { middlewareMode: true }, appType: 'custom' });
 after(() => server.close());
 const { SessionConnection } = await server.ssrLoadModule('/src/renderer/hooks/useSession.ts');
+const { ApiError } = await server.ssrLoadModule('/src/renderer/api/client.ts');
+
+function queuedFixture(t, overrides = {}, initialQueue = []) {
+    let onEvent;
+    const messages = [];
+    const session = {
+        state: async () => ({}),
+        listMessages: async () => ({ messages: structuredClone(messages) }),
+        getPermissions: async () => ({}),
+        subscribe: async (options) => {
+            onEvent = options.onEvent;
+            return { unsubscribe() {} };
+        },
+    };
+    const api = {
+        mastra: { getAgentController: () => ({ session: () => session }) },
+        resumeSession: async () => undefined,
+        runStatus: async () => ({ version: 1, current: null, stops: [] }),
+        goal: async () => null,
+        sessionRouting: async () => ({ turns: [] }),
+        contextWindow: async () => null,
+        queuedMessages: async () => structuredClone(initialQueue),
+        ...overrides,
+    };
+    const create = () => {
+        const connection = new SessionConnection(api, {
+            controllerId: 'controller',
+            threadId: 'thread',
+            onChanged() {},
+            onError: assert.fail,
+        });
+        t.after(() => connection.close());
+        return connection;
+    };
+    return { create, messages, emit: (event) => onEvent(event) };
+}
+
+for (const action of ['cancel', 'steer']) {
+    for (const status of [200, 410, 409]) {
+        test(`${action} updates only the selected queued row after response ${status}`, async (t) => {
+            const response = Promise.withResolvers();
+            const calls = [];
+            const request = (...args) => {
+                calls.push(args);
+                return response.promise;
+            };
+            const first = { id: 'first', text: 'Keep this queued' };
+            const target = { id: 'second', text: 'Selected message' };
+            const fixture = queuedFixture(t, { sendMessage: request, cancelQueuedMessage: request }, [first, target]);
+            const connection = fixture.create();
+            await connection.open();
+            const result = connection.actOnQueuedMessage(target.id, action);
+            assert.deepEqual(
+                connection.view.state.queuedMessages.map(({ pending }) => pending),
+                [false, true],
+            );
+            await connection.actOnQueuedMessage(target.id, action);
+            assert.deepEqual(calls, [
+                action === 'cancel'
+                    ? ['thread', undefined, target.id]
+                    : ['thread', undefined, target.text, true, undefined, target.id],
+            ]);
+            assert.equal(connection.view.state.submitting, action === 'steer');
+            if (status === 200) {
+                response.resolve();
+                await result;
+            } else {
+                const failure = assert.rejects(result, { status });
+                response.reject(new ApiError('Fixture response', status));
+                await failure;
+                assert.equal(
+                    connection.view.state.liveMessages.length,
+                    0,
+                    'an unsuccessful steer leaves no optimistic transcript item',
+                );
+            }
+            const expected = status === 409 ? [first, target] : [first];
+            assert.deepEqual(
+                connection.view.state.queuedMessages,
+                expected.map((item) => ({ ...item, pending: false })),
+            );
+            assert.equal(connection.view.state.submitting, false);
+        });
+    }
+}
+
+test('reopening loads the pending queue and reload removes a stored item even without its live event', async (t) => {
+    const delivered = { id: 'delivered', text: 'Pending text' };
+    const remaining = { id: 'remaining', text: 'Other text' };
+    const fixture = queuedFixture(t, {}, [delivered, remaining]);
+    const first = fixture.create();
+    await first.open();
+    first.close();
+    const reopened = fixture.create();
+    await reopened.open();
+    assert.deepEqual(
+        reopened.view.state.queuedMessages.map(({ id }) => id),
+        ['delivered', 'remaining'],
+    );
+    fixture.messages.push({
+        id: delivered.id,
+        role: 'user',
+        createdAt: new Date(),
+        content: { format: 2, parts: [{ type: 'text', text: delivered.text }] },
+    });
+    const loaded = Promise.withResolvers();
+    t.after(
+        reopened.view.subscribe(() => {
+            if (reopened.view.state.messages.some(({ id }) => id === delivered.id)) {
+                loaded.resolve();
+            }
+        }),
+    );
+    fixture.emit({ type: 'agent_end' });
+    await loaded.promise;
+    assert.deepEqual(reopened.view.state.queuedMessages, [{ ...remaining, pending: false }]);
+});
 
 function invocationMessage(id, state, result) {
     return {

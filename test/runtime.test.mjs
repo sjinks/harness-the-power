@@ -494,20 +494,20 @@ describe('agent runtime', () => {
         }
     });
 
-    it('cancels and steers individual queued messages while leaving the other follow-up in place', async () => {
+    it('cancels and steers non-head queued messages while delivering the retained messages in order', async () => {
         controllerId ??= (await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root })).controllerId;
         const session = await newSession();
         const observed = observe(runtime.client, controllerId, session.id);
         const endpoint = `/htp/sessions/${session.id}/messages`;
         const workspacePath = workspace.root;
-        const ids = Array.from({ length: 3 }, () => `htp-follow-up-${randomUUID()}`);
-        const [cancelled, promoted, remaining] = ids;
+        const ids = Array.from({ length: 4 }, () => `htp-follow-up-${randomUUID()}`);
+        const [first, cancelled, promoted, remaining] = ids;
         const sharedText = 'Identical follow-up fixture';
-        const steer = () =>
+        const steer = (content = sharedText) =>
             runtime.call(
                 'POST',
                 endpoint,
-                { workspacePath, content: sharedText, steer: true, queuedMessageId: promoted },
+                { workspacePath, content, steer: true, queuedMessageId: promoted },
                 { raw: true },
             );
         try {
@@ -515,13 +515,29 @@ describe('agent runtime', () => {
             await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta', {
                 label: 'original reply streaming',
             });
+            const texts = ['First retained fixture', sharedText, sharedText, 'Remaining follow-up fixture'];
             for (const [index, queuedMessageId] of ids.entries()) {
-                const content = index === 2 ? 'Remaining follow-up fixture' : sharedText;
+                const content = texts[index];
                 await runtime.call('POST', endpoint, { workspacePath, content, queue: true, queuedMessageId });
             }
-            await observed.waitFor((event) => event.type === 'follow_up_queued' && event.count === 3);
+            await observed.waitFor((event) => event.type === 'follow_up_queued' && event.count === 4);
+            const snapshot = `/htp/sessions/${session.id}/queued-messages?workspace=${encode(workspacePath)}`;
+            const pending = () => runtime.call('GET', snapshot);
+            assert.deepEqual(
+                await pending(),
+                ids.map((id, index) => ({ id, text: texts[index] })),
+            );
+            assert.equal((await steer('Substitute fixture direction')).status, 409);
+            assert.deepEqual(
+                (await pending()).map(({ id }) => id),
+                ids,
+            );
             const cancelPath = `/htp/sessions/${session.id}/queued-messages/${cancelled}?workspace=${encode(workspacePath)}`;
             await runtime.call('DELETE', cancelPath);
+            assert.deepEqual(
+                (await pending()).map(({ id }) => id),
+                [first, promoted, remaining],
+            );
             assert.equal((await runtime.call('DELETE', cancelPath, undefined, { raw: true })).status, 410);
             assert.ok(
                 !observed.events.some((event) => event.type === 'agent_end'),
@@ -550,8 +566,13 @@ describe('agent runtime', () => {
                 content.parts.some(({ type, text }) => type === 'text' && text === sharedText),
             );
             assert.equal(matching.length, 1, 'only the steered copy of the identical messages was delivered');
-            assert.ok(input.indexOf(matching[0]) < input.findIndex(({ id }) => id === remaining));
+            assert.ok(input.indexOf(matching[0]) < input.findIndex(({ id }) => id === first));
+            assert.deepEqual(
+                input.filter(({ id }) => id === first || id === remaining).map(({ id }) => id),
+                [first, remaining],
+            );
             assert.ok(!input.some(({ id }) => id === cancelled || id === promoted));
+            assert.deepEqual(await pending(), []);
         } finally {
             observed.close();
         }
