@@ -136,7 +136,7 @@ describe('what a command hook receives and answers', () => {
 
         const broken = await runHook(hook('crash'), {}, { root: dir });
         assert.deepEqual([broken.status, broken.stderr], ['failed', 'the hook broke']);
-        assert.match(broken.message, /exited with code 1: node .*hook\.mjs/);
+        assert.match(broken.message, /^Hook command exited with code 1: node /);
 
         // For a failure hook, the output of a command that exits with 2 is the guidance it gives.
         const guidance = await runHook(hook('stdout2', { event: 'postToolUseFailure' }), {}, { root: dir });
