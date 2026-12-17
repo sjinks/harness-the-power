@@ -132,12 +132,14 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 const facts = { configHome };
 /** Set once the window can be asked; the page text belongs in the report of a failure. */
 let pageText = () => Promise.resolve('');
-const finish = (error) => {
-    child.kill('SIGTERM');
+const finish = async (error) => {
     if (error) {
         console.error(error.message);
         console.error(`Facts: ${JSON.stringify(facts)}`);
-        void pageText().then((page) => console.error(`--- page ---\n${page.slice(0, 1500)}`));
+        const page = await Promise.race([pageText().catch(() => ''), delay(1_000, '')]);
+        if (page) {
+            console.error(`--- page ---\n${page.slice(0, 1500)}`);
+        }
         if (shellLog.trim()) {
             console.error(`--- shell log ---\n${shellLog.slice(-2000)}`);
         }
@@ -146,6 +148,7 @@ const finish = (error) => {
             console.error(`--- runtime log ---\n${readFileSync(logFile, 'utf8').slice(-3000)}`);
         }
     }
+    child.kill('SIGTERM');
     console.log(error ? 'DESKTOP STARTUP FAILED' : 'DESKTOP STARTUP PASSED');
     process.exit(error ? 1 : 0);
 };
@@ -170,7 +173,6 @@ try {
     let nextId = 0;
     const waiting = new Map();
     const workspaceLoads = [];
-    let openingStream;
     const messagePosts = [];
     socket.onmessage = (event) => {
         const message = JSON.parse(event.data);
@@ -189,13 +191,11 @@ try {
                 });
             }
         }
-        if (message.method === 'Fetch.requestPaused') {
-            openingStream = message.params.requestId;
-        }
         if (message.method === 'Network.requestWillBeSent') {
             const { url, method } = message.params.request;
-            if (method === 'POST' && /^\/htp\/sessions\/[^/]+\/messages$/.test(new URL(url).pathname)) {
-                messagePosts.push(url);
+            const { pathname } = new URL(url);
+            if (method === 'POST' && /^\/htp\/sessions\/[^/]+\/messages$/.test(pathname)) {
+                messagePosts.push(pathname);
             }
         }
     };
@@ -235,6 +235,35 @@ try {
             await delay(150);
         }
         throw new Error(`Timed out waiting for: ${label}`);
+    };
+    // Delay the renderer's fetch before it reaches the network. Restoring fetch releases held requests
+    // without attaching or detaching DevTools interception from an in-flight response.
+    const holdRequests = async (pathnamePattern) => {
+        await evaluate(`(() => {
+            const pattern = new RegExp(${JSON.stringify(pathnamePattern.source)});
+            const fetch = window.fetch;
+            const gate = Promise.withResolvers();
+            const held = window.htpStartupRequests = {
+                requested: false,
+                release() {
+                    window.fetch = fetch;
+                    delete window.htpStartupRequests;
+                    gate.resolve();
+                },
+            };
+            window.fetch = async (input, options) => {
+                const url = new URL(input instanceof Request ? input.url : input, location.href);
+                if (pattern.test(url.pathname)) {
+                    held.requested = true;
+                    await gate.promise;
+                }
+                return fetch.call(window, input, options);
+            };
+        })()`);
+        return {
+            wait: (label) => waitFor(label, () => evaluate('window.htpStartupRequests.requested')),
+            release: () => evaluate('window.htpStartupRequests.release()'),
+        };
     };
     const centerOf = (selector, label) =>
         evaluate(
@@ -513,7 +542,7 @@ try {
             mcpServers: { slowWorkspace: { type: 'stdio', command: 'node', args: [mcpScript, workspaceMarker] } },
         }),
     );
-    await command('Fetch.enable', { patterns: [{ urlPattern: '*/htp/bootstrap' }] });
+    const bootstrapGate = await holdRequests(/^\/htp\/bootstrap$/);
     await click('.htp-composer .cyber-dropdown__trigger', 'No workspace');
     await click('.htp-menu--floating [role=menuitem]', 'close-fixture');
     await waitFor(
@@ -521,9 +550,8 @@ try {
         () => centerOf('.htp-composer .cyber-dropdown__trigger', 'close-fixture'),
         5000,
     );
-    await waitFor('the workspace list refresh to be held while the picker updates', () => openingStream);
-    await command('Fetch.disable');
-    openingStream = undefined;
+    await bootstrapGate.wait('the workspace list refresh to be held while the picker updates');
+    await bootstrapGate.release();
     const workspaceCustomizations = async () => {
         const response = await fetch(
             `${connection.serverUrl}/htp/customizations?workspace=${encodeURIComponent(closeFixture)}`,
@@ -551,21 +579,21 @@ try {
     );
     console.log('✓ selecting a recent workspace does not wait for its MCP server');
 
-    // Hold the stream at the network boundary to exercise a slow connection to a new chat.
+    // Hold the opening stream to exercise a slow connection to a new chat.
     await command('Network.enable');
-    await command('Fetch.enable', { patterns: [{ urlPattern: '*/agent-controller/*/sessions/*/stream*' }] });
+    facts.openingMessagePosts = messagePosts;
+    const streamGate = await holdRequests(/\/agent-controller\/[^/]+\/sessions\/[^/]+\/stream$/);
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('hello without a project');
     await press('Enter', 'Enter', 13);
-    const streamRequestId = await waitFor('the new chat to request its event stream', () => openingStream);
-    if (messagePosts.length !== 0) {
-        throw new Error('The opening prompt was sent before the chat stream connected');
-    }
+    await streamGate.wait('the new chat to request its event stream');
     await waitFor('the first prompt to appear while the event stream is still connecting', () =>
         centerOf('.htp-transcript .htp-msg--user .htp-msg__bubble', 'hello without a project'),
     );
-    await command('Fetch.continueRequest', { requestId: streamRequestId });
-    await command('Fetch.disable');
+    if (messagePosts.length !== 0) {
+        throw new Error('The opening prompt was sent before the chat stream connected');
+    }
+    await streamGate.release();
     await waitFor('the reply', async () => (await text()).includes('you said: hello without a project'));
     if (messagePosts.length !== 1) {
         throw new Error(`Expected exactly one send for the opening prompt, got ${messagePosts.length}`);
@@ -1484,7 +1512,7 @@ try {
     console.log('✓ new desktop sessions inherit the current default and respect a one-chat override');
 
     socket.close();
-    finish();
+    await finish();
 } catch (error) {
-    finish(error instanceof Error ? error : new Error(String(error)));
+    await finish(error instanceof Error ? error : new Error(String(error)));
 }
