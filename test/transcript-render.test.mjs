@@ -26,7 +26,7 @@ function assistantMessage(id, time, ...parts) {
     return { id, role: 'assistant', createdAt: new Date(time), content: { format: 2, parts } };
 }
 
-function renderTranscript({ messages, liveMessages = [], display = null }) {
+function renderTranscript({ messages, liveMessages = [], display = null, queuedMessages = [] }) {
     const view = {
         status: 'live',
         display,
@@ -35,11 +35,25 @@ function renderTranscript({ messages, liveMessages = [], display = null }) {
         routing: { turns: [] },
         permissions: {},
         tasks: [],
-        queuedMessages: [],
+        queuedMessages,
         running: false,
     };
     return renderToStaticMarkup(createElement(Transcript, { app: {}, connection: {}, view }));
 }
+
+test('queued messages show cancel and steer actions and disable them during a pending operation', () => {
+    const html = renderTranscript({
+        messages: [],
+        queuedMessages: [
+            { id: 'first', text: 'Review the draft', pending: false },
+            { id: 'second', text: 'Run the checks', pending: true },
+        ],
+    });
+    assert.match(html, /aria-label="Steer with queued message: Review the draft">Steer/);
+    assert.match(html, /aria-label="Cancel queued message: Review the draft">Cancel/);
+    assert.match(html, /aria-label="Steer with queued message: Run the checks" disabled="">Steer/);
+    assert.match(html, /aria-label="Cancel queued message: Run the checks" disabled="">Cancel/);
+});
 
 function renderPart(part, display = null) {
     return renderTranscript({ messages: [assistantMessage('message', 0, part)], display });

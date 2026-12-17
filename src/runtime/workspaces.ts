@@ -2164,6 +2164,7 @@ export class WorkspaceManager {
         steer = false,
         routeUserTurn = beforeSend === undefined,
         queue = false,
+        queuedMessageId?: string,
     ): Promise<void> {
         if (this.#conversationCommands.has(threadId)) {
             throw new RouteError('Wait for the current conversation command to finish.', 409);
@@ -2172,6 +2173,7 @@ export class WorkspaceManager {
         const pending = this.#routingAborts.get(threadId) ?? new Set<AbortController>();
         pending.add(abort);
         this.#routingAborts.set(threadId, pending);
+        const dispatch = { claimedForSteering: false };
         try {
             await this.#serializeSession(threadId, async () => {
                 abort.signal.throwIfAborted();
@@ -2190,9 +2192,14 @@ export class WorkspaceManager {
                     if (!session) {
                         throw new RouteError('Session not found', 404);
                     }
-                    const decision = routeUserTurn
-                        ? await this.#resolveRouterForTurn(workspace, session, threadId, content, abort.signal)
-                        : routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
+                    if (steer && queuedMessageId) {
+                        await WorkspaceManager.#cancelPendingMessage(session, threadId, queuedMessageId);
+                        dispatch.claimedForSteering = true;
+                    }
+                    const decision =
+                        routeUserTurn && !dispatch.claimedForSteering
+                            ? await this.#resolveRouterForTurn(workspace, session, threadId, content, abort.signal)
+                            : routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
                     abort.signal.throwIfAborted();
                     // Name the session after its first message right away; Mastra refines the title once it completes.
                     if ((await session.thread.getSetting({ key: 'htpSnippet' })) !== true) {
@@ -2202,7 +2209,9 @@ export class WorkspaceManager {
                         await session.thread.setSetting({ key: 'htpSnippet', value: true });
                     }
                     await beforeSend?.(session);
-                    await announcePrompt(workspace, session, content);
+                    if (!dispatch.claimedForSteering) {
+                        await announcePrompt(workspace, session, content);
+                    }
                     abort.signal.throwIfAborted();
                     if (steer && session.run.isRunning()) {
                         await this.#runStatus.requestedStop(
@@ -2220,7 +2229,9 @@ export class WorkspaceManager {
                     if (steer) {
                         turn = session.steer({ content });
                     } else if (queue) {
-                        turn = session.followUp({ content });
+                        turn = queuedMessageId
+                            ? WorkspaceManager.#queueMessage(session, threadId, queuedMessageId, content, abort.signal)
+                            : session.followUp({ content });
                     } else {
                         turn = session.sendMessage({
                             content,
@@ -2228,24 +2239,33 @@ export class WorkspaceManager {
                         });
                     }
                     // The turn runs on the session event stream, without delaying the HTTP acknowledgement.
-                    void turn
-                        .catch((error: unknown) => {
+                    const dispatched = turn.finally(() => {
+                        const remaining = (this.#dispatchedTurns.get(threadId)?.count ?? 1) - 1;
+                        if (remaining) {
+                            this.#dispatchedTurns.set(threadId, { count: remaining, workspace });
+                        } else {
+                            this.#dispatchedTurns.delete(threadId);
+                        }
+                    });
+                    if (queue && queuedMessageId) {
+                        await dispatched;
+                    } else {
+                        void dispatched.catch((error: unknown) => {
                             session.emit({
                                 type: 'error',
                                 error: error instanceof Error ? error : new Error(String(error)),
                             });
-                        })
-                        .finally(() => {
-                            const remaining = (this.#dispatchedTurns.get(threadId)?.count ?? 1) - 1;
-                            if (remaining) {
-                                this.#dispatchedTurns.set(threadId, { count: remaining, workspace });
-                            } else {
-                                this.#dispatchedTurns.delete(threadId);
-                            }
                         });
+                    }
                 });
             });
         } catch (error) {
+            if (dispatch.claimedForSteering) {
+                throw new RouteError(
+                    'The message was removed from the queue, but steering failed. Send it again to retry.',
+                    410,
+                );
+            }
             if (abort.signal.aborted) {
                 throw new RouteError('Model routing or message dispatch was cancelled.', 409);
             }
@@ -2256,6 +2276,53 @@ export class WorkspaceManager {
                 this.#routingAborts.delete(threadId);
             }
         }
+    }
+
+    static async #queueMessage(
+        session: Session,
+        threadId: string,
+        id: string,
+        content: string,
+        abortSignal: AbortSignal,
+    ): Promise<void> {
+        const { machinery } = session;
+        await machinery.authorizeExecute?.();
+        const resourceId = session.identity.getResourceId();
+        const agent = machinery.getAgent();
+        // Session.followUp generates its own ID. Use the same native queue with the renderer's ID
+        // so actions and transcript events can identify the exact message even when the text repeats.
+        session.ensureFollowUpBinding(agent, resourceId, threadId);
+        const streamOptions = await machinery.buildStreamOptions({ abortSignal });
+        abortSignal.throwIfAborted();
+        const accepted = await agent.queueSignal(
+            { id, type: 'user', tagName: 'user', contents: content },
+            { resourceId, threadId, ifIdle: { streamOptions } },
+        ).accepted;
+        if (accepted.action !== 'deliver' && accepted.action !== 'wake') {
+            throw new RouteError('The session could not accept the queued message.', 409);
+        }
+    }
+
+    static async #cancelPendingMessage(session: Session, threadId: string, id: string): Promise<void> {
+        const { cancelledSignalIds } = await session.machinery.getAgent().cancelQueuedMessages({
+            resourceId: session.identity.getResourceId(),
+            threadId,
+            signalIds: [id],
+        });
+        if (!cancelledSignalIds.includes(id)) {
+            throw new RouteError('This message is no longer queued.', 410);
+        }
+    }
+
+    public async cancelQueuedMessage(workspacePath: string | undefined, threadId: string, id: string): Promise<void> {
+        await this.#serializeSession(threadId, async () => {
+            const workspace = workspacePath ? this.find(workspacePath) : this.quick();
+            const session = workspace && (await WorkspaceManager.resume(workspace, threadId));
+            if (!session) {
+                throw new RouteError('Session not found', 404);
+            }
+            await WorkspaceManager.#cancelPendingMessage(session, threadId, id);
+        });
     }
 
     public async markDone(workspacePath: string | undefined, threadId: string, done: boolean): Promise<void> {

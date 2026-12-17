@@ -10,7 +10,7 @@ import type { ModelSelection } from '../../shared/model-router';
 import type { ContextWindowUsage } from '../../shared/context-window';
 import type { RunStatusSnapshot } from '../../shared/run-status';
 import { goalMaxRunsFromNative } from '../../shared/execution-limits';
-import type { Api, SessionRouting } from '../api/client';
+import { type Api, ApiError, type SessionRouting } from '../api/client';
 import { errorMessage } from '../lib/format';
 import { isUserMessage, pendingUserMessage, userMessageTextParts } from '../lib/messages';
 import { Store } from '../state/store';
@@ -41,7 +41,7 @@ export interface SessionViewState {
     /** Messages of the run in flight, rebuilt from the stream; merged into `messages` once the run ends. */
     liveMessages: MastraDBMessage[];
     /** Follow-ups submitted from this view that have yet to reach the transcript. */
-    queuedMessages: { id: number; text: string }[];
+    queuedMessages: { id: string; text: string; pending: boolean }[];
     running: boolean;
     submitting: boolean;
     /** Last failure the agent reported for this run. */
@@ -351,6 +351,7 @@ export class SessionConnection {
         try {
             const snapshot = await this.#snapshot();
             if (this.#openId === id) {
+                const storedIds = new Set(snapshot.messages.map((message) => message.id));
                 // A steer or queued follow-up may already be streaming while history catches up.
                 this.view.set((current) => ({
                     ...snapshot,
@@ -366,6 +367,7 @@ export class SessionConnection {
                             ? { ...snapshot.goal, waitingForUser: true }
                             : snapshot.goal,
                     liveMessages: current.liveMessages.filter((message) => !finished.has(message.id)),
+                    queuedMessages: current.queuedMessages.filter((message) => !storedIds.has(message.id)),
                     status: 'live',
                     error: undefined,
                 }));
@@ -454,26 +456,25 @@ export class SessionConnection {
                 this.view.set((current) => {
                     const liveMessages = current.liveMessages;
                     const existing = liveMessages.find((message) => message.id === incoming.id);
+                    const queued = current.queuedMessages.some((message) => message.id === incoming.id);
                     // Replace the optimistic copy in place when the stream echoes the corresponding question.
                     const text = isUserMessage(incoming) ? userMessageTextParts(incoming).join('\n') : '';
-                    const pending = text
-                        ? liveMessages.find(
-                              (message) =>
-                                  message.id.startsWith('pending-') &&
-                                  userMessageTextParts(message).join('\n') === text,
-                          )
-                        : undefined;
+                    const pending =
+                        text && !queued
+                            ? liveMessages.find(
+                                  (message) =>
+                                      message.id.startsWith('pending-') &&
+                                      userMessageTextParts(message).join('\n') === text,
+                              )
+                            : undefined;
                     const replace = existing ?? pending;
-                    const queuedIndex =
-                        text && !replace ? current.queuedMessages.findIndex((message) => message.text === text) : -1;
                     return {
                         liveMessages: replace
                             ? liveMessages.map((message) => (message.id === replace.id ? incoming : message))
                             : [...liveMessages, incoming],
-                        queuedMessages:
-                            queuedIndex < 0
-                                ? current.queuedMessages
-                                : current.queuedMessages.filter((_, index) => index !== queuedIndex),
+                        queuedMessages: queued
+                            ? current.queuedMessages.filter((message) => message.id !== incoming.id)
+                            : current.queuedMessages,
                     };
                 });
                 if (incoming.role === 'assistant') {
@@ -539,11 +540,12 @@ export class SessionConnection {
         content: string,
         optimistic = pendingUserMessage(`pending-${++this.#pendingMessageId}`, content),
         steer?: boolean,
+        queuedMessageId?: string,
     ): Promise<void> {
         // Show the message at once; the stored copy replaces it when the stream echoes it.
         this.view.set((current) => ({ liveMessages: [...current.liveMessages, optimistic], submitting: true }));
         try {
-            await this.api.sendMessage(this.threadId, this.workspacePath, content, steer);
+            await this.api.sendMessage(this.threadId, this.workspacePath, content, steer, undefined, queuedMessageId);
         } catch (error) {
             this.view.set((current) => ({
                 liveMessages: current.liveMessages.filter((message) => message.id !== optimistic.id),
@@ -556,14 +558,52 @@ export class SessionConnection {
 
     /** Queues a message for after the current turn; sent immediately when the session is idle. */
     public async followUp(content: string): Promise<void> {
-        const id = ++this.#pendingMessageId;
-        this.view.set((current) => ({ queuedMessages: [...current.queuedMessages, { id, text: content }] }));
+        const id = `htp-follow-up-${crypto.randomUUID()}`;
+        this.view.set((current) => ({
+            queuedMessages: [...current.queuedMessages, { id, text: content, pending: true }],
+        }));
         try {
-            await this.api.sendMessage(this.threadId, this.workspacePath, content, undefined, true);
+            await this.api.sendMessage(this.threadId, this.workspacePath, content, undefined, true, id);
+            this.#setQueuedMessagePending(id, false);
         } catch (error) {
-            this.view.set((current) => ({
-                queuedMessages: current.queuedMessages.filter((message) => message.id !== id),
-            }));
+            this.#removeQueuedMessage(id);
+            throw error;
+        }
+    }
+
+    #setQueuedMessagePending(id: string, pending: boolean): void {
+        this.view.set((current) => ({
+            queuedMessages: current.queuedMessages.map((message) =>
+                message.id === id ? { ...message, pending } : message,
+            ),
+        }));
+    }
+
+    #removeQueuedMessage(id: string): void {
+        this.view.set((current) => ({
+            queuedMessages: current.queuedMessages.filter((message) => message.id !== id),
+        }));
+    }
+
+    public async actOnQueuedMessage(id: string, action: 'cancel' | 'steer'): Promise<void> {
+        const message = this.view.state.queuedMessages.find((item) => item.id === id);
+        if (!message || message.pending) {
+            return;
+        }
+        this.#setQueuedMessagePending(id, true);
+        try {
+            if (action === 'steer') {
+                await this.send(message.text, undefined, true, id);
+            } else {
+                await this.api.cancelQueuedMessage(this.threadId, this.workspacePath, id);
+            }
+            this.#removeQueuedMessage(id);
+        } catch (error) {
+            if (error instanceof ApiError && error.status === 410) {
+                this.#removeQueuedMessage(id);
+            } else {
+                this.#setQueuedMessagePending(id, false);
+            }
             throw error;
         }
     }

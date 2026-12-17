@@ -817,7 +817,15 @@ function TaskList({ tasks }: { readonly tasks: DisplayState['tasks'] }): React.R
     );
 }
 
-function FollowUps({ items }: { readonly items: SessionViewState['queuedMessages'] }): React.ReactNode {
+function FollowUps({
+    items,
+    onAction,
+    disabled,
+}: {
+    readonly items: SessionViewState['queuedMessages'];
+    readonly onAction: (id: string, action: 'cancel' | 'steer') => void;
+    readonly disabled: boolean;
+}): React.ReactNode {
     if (items.length === 0) {
         return null;
     }
@@ -825,9 +833,27 @@ function FollowUps({ items }: { readonly items: SessionViewState['queuedMessages
         <div className="htp-queued">
             <Icon name="clock" size={14} />
             Queued for after this turn:
-            {items.map(({ id, text }) => (
+            {items.map(({ id, text, pending }) => (
                 <span key={id} className="htp-queued__item">
-                    {truncate(text, 80)}
+                    <span title={text}>{truncate(text, 80)}</span>
+                    <button
+                        type="button"
+                        className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                        aria-label={`Steer with queued message: ${truncate(text, 80)}`}
+                        disabled={disabled || pending}
+                        onClick={() => onAction(id, 'steer')}
+                    >
+                        Steer
+                    </button>
+                    <button
+                        type="button"
+                        className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                        aria-label={`Cancel queued message: ${truncate(text, 80)}`}
+                        disabled={disabled || pending}
+                        onClick={() => onAction(id, 'cancel')}
+                    >
+                        Cancel
+                    </button>
                 </span>
             ))}
         </div>
@@ -1101,7 +1127,20 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                     );
                 })}
                 <TaskList tasks={view.tasks} />
-                <FollowUps items={view.queuedMessages} />
+                <FollowUps
+                    items={view.queuedMessages}
+                    disabled={view.status !== 'live' || view.submitting}
+                    onAction={(id, action) => {
+                        void connection.actOnQueuedMessage(id, action).catch((error: unknown) => {
+                            app.fail(
+                                error,
+                                action === 'steer'
+                                    ? 'Steering with the queued message'
+                                    : 'Cancelling the queued message',
+                            );
+                        });
+                    }}
+                />
                 {(view.running || tokens) && (
                     <div className="htp-working">
                         {view.running && (
