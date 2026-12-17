@@ -32,6 +32,7 @@ import type {
     McpServerInfo,
     ModelInfo,
     PermissionPreset,
+    QueuedMessage,
     RecordedSystemMessage,
     SessionStatus,
     SessionSummary,
@@ -295,6 +296,7 @@ export class WorkspaceManager {
     readonly #sessionMutations = new Map<string, Promise<unknown>>();
     readonly #mutatingWorkspaces = new Map<OpenWorkspace, number>();
     readonly #dispatchedTurns = new Map<string, { count: number; workspace: OpenWorkspace }>();
+    readonly #queuedMessages = new WeakMap<OpenWorkspace, Map<string, Map<string, QueuedMessage>>>();
     readonly #routingAborts = new Map<string, Set<AbortController>>();
     readonly #historyWrites = new Map<string, Promise<void>>();
     readonly #options: WorkspaceManagerOptions;
@@ -498,6 +500,10 @@ export class WorkspaceManager {
             const toolNames = new Map<string, string>();
             session.subscribe((event) => {
                 this.#runStatus.event(session, event);
+                const threadId = session.thread.getId();
+                if (event.type === 'message_start' && threadId) {
+                    this.#forgetQueuedMessage(workspace, threadId, event.message.id);
+                }
                 if (event.type === 'message_start' && event.message.role === 'assistant') {
                     this.#recordRoutedMessage(workspace, session, event.message.id);
                 }
@@ -2176,7 +2182,6 @@ export class WorkspaceManager {
         const pending = this.#routingAborts.get(threadId) ?? new Set<AbortController>();
         pending.add(abort);
         this.#routingAborts.set(threadId, pending);
-        const dispatch = { claimedForSteering: false };
         try {
             await this.#serializeSession(threadId, async () => {
                 abort.signal.throwIfAborted();
@@ -2196,13 +2201,19 @@ export class WorkspaceManager {
                         throw new RouteError('Session not found', 404);
                     }
                     if (steer && queuedMessageId) {
-                        await WorkspaceManager.#cancelPendingMessage(session, threadId, queuedMessageId);
-                        dispatch.claimedForSteering = true;
+                        await this.#steerQueuedMessage(
+                            workspace,
+                            session,
+                            threadId,
+                            queuedMessageId,
+                            content,
+                            abort.signal,
+                        );
+                        return;
                     }
-                    const decision =
-                        routeUserTurn && !dispatch.claimedForSteering
-                            ? await this.#resolveRouterForTurn(workspace, session, threadId, content, abort.signal)
-                            : routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
+                    const decision = routeUserTurn
+                        ? await this.#resolveRouterForTurn(workspace, session, threadId, content, abort.signal)
+                        : routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
                     abort.signal.throwIfAborted();
                     // Name the session after its first message right away; Mastra refines the title once it completes.
                     if ((await session.thread.getSetting({ key: 'htpSnippet' })) !== true) {
@@ -2212,9 +2223,7 @@ export class WorkspaceManager {
                         await session.thread.setSetting({ key: 'htpSnippet', value: true });
                     }
                     await beforeSend?.(session);
-                    if (!dispatch.claimedForSteering) {
-                        await announcePrompt(workspace, session, content);
-                    }
+                    await announcePrompt(workspace, session, content);
                     abort.signal.throwIfAborted();
                     if (steer && session.run.isRunning()) {
                         await this.#runStatus.requestedStop(
@@ -2223,7 +2232,9 @@ export class WorkspaceManager {
                             'The previous run was stopped to apply a steering message.',
                         );
                     }
-                    await this.#runStatus.begin(session);
+                    if (!(queue && queuedMessageId)) {
+                        await this.#runStatus.begin(session);
+                    }
                     abort.signal.throwIfAborted();
                     // Keep selection stable from handoff through run/queue setup, before Mastra reports a live run.
                     const count = (this.#dispatchedTurns.get(threadId)?.count ?? 0) + 1;
@@ -2233,7 +2244,7 @@ export class WorkspaceManager {
                         turn = session.steer({ content });
                     } else if (queue) {
                         turn = queuedMessageId
-                            ? WorkspaceManager.#queueMessage(session, threadId, queuedMessageId, content, abort.signal)
+                            ? this.#queueMessage(workspace, session, threadId, queuedMessageId, content, abort.signal)
                             : session.followUp({ content });
                     } else {
                         turn = session.sendMessage({
@@ -2263,12 +2274,6 @@ export class WorkspaceManager {
                 });
             });
         } catch (error) {
-            if (dispatch.claimedForSteering) {
-                throw new RouteError(
-                    'The message was removed from the queue, but steering failed. Send it again to retry.',
-                    410,
-                );
-            }
             if (abort.signal.aborted) {
                 throw new RouteError('Model routing or message dispatch was cancelled.', 409);
             }
@@ -2281,7 +2286,16 @@ export class WorkspaceManager {
         }
     }
 
-    static async #queueMessage(
+    #forgetQueuedMessage(workspace: OpenWorkspace, threadId: string, id: string): void {
+        const threads = this.#queuedMessages.get(workspace);
+        const queue = threads?.get(threadId);
+        if (queue?.delete(id) && !queue.size) {
+            threads?.delete(threadId);
+        }
+    }
+
+    async #queueMessage(
+        workspace: OpenWorkspace,
         session: Session,
         threadId: string,
         id: string,
@@ -2297,24 +2311,92 @@ export class WorkspaceManager {
         session.ensureFollowUpBinding(agent, resourceId, threadId);
         const streamOptions = await machinery.buildStreamOptions({ abortSignal });
         abortSignal.throwIfAborted();
-        const accepted = await agent.queueSignal(
-            { id, type: 'user', tagName: 'user', contents: content },
-            { resourceId, threadId, ifIdle: { streamOptions } },
-        ).accepted;
-        if (accepted.action !== 'deliver' && accepted.action !== 'wake') {
-            throw new RouteError('The session could not accept the queued message.', 409);
+        const threads = this.#queuedMessages.get(workspace) ?? new Map<string, Map<string, QueuedMessage>>();
+        const queue = threads.get(threadId) ?? new Map<string, QueuedMessage>();
+        if (queue.has(id)) {
+            throw new RouteError('This message is already queued.', 409);
+        }
+        queue.set(id, { id, text: content });
+        threads.set(threadId, queue);
+        this.#queuedMessages.set(workspace, threads);
+        try {
+            const accepted = await agent.queueSignal(
+                { id, type: 'user', tagName: 'user', contents: content },
+                { resourceId, threadId, ifIdle: { streamOptions } },
+            ).accepted;
+            if (accepted.action !== 'deliver' && accepted.action !== 'wake') {
+                throw new RouteError('The session could not accept the queued message.', 409);
+            }
+        } catch (error) {
+            this.#forgetQueuedMessage(workspace, threadId, id);
+            throw error;
         }
     }
 
-    static async #cancelPendingMessage(session: Session, threadId: string, id: string): Promise<void> {
+    async #claimQueuedMessage(workspace: OpenWorkspace, session: Session, threadId: string, id: string): Promise<void> {
         const { cancelledSignalIds } = await session.machinery.getAgent().cancelQueuedMessages({
             resourceId: session.identity.getResourceId(),
             threadId,
             signalIds: [id],
         });
         if (!cancelledSignalIds.includes(id)) {
+            this.#forgetQueuedMessage(workspace, threadId, id);
             throw new RouteError('This message is no longer queued.', 410);
         }
+    }
+
+    async #steerQueuedMessage(
+        workspace: OpenWorkspace,
+        session: Session,
+        threadId: string,
+        id: string,
+        content: string,
+        signal: AbortSignal,
+    ): Promise<void> {
+        const queue = this.#queuedMessages.get(workspace)?.get(threadId);
+        const message = queue?.get(id);
+        if (!message) {
+            throw new RouteError('This message is no longer queued.', 410);
+        }
+        if (message.text !== content) {
+            throw new RouteError('The steering text does not match the queued message.', 409);
+        }
+        signal.throwIfAborted();
+        if (!message.retry) {
+            await this.#claimQueuedMessage(workspace, session, threadId, id);
+        }
+        // Once claimed, keep the original text available until a replacement is accepted.
+        message.retry = true;
+        try {
+            signal.throwIfAborted();
+            if (session.run.isRunning()) {
+                await this.#runStatus.requestedStop(
+                    session,
+                    'cancelled',
+                    'The previous run was stopped to apply a steering message.',
+                );
+            }
+            signal.throwIfAborted();
+            void session.abort();
+            const { action } = await session.sendSignal({ content: message.text }, { requireDelivery: true }).accepted;
+            if (action !== 'wake' && action !== 'deliver') {
+                throw new Error('The runtime did not accept the steering message.');
+            }
+        } catch (error) {
+            this.#options.log.warn('Could not deliver queued steering message', { error: String(error) });
+            throw new RouteError('Steering failed before delivery. The message is available to retry.', 409);
+        }
+        this.#forgetQueuedMessage(workspace, threadId, id);
+    }
+
+    public async queuedMessages(workspace: OpenWorkspace, threadId: string): Promise<QueuedMessage[]> {
+        return this.#serializeSession(threadId, async () => {
+            const thread = await workspace.built.controller.queryThreadById({ threadId });
+            if (thread?.resourceId !== workspace.resourceId) {
+                throw new RouteError('Session not found', 404);
+            }
+            return [...(this.#queuedMessages.get(workspace)?.get(threadId)?.values() ?? [])];
+        });
     }
 
     public async cancelQueuedMessage(workspacePath: string | undefined, threadId: string, id: string): Promise<void> {
@@ -2324,7 +2406,10 @@ export class WorkspaceManager {
             if (!session) {
                 throw new RouteError('Session not found', 404);
             }
-            await WorkspaceManager.#cancelPendingMessage(session, threadId, id);
+            if (!this.#queuedMessages.get(workspace)?.get(threadId)?.get(id)?.retry) {
+                await this.#claimQueuedMessage(workspace, session, threadId, id);
+            }
+            this.#forgetQueuedMessage(workspace, threadId, id);
         });
     }
 
@@ -2362,6 +2447,7 @@ export class WorkspaceManager {
             void workspace.hooks.sessionEnded(threadId, 'user_exit');
             await this.#historyWrites.get(threadId);
             await session.thread.delete({ threadId });
+            this.#queuedMessages.get(workspace)?.delete(threadId);
             const storage = this.#options.storage;
             if (storage instanceof RuntimeStorage) {
                 await storage.flushDeletedTelemetry().catch((error: unknown) => {

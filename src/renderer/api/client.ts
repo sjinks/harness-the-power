@@ -24,6 +24,7 @@ import type {
     LspQueryResult,
     ModeInfo,
     ModelInfo,
+    QueuedMessage,
     RecordedSystemMessage,
     RuntimeEvent,
     RuntimeInfo,
@@ -400,6 +401,13 @@ export class Api {
         return this.#request(
             'DELETE',
             `/htp/sessions/${encodeURIComponent(threadId)}/queued-messages/${encodeURIComponent(id)}${query({ workspace: workspacePath })}`,
+        );
+    }
+
+    public queuedMessages(threadId: string, workspacePath?: string): Promise<QueuedMessage[]> {
+        return this.#request(
+            'GET',
+            `/htp/sessions/${encodeURIComponent(threadId)}/queued-messages${query({ workspace: workspacePath })}`,
         );
     }
 

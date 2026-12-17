@@ -513,6 +513,9 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             await services.workspaces.cancelQueuedMessage(queryWorkspace(c), c.req.param('threadId'), id);
             return c.json({ ok: true });
         }),
+        route('/htp/sessions/:threadId/queued-messages', 'GET', async (c) =>
+            c.json(await services.workspaces.queuedMessages(workspaceOf(services, c), c.req.param('threadId'))),
+        ),
         route('/htp/sessions/:threadId/reasoning', 'PUT', async (c) => {
             const { modelId, effort } = await body<{ modelId: string; effort: string | null }>(c);
             await services.workspaces.setReasoning(workspaceOf(services, c), c.req.param('threadId'), modelId, effort);

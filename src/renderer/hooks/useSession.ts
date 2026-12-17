@@ -5,7 +5,7 @@ import {
     type MastraDBMessage,
     isKnownAgentControllerEvent,
 } from '@mastra/client-js';
-import type { ConversationGoal, PermissionPolicyView, PermissionRulesView } from '../../shared/protocol';
+import type { ConversationGoal, PermissionPolicyView, PermissionRulesView, QueuedMessage } from '../../shared/protocol';
 import type { ModelSelection } from '../../shared/model-router';
 import type { ContextWindowUsage } from '../../shared/context-window';
 import type { RunStatusSnapshot } from '../../shared/run-status';
@@ -40,8 +40,8 @@ export interface SessionViewState {
     messages: MastraDBMessage[];
     /** Messages of the run in flight, rebuilt from the stream; merged into `messages` once the run ends. */
     liveMessages: MastraDBMessage[];
-    /** Follow-ups submitted from this view that have yet to reach the transcript. */
-    queuedMessages: { id: string; text: string; pending: boolean }[];
+    /** Follow-ups awaiting delivery or a retry, including local actions in progress. */
+    queuedMessages: (QueuedMessage & { pending: boolean })[];
     running: boolean;
     submitting: boolean;
     /** Last failure the agent reported for this run. */
@@ -155,6 +155,7 @@ export class SessionConnection {
     #reloadAgain = false;
     #routingLoad = 0;
     #contextLoad = 0;
+    #queueLoad = 0;
     #taskRevision = 0;
     #runStatusRevision = 0;
     #continuing = false;
@@ -218,6 +219,7 @@ export class SessionConnection {
                     if (isOpen()) {
                         this.view.set({ compaction: undefined });
                         void this.#reload();
+                        void this.#refreshQueuedMessages();
                     }
                 },
                 reconnect: true,
@@ -229,7 +231,7 @@ export class SessionConnection {
             }
             this.#subscription = subscription;
             // Recover changes made after the initial snapshot but before the stream was attached.
-            await this.#reload();
+            await Promise.all([this.#reload(), this.#refreshQueuedMessages()]);
         } catch (error) {
             if (isOpen()) {
                 this.view.set({ status: 'error', error: errorMessage(error) });
@@ -324,6 +326,35 @@ export class SessionConnection {
         const routing = await this.api.sessionRouting(this.threadId, this.workspacePath);
         if (id !== undefined && this.#openId === id && load === this.#routingLoad) {
             this.view.set({ routing });
+        }
+    }
+
+    async #refreshQueuedMessages(): Promise<void> {
+        const opened = this.#openId;
+        if (opened === undefined) {
+            return;
+        }
+        const load = ++this.#queueLoad;
+        try {
+            const messages = await this.api.queuedMessages(this.threadId, this.workspacePath);
+            if (this.#openId !== opened || this.#queueLoad !== load) {
+                return;
+            }
+            this.view.set((current) => {
+                const delivered = new Set([...current.messages, ...current.liveMessages].map(({ id }) => id));
+                const pending = new Map(
+                    current.queuedMessages.filter((item) => item.pending).map((item) => [item.id, item]),
+                );
+                const queuedMessages = messages.map((item) => {
+                    const busy = pending.delete(item.id);
+                    return { ...item, pending: busy };
+                });
+                return {
+                    queuedMessages: [...queuedMessages, ...pending.values()].filter(({ id }) => !delivered.has(id)),
+                };
+            });
+        } catch {
+            // Keep the visible queue when a refresh fails. The next queue event or reconnect will retry.
         }
     }
 
@@ -489,10 +520,14 @@ export class SessionConnection {
                     ),
                 }));
                 break;
+            case 'follow_up_queued':
+                void this.#refreshQueuedMessages();
+                break;
             case 'agent_end':
                 this.#runStatusRevision++;
                 this.view.set({ running: false });
                 void this.#reload();
+                void this.#refreshQueuedMessages();
                 this.#listener.onChanged();
                 break;
             case 'tool_start':
@@ -572,6 +607,7 @@ export class SessionConnection {
     }
 
     #setQueuedMessagePending(id: string, pending: boolean): void {
+        ++this.#queueLoad;
         this.view.set((current) => ({
             queuedMessages: current.queuedMessages.map((message) =>
                 message.id === id ? { ...message, pending } : message,
@@ -580,6 +616,7 @@ export class SessionConnection {
     }
 
     #removeQueuedMessage(id: string): void {
+        ++this.#queueLoad;
         this.view.set((current) => ({
             queuedMessages: current.queuedMessages.filter((message) => message.id !== id),
         }));
@@ -603,6 +640,7 @@ export class SessionConnection {
                 this.#removeQueuedMessage(id);
             } else {
                 this.#setQueuedMessagePending(id, false);
+                void this.#refreshQueuedMessages();
             }
             throw error;
         }

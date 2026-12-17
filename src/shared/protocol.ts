@@ -482,6 +482,13 @@ export interface RecordedSystemMessage {
     createdAt: string;
 }
 
+export interface QueuedMessage {
+    id: string;
+    text: string;
+    /** The native item was claimed but steering did not reach delivery. */
+    retry?: boolean;
+}
+
 export interface AppSettings extends ExecutionSettings {
     terminalIgnoreBracketedPasteMode?: boolean;
     terminalDefaultShell?: string;

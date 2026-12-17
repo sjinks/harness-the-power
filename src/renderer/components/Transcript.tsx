@@ -833,9 +833,10 @@ function FollowUps({
         <div className="htp-queued">
             <Icon name="clock" size={14} />
             Queued for after this turn:
-            {items.map(({ id, text, pending }) => (
+            {items.map(({ id, text, pending, retry }) => (
                 <span key={id} className="htp-queued__item">
                     <span title={text}>{truncate(text, 80)}</span>
+                    {retry && <span className="htp-text-muted">Steering failed</span>}
                     <button
                         type="button"
                         className="cyber-btn cyber-btn--sm cyber-btn--ghost"
