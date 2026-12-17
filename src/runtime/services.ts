@@ -7,6 +7,7 @@ import type { RuntimePaths } from './paths.js';
 import type { AutomationService } from './automations.js';
 import type { WorkspaceManager } from './workspaces.js';
 import type { TelegramService } from './telegram.js';
+import type { A2aListener } from './a2a-listener.js';
 import type { AgentMemory } from './agent-memory.js';
 
 /** Everything the HTTP routes need. Created once per runtime process and handed to the routes before Mastra exists. */
@@ -23,6 +24,7 @@ export interface RuntimeServices {
     automations: AutomationService;
     agentMemory: AgentMemory;
     telegram: TelegramService;
+    a2a: A2aListener;
 }
 
 /** Roots the renderer may read and write: open workspaces and the user's agent configuration folders. */

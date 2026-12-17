@@ -34,6 +34,8 @@ import { isQueuedMessageId } from '../shared/queued-messages.js';
 import { saveModelRouter } from './model-router-editor.js';
 import { ROUTER_CLASSIFIER_MODELS, eligibleModelRoutes } from './model-router.js';
 
+import type { A2aCallerInput, A2aConfiguration, A2aPublicationInput } from '../shared/a2a.js';
+
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
 /** The slice of a Hono context the handlers use. */
@@ -361,6 +363,20 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             >(c);
             return c.json(services.settings.update(patch, expectedTemporaryDirectory));
         }),
+        route('/htp/a2a', 'GET', async (c) => c.json(await services.a2a.status())),
+        route('/htp/a2a', 'PUT', async (c) => c.json(await services.a2a.configure(await body<A2aConfiguration>(c)))),
+        route('/htp/a2a/publications', 'POST', async (c) =>
+            c.json(await services.a2a.publish(await body<A2aPublicationInput>(c))),
+        ),
+        route('/htp/a2a/publications/:id', 'DELETE', async (c) =>
+            c.json(await services.a2a.unpublish(c.req.param('id'))),
+        ),
+        route('/htp/a2a/callers', 'POST', async (c) =>
+            c.json(await services.a2a.issueCaller(await body<A2aCallerInput>(c))),
+        ),
+        route('/htp/a2a/callers/:id', 'DELETE', async (c) =>
+            c.json(await services.a2a.revokeCaller(c.req.param('id'))),
+        ),
         route('/htp/settings/telegram', 'GET', async (c) => c.json(services.telegram.view())),
         route('/htp/settings/telegram', 'PUT', async (c) =>
             c.json(await services.telegram.configure(await body<object>(c))),
