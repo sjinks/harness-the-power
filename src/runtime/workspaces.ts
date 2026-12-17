@@ -2358,6 +2358,7 @@ export class WorkspaceManager {
         if (message.text !== content) {
             throw new RouteError('The steering text does not match the queued message.', 409);
         }
+        const interruptedRun = session.stream.activeRunId() ?? session.run.getRunId();
         signal.throwIfAborted();
         if (!message.retry) {
             await this.#claimQueuedMessage(workspace, session, threadId, id);
@@ -2366,16 +2367,26 @@ export class WorkspaceManager {
         message.retry = true;
         try {
             signal.throwIfAborted();
-            if (session.run.isRunning()) {
-                await this.#runStatus.requestedStop(
-                    session,
-                    'cancelled',
-                    'The previous run was stopped to apply a steering message.',
-                );
+            const activeRun = session.stream.activeRunId() ?? session.run.getRunId();
+            let decision;
+            if (activeRun || session.run.isRunning()) {
+                if (!interruptedRun || activeRun !== interruptedRun) {
+                    throw new Error('Another run started while claiming the queued message.');
+                }
+                // Request the abort before waiting on anything. The native terminal event records the stop.
+                await session.abort();
+            } else {
+                decision = await this.#resolveRouterForTurn(workspace, session, threadId, message.text, signal);
             }
             signal.throwIfAborted();
-            void session.abort();
-            const { action } = await session.sendSignal({ content: message.text }, { requireDelivery: true }).accepted;
+            const { action } = await session.sendSignal(
+                { content: message.text },
+                {
+                    requireDelivery: true,
+                    ifActive: { behavior: 'discard' },
+                    ...(decision ? { tracingOptions: { metadata: { routerDecision: decision } } } : {}),
+                },
+            ).accepted;
             if (action !== 'wake' && action !== 'deliver') {
                 throw new Error('The runtime did not accept the steering message.');
             }

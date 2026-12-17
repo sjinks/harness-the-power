@@ -54,7 +54,8 @@ for (const action of ['cancel', 'steer']) {
             };
             const first = { id: 'first', text: 'Keep this queued' };
             const target = { id: 'second', text: 'Selected message' };
-            const fixture = queuedFixture(t, { sendMessage: request, cancelQueuedMessage: request }, [first, target]);
+            const serverQueue = [first, target];
+            const fixture = queuedFixture(t, { sendMessage: request, cancelQueuedMessage: request }, serverQueue);
             const connection = fixture.create();
             await connection.open();
             const result = connection.actOnQueuedMessage(target.id, action);
@@ -69,6 +70,9 @@ for (const action of ['cancel', 'steer']) {
                     : ['thread', undefined, target.text, true, undefined, target.id],
             ]);
             assert.equal(connection.view.state.submitting, action === 'steer');
+            if (status !== 409) {
+                serverQueue.pop();
+            }
             if (status === 200) {
                 response.resolve();
                 await result;
@@ -91,6 +95,45 @@ for (const action of ['cancel', 'steer']) {
         });
     }
 }
+
+test(
+    'cancel refreshes a reconnect snapshot that was superseded before a missed follow-up appeared',
+    { timeout: 3000 },
+    async (t) => {
+        const target = { id: 'cancelled', text: 'Cancel this' };
+        const missed = { id: 'missed', text: 'Queued while disconnected' };
+        const reconnect = Promise.withResolvers();
+        const cancelled = Promise.withResolvers();
+        let read = 0;
+        const fixture = queuedFixture(t, {
+            queuedMessages: async () => {
+                read++;
+                if (read === 1) return [target];
+                if (read === 2) return reconnect.promise;
+                return [missed];
+            },
+            cancelQueuedMessage: async () => cancelled.promise,
+        });
+        const connection = fixture.create();
+        await connection.open();
+        fixture.emit({ type: 'follow_up_queued', count: 2 });
+        assert.equal(read, 2);
+        const action = connection.actOnQueuedMessage(target.id, 'cancel');
+        const recovered = Promise.withResolvers();
+        t.after(
+            connection.view.subscribe(() => {
+                if (connection.view.state.queuedMessages.some(({ id }) => id === missed.id)) recovered.resolve();
+            }),
+        );
+        cancelled.resolve();
+        await action;
+        assert.equal(read, 3, 'a successful action replaces the invalidated reconnect request');
+        await recovered.promise;
+        reconnect.resolve([target, missed]);
+        await reconnect.promise;
+        assert.deepEqual(connection.view.state.queuedMessages, [{ ...missed, pending: false }]);
+    },
+);
 
 test('reopening loads the pending queue and reload removes a stored item even without its live event', async (t) => {
     const delivered = { id: 'delivered', text: 'Pending text' };

@@ -55,6 +55,15 @@ test('queued messages show cancel and steer actions and disable them during a pe
     assert.match(html, /aria-label="Cancel queued message: Run the checks" disabled="">Cancel/);
 });
 
+test('a failed steer says the message will only send if retried', () => {
+    const html = renderTranscript({
+        messages: [],
+        queuedMessages: [{ id: 'failed', text: 'Review the draft', pending: false, retry: true }],
+    });
+    assert.match(html, /will not send automatically\. Choose Steer to retry or Cancel to remove it/);
+    assert.doesNotMatch(html, /Queued for after this turn/);
+});
+
 function renderPart(part, display = null) {
     return renderTranscript({ messages: [assistantMessage('message', 0, part)], display });
 }
