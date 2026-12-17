@@ -830,8 +830,7 @@ interface TranscriptProps {
 export function Transcript({ app, connection, view }: TranscriptProps): React.ReactNode {
     const transcript = useRef<HTMLDivElement>(null);
     const content = useRef<HTMLDivElement>(null);
-    const followsLatest = useRef(true);
-    const lastFollowedTop = useRef(0);
+    const lastScrollEnd = useRef(0);
     const display: DisplayState | null = view.display;
     const liveIds = useMemo(() => new Set(view.liveMessages.map((message) => message.id)), [view.liveMessages]);
     const routedMessages = useMemo(
@@ -865,25 +864,26 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
     const tokens = usage?.totalTokens ? tokenSummary(usage) : '';
     const workspaceName = connection.workspacePath?.slice(connection.workspacePath.lastIndexOf('/') + 1) ?? 'this chat';
 
-    const follow = useCallback((): void => {
+    const syncScroll = useCallback((): void => {
         const viewport = transcript.current;
-        if (viewport && followsLatest.current) {
-            // A reader can scroll before the browser delivers its scroll event. A streaming commit or resize
-            // observer must not erase that scroll by racing the event. A layout change can reduce the scroll
-            // range and clamp the previous position, so compare against the currently reachable position.
-            const previousTop = Math.min(lastFollowedTop.current, viewport.scrollHeight - viewport.clientHeight);
-            if (viewport.clientHeight > 0 && viewport.scrollTop < previousTop - 2) {
-                followsLatest.current = false;
-                viewport.dataset.followingLatest = 'false';
-                return;
-            }
-            viewport.scrollTop = viewport.scrollHeight;
-            lastFollowedTop.current = viewport.scrollTop;
+        if (!viewport || viewport.clientHeight === 0) {
+            return;
+        }
+        const end = viewport.scrollHeight - viewport.clientHeight;
+        // A scroll can reach the previous end before growth is observed or the scroll event is delivered.
+        // When content shrinks, the browser can clamp that position to the new end.
+        const reachableEnd = Math.min(lastScrollEnd.current, end);
+        const scrollTop = viewport.scrollTop;
+        const following = scrollTop >= reachableEnd - 2;
+        lastScrollEnd.current = end;
+        viewport.dataset.followingLatest = String(following);
+        if (following && scrollTop !== end) {
+            viewport.scrollTop = end;
         }
     }, []);
 
     // Apply after React commits, including when the opening indicator gives way to loaded history.
-    useLayoutEffect(follow, [follow, timeline, view.status]);
+    useLayoutEffect(syncScroll, [syncScroll, timeline, view.status]);
 
     useLayoutEffect(() => {
         const viewport = transcript.current;
@@ -892,11 +892,11 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
             return undefined;
         }
         // Catch layout changes that occur without a transcript update, such as font loading or resizing the pane.
-        const observer = new ResizeObserver(follow);
+        const observer = new ResizeObserver(syncScroll);
         observer.observe(viewport);
         observer.observe(inner);
         return () => observer.disconnect();
-    }, [follow]);
+    }, [syncScroll]);
 
     return (
         <div
@@ -905,15 +905,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
             data-following-latest="true"
             role="log"
             aria-live="polite"
-            onScroll={({ currentTarget }) => {
-                const { scrollHeight, scrollTop, clientHeight } = currentTarget;
-                // A scroll event from our last update can arrive after the content has grown again.
-                if (followsLatest.current && scrollTop === lastFollowedTop.current) {
-                    return;
-                }
-                followsLatest.current = scrollHeight - scrollTop - clientHeight <= 2;
-                currentTarget.dataset.followingLatest = String(followsLatest.current);
-            }}
+            onScroll={syncScroll}
             onClick={(event) => {
                 const anchor = event.target instanceof Element ? event.target.closest('.htp-md a[href]') : null;
                 const location = fileLinkLocation(anchor?.getAttribute('href') ?? '');
