@@ -35,10 +35,15 @@ export function currentRunStop(snapshot?: RunStatusSnapshot | null): RunStop | u
     return snapshot.stops.find((stop) => stop.id === snapshot.current?.id);
 }
 
-export function orderRunTimeline<T extends { createdAt: Date }>(messages: readonly T[], stops: readonly RunStop[]) {
+export function orderRunTimeline<T extends { createdAt: Date }, Entry extends { at: number } = never>(
+    messages: readonly T[],
+    stops: readonly RunStop[],
+    extraEntries: readonly Entry[] = [],
+) {
     return [
         ...messages.map((message) => ({ kind: 'message' as const, at: message.createdAt.getTime(), message })),
         ...stops.map((stop) => ({ kind: 'stop' as const, at: new Date(stop.stoppedAt).getTime(), stop })),
+        ...extraEntries,
     ].sort((left, right) => {
         const leftTime = Number.isFinite(left.at) ? left.at : Number.POSITIVE_INFINITY;
         const rightTime = Number.isFinite(right.at) ? right.at : Number.POSITIVE_INFINITY;

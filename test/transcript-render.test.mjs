@@ -22,13 +22,16 @@ const server = await createServer({
 after(() => server.close());
 const { Transcript } = await server.ssrLoadModule('/src/renderer/components/Transcript.tsx');
 
-function renderPart(part, display = null) {
-    const message = { id: 'message', role: 'assistant', createdAt: new Date(0), content: { format: 2, parts: [part] } };
+function assistantMessage(id, time, ...parts) {
+    return { id, role: 'assistant', createdAt: new Date(time), content: { format: 2, parts } };
+}
+
+function renderTranscript({ messages, liveMessages = [], display = null }) {
     const view = {
         status: 'live',
         display,
-        messages: [message],
-        liveMessages: [],
+        messages,
+        liveMessages,
         routing: { turns: [] },
         permissions: {},
         tasks: [],
@@ -36,6 +39,10 @@ function renderPart(part, display = null) {
         running: false,
     };
     return renderToStaticMarkup(createElement(Transcript, { app: {}, connection: {}, view }));
+}
+
+function renderPart(part, display = null) {
+    return renderTranscript({ messages: [assistantMessage('message', 0, part)], display });
 }
 
 test('reasoning text takes precedence over details', () => {
@@ -96,4 +103,44 @@ test('a saved subagent card without recorded model metadata omits the requested 
     const html = renderPart(delegation({ content: 'Review complete' }));
     assert.match(html, /Review a change/);
     assert.doesNotMatch(html, /mock\/requested/);
+});
+
+test('subagent details stay with the tool call when the message moves from streaming to history', () => {
+    const call = assistantMessage('call', 100, delegation({ content: 'Review complete' }));
+    const later = assistantMessage('later', 300, { type: 'text', text: 'Later assistant reply' });
+    const display = {
+        activeSubagents: {
+            'agent-call': {
+                agentType: 'generic',
+                task: 'Review a change',
+                status: 'completed',
+                startedAt: 200,
+                modelId: 'mock/resolved',
+            },
+        },
+    };
+    for (const view of [
+        { messages: [later], liveMessages: [call], display },
+        { messages: [call, later], display },
+    ]) {
+        const html = renderTranscript(view);
+        assert.equal([...html.matchAll(/Review a change/g)].length, 1);
+        assert.match(html, />mock\/resolved<\/span>[\s\S]*Later assistant reply/);
+    }
+});
+
+test('a subagent without a matching message appears at its start time', () => {
+    const messages = [
+        assistantMessage('before', 100, { type: 'text', text: 'Before nested delegation' }),
+        assistantMessage('after', 300, { type: 'text', text: 'After nested delegation' }),
+    ];
+    const html = renderTranscript({
+        messages,
+        display: {
+            activeSubagents: {
+                nested: { agentType: 'reviewer', task: 'Nested task details', status: 'completed', startedAt: 200 },
+            },
+        },
+    });
+    assert.match(html, /Before nested delegation[\s\S]*Nested task details[\s\S]*After nested delegation/);
 });

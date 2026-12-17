@@ -1132,10 +1132,12 @@ try {
                     "[...document.querySelectorAll('.htp-subagent .htp-tool__name')].map((e) => e.textContent.trim()).join(',')",
                 );
             const shown = await waitFor(
-                'both subagents in the conversation',
+                'one card for each of the two subagents in the conversation',
                 async () => {
                     const names = await subagentNames();
-                    return /delegator/.test(names) && /reviewer/i.test(names) ? names : false;
+                    return names.split(',').length === 2 && /delegator/i.test(names) && /reviewer/i.test(names)
+                        ? names
+                        : false;
                 },
                 10000,
             );

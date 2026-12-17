@@ -339,7 +339,18 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 await session.mode.switch({ modeId: 'agent:fixture-delegator' });
             }
             const start = requests.length;
-            await session.sendMessage({ content: `Delegate fixture ${kind}`, untilIdle: true });
+            const calls = [];
+            const unsubscribe = session.subscribe((event) => {
+                if (event.type === 'subagent_start') {
+                    calls.push(event.toolCallId);
+                }
+            });
+            try {
+                await session.sendMessage({ content: `Delegate fixture ${kind}`, untilIdle: true });
+            } finally {
+                unsubscribe();
+            }
+            assert.deepEqual(calls, [`call_reasoning_${kind}`]);
             const sent = requests.slice(start);
             const tool = sent[0]?.tools
                 ?.flatMap((entry) => (entry.type === 'namespace' ? entry.tools : [entry]))
