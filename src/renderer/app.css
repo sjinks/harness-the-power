@@ -432,10 +432,10 @@ button {
     border: 1px solid var(--htp-line);
     border-inline-start: 2px solid var(--htp-accent-700);
     max-height: 340px;
+    overflow: auto;
 }
 
 .htp-pre--scroll {
-    overflow: auto;
     white-space: pre;
 }
 

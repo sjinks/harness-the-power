@@ -1,5 +1,5 @@
 // Run with: node_modules/.bin/electron test/desktop-markdown-layout.cjs
-// Real browser layout of the production Markdown renderer and stylesheet; no agent/runtime needed.
+// Real browser layout of the production Markdown and transcript renderers; no agent/runtime needed.
 const assert = require('node:assert/strict');
 const console = require('node:console');
 const { mkdtempSync, rmSync } = require('node:fs');
@@ -27,6 +27,7 @@ async function run() {
         import { flushSync } from 'react-dom';
         import { createRoot } from 'react-dom/client';
         import { Markdown } from '/src/renderer/components/Markdown.tsx';
+        import { Transcript } from '/src/renderer/components/Transcript.tsx';
         const samples = ${JSON.stringify({ prose, nested, code })};
         for (const role of ['user', 'assistant']) {
             for (const [name, text] of Object.entries(samples)) {
@@ -39,6 +40,29 @@ async function run() {
                 flushSync(() => root.render(createElement(Markdown, { text })));
             }
         }
+        const transcript = document.body.appendChild(document.createElement('div'));
+        transcript.style.width = '560px';
+        const tasks = ['A short task.', Array.from({ length: 60 }, (_, line) =>
+            'Task line ' + (line + 1) + ' — ' + 'long-path-segment-'.repeat(8)).join('\\n')];
+        const view = {
+            status: 'live',
+            messages: tasks.map((task, index) => ({
+                id: 'message-' + index, role: 'assistant', createdAt: new Date(0),
+                content: { format: 2, parts: [{
+                    type: 'tool-invocation',
+                    toolInvocation: {
+                        toolCallId: 'delegate-' + index, toolName: 'subagent', state: 'result',
+                        args: { agentType: 'generic', task }, result: { content: 'Task complete.' },
+                    },
+                }] },
+            })),
+            liveMessages: [], routing: { turns: [] }, permissions: {}, tasks: [], queuedMessages: [],
+        };
+        const root = createRoot(transcript);
+        flushSync(() => root.render(createElement(Transcript, { app: {}, connection: {}, view })));
+        flushSync(() => {
+            for (const button of transcript.querySelectorAll('.htp-subagent > button')) button.click();
+        });
         window.fixtureLoaded();
         </script></body></html>`;
     const server = await createServer({
@@ -71,7 +95,7 @@ async function run() {
             }),
         ]).finally(() => clearTimeout(readinessTimer));
         const results = await window.webContents.executeJavaScript(`(() => {
-            return [...document.querySelectorAll('section')].map((section) => {
+            return [...document.querySelectorAll('section[data-sample]')].map((section) => {
                 const md = section.querySelector('.htp-md');
                 const quotes = [...md.querySelectorAll('blockquote')];
                 return {
@@ -148,6 +172,21 @@ async function run() {
         })()`);
         assert.equal(failureLabel, 'Copy failed');
         console.log('PASS: Markdown code-block buttons copy the selected code and report clipboard failures');
+
+        const taskLayout = await window.webContents.executeJavaScript(`(() => {
+            const [short, long] = document.querySelectorAll('.htp-subagent pre');
+            long.scrollTop = long.scrollHeight;
+            return {
+                shortFits: short.scrollHeight === short.clientHeight,
+                longWraps: long.scrollWidth === long.clientWidth,
+                endReachable: long.scrollTop > 0 &&
+                    Math.abs(long.scrollTop + long.clientHeight - long.scrollHeight) <= 1,
+            };
+        })()`);
+        assert.ok(taskLayout.shortFits, 'short subagent tasks fit without scrolling');
+        assert.ok(taskLayout.longWraps, 'long subagent task lines wrap inside the panel');
+        assert.ok(taskLayout.endReachable, 'the last line of a long subagent task is reachable by scrolling');
+        console.log('PASS: long subagent tasks wrap and scroll inside the task panel');
     } finally {
         window.destroy();
         await server.close();
