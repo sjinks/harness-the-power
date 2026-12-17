@@ -677,6 +677,54 @@ describe('hooks in the agent runtime', () => {
             },
         ));
 
+    it('keeps one transcript ID for a nested subagent continued by a stop hook', () =>
+        withHooks(
+            'nested-subagent-stop',
+            (log) => ({
+                subagentStop: [
+                    {
+                        command: hookCommand(
+                            log,
+                            `once ${join(logs, 'nested-subagent-stop.marker')}|{"decision":"block","reason":"Check the change again."}`,
+                        ),
+                    },
+                ],
+            }),
+            async () => {
+                const session = await newSession();
+                const lifecycle = async () => {
+                    const { events } = await turn(session, '[mock:nesting-run]');
+                    await waitIdle(session.id);
+                    return events.filter(
+                        (event) =>
+                            event.agentType === 'agent:reviewer' &&
+                            (event.type === 'subagent_start' || event.type === 'subagent_end'),
+                    );
+                };
+
+                const continued = await lifecycle();
+                assert.deepEqual(
+                    continued.map((event) => event.type),
+                    ['subagent_start', 'subagent_end', 'subagent_start', 'subagent_end'],
+                );
+                const firstId = continued[0].toolCallId;
+                assert.ok(firstId);
+                assert.deepEqual(
+                    continued.map((event) => event.toolCallId),
+                    [firstId, firstId, firstId, firstId],
+                );
+
+                const next = await lifecycle();
+                assert.deepEqual(
+                    next.map((event) => event.type),
+                    ['subagent_start', 'subagent_end'],
+                );
+                assert.ok(next[0].toolCallId);
+                assert.equal(next[1].toolCallId, next[0].toolCallId);
+                assert.notEqual(next[0].toolCallId, firstId);
+            },
+        ));
+
     it('runs the hooks an agent declares in its front matter only while that agent is selected', async () => {
         log = join(logs, 'agent.log');
         rmSync(log, { force: true });
