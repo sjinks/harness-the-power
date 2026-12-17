@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import type { A2aSettingsView, A2aStatus } from '../../shared/a2a';
 import type { AgentInfo, WorkspaceInfo } from '../../shared/protocol';
 import type { AppController } from '../state/controller';
+import { Store, useStore } from '../state/store';
 
 const SERVICE_STATUS: Record<A2aStatus['status'], { label: string; tone: string }> = {
     closed: { label: 'Closed', tone: 'chrome' },
@@ -9,6 +10,23 @@ const SERVICE_STATUS: Record<A2aStatus['status'], { label: string; tone: string 
     ready: { label: 'Ready', tone: 'green' },
     off: { label: 'Off', tone: 'chrome' },
 };
+
+interface CallerIssuanceState {
+    pending: boolean;
+    token: string;
+}
+
+// Keep secrets outside persisted app state, but retain them across settings-tab unmounts.
+const callerIssuances = new WeakMap<AppController, Store<CallerIssuanceState>>();
+
+function callerIssuanceFor(app: AppController): Store<CallerIssuanceState> {
+    let issuance = callerIssuances.get(app);
+    if (!issuance) {
+        issuance = new Store<CallerIssuanceState>({ pending: false, token: '' });
+        callerIssuances.set(app, issuance);
+    }
+    return issuance;
+}
 
 function A2aCheckbox({
     checked,
@@ -49,8 +67,10 @@ export function A2aSettings({
     const [publicationName, setPublicationName] = useState('');
     const [callerName, setCallerName] = useState('');
     const [agentIds, setAgentIds] = useState<string[]>([]);
-    const [token, setToken] = useState('');
-    const [busy, setBusy] = useState(false);
+    const issuance = callerIssuanceFor(app);
+    const { token, pending } = useStore(issuance);
+    const [actionBusy, setBusy] = useState(false);
+    const busy = actionBusy || pending;
 
     useEffect(() => {
         let current = true;
@@ -100,8 +120,22 @@ export function A2aSettings({
         };
     }, [app, workspacePath]);
 
+    const tokenPanel = token ? (
+        <div className="htp-a2a-token htp-a2a-fields" role="status">
+            <p>Copy this token before dismissing it. It remains available here until dismissed or the app closes.</p>
+            <code>{token}</code>
+            <button
+                className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                type="button"
+                onClick={() => issuance.set({ token: '' })}
+            >
+                Dismiss token
+            </button>
+        </div>
+    ) : null;
+
     if (!settings) {
-        return null;
+        return tokenPanel;
     }
 
     const run = async (action: () => Promise<A2aStatus>, context: string): Promise<void> => {
@@ -119,14 +153,17 @@ export function A2aSettings({
     };
 
     const createCaller = async (): Promise<void> => {
-        setBusy(true);
-        setToken('');
+        if (issuance.state.pending || issuance.state.token) {
+            return;
+        }
+
+        issuance.set({ pending: true });
         try {
             const publishedIds = agentIds.filter((id) =>
                 settings.publications.some((publication) => publication.id === id),
             );
             const issued = await app.api.issueA2aCaller({ name: callerName, agentIds: publishedIds });
-            setToken(issued.token);
+            issuance.set({ token: issued.token });
             setCallerName('');
             setAgentIds([]);
             const refreshed = await app.api.a2aSettings();
@@ -134,7 +171,7 @@ export function A2aSettings({
         } catch (error) {
             app.fail(error, 'Creating A2A caller');
         } finally {
-            setBusy(false);
+            issuance.set({ pending: false });
         }
     };
 
@@ -332,7 +369,7 @@ export function A2aSettings({
                         void createCaller();
                     }}
                 >
-                    <fieldset className="htp-a2a-fields" disabled={busy}>
+                    <fieldset className="htp-a2a-fields" disabled={busy || Boolean(token)}>
                         <label>
                             Caller name
                             <input
@@ -377,19 +414,7 @@ export function A2aSettings({
                         </button>
                     </fieldset>
                 </form>
-                {token && (
-                    <div className="htp-a2a-token htp-a2a-fields" role="status">
-                        <p>Copy this token now. It will not be shown again.</p>
-                        <code>{token}</code>
-                        <button
-                            className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                            type="button"
-                            onClick={() => setToken('')}
-                        >
-                            Dismiss token
-                        </button>
-                    </div>
-                )}
+                {tokenPanel}
             </section>
         </div>
     );
