@@ -700,7 +700,11 @@ export class SessionConnection {
 
     public async respond(toolCallId: string, resumeData: SuspensionResume): Promise<void> {
         await this.#session.respondToToolSuspension(toolCallId, resumeData);
-        const history = await this.history();
+        // The answer has already been accepted. A failed refresh must not invite another submission.
+        const history = await this.history().catch(() => undefined);
+        if (!history) {
+            return;
+        }
         this.view.set((current) => {
             const settled = history.flatMap((message) =>
                 message.content.parts.flatMap((part) =>

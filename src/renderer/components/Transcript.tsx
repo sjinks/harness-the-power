@@ -647,14 +647,23 @@ function QuestionCard({
     onSubmit,
 }: {
     readonly payload: QuestionPayload;
-    readonly onSubmit: (answer: string | string[]) => void;
+    readonly onSubmit: (answer: string | string[]) => Promise<void>;
 }): React.ReactNode {
     const [text, setText] = useState('');
     const [selected, setSelected] = useState<string[]>([]);
+    const [submission, setSubmission] = useState<'sending' | 'sent' | 'failed'>();
+    const locked = submission === 'sending' || submission === 'sent';
     const multiple = payload.selectionMode === 'multi_select';
-    const submit = (answer: string | string[]): void => {
-        if (answer.length > 0) {
-            onSubmit(answer);
+    const submit = async (answer: string | string[]): Promise<void> => {
+        if (locked || answer.length === 0) {
+            return;
+        }
+        setSubmission('sending');
+        try {
+            await onSubmit(answer);
+            setSubmission('sent');
+        } catch {
+            setSubmission('failed');
         }
     };
     return (
@@ -662,6 +671,14 @@ function QuestionCard({
             <div className="cyber-card__header">
                 <span className="cyber-card__title">
                     <Icon name="help" size={16} /> The agent needs your input
+                </span>
+                <span className="htp-row" role="status">
+                    {submission === 'sending' && (
+                        <>
+                            <Spinner /> Sending answer…
+                        </>
+                    )}
+                    {submission === 'sent' && 'Answer sent'}
                 </span>
             </div>
             <div className="cyber-card__body">
@@ -672,6 +689,7 @@ function QuestionCard({
                             <button
                                 key={option.label}
                                 type="button"
+                                disabled={locked}
                                 className={`htp-option ${selected.includes(option.label) ? 'htp-option--selected' : ''}`}
                                 onClick={() => {
                                     let next;
@@ -686,7 +704,7 @@ function QuestionCard({
                                     }
                                     setSelected(next);
                                     if (!multiple) {
-                                        submit(option.label);
+                                        void submit(option.label);
                                     }
                                 }}
                             >
@@ -697,24 +715,30 @@ function QuestionCard({
                         ))}
                     </div>
                 )}
+                {submission === 'failed' && (
+                    <Alert tone="error" title="Could not submit your answer">
+                        Try again.
+                    </Alert>
+                )}
             </div>
             <form
                 className="cyber-card__footer htp-row"
                 onSubmit={(event) => {
                     event.preventDefault();
-                    submit(multiple && text.trim() === '' ? selected : text.trim());
+                    void submit(multiple && text.trim() === '' ? selected : text.trim());
                 }}
             >
                 <input
                     className="cyber-input cyber-input--sm htp-grow"
                     value={text}
+                    disabled={locked}
                     placeholder={multiple ? 'Or type another answer…' : 'Type an answer…'}
                     onChange={(event) => setText(event.target.value)}
                 />
                 <button
                     type="submit"
                     className="cyber-btn cyber-btn--sm cyber-btn--filled"
-                    disabled={multiple && text.trim() === '' && selected.length === 0}
+                    disabled={locked || (multiple && text.trim() === '' && selected.length === 0)}
                 >
                     Answer
                 </button>
@@ -1082,9 +1106,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                             <QuestionCard
                                 key={suspension.toolCallId}
                                 payload={suspension.suspendPayload as QuestionPayload}
-                                onSubmit={(answer) => {
-                                    void connection.respond(suspension.toolCallId, answer);
-                                }}
+                                onSubmit={(answer) => connection.respond(suspension.toolCallId, answer)}
                             />
                         );
                     }
