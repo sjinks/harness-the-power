@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
     CODEX_CONTEXT_PERCENT,
     DEFAULT_CODEX_KEEP_USER_TOKENS,
@@ -205,7 +205,15 @@ const SHORTCUTS: [string, string][] = [
     ['/', 'Skills and agent commands in the prompt box'],
 ];
 
-function ExternalFolders({ app }: { readonly app: AppController }): React.ReactNode {
+type UpdateSettings = (patch: Partial<AppSettings>) => Promise<AppSettings>;
+
+function ExternalFolders({
+    app,
+    updateSettings,
+}: {
+    readonly app: AppController;
+    readonly updateSettings: UpdateSettings;
+}): React.ReactNode {
     const state = useStore(app.store);
     const [selected, setSelected] = useState<string>();
     const [path, setPath] = useState('');
@@ -217,7 +225,7 @@ function ExternalFolders({ app }: { readonly app: AppController }): React.ReactN
     const save = async (next: ExternalFolderGrant[]): Promise<boolean> => {
         setSaving(true);
         try {
-            const response = await app.api.updateSettings({ externalFolderGrants: next });
+            const response = await updateSettings({ externalFolderGrants: next });
             app.set((current) => ({
                 settings: current.settings
                     ? { ...current.settings, externalFolderGrants: response.externalFolderGrants }
@@ -348,9 +356,11 @@ function ExternalFolders({ app }: { readonly app: AppController }): React.ReactN
 function SystemPromptSetting({
     app,
     value,
+    updateSettings,
 }: {
     readonly app: AppController;
     readonly value: string | null;
+    readonly updateSettings: UpdateSettings;
 }): React.ReactNode {
     const saved = value ?? DEFAULT_SYSTEM_PROMPT;
     const [draft, setDraft] = useState(saved);
@@ -359,9 +369,11 @@ function SystemPromptSetting({
     const save = async (systemPrompt: string | null): Promise<void> => {
         setSaving(true);
         try {
-            const settings = await app.api.updateSettings({ systemPrompt });
+            const settings = await updateSettings({ systemPrompt });
             setDraft(settings.systemPrompt ?? DEFAULT_SYSTEM_PROMPT);
-            app.set({ settings });
+            app.set((current) => ({
+                settings: current.settings ? { ...current.settings, systemPrompt: settings.systemPrompt } : settings,
+            }));
         } catch (error) {
             app.fail(error, 'Saving the system prompt');
         } finally {
@@ -463,15 +475,103 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
     }));
     const tabsId = useId();
     const settings = state.settings;
+    const tempRequests = useRef({ revision: 0, writes: 0, reading: 0 });
+    const [tempSaving, setTempSaving] = useState(false);
+    const [tempUnknown, setTempUnknown] = useState(false);
+    const updateSettings: UpdateSettings = async (patch) => {
+        const requests = tempRequests.current;
+        const revision = ++requests.revision;
+        ++requests.writes;
+        try {
+            const response = await app.api.updateSettings(patch);
+            if (requests.revision === revision) {
+                app.set((current) => ({
+                    settings: current.settings
+                        ? { ...current.settings, temporaryDirectoryAvailable: response.temporaryDirectoryAvailable }
+                        : response,
+                }));
+            }
+            return response;
+        } finally {
+            --requests.writes;
+        }
+    };
+    const refreshTemporaryDirectory = useCallback(
+        async (reconcile = false, signal?: AbortSignal) => {
+            const requests = tempRequests.current;
+            if (!reconcile && (requests.writes || requests.reading)) {
+                return;
+            }
+            const revision = ++requests.revision;
+            requests.reading = revision;
+            try {
+                const response = await app.api.getSettings();
+                if (requests.revision === revision && !signal?.aborted) {
+                    app.set((current) => ({
+                        settings: current.settings
+                            ? {
+                                  ...current.settings,
+                                  allowTemporaryDirectoryAccess: response.allowTemporaryDirectoryAccess,
+                                  temporaryDirectoryAvailable: response.temporaryDirectoryAvailable,
+                              }
+                            : response,
+                    }));
+                    setTempUnknown(false);
+                }
+            } catch {
+                // Poll again while this section is open. An ambiguous toggle remains unknown until a read succeeds.
+            } finally {
+                if (requests.reading === revision) {
+                    requests.reading = 0;
+                }
+            }
+        },
+        [app],
+    );
+    useEffect(() => {
+        if (activeTab !== 'workspace') {
+            return undefined;
+        }
+        const abort = new AbortController();
+        const refresh = () => {
+            void refreshTemporaryDirectory(false, abort.signal);
+        };
+        const initial = setTimeout(refresh, 0);
+        const timer = setInterval(refresh, 2000);
+        return () => {
+            abort.abort();
+            clearTimeout(initial);
+            clearInterval(timer);
+        };
+    }, [activeTab, refreshTemporaryDirectory]);
+    const saveTemporaryDirectory = async (enabled: boolean): Promise<void> => {
+        setTempSaving(true);
+        try {
+            const response = await updateSettings({ allowTemporaryDirectoryAccess: enabled });
+            app.set((current) => ({
+                settings: current.settings
+                    ? { ...current.settings, allowTemporaryDirectoryAccess: response.allowTemporaryDirectoryAccess }
+                    : response,
+            }));
+        } catch (error) {
+            setTempUnknown(true);
+            await refreshTemporaryDirectory(true);
+            app.fail(error, 'Saving temporary directory access');
+        } finally {
+            setTempSaving(false);
+        }
+    };
     const temporaryDirectoryAccess = settings?.allowTemporaryDirectoryAccess === true;
-    const temporaryDirectoryAccessLabel = temporaryDirectoryAccess ? 'On' : 'Off';
+    let temporaryDirectoryAccessLabel = temporaryDirectoryAccess ? 'On' : 'Off';
+    if (tempUnknown) {
+        temporaryDirectoryAccessLabel = 'Access unknown';
+    } else if (settings?.temporaryDirectoryAvailable === false) {
+        temporaryDirectoryAccessLabel = temporaryDirectoryAccess ? 'Access suspended' : 'Directory unavailable';
+    }
     const coAuthor = settings?.gitCoAuthor ?? DEFAULT_GIT_CO_AUTHOR;
     const save = (patch: Partial<AppSettings>): void => {
         const versions = new Map<keyof AppSettings, number>();
         const keys = Object.keys(patch) as (keyof AppSettings)[];
-        if (patch.allowTemporaryDirectoryAccess !== undefined) {
-            keys.push('temporaryDirectoryAvailable');
-        }
         for (const key of keys) {
             const version = (saveTracker.versions.get(key) ?? 0) + 1;
             saveTracker.versions.set(key, version);
@@ -483,7 +583,7 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
             outcomes.set(version, { status: 'pending' });
             versions.set(key, version);
         }
-        void app.api.updateSettings(patch).then(
+        void updateSettings(patch).then(
             (response) => {
                 for (const [key, version] of versions) {
                     saveTracker.outcomes.get(key)?.set(version, { status: 'success', value: response[key] });
@@ -631,6 +731,7 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             key={settings.systemPrompt ?? ''}
                             app={app}
                             value={settings.systemPrompt ?? null}
+                            updateSettings={updateSettings}
                         />
                     )}
                 </Section>
@@ -1063,7 +1164,7 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                 <Section title="External folders">
                     <Row
                         label="Allow access to the system temporary directory"
-                        hint="Grants read/write access to the entire system temporary directory in every workspace, even if a folder inside it is listed as read-only or has no individual grant."
+                        hint="Grants read/write access to the entire system temporary directory in every workspace, even if a folder inside it is listed as read-only or has no individual grant. If the directory changes, turn this off and back on to approve the new location."
                     >
                         <label className="cyber-switch">
                             <input
@@ -1071,19 +1172,16 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                                 role="switch"
                                 aria-label="Allow access to the system temporary directory"
                                 checked={temporaryDirectoryAccess}
-                                onChange={(event) =>
-                                    save({ allowTemporaryDirectoryAccess: event.currentTarget.checked })
-                                }
+                                disabled={tempSaving || tempUnknown}
+                                onChange={(event) => {
+                                    void saveTemporaryDirectory(event.currentTarget.checked);
+                                }}
                             />
                             <span className="cyber-switch__track" />
-                            <span className="cyber-switch__label">
-                                {settings?.temporaryDirectoryAvailable === false
-                                    ? 'Directory unavailable'
-                                    : temporaryDirectoryAccessLabel}
-                            </span>
+                            <span className="cyber-switch__label">{temporaryDirectoryAccessLabel}</span>
                         </label>
                     </Row>
-                    <ExternalFolders app={app} />
+                    <ExternalFolders app={app} updateSettings={updateSettings} />
                 </Section>
                 <Section title="Data">
                     <Row

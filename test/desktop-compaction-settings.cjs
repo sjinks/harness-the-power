@@ -18,15 +18,21 @@ import {AppController} from '/src/renderer/state/controller.ts';
 import '/src/renderer/app.css';
 
 const root = createRoot(document.getElementById('root'));
-const fixture = window.fixture = {requests:[],saved:{workingContextTokens:null,compactionStrategy:'observational'},generation:0,hold:false,pending:[],failNext:false};
+const fixture = window.fixture = {requests:[],saved:{workingContextTokens:null,compactionStrategy:'observational',temporaryDirectoryAvailable:true},generation:0,hold:false,pending:[],failNext:false,loseNextResponse:false,failRead:false};
 // Fake only the settings transport and its persisted response. Keep the real
 // SettingsView, AppController, store, input validation and React event handling.
 fixture.mount = () => {
     const app = fixture.app = new AppController();
-    Object.defineProperty(app,'api',{value:{async updateSettings(patch) {
+    Object.defineProperty(app,'api',{value:{
+    async getSettings() {
+        if (fixture.failRead) throw new Error('fixture read failure');
+        return structuredClone(fixture.saved);
+    },
+    async updateSettings(patch) {
         fixture.requests.push(structuredClone(patch));
         if (fixture.failNext) { fixture.failNext = false; throw new Error('fixture save failure'); }
         fixture.saved = {...fixture.saved,...structuredClone(patch)};
+        if (fixture.loseNextResponse) { fixture.loseNextResponse = false; throw new Error('fixture lost response'); }
         const snapshot = structuredClone(fixture.saved);
         if (fixture.hold) return new Promise((resolve) => fixture.pending.push(() => resolve(snapshot)));
         return snapshot;
@@ -329,6 +335,61 @@ async function run() {
             true,
             'A delayed folder response must preserve the switch',
         );
+
+        const openTab = (label) =>
+            evaluate(
+                `Array.from(document.querySelectorAll('[role="tab"]')).find((tab) => tab.textContent.trim() === ${JSON.stringify(label)}).click()`,
+            );
+        await evaluate(`fixture.hold = false; ${tempSwitch}.click()`);
+        await wait(`!${tempSwitch}.checked && !${tempSwitch}.disabled`, 'temporary access disabled');
+        await openTab('Agent');
+        await evaluate(`{
+            fixture.hold = true;
+            const prompt = document.querySelector('[aria-label="Base system prompt"]');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,'Updated fixture prompt');
+            prompt.dispatchEvent(new Event('input',{bubbles:true}));
+        }`);
+        const savePrompt = `Array.from(document.querySelectorAll('button')).find((button) => button.textContent.trim() === 'Save prompt')`;
+        await wait(`${savePrompt}.disabled === false`, 'system prompt ready to save');
+        await evaluate(`${savePrompt}.click()`);
+        await wait('fixture.pending.length === 1', 'pending system-prompt save');
+        await openTab('Workspace & data');
+        await evaluate(`${tempSwitch}.click()`);
+        await wait('fixture.pending.length === 2', 'pending temporary access save');
+        await evaluate('fixture.pending.splice(1,1)[0]()');
+        await wait(
+            `${tempSwitch}.checked && !${tempSwitch}.disabled`,
+            'temporary access enabled before prompt response',
+        );
+        await evaluate('fixture.pending.splice(0,1)[0]()');
+        await wait('fixture.app.state.settings.systemPrompt === "Updated fixture prompt"', 'system prompt saved');
+        assert.equal(await evaluate('fixture.app.state.settings.allowTemporaryDirectoryAccess'), true);
+
+        await evaluate(`fixture.hold = false; ${tempSwitch}.click()`);
+        await wait(
+            `!${tempSwitch}.checked && !${tempSwitch}.disabled`,
+            'temporary access disabled before lost response',
+        );
+        await evaluate(`fixture.loseNextResponse = true; ${tempSwitch}.click()`);
+        await wait(`${tempSwitch}.checked && !${tempSwitch}.disabled`, 'read reconciles the lost enable response');
+        await evaluate(`fixture.loseNextResponse = true; fixture.failRead = true; ${tempSwitch}.click()`);
+        const tempLabel = `${tempSwitch}.closest('label').textContent.trim()`;
+        await wait(`${tempSwitch}.disabled && ${tempLabel} === 'Access unknown'`, 'failed read leaves access unknown');
+        assert.equal(await evaluate('fixture.saved.allowTemporaryDirectoryAccess'), false);
+        await evaluate('fixture.failRead = false');
+        await wait(
+            `!${tempSwitch}.checked && !${tempSwitch}.disabled`,
+            'poll reconciles access after the read recovers',
+        );
+        await evaluate(`${tempSwitch}.click()`);
+        await wait(
+            `${tempSwitch}.checked && !${tempSwitch}.disabled`,
+            'temporary access enabled for availability check',
+        );
+        await evaluate('fixture.saved.temporaryDirectoryAvailable = false');
+        await wait(`${tempLabel} === 'Access suspended'`, 'poll reports unavailable directory');
+        await evaluate('fixture.saved.temporaryDirectoryAvailable = true');
+        await wait(`${tempLabel} === 'On'`, 'poll reports recovered directory');
 
         console.log(
             'Working context settings: Auto, custom default and saved value, invalid edits, reopening and restoring Auto passed.',

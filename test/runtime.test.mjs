@@ -703,8 +703,24 @@ describe('agent runtime', () => {
         try {
             assert.deepEqual(await externalTurn('write', readOnlyFile, true), ['call-external-write:error']);
             assert.equal(readFileSync(readOnlyFile, 'utf8'), 'read-only fixture');
+            await runtime.call('PUT', '/htp/settings', { allowTemporaryDirectoryAccess: true });
+            assert.deepEqual(await externalTurn('write', readOnlyFile, true), ['call-external-write:ok']);
+            assert.equal(readFileSync(readOnlyFile, 'utf8'), 'external-file fixture');
+            assert.deepEqual(await externalTurn('edit', readOnlyFile, true), ['call-external-edit:ok']);
+            assert.equal(readFileSync(readOnlyFile, 'utf8'), 'edited external-file fixture');
+
+            await runtime.call('PUT', '/htp/settings', { allowTemporaryDirectoryAccess: false });
+            writeFileSync(readOnlyFile, 'external-file fixture');
+            assert.deepEqual(await externalTurn('edit', readOnlyFile, true), ['call-external-edit:error']);
+            assert.equal(readFileSync(readOnlyFile, 'utf8'), 'external-file fixture');
+            writeFileSync(readOnlyFile, 'read-only fixture');
+            assert.deepEqual(await externalTurn('write', readOnlyFile, true), ['call-external-write:error']);
+            assert.equal(readFileSync(readOnlyFile, 'utf8'), 'read-only fixture');
         } finally {
-            await runtime.call('PUT', '/htp/settings', { externalFolderGrants: [] });
+            await runtime.call('PUT', '/htp/settings', {
+                allowTemporaryDirectoryAccess: false,
+                externalFolderGrants: [],
+            });
         }
     });
 
