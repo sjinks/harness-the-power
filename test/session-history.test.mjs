@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { createServer } from 'vite';
 import { startRuntime } from './helpers/runtime.mjs';
 
@@ -94,6 +95,159 @@ test(
         }
     },
 );
+
+test('archiving locks only that conversation until its history refresh completes', { timeout: 10000 }, async () => {
+    const app = new AppController();
+    const archiveStarted = Promise.withResolvers();
+    const archiveResponse = Promise.withResolvers();
+    const refreshStarted = Promise.withResolvers();
+    const refreshResponse = Promise.withResolvers();
+    const saved = { id: 'saved', title: 'Saved chat', done: false };
+    const other = { id: 'other', title: 'Other chat', done: false };
+    const archiveRequests = [];
+    const deleteRequests = [];
+    let refreshRequests = 0;
+
+    // Defer just the archive acknowledgment and its history response; the controller owns the lock and store updates.
+    Object.defineProperty(app, 'api', {
+        value: {
+            markDone: async (id, path, done) => {
+                archiveRequests.push({ id, path, done });
+                if (archiveRequests.length === 1) {
+                    archiveStarted.resolve();
+                    await archiveResponse.promise;
+                }
+            },
+            deleteSession: async (id) => {
+                deleteRequests.push(id);
+            },
+            sessions: async () => {
+                refreshRequests += 1;
+                if (refreshRequests === 2) {
+                    refreshStarted.resolve();
+                    return refreshResponse.promise;
+                }
+                return [saved];
+            },
+        },
+    });
+    app.set({ sessions: [saved, other] });
+
+    const archive = app.setSessionDone('saved', true);
+    await archiveStarted.promise;
+    assert.equal(app.state.sessionActions?.get('saved'), 'archive');
+    assert.deepEqual(app.state.sessions, [saved, other]);
+
+    await app.setSessionDone('saved', true);
+    assert.deepEqual(archiveRequests, [{ id: 'saved', path: undefined, done: true }]);
+    await app.deleteSession('saved');
+    assert.deepEqual(deleteRequests, []);
+
+    await app.deleteSession('other');
+    assert.deepEqual(deleteRequests, ['other']);
+    assert.deepEqual(app.state.sessions, [saved]);
+    assert.equal(app.state.sessionActions.has('other'), false);
+    assert.equal(app.state.sessionActions.get('saved'), 'archive');
+
+    archiveResponse.resolve();
+    await refreshStarted.promise;
+    assert.equal(app.state.sessionActions.get('saved'), 'archive');
+    assert.equal(app.state.sessions[0].done, false);
+    await app.deleteSession('saved');
+    assert.deepEqual(deleteRequests, ['other']);
+
+    refreshResponse.resolve([{ ...saved, done: true }]);
+    await archive;
+    assert.deepEqual(app.state.sessions, [{ id: 'saved', title: 'Saved chat', done: true }]);
+    assert.equal(app.state.sessionActions.has('saved'), false);
+});
+
+test('an archive stays pending until superseding history is applied', { timeout: 10000 }, async () => {
+    const app = new AppController();
+    const firstRefreshStarted = Promise.withResolvers();
+    const firstHistory = Promise.withResolvers();
+    const latestHistory = Promise.withResolvers();
+    const saved = { id: 'saved', title: 'Saved chat', done: false };
+    let reads = 0;
+
+    Object.defineProperty(app, 'api', {
+        value: {
+            markDone: async () => {},
+            sessions: async () => {
+                reads += 1;
+                if (reads === 1) {
+                    firstRefreshStarted.resolve();
+                    return firstHistory.promise;
+                }
+                return latestHistory.promise;
+            },
+        },
+    });
+    app.set({ sessions: [saved] });
+
+    const archive = app.setSessionDone('saved', true);
+    await firstRefreshStarted.promise;
+    const latestRefresh = app.refreshSessions();
+    firstHistory.resolve([{ ...saved, done: true }]);
+    await setImmediate();
+
+    assert.equal(app.state.sessionActions.get('saved'), 'archive');
+    assert.deepEqual(app.state.sessions, [saved]);
+
+    const archived = { ...saved, title: 'Updated chat', done: true };
+    latestHistory.resolve([archived]);
+    await Promise.all([archive, latestRefresh]);
+    assert.equal(reads, 2);
+    assert.deepEqual(app.state.sessions, [archived]);
+    assert.equal(app.state.sessionActions.has('saved'), false);
+});
+
+test('a failed delete reports the error and unlocks the conversation for retry', { timeout: 10000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const app = new AppController();
+    const deleteStarted = Promise.withResolvers();
+    const deleteResponse = Promise.withResolvers();
+    const saved = { id: 'saved', title: 'Saved chat', done: false };
+    const deleteRequests = [];
+
+    Object.defineProperty(app, 'api', {
+        value: {
+            deleteSession: async (id) => {
+                deleteRequests.push(id);
+                if (deleteRequests.length === 1) {
+                    deleteStarted.resolve();
+                    await deleteResponse.promise;
+                }
+            },
+            sessions: async () => [],
+        },
+    });
+    app.set({ sessions: [saved] });
+
+    const deletion = app.deleteSession('saved');
+    await deleteStarted.promise;
+    assert.equal(app.state.sessionActions?.get('saved'), 'delete');
+
+    deleteResponse.reject(new Error('Session storage is unavailable'));
+    await deletion;
+    assert.equal(app.state.sessionActions.has('saved'), false);
+    assert.deepEqual(app.state.sessions, [saved]);
+    assert.deepEqual(
+        app.state.toasts.map(({ kind, message, detail }) => ({ kind, message, detail })),
+        [
+            {
+                kind: 'error',
+                message: 'Deleting the session failed',
+                detail: 'Session storage is unavailable',
+            },
+        ],
+    );
+
+    await app.deleteSession('saved');
+    assert.deepEqual(deleteRequests, ['saved', 'saved']);
+    assert.deepEqual(app.state.sessions, []);
+    assert.equal(app.state.sessionActions.has('saved'), false);
+});
 
 test(
     'restart discovers two closed workspaces and quick chats without activating folders',

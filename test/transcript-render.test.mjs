@@ -38,7 +38,10 @@ function renderTranscript({ messages, liveMessages = [], display = null, queuedM
         queuedMessages,
         running: false,
     };
-    return renderToStaticMarkup(createElement(Transcript, { app: {}, connection: {}, view }));
+    const state = { sessionActions: new Map() };
+    const app = { state, store: { subscribe: () => () => {} } };
+    const connection = { threadId: 'test' };
+    return renderToStaticMarkup(createElement(Transcript, { app, connection, view }));
 }
 
 test('queued messages show cancel and steer actions and disable them during a pending operation', () => {

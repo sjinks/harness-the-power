@@ -94,8 +94,8 @@ export function IconButton({
 interface DropdownProps {
     /** Trigger content. */
     readonly label: ReactNode;
-    /** Menu content; receives a function that closes the menu. */
-    readonly children: (close: () => void) => ReactNode;
+    /** Menu content; closing can hand menu focus to a different target if the trigger is about to disappear. */
+    readonly children: (close: (focusTarget?: HTMLElement | null) => void) => ReactNode;
     readonly align?: 'start' | 'end';
     /** Opens over the trigger when there is room for it there, which matters for a menu right above an input. */
     readonly up?: boolean;
@@ -183,14 +183,26 @@ export function Dropdown({
     triggerTitle,
     disabled,
 }: DropdownProps): React.ReactNode {
-    const [open, setOpen] = useState(false);
+    const [expanded, setExpanded] = useState(false);
+    const open = expanded && !disabled;
     const wrapper = useRef<HTMLDivElement>(null);
     const trigger = useRef<HTMLButtonElement>(null);
     const menu = useRef<HTMLUListElement>(null);
     const menuId = useId();
     /** Set by the menu's own focus events, so that closing it can give the keyboard back to its trigger. */
     const focusIsInMenu = useRef(false);
-    const close = useCallback((): void => setOpen(false), []);
+    const close = useCallback((focusTarget?: HTMLElement | null): void => {
+        if (focusTarget && menu.current?.contains(document.activeElement)) {
+            focusTarget.focus();
+        }
+        setExpanded(false);
+    }, []);
+
+    useLayoutEffect(() => {
+        if (disabled) {
+            close();
+        }
+    }, [disabled, close]);
 
     useEffect(() => {
         if (!open) {
@@ -203,7 +215,7 @@ export function Dropdown({
             }
             // Whatever was pressed takes the focus, if it wants it; the trigger must not pull it back.
             focusIsInMenu.current = false;
-            setOpen(false);
+            close();
         };
         const onKeyDown = (event: KeyboardEvent): void => {
             if (event.key === 'Escape') {
@@ -268,7 +280,7 @@ export function Dropdown({
                     aria-controls={open ? menuId : undefined}
                     title={triggerTitle}
                     disabled={disabled}
-                    onClick={() => setOpen((current) => !current)}
+                    onClick={() => setExpanded((current) => !current)}
                 >
                     {label}
                 </button>

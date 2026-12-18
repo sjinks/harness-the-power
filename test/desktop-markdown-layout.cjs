@@ -28,6 +28,7 @@ async function run() {
         import { createRoot } from 'react-dom/client';
         import { Markdown } from '/src/renderer/components/Markdown.tsx';
         import { Transcript } from '/src/renderer/components/Transcript.tsx';
+        import { Store } from '/src/renderer/state/store.ts';
         const samples = ${JSON.stringify({ prose, nested, code })};
         for (const role of ['user', 'assistant']) {
             for (const [name, text] of Object.entries(samples)) {
@@ -69,7 +70,12 @@ async function run() {
             liveMessages: [], routing: { turns: [] }, permissions: {}, tasks: [], queuedMessages: [],
         };
         const root = createRoot(transcript);
-        flushSync(() => root.render(createElement(Transcript, { app: {}, connection: {}, view })));
+        const store = new Store({ sessionActions: new Map() });
+        const app = {
+            store,
+            get state() { return store.state; },
+        };
+        flushSync(() => root.render(createElement(Transcript, { app, connection: { threadId: 'markdown-layout' }, view })));
         flushSync(() => {
             for (const button of transcript.querySelectorAll('.htp-subagent > button')) button.click();
         });

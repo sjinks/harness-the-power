@@ -8,6 +8,7 @@ const fixture = `
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Transcript } from '/src/renderer/components/Transcript.tsx';
+import { Store } from '/src/renderer/state/store.ts';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const root = createRoot(document.querySelector('main'));
@@ -24,6 +25,7 @@ const view = {
 let response;
 const answers = [];
 const connection = {
+    threadId: 'question-thread',
     respond(_id, answer) {
         answers.push(answer);
         response = Promise.withResolvers();
@@ -31,7 +33,16 @@ const connection = {
     },
 };
 const toasts = [];
-const app = { toast: (...args) => toasts.push(args), api: { plan: async () => ({ plan: 'A plan' }) } };
+const store = new Store({ sessionActions: new Map() });
+const app = {
+    store,
+    get state() { return store.state; },
+    toast: (...args) => toasts.push(args),
+    api: { plan: async () => ({ plan: 'A plan' }) },
+};
+export const setSessionAction = (threadId) => act(() => {
+    store.set({ sessionActions: threadId ? new Map([[threadId, 'archive']]) : new Map() });
+});
 export const mount = (key, tool) => act(() => {
     const display = tool
         ? { pendingSuspensions: { decision: { toolCallId: 'decision', toolName: tool, suspendPayload: { path: 'plan.md' } } } }
@@ -93,6 +104,15 @@ async function run() {
         await window.loadURL(server.resolvedUrls.local[0]);
         await execute("import('/__question.js').then((module) => { window.fixture = module; })");
         await execute('fixture.mount("first")');
+        await execute('fixture.setSessionAction("another-thread")');
+        assert.deepEqual((await read()).disabled, [false, false, false, false]);
+        await execute('fixture.setSessionAction("question-thread")');
+        assert.deepEqual((await read()).disabled, locked);
+        await execute('fixture.click(0)');
+        assert.deepEqual((await read()).answers, []);
+        await execute('fixture.setSessionAction()');
+        assert.deepEqual((await read()).disabled, [false, false, false, false]);
+
         await execute('fixture.click(0)');
         let card = await read();
         assert.equal(card.status, 'Sending answer…');
