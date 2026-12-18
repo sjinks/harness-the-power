@@ -41,7 +41,7 @@
       "source": "mastra-ai/skills",
       "sourceType": "github",
       "skillPath": "skills/mastra/SKILL.md",
-      "computedHash": "d008b149f95114c0cf34426bbe5680eda9e2d08e255dc0749b8a432943e6a901"
+      "computedHash": "edb4426572fb5ec96411230faaffa97b0296c0a8b3f666e8ee3915997594fb3e"
     },
     "single-pass-review-completeness": {
       "source": "sjinks/ai-skills",
