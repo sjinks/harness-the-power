@@ -1,5 +1,4 @@
-// End-to-end tests of the Tools tab's data: the listing of what each mode and custom agent is given must be what a
-// real run in that mode is offered, which the scripted model reports through the `[mock:tools]` scenario.
+// Compare the Tools tab's mode inventory with the tools a real run receives, as reported by `[mock:tools]`.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -105,9 +104,13 @@ describe('the tools of the modes', () => {
             result.modes.filter((mode) => mode.isDefault).map((mode) => mode.modeId),
             ['build'],
         );
-        assert.ok(
-            result.modes.find((mode) => mode.modeId === 'build').tools.some((tool) => tool.name === 'task_checkpoint'),
-            'the mode inventory includes the checkpoint tool for runs with an active goal',
+        assert.deepEqual(
+            result.modes
+                .filter((mode) => mode.tools.some((tool) => tool.name === 'task_checkpoint'))
+                .map((mode) => mode.modeId)
+                .sort(),
+            ['agent:picky', 'build', 'plan'],
+            'only modes that allow task_checkpoint list it in their inventory',
         );
 
         for (const mode of result.modes) {
@@ -205,6 +208,7 @@ describe('the tools of the modes', () => {
             });
         }
         assert.match(tool('build', 'view').description, /^Read a file/);
+        assert.match(tool('build', 'task_checkpoint').description, /Available only while .* has an active goal/);
     });
 
     it('names the tools a mode leaves out, and why', async () => {

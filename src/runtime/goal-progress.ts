@@ -271,7 +271,7 @@ export class GoalProgress {
         return createTool({
             id: TOOL.taskCheckpoint,
             description:
-                'Attach progress metadata to an existing native task in the current goal. Task statuses and notes are claims, not proof of completion. Use evidence IDs from the runtime checkpoint; never invent them. This does not change task status, complete the goal, grant permissions, or resume work.',
+                'Available only while the main conversation has an active goal. Attach progress metadata to an existing native task in that goal. Task statuses and notes are claims, not proof of completion. Use evidence IDs from the runtime checkpoint; never invent them. This does not change task status, complete the goal, grant permissions, or resume work.',
             inputSchema: z.object({
                 taskId: z.string().min(1).max(256),
                 required: z
