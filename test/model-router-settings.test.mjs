@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { SettingsStore } from '../dist/runtime/settings.js';
 import { discoverCustomizations } from '../dist/runtime/customizations/index.js';
-import { buildAgentPrompt } from '../dist/runtime/agent-prompt.js';
+import { buildAgentPrompt } from '../dist/runtime/prompts/agent-prompt.js';
 
 // Regression: ordinary language models must never become decision-model settings.
 test('classifier settings reject unsupported providers/models without altering saved settings', (t) => {
@@ -14,6 +14,16 @@ test('classifier settings reject unsupported providers/models without altering s
     const file = join(root, 'settings.json');
     const settings = new SettingsStore(file);
     assert.equal(settings.get().classifierModelId, undefined);
+    const supportedModels = [
+        'typesafe-ai/jev-latest',
+        'openai/gpt-6-luna',
+        'anthropic/claude-haiku-4-5-20251001',
+        'google/gemini-decision-1',
+    ];
+    for (const classifierModelId of supportedModels) {
+        settings.update({ classifierModelId });
+        assert.equal(settings.get().classifierModelId, classifierModelId);
+    }
     settings.update({ classifierModelId: 'openai/gpt-6-luna' });
     for (const classifierModelId of ['openai/gpt-5', 'chatgpt/gpt-6-luna', 'ollama/router', '', 42]) {
         assert.throws(() => settings.update({ classifierModelId }), /supported decision model/);

@@ -37,7 +37,7 @@ export type ConfigVariables = Record<string, string | undefined>;
  * A variable that is not set expands to an empty string, as in Copilot, unless the expression names a default.
  */
 export function expandVariables(value: string, variables: ConfigVariables): string {
-    return value.replace(/\$\{([^}]+)\}/g, (_match, expression: string) => {
+    return value.replace(/\$\{([^}]+)\}/gu, (_match, expression: string) => {
         let name = expression.trim();
         let fallback: string | undefined;
         const separator = name.indexOf(':-');
@@ -45,8 +45,8 @@ export function expandVariables(value: string, variables: ConfigVariables): stri
             fallback = name.slice(separator + 2);
             name = name.slice(0, separator);
         }
-        if (/^env[:.]/.test(name)) {
-            name = name.replace(/^env[:.]/, '');
+        if (/^env[:.]/u.test(name)) {
+            name = name.replace(/^env[:.]/u, '');
         }
         return variables[name] ?? fallback ?? '';
     });
@@ -79,12 +79,12 @@ function toServer(
     const variables = scope === 'workspace' ? { ...userVariables, ...workspaceVariables } : userVariables;
     const expand = (value: string): string => expandVariables(value, variables);
     const declaredType = typeof raw.type === 'string' ? raw.type.toLowerCase() : undefined;
-    const transport: McpTransport =
-        declaredType === 'stdio' || declaredType === 'sse' || declaredType === 'http'
-            ? declaredType
-            : raw.command
-              ? 'stdio'
-              : 'http';
+    let transport: McpTransport;
+    if (declaredType === 'stdio' || declaredType === 'sse' || declaredType === 'http') {
+        transport = declaredType;
+    } else {
+        transport = raw.command ? 'stdio' : 'http';
+    }
     const tools = asStrings(raw.tools);
     const server: McpServerConfig = {
         name,

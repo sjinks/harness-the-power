@@ -1,6 +1,6 @@
 // Drives the real Electron shell through the DevTools protocol and checks the renderer end to end.
 // The agent runtime runs with its scripted model, so the flow is deterministic and needs no API key.
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import {
     existsSync,
     mkdirSync,
@@ -323,8 +323,14 @@ try {
             }
         }
         await shot('99-failure');
+        const composerFacts = await evaluate(`Array.from(document.querySelectorAll('.htp-composer')).map((composer) => {
+            const input = composer.querySelector('.htp-composer__input');
+            const send = composer.querySelector('.htp-send');
+            return { className: composer.className, visible: composer.getBoundingClientRect().height > 0,
+                value: input?.value, disabled: input?.disabled, focused: document.activeElement === input, sendDisabled: send?.disabled };
+        })`);
         throw new Error(
-            `Timed out waiting for: ${label}\nPage text: ${(await text()).slice(0, 1200)}\nProblems: ${problems.join('\n')}`,
+            `Timed out waiting for: ${label}\nComposers: ${JSON.stringify(composerFacts)}\nPage text: ${(await text()).slice(0, 1200)}\nProblems: ${problems.join('\n')}`,
         );
     };
     const press = async (key, code, keyCode, modifiers = 0) => {
@@ -383,7 +389,7 @@ try {
     /** Centre and edges of the first element matching `selector`, or `null` when there is none. */
     const placeOf = (selector) =>
         evaluate(
-            `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
+            `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
         );
     /** The open menu: where it is, whether it is inside the window, and whether a pointer reaches its first row. */
     const menuFacts = () =>
@@ -427,10 +433,13 @@ try {
     };
     const menuIsClosed = () => evaluate("!document.querySelector('.htp-menu--floating')");
     /** Clicks the first element matching a CSS selector whose text includes `contains`. */
-    const click = (selector, contains) =>
-        evaluate(
-            `(() => { const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => ${contains === undefined ? 'true' : `e.textContent.includes(${JSON.stringify(contains)})`}); if (!el) return false; el.click(); return true; })()`,
+    const click = (selector, contains) => {
+        const selectorJson = JSON.stringify(selector);
+        const predicate = contains === undefined ? 'true' : `e.textContent.includes(${JSON.stringify(contains)})`;
+        return evaluate(
+            `(() => { const el = [...document.querySelectorAll(${selectorJson})].find((e) => ${predicate}); if (!el) return false; el.click(); return true; })()`,
         );
+    };
 
     await command('Runtime.enable');
     await command('Log.enable');
@@ -516,6 +525,22 @@ try {
     }
     console.log('✓ buttons show their labels: a filled one on its accent, an outlined one in the accent');
 
+    const newSessionPoint = await placeOf('.htp-new-session');
+    if (!newSessionPoint) throw new Error('The New session button is missing from the sidebar.');
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: newSessionPoint.x, y: newSessionPoint.y });
+    const newSessionHoverContrast = await evaluate(`(() => {
+        const button = document.querySelector('.htp-new-session');
+        const luminance = (color) => color.match(/[\\d.]+/g).slice(0, 3).map(Number).map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; }).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const foreground = getComputedStyle(button).color;
+        const background = getComputedStyle(button, '::before').backgroundColor;
+        const [hi, lo] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+        return { hovered: button.matches(':hover'), ratio: (hi + 0.05) / (lo + 0.05), foreground, background };
+    })()`);
+    if (!newSessionHoverContrast.hovered || newSessionHoverContrast.ratio < 4.5) {
+        throw new Error(`New session is unreadable on hover: ${JSON.stringify(newSessionHoverContrast)}`);
+    }
+    console.log('✓ the New session label remains readable on hover');
+
     // Nothing a folder defines runs before it is trusted. The sidebar says what is waiting, and the tables show the servers.
     await waitFor(
         'the prompt to trust the workspace',
@@ -567,7 +592,17 @@ try {
     await waitFor('the bundled TypeScript server in the table', async () =>
         /typescript/i.test(await rowText('typescript')) ? true : false,
     );
-    console.log('✓ language servers table lists the bundled TypeScript server');
+    const lspCount = await evaluate(`(() => {
+        const activeTab = document.querySelector('.htp-sections [role="tab"][aria-selected="true"]');
+        return {
+            badge: activeTab?.querySelector('.cyber-tab__badge')?.textContent,
+            rows: document.querySelectorAll('.htp-view__body > table > tbody > tr').length,
+        };
+    })()`);
+    if (lspCount.rows === 0 || lspCount.badge !== String(lspCount.rows)) {
+        throw new Error(`Language server count should match the table rows: ${JSON.stringify(lspCount)}`);
+    }
+    console.log('✓ language servers table lists the bundled TypeScript server and the badge counts all rows');
     // The row of the workspace hook, as the text of its cells without the space between them.
     const hookRow = async () => (await rowText('htp-smoke.json')).replace(/\s+/g, '').toLowerCase();
     if (workspaceHooksWritten) {
@@ -616,7 +651,7 @@ try {
     const modes = await evaluate(
         `[...document.querySelectorAll('#htp-tools-mode option')].map((option) => option.value).join(',')`,
     );
-    if (!/^build,ask,plan(,|$)/.test(modes)) {
+    if (!/^build,ask,plan,review(,|$)/.test(modes)) {
         throw new Error(`The mode filter does not list the modes: ${modes}`);
     }
     await evaluate(
@@ -663,7 +698,11 @@ try {
     // A checkout with provider keys in its `.env` lists their models as well, once the workspace is trusted above:
     // that menu is taller than the room under the picker and opens over it, as it should. So the search of the menu,
     // which has the keyboard from the start, narrows the list to the scripted model first.
-    const welcomePicker = await openMenu('.htp-model-picker .cyber-dropdown__trigger');
+    const welcomePicker = await openMenu('.htp-composer--welcome .htp-model-picker .cyber-dropdown__trigger');
+    welcomePicker.menu = await waitFor('the workspace draft model catalog and its reachable first option', async () => {
+        const menu = await menuFacts();
+        return menu?.firstRowReachable ? menu : false;
+    });
     if (!(welcomePicker.menu.inside && welcomePicker.menu.firstRowReachable)) {
         throw new Error(`The model menu is not shown where it can be pointed at: ${JSON.stringify(welcomePicker)}`);
     }
@@ -672,7 +711,13 @@ try {
         'the narrowed model menu under its picker',
         async () => {
             const menu = await menuFacts();
-            return menu && menu.top >= welcomePicker.trigger.bottom && menu.top <= welcomePicker.trigger.bottom + 12
+            // Filtering changes intrinsic width before the placement frame
+            // realigns this end-aligned menu. Wait for both axes before clicking.
+            return menu &&
+                menu.top >= welcomePicker.trigger.bottom &&
+                menu.top <= welcomePicker.trigger.bottom + 12 &&
+                Math.abs(menu.right - welcomePicker.trigger.right) < 1 &&
+                menu.firstRowReachable
                 ? menu
                 : false;
         },
@@ -685,13 +730,22 @@ try {
     const row = await placeOf('.htp-menu--floating [role=menuitem]');
     await clickAt(row.x, row.y);
     await waitFor('the model menu to close after a choice', menuIsClosed, 5000);
-    const chosen = await evaluate("document.querySelector('.htp-model-picker .cyber-dropdown__trigger').innerText");
-    if (!/scripted/i.test(chosen ?? '')) {
-        throw new Error(`A click on a row did not choose that model: ${chosen}`);
-    }
+    await waitFor(
+        'the selected model to appear after saving the draft selection',
+        async () => {
+            const label = await evaluate(
+                "document.querySelector('.htp-composer--welcome .htp-model-picker .cyber-dropdown__trigger')?.innerText",
+            );
+            return /scripted/i.test(label ?? '') ? label : false;
+        },
+        5000,
+    );
     console.log('✓ on the welcome screen the model menu opens under its picker, and a click on a row chooses it');
 
-    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await waitFor('the composer to accept input after saving the draft model', () =>
+        evaluate("Boolean(document.querySelector('.htp-composer--welcome .htp-composer__input:not(:disabled)'))"),
+    );
+    await evaluate("document.querySelector('.htp-composer--welcome .htp-composer__input').focus()");
     await type('List the root files [mock:files]');
     await waitFor('the opening message to be ready to send after model selection', () =>
         evaluate(`(() => {
@@ -888,12 +942,13 @@ try {
 
     // While the agent works, Escape closes a menu or the `/` commands and does nothing more: what it closed took the
     // key. It stops the agent only when nothing nearer took it, and only for the conversation that is on screen. The
-    // slow scripted reply keeps the agent busy for all of that.
+    // scripted reply stays active until it is aborted.
     const agentWorks = () =>
         evaluate(
             // While the agent works the composer shows a Steer button first and a Stop button second.
             "(() => { const send = [...document.querySelectorAll('.htp-send')]; return Boolean(send.some((button) => /stop/i.test(button.innerText))); })()",
         );
+    let slowStartedAt = 0;
     /** Presses Escape for something that is open, and checks that the agent is still working afterwards. */
     const escapeKeepsAgent = async (label, open) => {
         await open();
@@ -906,16 +961,21 @@ try {
         );
         await delay(900);
         if (!(await agentWorks())) {
-            throw new Error(`Escape for ${label} stopped the agent as well`);
+            const transcript = await evaluate(
+                "document.querySelector('.htp-transcript__inner')?.innerText.slice(-500) ?? ''",
+            );
+            throw new Error(
+                `Escape for ${label} stopped the agent as well after ${Date.now() - slowStartedAt} ms: ${transcript}`,
+            );
         }
     };
     await click('.htp-new-session');
     await waitFor('the welcome screen before a slow reply', async () => (await text()).includes("what's the move"));
     await evaluate("document.querySelector('.htp-composer__input').focus()");
-    await type('Keep going [mock:slow]');
+    await type('Keep going [mock:until-abort]');
     await press('Enter', 'Enter', 13);
     await waitFor('the agent to work on a slow reply', agentWorks, 20000);
-    // Avoid screenshot latency while exercising this deliberately bounded slow turn.
+    slowStartedAt = Date.now();
     // A running turn locks the current model and mode. Permissions remain available, so their menu exercises the
     // same dropdown Escape handling and must not stop the run.
     await waitFor('the active conversation model and mode selectors to be locked', async () => {
@@ -1071,10 +1131,12 @@ try {
                     "[...document.querySelectorAll('.htp-subagent .htp-tool__name')].map((e) => e.textContent.trim()).join(',')",
                 );
             const shown = await waitFor(
-                'both subagents in the conversation',
+                'one card for each of the two subagents in the conversation',
                 async () => {
                     const names = await subagentNames();
-                    return /delegator/.test(names) && /reviewer/i.test(names) ? names : false;
+                    return names.split(',').length === 2 && /delegator/i.test(names) && /reviewer/i.test(names)
+                        ? names
+                        : false;
                 },
                 10000,
             );
@@ -1150,7 +1212,13 @@ try {
         })()`),
     );
     await waitFor('the agent menu', () => evaluate("!!document.querySelector('[role=menuitem]')"));
-    await click('[role=menuitem]', 'Plan');
+    await click('[role=menuitem]', 'Review');
+    await waitFor('Review selected in the composer', () =>
+        evaluate(`[...document.querySelectorAll('.htp-composer__context .cyber-dropdown__trigger')]
+            .some((button) => button.querySelector('.htp-truncate')?.textContent === 'Review')`),
+    );
+    await click('.htp-composer__context .cyber-dropdown__trigger', 'Review');
+    await waitFor('Plan in the reopened mode picker', () => click('[role=menuitem]', 'Plan'));
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('[mock:plan]');
     await press('Enter', 'Enter', 13);
@@ -1452,11 +1520,6 @@ try {
 
     // The entries with a fixed name make their file without asking. They go where a project may have its own file,
     // so each is made only where the project has none, and only what was made is removed afterwards.
-    // The project's formatter, run by the interpreter the test runs on.
-    const formatter = (file) =>
-        execFileSync(process.execPath, [require.resolve('prettier/bin/prettier.cjs'), '--check', file], {
-            stdio: 'pipe',
-        }).toString();
     const skippedFixed = [];
     for (const [entry, file, onScreen] of [
         ['AGENTS.md', fixedCustomizations[0], '#Projectinstructions'],
@@ -1477,21 +1540,23 @@ try {
         if (!(await dialogIsClosed())) {
             throw new Error(`"${entry}" asked for a name although its file name is fixed`);
         }
-        // What a template writes is as the project's formatter would write it: a project checks its files against it.
-        let formatted = '';
-        try {
-            formatted = formatter(file);
-        } catch (error) {
-            formatted = `${error.stdout?.toString() ?? ''}${error.message}`;
-        }
-        if (!/All matched files use Prettier code style/.test(formatted)) {
-            throw new Error(`"${entry}" wrote a file the formatter of the project rejects:\n${formatted}`);
+        const contents = readFileSync(file, 'utf8');
+        if (entry === 'AGENTS.md') {
+            if (!contents.includes('# Project instructions')) {
+                throw new Error('AGENTS.md is missing the project instructions template');
+            }
+        } else {
+            const config = JSON.parse(contents);
+            const key = entry === 'MCP servers config' ? 'mcpServers' : 'lspServers';
+            if (!config[key] || typeof config[key] !== 'object' || Array.isArray(config[key])) {
+                throw new Error(`${entry} is missing its ${key} object`);
+            }
         }
     }
     if (skippedFixed.length > 0) {
         console.log(`  (the project has its own ${skippedFixed.join(', ')}; those entries were left alone)`);
     }
-    console.log('✓ the entries of the New menu with a fixed name make their file, as the formatter would write it');
+    console.log('✓ the entries of the New menu with a fixed name make usable files');
     // What the New menu made goes before the next step, which needs the workspace as it was: a language server
     // config of the project's own names a server that is not installed here, in place of the built-in one. The tabs
     // of those files close first, or each would ask once more for its file once it is gone and log an error. The

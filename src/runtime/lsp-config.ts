@@ -31,6 +31,56 @@ function asRecord(value: unknown): Record<string, unknown> {
         : {};
 }
 
+function toServer(
+    name: string,
+    raw: Record<string, unknown>,
+    scope: LspServerInfo['scope'],
+    file: string,
+    variables: ConfigVariables,
+    trusted: boolean,
+): LspServerConfig {
+    const server: LspServerConfig = {
+        name,
+        scope,
+        sourceFile: file,
+        args: [],
+        fileExtensions: {},
+        disabled: raw.disabled === true,
+    };
+    if (typeof raw.bash === 'string' && process.platform !== 'win32') {
+        server.command = 'bash';
+        server.args = ['-c', expandVariables(raw.bash, variables)];
+    } else if (typeof raw.powershell === 'string' && process.platform === 'win32') {
+        server.command = 'powershell';
+        server.args = ['-Command', raw.powershell];
+    } else if (typeof raw.command === 'string') {
+        server.command = expandVariables(raw.command, variables);
+        const args = Array.isArray(raw.args) ? raw.args.filter((arg): arg is string => typeof arg === 'string') : [];
+        server.args = args.map((arg) => expandVariables(arg, variables));
+    } else if (!server.disabled) {
+        server.error = 'Missing "command"';
+    }
+    for (const [extension, language] of Object.entries(asRecord(raw.fileExtensions))) {
+        if (typeof language === 'string') {
+            server.fileExtensions[extension.startsWith('.') ? extension : `.${extension}`] = language;
+        }
+    }
+    if (server.command && Object.keys(server.fileExtensions).length === 0) {
+        server.error ??= 'Missing "fileExtensions"';
+    }
+    if (typeof raw.rootUri === 'string') {
+        server.rootUri = raw.rootUri;
+    }
+    if (raw.initializationOptions !== undefined) {
+        server.initializationOptions = asRecord(raw.initializationOptions);
+    }
+    if (scope === 'workspace' && !trusted && server.command && !server.disabled) {
+        // A language server is a program the folder names; it waits for trust like a workspace MCP server does.
+        server.error = WAITING_FOR_TRUST;
+    }
+    return server;
+}
+
 /** Reads the Copilot CLI `lspServers` format from `$COPILOT_HOME/lsp-config.json` and the workspace `.github/lsp.json`. */
 export function loadLspServers(options: {
     workspaceRoot?: string;
@@ -94,56 +144,6 @@ export function loadLspServers(options: {
     return { servers: [...byName.entries()].map(([name, server]) => ({ ...server, name })), errors };
 }
 
-function toServer(
-    name: string,
-    raw: Record<string, unknown>,
-    scope: LspServerInfo['scope'],
-    file: string,
-    variables: ConfigVariables,
-    trusted: boolean,
-): LspServerConfig {
-    const server: LspServerConfig = {
-        name,
-        scope,
-        sourceFile: file,
-        args: [],
-        fileExtensions: {},
-        disabled: raw.disabled === true,
-    };
-    if (typeof raw.bash === 'string' && process.platform !== 'win32') {
-        server.command = 'bash';
-        server.args = ['-c', expandVariables(raw.bash, variables)];
-    } else if (typeof raw.powershell === 'string' && process.platform === 'win32') {
-        server.command = 'powershell';
-        server.args = ['-Command', raw.powershell];
-    } else if (typeof raw.command === 'string') {
-        server.command = expandVariables(raw.command, variables);
-        const args = Array.isArray(raw.args) ? raw.args.filter((arg): arg is string => typeof arg === 'string') : [];
-        server.args = args.map((arg) => expandVariables(arg, variables));
-    } else if (!server.disabled) {
-        server.error = 'Missing "command"';
-    }
-    for (const [extension, language] of Object.entries(asRecord(raw.fileExtensions))) {
-        if (typeof language === 'string') {
-            server.fileExtensions[extension.startsWith('.') ? extension : `.${extension}`] = language;
-        }
-    }
-    if (server.command && Object.keys(server.fileExtensions).length === 0) {
-        server.error ??= 'Missing "fileExtensions"';
-    }
-    if (typeof raw.rootUri === 'string') {
-        server.rootUri = raw.rootUri;
-    }
-    if (raw.initializationOptions !== undefined) {
-        server.initializationOptions = asRecord(raw.initializationOptions);
-    }
-    if (scope === 'workspace' && !trusted && server.command && !server.disabled) {
-        // A language server is a program the folder names; it waits for trust like a workspace MCP server does.
-        server.error = WAITING_FOR_TRUST;
-    }
-    return server;
-}
-
 /** Maps the configured servers onto Mastra's workspace LSP configuration. */
 export function toMastraLspConfig(
     servers: LspServerConfig[],
@@ -170,7 +170,7 @@ export function toMastraLspConfig(
             continue;
         }
         const command = [server.command, ...server.args]
-            .map((part) => (/[\s"]/.test(part) ? JSON.stringify(part) : part))
+            .map((part) => (/[\s"]/u.test(part) ? JSON.stringify(part) : part))
             .join(' ');
         if (
             BUILTIN_LSP_SERVERS.includes(server.name as (typeof BUILTIN_LSP_SERVERS)[number]) &&
@@ -200,7 +200,7 @@ export function toMastraLspConfig(
     return { root: workspaceRoot, servers: custom, binaryOverrides, disableServers };
 }
 
-const BUILTIN_BINARIES: Record<string, string[]> = {
+const BUILTIN_BINARIES: Partial<Record<string, string[]>> = {
     typescript: ['typescript-language-server'],
     eslint: ['vscode-eslint-language-server'],
     python: ['pyright-langserver', 'basedpyright-langserver', 'pylsp'],

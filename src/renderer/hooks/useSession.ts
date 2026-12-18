@@ -5,12 +5,13 @@ import {
     type MastraDBMessage,
     isKnownAgentControllerEvent,
 } from '@mastra/client-js';
-import type { ConversationGoal, PermissionPolicyView, PermissionRulesView } from '../../shared/protocol';
+import type { ConversationGoal, PermissionPolicyView, PermissionRulesView, QueuedMessage } from '../../shared/protocol';
 import type { ModelSelection } from '../../shared/model-router';
 import type { ContextWindowUsage } from '../../shared/context-window';
 import type { RunStatusSnapshot } from '../../shared/run-status';
 import { goalMaxRunsFromNative } from '../../shared/execution-limits';
-import type { Api, SessionRouting } from '../api/client';
+import { queuedMessageId } from '../../shared/queued-messages';
+import { type Api, ApiError, type SessionRouting } from '../api/client';
 import { errorMessage } from '../lib/format';
 import { isUserMessage, pendingUserMessage, userMessageTextParts } from '../lib/messages';
 import { Store } from '../state/store';
@@ -40,8 +41,8 @@ export interface SessionViewState {
     messages: MastraDBMessage[];
     /** Messages of the run in flight, rebuilt from the stream; merged into `messages` once the run ends. */
     liveMessages: MastraDBMessage[];
-    /** Follow-ups submitted from this view that have yet to reach the transcript. */
-    queuedMessages: { id: number; text: string }[];
+    /** Follow-ups awaiting delivery or a retry, including local actions in progress. */
+    queuedMessages: (QueuedMessage & { pending: boolean })[];
     running: boolean;
     submitting: boolean;
     /** Last failure the agent reported for this run. */
@@ -63,19 +64,25 @@ export interface SessionViewState {
 
 type MessageUpdate = Extract<KnownAgentControllerEvent, { type: 'message_update' }>['event'];
 
+function isRunningInvocation(state: string): boolean {
+    return (
+        state === 'partial-call' || state === 'call' || state === 'approval-requested' || state === 'approval-responded'
+    );
+}
+
 /** Applies a compact stream delta to its message, as described by the Agent Controller event contract. */
 export function applyMessageUpdate(message: MastraDBMessage, update: MessageUpdate): MastraDBMessage {
     const parts = [...message.content.parts] as MastraDBMessage['content']['parts'];
     if (update.type === 'text-delta') {
         const index = parts.findLastIndex((part) => part.type === 'text');
-        const part = parts[index];
+        const part = index >= 0 ? parts[index] : undefined;
         if (part?.type === 'text') {
             parts[index] = { ...part, text: part.text + update.delta };
         } else {
             parts.push({ type: 'text', text: update.delta });
         }
     } else if (update.type === 'reasoning-delta') {
-        const existing = parts[update.index];
+        const existing = update.index >= 0 && update.index < parts.length ? parts[update.index] : undefined;
         const reasoning = `${existing?.type === 'reasoning' ? existing.reasoning : ''}${update.delta}`;
         parts[update.index] = {
             type: 'reasoning',
@@ -137,11 +144,11 @@ function describeError(event: Extract<KnownAgentControllerEvent, { type: 'error'
  * stream, and exposes the session operations the chat UI needs. Mastra owns the run; this class only relays.
  */
 export class SessionConnection {
-    readonly view = new Store<SessionViewState>({ ...IDLE_VIEW });
-    readonly threadId: string;
-    readonly controllerId: string;
-    readonly workspacePath: string | undefined;
-    readonly api: Api;
+    public readonly view = new Store<SessionViewState>({ ...IDLE_VIEW });
+    public readonly threadId: string;
+    public readonly controllerId: string;
+    public readonly workspacePath: string | undefined;
+    public readonly api: Api;
     readonly #session: SessionClient;
     #subscription: { unsubscribe: () => void } | undefined;
     #openId: symbol | undefined;
@@ -149,6 +156,7 @@ export class SessionConnection {
     #reloadAgain = false;
     #routingLoad = 0;
     #contextLoad = 0;
+    #queueLoad = 0;
     #taskRevision = 0;
     #runStatusRevision = 0;
     #continuing = false;
@@ -158,7 +166,7 @@ export class SessionConnection {
     /** Ids of the file-changing tool calls that started and have not finished. */
     readonly #fileChangingCalls = new Set<string>();
 
-    constructor(
+    public constructor(
         api: Api,
         options: {
             controllerId: string;
@@ -183,7 +191,7 @@ export class SessionConnection {
         onFilesChanged?: () => void;
     };
 
-    async open(): Promise<void> {
+    public async open(): Promise<void> {
         const id = Symbol();
         this.#openId = id;
         const isOpen = (): boolean => this.#openId === id;
@@ -212,6 +220,7 @@ export class SessionConnection {
                     if (isOpen()) {
                         this.view.set({ compaction: undefined });
                         void this.#reload();
+                        void this.#refreshQueuedMessages();
                     }
                 },
                 reconnect: true,
@@ -223,7 +232,7 @@ export class SessionConnection {
             }
             this.#subscription = subscription;
             // Recover changes made after the initial snapshot but before the stream was attached.
-            await this.#reload();
+            await Promise.all([this.#reload(), this.#refreshQueuedMessages()]);
         } catch (error) {
             if (isOpen()) {
                 this.view.set({ status: 'error', error: errorMessage(error) });
@@ -231,7 +240,7 @@ export class SessionConnection {
         }
     }
 
-    close(): void {
+    public close(): void {
         this.#openId = undefined;
         clearTimeout(this.#contextTimer);
         this.#contextTimer = undefined;
@@ -242,7 +251,7 @@ export class SessionConnection {
         this.view.set({ compaction: undefined });
     }
 
-    async history(): Promise<MastraDBMessage[]> {
+    public async history(): Promise<MastraDBMessage[]> {
         const result = await this.#session.listMessages(this.threadId, {
             perPage: false,
             orderBy: { field: 'createdAt', direction: 'ASC' },
@@ -251,10 +260,13 @@ export class SessionConnection {
     }
 
     async #snapshot(): Promise<Snapshot> {
+        const stateRequest = this.#session.state();
+        const historyRequest = this.history();
+        const permissionsRequest: Promise<PermissionRulesView | null | undefined> = this.#session.getPermissions();
         const [state, history, permissions, goal, routing, contextWindow, runStatus] = await Promise.all([
-            this.#session.state(),
-            this.history(),
-            this.#session.getPermissions(),
+            stateRequest,
+            historyRequest,
+            permissionsRequest,
             this.api.goal(this.threadId, this.workspacePath),
             this.api.sessionRouting(this.threadId, this.workspacePath),
             this.api.contextWindow(this.threadId, this.workspacePath).catch(() => null),
@@ -276,7 +288,7 @@ export class SessionConnection {
         };
     }
 
-    async refreshContextWindow(): Promise<void> {
+    public async refreshContextWindow(): Promise<void> {
         const id = this.#openId;
         const load = ++this.#contextLoad;
         const contextWindow = await this.api.contextWindow(this.threadId, this.workspacePath).catch(() => null);
@@ -309,12 +321,41 @@ export class SessionConnection {
         this.#scheduleContextRefresh();
     }
 
-    async refreshRouting(): Promise<void> {
+    public async refreshRouting(): Promise<void> {
         const id = this.#openId;
         const load = ++this.#routingLoad;
         const routing = await this.api.sessionRouting(this.threadId, this.workspacePath);
         if (id !== undefined && this.#openId === id && load === this.#routingLoad) {
             this.view.set({ routing });
+        }
+    }
+
+    async #refreshQueuedMessages(): Promise<void> {
+        const opened = this.#openId;
+        if (opened === undefined) {
+            return;
+        }
+        const load = ++this.#queueLoad;
+        try {
+            const messages = await this.api.queuedMessages(this.threadId, this.workspacePath);
+            if (this.#openId !== opened || this.#queueLoad !== load) {
+                return;
+            }
+            this.view.set((current) => {
+                const delivered = new Set([...current.messages, ...current.liveMessages].map(({ id }) => id));
+                const pending = new Map(
+                    current.queuedMessages.filter((item) => item.pending).map((item) => [item.id, item]),
+                );
+                const queuedMessages = messages.map((item) => {
+                    const busy = pending.delete(item.id);
+                    return { ...item, pending: busy };
+                });
+                return {
+                    queuedMessages: [...queuedMessages, ...pending.values()].filter(({ id }) => !delivered.has(id)),
+                };
+            });
+        } catch {
+            // Keep the visible queue when a refresh fails. The next queue event or reconnect will retry.
         }
     }
 
@@ -342,6 +383,7 @@ export class SessionConnection {
         try {
             const snapshot = await this.#snapshot();
             if (this.#openId === id) {
+                const storedIds = new Set(snapshot.messages.map((message) => message.id));
                 // A steer or queued follow-up may already be streaming while history catches up.
                 this.view.set((current) => ({
                     ...snapshot,
@@ -357,6 +399,7 @@ export class SessionConnection {
                             ? { ...snapshot.goal, waitingForUser: true }
                             : snapshot.goal,
                     liveMessages: current.liveMessages.filter((message) => !finished.has(message.id)),
+                    queuedMessages: current.queuedMessages.filter((message) => !storedIds.has(message.id)),
                     status: 'live',
                     error: undefined,
                 }));
@@ -445,26 +488,25 @@ export class SessionConnection {
                 this.view.set((current) => {
                     const liveMessages = current.liveMessages;
                     const existing = liveMessages.find((message) => message.id === incoming.id);
+                    const queued = current.queuedMessages.some((message) => message.id === incoming.id);
                     // Replace the optimistic copy in place when the stream echoes the corresponding question.
                     const text = isUserMessage(incoming) ? userMessageTextParts(incoming).join('\n') : '';
-                    const pending = text
-                        ? liveMessages.find(
-                              (message) =>
-                                  message.id.startsWith('pending-') &&
-                                  userMessageTextParts(message).join('\n') === text,
-                          )
-                        : undefined;
+                    const pending =
+                        text && !queued
+                            ? liveMessages.find(
+                                  (message) =>
+                                      message.id.startsWith('pending-') &&
+                                      userMessageTextParts(message).join('\n') === text,
+                              )
+                            : undefined;
                     const replace = existing ?? pending;
-                    const queuedIndex =
-                        text && !replace ? current.queuedMessages.findIndex((message) => message.text === text) : -1;
                     return {
                         liveMessages: replace
                             ? liveMessages.map((message) => (message.id === replace.id ? incoming : message))
                             : [...liveMessages, incoming],
-                        queuedMessages:
-                            queuedIndex < 0
-                                ? current.queuedMessages
-                                : current.queuedMessages.filter((_, index) => index !== queuedIndex),
+                        queuedMessages: queued
+                            ? current.queuedMessages.filter((message) => message.id !== incoming.id)
+                            : current.queuedMessages,
                     };
                 });
                 if (incoming.role === 'assistant') {
@@ -479,10 +521,14 @@ export class SessionConnection {
                     ),
                 }));
                 break;
+            case 'follow_up_queued':
+                void this.#refreshQueuedMessages();
+                break;
             case 'agent_end':
                 this.#runStatusRevision++;
                 this.view.set({ running: false });
                 void this.#reload();
+                void this.#refreshQueuedMessages();
                 this.#listener.onChanged();
                 break;
             case 'tool_start':
@@ -526,15 +572,16 @@ export class SessionConnection {
         }
     }
 
-    async send(
+    public async send(
         content: string,
         optimistic = pendingUserMessage(`pending-${++this.#pendingMessageId}`, content),
         steer?: boolean,
+        queuedMessageId?: string,
     ): Promise<void> {
         // Show the message at once; the stored copy replaces it when the stream echoes it.
         this.view.set((current) => ({ liveMessages: [...current.liveMessages, optimistic], submitting: true }));
         try {
-            await this.api.sendMessage(this.threadId, this.workspacePath, content, steer);
+            await this.api.sendMessage(this.threadId, this.workspacePath, content, steer, undefined, queuedMessageId);
         } catch (error) {
             this.view.set((current) => ({
                 liveMessages: current.liveMessages.filter((message) => message.id !== optimistic.id),
@@ -546,26 +593,70 @@ export class SessionConnection {
     }
 
     /** Queues a message for after the current turn; sent immediately when the session is idle. */
-    async followUp(content: string): Promise<void> {
-        const id = ++this.#pendingMessageId;
-        this.view.set((current) => ({ queuedMessages: [...current.queuedMessages, { id, text: content }] }));
+    public async followUp(content: string): Promise<void> {
+        const id = queuedMessageId();
+        this.view.set((current) => ({
+            queuedMessages: [...current.queuedMessages, { id, text: content, pending: true }],
+        }));
         try {
-            await this.api.sendMessage(this.threadId, this.workspacePath, content, undefined, true);
+            await this.api.sendMessage(this.threadId, this.workspacePath, content, undefined, true, id);
+            this.#setQueuedMessagePending(id, false);
         } catch (error) {
-            this.view.set((current) => ({
-                queuedMessages: current.queuedMessages.filter((message) => message.id !== id),
-            }));
+            this.#removeQueuedMessage(id);
             throw error;
+        } finally {
+            void this.#refreshQueuedMessages();
+        }
+    }
+
+    #setQueuedMessagePending(id: string, pending: boolean): void {
+        ++this.#queueLoad;
+        this.view.set((current) => ({
+            queuedMessages: current.queuedMessages.map((message) =>
+                message.id === id ? { ...message, pending } : message,
+            ),
+        }));
+    }
+
+    #removeQueuedMessage(id: string): void {
+        ++this.#queueLoad;
+        this.view.set((current) => ({
+            queuedMessages: current.queuedMessages.filter((message) => message.id !== id),
+        }));
+    }
+
+    public async actOnQueuedMessage(id: string, action: 'cancel' | 'steer'): Promise<void> {
+        const message = this.view.state.queuedMessages.find((item) => item.id === id);
+        if (!message || message.pending) {
+            return;
+        }
+        this.#setQueuedMessagePending(id, true);
+        try {
+            if (action === 'steer') {
+                await this.send(message.text, undefined, true, id);
+            } else {
+                await this.api.cancelQueuedMessage(this.threadId, this.workspacePath, id);
+            }
+            this.#removeQueuedMessage(id);
+        } catch (error) {
+            if (error instanceof ApiError && error.status === 410) {
+                this.#removeQueuedMessage(id);
+            } else {
+                this.#setQueuedMessagePending(id, false);
+            }
+            throw error;
+        } finally {
+            void this.#refreshQueuedMessages();
         }
     }
 
     /** Aborts the running turn and sends `content` as the next one. */
-    steer(content: string): Promise<void> {
+    public steer(content: string): Promise<void> {
         return this.send(content, undefined, true);
     }
 
     /** Explicitly resumes a recorded stop without touching the composer's unsent draft. */
-    async continueRun(stopId: string): Promise<void> {
+    public async continueRun(stopId: string): Promise<void> {
         if (
             this.#continuing ||
             this.view.state.running ||
@@ -595,24 +686,73 @@ export class SessionConnection {
         }
     }
 
-    abort(): Promise<void> {
+    public abort(): Promise<void> {
         return this.api.abortSession(this.threadId, this.workspacePath);
     }
 
-    async approve(toolCallId: string, options: { alwaysAllowCategory?: boolean } = {}): Promise<void> {
+    public async approve(toolCallId: string, options: { alwaysAllowCategory?: boolean } = {}): Promise<void> {
         await this.#session.approveTool(toolCallId, true, options);
     }
 
-    async reject(toolCallId: string): Promise<void> {
+    public async reject(toolCallId: string): Promise<void> {
         await this.#session.approveTool(toolCallId, false);
     }
 
-    async respond(toolCallId: string, resumeData: SuspensionResume): Promise<void> {
-        await this.#session.respondToToolSuspension(toolCallId, resumeData);
+    public async respond(toolCallId: string, resumeData: SuspensionResume): Promise<'sent' | 'unavailable'> {
+        const ack = await this.#session.respondToToolSuspension(toolCallId, resumeData);
+        if (!ack.ok) {
+            if (ack.reason === 'no_pending_suspension' || ack.reason === 'not_pending') {
+                void this.#refreshSuspensionHistory(toolCallId);
+                return 'unavailable';
+            }
+            const detail = ack.reason ? ` (${ack.reason})` : '';
+            throw new Error(`The server could not accept the response${detail}.`);
+        }
+        void this.#refreshSuspensionHistory(toolCallId);
+        return 'sent';
+    }
+
+    async #refreshSuspensionHistory(toolCallId: string): Promise<void> {
+        const opened = this.#openId;
+        const previousMessages = this.view.state.messages;
+        const history = await this.history().catch(() => undefined);
+        if (!history || this.#openId !== opened || this.view.state.messages !== previousMessages) {
+            return;
+        }
+        this.view.set((current) => {
+            const settled = history.flatMap((message) =>
+                message.content.parts.flatMap((part) =>
+                    part.type === 'tool-invocation' &&
+                    part.toolInvocation.toolCallId === toolCallId &&
+                    !isRunningInvocation(part.toolInvocation.state)
+                        ? [part.toolInvocation]
+                        : [],
+                ),
+            );
+            if (settled.length === 0) {
+                return {};
+            }
+            const completed = new Map(settled.map((invocation) => [invocation.toolCallId, invocation]));
+            const liveMessages = current.liveMessages.map((message) => {
+                const parts = message.content.parts.map((part) => {
+                    if (part.type !== 'tool-invocation') {
+                        return part;
+                    }
+                    const invocation = completed.get(part.toolInvocation.toolCallId);
+                    if (!invocation) {
+                        return part;
+                    }
+                    return { ...part, toolInvocation: invocation };
+                });
+                const changed = parts.some((part, index) => part !== message.content.parts[index]);
+                return changed ? { ...message, content: { ...message.content, parts } } : message;
+            });
+            return { messages: history, liveMessages };
+        });
     }
 
     /** Switches the agent, adopting its named model only when the user did not explicitly select a model or router. */
-    async switchMode(modeId: string, modelId?: string): Promise<void> {
+    public async switchMode(modeId: string, modelId?: string): Promise<void> {
         await this.#session.switchMode(modeId);
         this.#listener.onChanged();
         if (modelId && !this.view.state.routing.selection) {
@@ -620,13 +760,13 @@ export class SessionConnection {
         }
     }
 
-    async setSelection(selection: ModelSelection, implicit?: boolean): Promise<void> {
+    public async setSelection(selection: ModelSelection, implicit?: boolean): Promise<void> {
         await this.api.setSelection(this.threadId, selection, this.workspacePath, implicit);
         await this.refreshRouting();
         this.#listener.onChanged();
     }
 
-    async setPermissionPolicy(
+    public async setPermissionPolicy(
         scope: { category: string } | { tool: string },
         policy: PermissionPolicyView,
     ): Promise<void> {

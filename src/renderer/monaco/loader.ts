@@ -18,15 +18,27 @@ declare global {
 const EDITOR_BACKGROUND = '#0a0d12';
 
 let loading: Promise<typeof Monaco> | null = null;
+let themeObserver: MutationObserver | undefined;
 
-/** Theme aligned with cybercore's cyan accent on its dark void background. */
+function accentColor(): string {
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    if (!context) {
+        throw new Error('Canvas 2D is unavailable, so Monaco cannot resolve the selected theme accent.');
+    }
+    context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--htp-accent-500').trim();
+    return context.fillStyle;
+}
+
+/** Theme aligned with the selected cybercore accent on its dark void background. */
 function defineTheme(monaco: typeof Monaco): void {
+    const accent = accentColor();
     monaco.editor.defineTheme('htp-cyber', {
         base: 'vs-dark',
         inherit: true,
         rules: [
             { token: 'comment', foreground: '5c6878', fontStyle: 'italic' },
-            { token: 'keyword', foreground: '00e5ff' },
+            { token: 'keyword', foreground: accent.slice(1) },
             { token: 'keyword.flow', foreground: 'ff2d95' },
             { token: 'string', foreground: '7cffb2' },
             { token: 'number', foreground: 'ffe066' },
@@ -35,7 +47,7 @@ function defineTheme(monaco: typeof Monaco): void {
             { token: 'type.identifier', foreground: '9ad9ff' },
             { token: 'identifier', foreground: 'd6e2f0' },
             { token: 'function', foreground: 'c792ea' },
-            { token: 'tag', foreground: '00e5ff' },
+            { token: 'tag', foreground: accent.slice(1) },
             { token: 'attribute.name', foreground: 'ffe066' },
             { token: 'attribute.value', foreground: '7cffb2' },
             { token: 'delimiter', foreground: '8b98a9' },
@@ -44,11 +56,11 @@ function defineTheme(monaco: typeof Monaco): void {
             'editor.background': EDITOR_BACKGROUND,
             'editor.foreground': '#d6e2f0',
             'editorLineNumber.foreground': '#4a5568',
-            'editorLineNumber.activeForeground': '#00e5ff',
+            'editorLineNumber.activeForeground': accent,
             'editor.lineHighlightBackground': '#11161d',
             'editor.selectionBackground': '#1f3a4d',
             'editor.inactiveSelectionBackground': '#16222d',
-            'editorCursor.foreground': '#00e5ff',
+            'editorCursor.foreground': accent,
             'editorIndentGuide.background1': '#1a212b',
             'editorIndentGuide.activeBackground1': '#2e3a48',
             'editorWidget.background': '#0e131a',
@@ -58,18 +70,21 @@ function defineTheme(monaco: typeof Monaco): void {
             'editorOverviewRuler.border': '#00000000',
             'scrollbarSlider.background': '#2e3a4880',
             'scrollbarSlider.hoverBackground': '#3e4c5c80',
-            'diffEditor.insertedTextBackground': '#00e5ff26',
+            'diffEditor.insertedTextBackground': `${accent}26`,
             'diffEditor.removedTextBackground': '#ff2d9526',
-            'diffEditor.insertedLineBackground': '#00e5ff14',
+            'diffEditor.insertedLineBackground': `${accent}14`,
             'diffEditor.removedLineBackground': '#ff2d9514',
             'editorGutter.addedBackground': '#39ff8860',
             'editorGutter.deletedBackground': '#ff2d9560',
             'editorGutter.modifiedBackground': '#ffe06660',
             'editorError.foreground': '#ff2d95',
             'editorWarning.foreground': '#ffe066',
-            'editorInfo.foreground': '#00e5ff',
+            'editorInfo.foreground': accent,
         },
     });
+    monaco.editor.setTheme('htp-cyber');
+    themeObserver ??= new MutationObserver(() => defineTheme(monaco));
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 }
 
 /**
@@ -91,7 +106,8 @@ export function loadMonaco(): Promise<typeof Monaco> {
                 reject(error instanceof Error ? error : new Error(String(error)));
             }
         };
-        if (typeof window.require?.config === 'function') {
+        const browserWindow: Window = window;
+        if (typeof browserWindow.require?.config === 'function') {
             boot();
             return;
         }
@@ -147,7 +163,7 @@ const LANGUAGE_BY_EXTENSION: Record<string, string> = {
 };
 
 export function languageForPath(path: string): string {
-    const name = path.split(/[\\/]/).at(-1)?.toLowerCase() ?? '';
+    const name = path.split(/[\\/]/u).at(-1)?.toLowerCase() ?? '';
     const extension = name.slice(name.lastIndexOf('.') + 1);
     return LANGUAGE_BY_EXTENSION[extension] ?? (name.startsWith('dockerfile.') ? 'dockerfile' : 'plaintext');
 }

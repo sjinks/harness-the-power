@@ -4,7 +4,7 @@ import type { ModelRouterDefinition } from '../../shared/model-router';
 import { formatTokens, nonEmpty, providerOf, shortModelName } from '../lib/format';
 import { Dropdown, DropdownDivider, DropdownHeader, DropdownItem, Icon } from './ui';
 
-const MODE_ICONS: Record<string, string> = { build: 'zap', ask: 'message', plan: 'file-text' };
+const MODE_ICONS: Record<string, string> = { build: 'zap', ask: 'message', plan: 'file-text', review: 'git-pull' };
 
 export function modeIcon(modeId: string | undefined, kind?: string): string {
     if (kind === 'custom-agent') {
@@ -20,7 +20,7 @@ interface ModePickerProps {
     readonly disabled?: boolean;
 }
 
-/** Agent / mode picker: the built-in Agent, Ask and Plan modes plus the workspace's custom agents. */
+/** Agent / mode picker: built-in modes and the workspace's custom agents. */
 export function ModePicker({ modes, value, onSelect, disabled }: ModePickerProps): React.ReactNode {
     const active = modes.find((mode) => mode.id === value) ?? modes.find((mode) => mode.isDefault);
     return (
@@ -194,19 +194,36 @@ export function ModelPicker({
         });
     }, [available, query, defaultModelId]);
 
+    let triggerTitle = 'Choose a model';
+    if (activeRouterName) {
+        triggerTitle = `Model router: ${activeRouterName}`;
+    } else if (active) {
+        triggerTitle = `${active.id} at ${providerOf(active.id)}`;
+    }
+    let modelHeader: React.ReactNode;
+    if (available.length === 0) {
+        modelHeader = (
+            <DropdownHeader key="none">
+                No model has credentials. Add an API key to the environment or start Ollama.
+            </DropdownHeader>
+        );
+    } else if (shown.length === 0) {
+        modelHeader = <DropdownHeader key="empty">No model matches "{query}"</DropdownHeader>;
+    } else {
+        modelHeader = (
+            <DropdownHeader key="count">
+                {query ? `${shown.length} matches` : `${available.length} available · most selected first`}
+            </DropdownHeader>
+        );
+    }
+
     return (
         <Dropdown
             disabled={disabled}
             align="end"
             className="htp-model-picker"
             triggerClass="htp-chip"
-            triggerTitle={
-                activeRouterName
-                    ? `Model router: ${activeRouterName}`
-                    : active
-                      ? `${active.id} at ${providerOf(active.id)}`
-                      : 'Choose a model'
-            }
+            triggerTitle={triggerTitle}
             label={
                 <>
                     <Icon name={routerId ? 'sliders' : 'chip'} size={15} />
@@ -249,17 +266,7 @@ export function ModelPicker({
                           <DropdownDivider key="routers-divider" />,
                       ]
                     : []),
-                available.length === 0 ? (
-                    <DropdownHeader key="none">
-                        No model has credentials. Add an API key to the environment or start Ollama.
-                    </DropdownHeader>
-                ) : shown.length === 0 ? (
-                    <DropdownHeader key="empty">No model matches "{query}"</DropdownHeader>
-                ) : (
-                    <DropdownHeader key="count">
-                        {query ? `${shown.length} matches` : `${available.length} available · most selected first`}
-                    </DropdownHeader>
-                ),
+                modelHeader,
                 ...shown.map((model, index) => {
                     const provider = providerOf(model.id);
                     const startsProviderGroup = index === 0 || provider !== providerOf(shown[index - 1].id);

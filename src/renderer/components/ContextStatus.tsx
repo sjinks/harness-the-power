@@ -8,6 +8,8 @@ import { SESSION_COMMANDS, runSessionCommand } from '../lib/session-commands';
 import { useStore } from '../state/store';
 import { Icon, Spinner } from './ui';
 
+const strategyLabels = { observational: 'Observational Memory', pi: 'Pi', codex: 'Codex' };
+
 /** Retained memory is a useful context estimate, distinct from cumulative usage billed across turns. */
 export function ContextStatus({
     app,
@@ -20,16 +22,32 @@ export function ContextStatus({
     readonly view: SessionViewState;
     readonly settings: AppSettings | null;
 }): React.ReactNode {
+    const state = useStore(app.store);
+    const actionPending = state.sessionActions.has(connection.threadId);
+
     useEffect(() => {
-        void connection.refreshContextWindow();
+        if (!actionPending && !app.state.sessionActions.has(connection.threadId)) {
+            void connection.refreshContextWindow();
+        }
     }, [
+        actionPending,
+        app,
         connection,
         settings?.compactionContextTokens,
         settings?.workingContextTokens,
         settings?.compactionThresholdPercent,
         settings?.compactionModelId,
+        settings?.compactionStrategy,
+        settings?.compactionReflectorModelId,
+        settings?.compactionMessageTokens,
+        settings?.compactionObservationTokens,
+        settings?.compactionCaveman,
+        settings?.compactionObserveAttachments,
+        settings?.compactionReserveTokens,
+        settings?.compactionKeepRecentTokens,
+        settings?.compactionCodexMaxTokens,
+        settings?.compactionCodexKeepUserTokens,
     ]);
-    const state = useStore(app.store);
     const contextProgress = SESSION_COMMANDS.find((command) => command.id === '/context')!.progress;
     const loading = state.commandProgress.get(connection.threadId) === contextProgress;
     const usage = view.contextWindow;
@@ -43,10 +61,11 @@ export function ContextStatus({
               usage.workingContextTokens === null
                   ? ''
                   : `Effective working context budget: ${usage.workingContextTokens.toLocaleString()} tokens`,
+              usage.compactionStrategy ? `Compaction strategy: ${strategyLabels[usage.compactionStrategy]}` : '',
               `Recent messages: ${usage.messageTokens.toLocaleString()} · Compaction summaries: ${usage.observationTokens.toLocaleString()}`,
               usage.compactionThresholdTokens === null
                   ? ''
-                  : `Automatic compaction threshold: ${usage.compactionThresholdTokens.toLocaleString()} message tokens`,
+                  : `Automatic compaction threshold: ${usage.compactionThresholdTokens.toLocaleString()} tokens`,
               'Excludes agent instructions, tool definitions, and in-flight changes. Click to inspect retained context.',
           ]
               .filter(Boolean)
@@ -55,6 +74,31 @@ export function ContextStatus({
     const label = usage
         ? `Retained context ~${Math.round(percent)}% · ${formatTokens(usage.estimatedTokens)} / ${formatTokens(usage.workingContextTokens ?? usage.contextWindowTokens)}`
         : 'Context unavailable';
+    function compactionStatus(): React.ReactNode {
+        if (compacting) {
+            return (
+                <>
+                    <Spinner />{' '}
+                    {feedback.phase === 'reflecting' ? 'Compressing context summaries…' : 'Compacting context…'}
+                </>
+            );
+        }
+        if (feedback?.phase === 'complete') {
+            return (
+                <>
+                    <Icon name="check" size={13} /> Compaction finished
+                </>
+            );
+        }
+        if (feedback?.phase === 'failed') {
+            return (
+                <>
+                    <Icon name="warning" size={13} /> Compaction failed
+                </>
+            );
+        }
+        return null;
+    }
     return (
         <div className="htp-context-status">
             <span
@@ -62,20 +106,7 @@ export function ContextStatus({
                 role="status"
                 title={feedback?.error}
             >
-                {compacting ? (
-                    <>
-                        <Spinner />{' '}
-                        {feedback.phase === 'reflecting' ? 'Compressing context summaries…' : 'Compacting context…'}
-                    </>
-                ) : feedback?.phase === 'complete' ? (
-                    <>
-                        <Icon name="check" size={13} /> Compaction finished
-                    </>
-                ) : feedback?.phase === 'failed' ? (
-                    <>
-                        <Icon name="warning" size={13} /> Compaction failed
-                    </>
-                ) : null}
+                {compactionStatus()}
             </span>
             <button
                 type="button"
@@ -83,12 +114,15 @@ export function ContextStatus({
                 title={title}
                 aria-label={loading ? 'Reading retained context' : 'Inspect context window usage'}
                 aria-busy={loading}
-                disabled={state.commandProgress.has(connection.threadId)}
-                onClick={() =>
-                    void runSessionCommand(app, connection, '/context', '').catch((error: unknown) =>
+                disabled={actionPending || state.commandProgress.has(connection.threadId)}
+                onClick={() => {
+                    if (app.state.sessionActions.has(connection.threadId)) {
+                        return;
+                    }
+                    runSessionCommand(app, connection, '/context', '').catch((error: unknown) =>
                         app.fail(error, 'Reading context'),
-                    )
-                }
+                    );
+                }}
             >
                 {loading && <Spinner size={13} />}
                 <span role={loading ? 'status' : undefined}>{loading ? 'Reading context…' : label}</span>

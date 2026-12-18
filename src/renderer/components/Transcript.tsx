@@ -1,14 +1,25 @@
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+    type ReactNode,
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    useSyncExternalStore,
+} from 'react';
 import type { MastraDBMessage, MastraMessagePart } from '@mastra/client-js';
 import type { PermissionPolicyView } from '../../shared/protocol';
+import { currentRunStop, orderRunTimeline } from '../../shared/run-status';
 import { EXTERNAL_FILE_TOOLS } from '../../shared/external-file-tools';
 import { fileLinkLocation, parseFileLink, resolveFileLinkPath } from '../../shared/file-links';
 import type { SubagentUsage, TokenBreakdown } from '../../shared/token-usage';
 import type { DisplayState, SessionConnection, SessionViewState } from '../hooks/useSession';
-import { truncate } from '../lib/format';
+import { installChatCopy } from '../lib/chat-copy';
+import { errorMessage, truncate } from '../lib/format';
 import { isUserMessage, userMessageTextParts } from '../lib/messages';
 import type { AppController } from '../state/controller';
-import { RunStops } from './RunStops';
+import { RunStopNotice, RunStops, type SessionActionGuard } from './RunStops';
 import { Markdown } from './Markdown';
 import { Alert, Badge, Icon, IconButton, Spinner } from './ui';
 
@@ -48,7 +59,18 @@ const MESSAGE_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', ti
 const MESSAGE_TIME_DETAIL = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' });
 
 type Invocation = Extract<MastraMessagePart, { type: 'tool-invocation' }>['toolInvocation'];
+type ReasoningPart = Extract<MastraMessagePart, { type: 'reasoning' }>;
 type ActiveSubagents = DisplayState['activeSubagents'];
+
+function reasoningText(part: Partial<ReasoningPart>): string | undefined {
+    return part.reasoning?.trim()
+        ? part.reasoning
+        : part.details?.flatMap((detail) => (detail.type === 'text' ? [detail.text] : [])).join('');
+}
+
+function toolCallIdOf(invocation: Partial<Invocation>): string {
+    return invocation.toolCallId ?? '';
+}
 
 function delegationArgs(invocation: Invocation): { agentType: string; task: string } | undefined {
     const args = invocation.args as { agentType?: unknown; task?: unknown } | undefined;
@@ -104,7 +126,7 @@ function toolSummary(toolName: string, args: unknown): string {
             .split('\n')
             .filter((line) => line.startsWith('*** '))
             .slice(0, 4);
-        return files.map((line) => line.replace(/^\*\*\* (Add|Update|Delete) File: /, '$1 ')).join(', ');
+        return files.map((line) => line.replace(/^\*\*\* (Add|Update|Delete) File: /u, '$1 ')).join(', ');
     }
     for (const key of ['path', 'file', 'filePath', 'name', 'skillName', 'agentType', 'pattern', 'query', 'question']) {
         if (typeof record[key] === 'string') {
@@ -184,7 +206,9 @@ function FileLink({
             type="button"
             className="htp-link"
             title={`Open ${path}`}
-            onClick={() => void app.revealFile(path, line)}
+            onClick={() => {
+                void app.revealFile(path, line);
+            }}
         >
             <Icon name="file-code" size={13} />
             {path.slice(path.lastIndexOf('/') + 1)}
@@ -220,23 +244,28 @@ function ToolCard({
             : undefined;
     const knownPath =
         path && (path.startsWith('/') || app.state.workspaces.some((workspace) => workspace.path)) ? path : undefined;
+    function statusIcon(): React.ReactNode {
+        if (suspended) {
+            return <Icon name="help" size={14} className="cyber-text-yellow" />;
+        }
+        if (running) {
+            return <Spinner size={13} />;
+        }
+        return <Icon name={failed ? 'error' : 'check'} size={14} />;
+    }
     return (
         <Collapsible
             className={`htp-tool ${failed ? 'htp-tool--failed' : ''}`}
             summary={
                 <>
-                    {suspended ? (
-                        <Icon name="help" size={14} className="cyber-text-yellow" />
-                    ) : running ? (
-                        <Spinner size={13} />
-                    ) : (
-                        <Icon name={failed ? 'error' : 'check'} size={14} />
-                    )}
+                    {statusIcon()}
                     <Icon name={toolIcon(invocation.toolName)} size={14} />
-                    <span className="htp-tool__name">{invocation.toolName}</span>
+                    <span className="htp-tool__name htp-truncate" title={invocation.toolName}>
+                        {invocation.toolName}
+                    </span>
                     {summary && <span className="htp-tool__summary">{summary}</span>}
                     <span
-                        className={`htp-tool__status ${running ? 'htp-text-muted' : failed ? 'cyber-text-magenta' : 'htp-text-muted'}`}
+                        className={`htp-tool__status ${!running && failed ? 'cyber-text-magenta' : 'htp-text-muted'}`}
                     >
                         {label}
                     </span>
@@ -282,37 +311,142 @@ function MessageTimestamp({ createdAt }: { readonly createdAt: Date }): React.Re
     );
 }
 
+function SubagentUsageList({ agents }: { readonly agents: SubagentUsage[] }): React.ReactNode {
+    return (
+        <ul>
+            {agents.map((agent, index) => (
+                <li key={index}>
+                    {agent.name}
+                    {agent.modelId && <> · {agent.modelId}</>} · {tokenSummary(agent.usage) || 'Usage unavailable'}
+                    {agent.children.length > 0 && <SubagentUsageList agents={agent.children} />}
+                </li>
+            ))}
+        </ul>
+    );
+}
+
+function SubagentCard({
+    state,
+    label,
+    stats,
+}: {
+    readonly state: {
+        agentType?: string;
+        displayName?: string;
+        modelId?: string;
+        task: string;
+        status: string;
+        toolCalls?: { name: string; isError?: boolean }[];
+        textDelta?: string;
+        result?: string;
+    };
+    readonly label?: string;
+    readonly stats?: SubagentUsage;
+}): React.ReactNode {
+    const name = state.displayName ?? (state.agentType === 'explore' ? 'Explorer' : state.agentType);
+    const modelId = state.modelId ?? stats?.modelId;
+    const result = state.result ?? state.textDelta;
+    const tokens = tokenSummary(stats?.usage);
+    return (
+        <Collapsible
+            className="htp-subagent"
+            summary={
+                <>
+                    {state.status === 'running' ? (
+                        <Spinner />
+                    ) : (
+                        <Icon name={state.status === 'error' ? 'error' : 'check'} size={14} />
+                    )}
+                    <Icon name="users" size={14} />
+                    <span className="htp-tool__name htp-truncate" title={name}>
+                        {name}
+                    </span>
+                    {modelId && (
+                        <span className="htp-subagent__model htp-text-muted htp-truncate" title={modelId}>
+                            {modelId}
+                        </span>
+                    )}
+                    <span className="htp-tool__summary">{truncate(state.task, 120)}</span>
+                    {state.toolCalls && state.toolCalls.length > 0 && (
+                        <span className="htp-text-muted">{state.toolCalls.length} tool calls</span>
+                    )}
+                    {label && <span className="htp-tool__status htp-text-muted">{label}</span>}
+                </>
+            }
+        >
+            {state.task && (
+                <div className="htp-tool__block">
+                    <div className="htp-tool__label">Task</div>
+                    <pre className="htp-pre">{state.task}</pre>
+                </div>
+            )}
+            {state.toolCalls && state.toolCalls.length > 0 && (
+                <ul className="htp-pre htp-pre--scroll htp-subagent__tools" role="list">
+                    {state.toolCalls.map((call, index) => (
+                        <li key={index}>
+                            {call.isError ? '✗' : '✓'} {call.name}
+                        </li>
+                    ))}
+                </ul>
+            )}
+            {tokens || stats?.children.length ? (
+                <div className="htp-tool__block">
+                    <div className="htp-tool__label">Tokens</div>
+                    {tokens && <div>{tokens}</div>}
+                    {!!stats?.children.length && <SubagentUsageList agents={stats.children} />}
+                </div>
+            ) : null}
+            {result && <Markdown text={result} />}
+        </Collapsible>
+    );
+}
+
+function CopyMessageButton({
+    app,
+    markdown,
+    kind,
+}: {
+    readonly app: AppController;
+    readonly markdown: string;
+    readonly kind: 'question' | 'response';
+}): React.ReactNode {
+    async function copy(): Promise<void> {
+        try {
+            await (window.htp ? window.htp.copyText(markdown) : navigator.clipboard.writeText(markdown));
+            app.toast('success', kind === 'question' ? 'Question copied as Markdown' : 'Response copied as Markdown');
+        } catch (error) {
+            app.fail(error, `Copying the ${kind}`);
+        }
+    }
+    return (
+        <IconButton
+            icon="clipboard"
+            label={`Copy ${kind} as Markdown`}
+            onClick={() => {
+                void copy();
+            }}
+        />
+    );
+}
+
 function AssistantMessage({
     app,
     message,
     suspended,
-    subagents,
+    subagentFor,
     streaming,
     routingDecision,
 }: {
     readonly app: AppController;
     readonly message: MastraDBMessage;
     readonly suspended: Set<string>;
-    readonly subagents?: ActiveSubagents;
+    readonly subagentFor: (callId: string) => ActiveSubagents[string] | undefined;
     readonly streaming: boolean;
     readonly routingDecision?: import('../../shared/model-router').ModelRouterDecision;
 }): React.ReactNode {
-    const canCopy = !streaming && message.content.parts.some((part) => part.type === 'text' && part.text.trim());
-    async function copyResponse(): Promise<void> {
-        const markdown = message.content.parts
-            .flatMap((part) => (part.type === 'text' ? [part.text] : []))
-            .join('\n\n');
-        try {
-            if (window.htp) {
-                await window.htp.copyText(markdown);
-            } else {
-                await navigator.clipboard.writeText(markdown);
-            }
-            app.toast('success', 'Response copied as Markdown');
-        } catch (error) {
-            app.fail(error, 'Copying the response');
-        }
-    }
+    const markdown = streaming
+        ? ''
+        : message.content.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n\n');
     return (
         <div className="htp-msg htp-msg--assistant">
             <div className="htp-msg__avatar" aria-hidden="true">
@@ -324,9 +458,7 @@ function AssistantMessage({
                         return part.text.trim() ? <Markdown key={index} text={part.text} /> : null;
                     }
                     if (part.type === 'reasoning') {
-                        const reasoning =
-                            (part.reasoning?.trim() && part.reasoning) ||
-                            part.details?.flatMap((detail) => (detail.type === 'text' ? [detail.text] : [])).join('');
+                        const reasoning = reasoningText(part);
                         if (!reasoning?.trim()) {
                             return null;
                         }
@@ -347,24 +479,45 @@ function AssistantMessage({
                     }
                     if (part.type === 'tool-invocation') {
                         const invocation = part.toolInvocation;
+                        const callId = toolCallIdOf(invocation);
                         const args = delegationArgs(invocation);
-                        if (args && !suspended.has(invocation.toolCallId ?? '')) {
-                            const active = subagents?.[invocation.toolCallId ?? ''];
-                            const status = statusLabel(invocation.state, invocation.isError);
-                            const stats = (invocation.result as { subagentUsage?: SubagentUsage } | undefined)
-                                ?.subagentUsage;
+                        if (args && !suspended.has(callId)) {
+                            const active = subagentFor(callId);
+                            const toolResult = invocation.result as
+                                { isError?: boolean; subagentUsage?: SubagentUsage } | undefined;
+                            const status = statusLabel(
+                                invocation.state,
+                                invocation.isError === true || toolResult?.isError === true,
+                            );
+                            let fallbackStatus = 'completed';
+                            if (status.running) {
+                                fallbackStatus = 'running';
+                            } else if (status.failed) {
+                                fallbackStatus = 'error';
+                            }
+                            // The tool result includes any subagentStop rewrite made after the subagent's last event.
+                            const finalized = invocation.state === 'result' || invocation.state === 'output-error';
+                            let result = active?.result;
+                            if (invocation.state === 'output-error') {
+                                const errorText = invocation.errorText?.trim()
+                                    ? invocation.errorText
+                                    : textOf(invocation.result);
+                                result = errorText.length > 0 ? errorText : result;
+                            } else if (finalized || !active) {
+                                result = textOf(invocation.result);
+                            }
+                            const state = {
+                                ...args,
+                                ...active,
+                                status: finalized ? fallbackStatus : (active?.status ?? fallbackStatus),
+                                result,
+                            };
                             return (
                                 <SubagentCard
                                     key={invocation.toolCallId || index}
-                                    state={
-                                        active ?? {
-                                            ...args,
-                                            status: status.running ? 'running' : status.failed ? 'error' : 'completed',
-                                            result: textOf(invocation.result),
-                                        }
-                                    }
+                                    state={state}
                                     label={active ? undefined : status.label}
-                                    stats={stats}
+                                    stats={toolResult?.subagentUsage}
                                 />
                             );
                         }
@@ -373,20 +526,14 @@ function AssistantMessage({
                                 key={part.toolInvocation.toolCallId || index}
                                 app={app}
                                 invocation={part.toolInvocation}
-                                suspended={suspended.has(part.toolInvocation.toolCallId ?? '')}
+                                suspended={suspended.has(callId)}
                             />
                         );
                     }
                     return null;
                 })}
                 <div className="htp-msg__actions">
-                    {canCopy && (
-                        <IconButton
-                            icon="clipboard"
-                            label="Copy response as Markdown"
-                            onClick={() => void copyResponse()}
-                        />
-                    )}
+                    {markdown.trim() && <CopyMessageButton app={app} markdown={markdown} kind="response" />}
                     <MessageTimestamp createdAt={message.createdAt} />
                 </div>
                 {routingDecision && (
@@ -425,16 +572,21 @@ function ApprovalCard({
     invocation,
     onApprove,
     onReject,
+    sessionAction,
     policy,
 }: {
     readonly invocation: Approval;
     readonly onApprove: (always: boolean) => void;
     readonly onReject: () => void;
+    readonly sessionAction: SessionActionGuard;
     readonly policy?: PermissionPolicyView;
 }): React.ReactNode {
     const args = (invocation.args ?? {}) as Record<string, unknown>;
     const [busy, setBusy] = useState(false);
     const act = (always: boolean, reject = false): void => {
+        if (busy || sessionAction.isPending()) {
+            return;
+        }
         setBusy(true);
         if (reject) {
             onReject();
@@ -464,7 +616,7 @@ function ApprovalCard({
                 <button
                     type="button"
                     className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                    disabled={busy}
+                    disabled={busy || sessionAction.pending}
                     onClick={() => act(false, true)}
                 >
                     Skip
@@ -473,7 +625,7 @@ function ApprovalCard({
                     <button
                         type="button"
                         className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                        disabled={busy}
+                        disabled={busy || sessionAction.pending}
                         onClick={() => act(true)}
                     >
                         Allow for this session
@@ -482,7 +634,7 @@ function ApprovalCard({
                 <button
                     type="button"
                     className="cyber-btn cyber-btn--sm cyber-btn--filled"
-                    disabled={busy}
+                    disabled={busy || sessionAction.pending}
                     onClick={() => act(false)}
                 >
                     <Icon name="check" size={14} /> Allow once
@@ -508,16 +660,29 @@ interface QuestionPayload {
 function QuestionCard({
     payload,
     onSubmit,
+    sessionAction,
 }: {
     readonly payload: QuestionPayload;
-    readonly onSubmit: (answer: string | string[]) => void;
+    readonly onSubmit: (answer: string | string[]) => Promise<'sent' | 'unavailable'>;
+    readonly sessionAction: SessionActionGuard;
 }): React.ReactNode {
     const [text, setText] = useState('');
     const [selected, setSelected] = useState<string[]>([]);
+    const [submission, setSubmission] = useState<'sending' | 'sent' | 'unavailable'>();
+    const [submissionError, setSubmissionError] = useState<string>();
+    const locked = submission !== undefined || sessionAction.pending;
     const multiple = payload.selectionMode === 'multi_select';
-    const submit = (answer: string | string[]): void => {
-        if (answer.length > 0) {
-            onSubmit(answer);
+    const submit = async (answer: string | string[]): Promise<void> => {
+        if (locked || sessionAction.isPending() || answer.length === 0) {
+            return;
+        }
+        setSubmissionError(undefined);
+        setSubmission('sending');
+        try {
+            setSubmission(await onSubmit(answer));
+        } catch (error) {
+            setSubmissionError(errorMessage(error));
+            setSubmission(undefined);
         }
     };
     return (
@@ -525,6 +690,14 @@ function QuestionCard({
             <div className="cyber-card__header">
                 <span className="cyber-card__title">
                     <Icon name="help" size={16} /> The agent needs your input
+                </span>
+                <span className="htp-row" role="status">
+                    {submission === 'sending' && (
+                        <>
+                            <Spinner /> Sending answer…
+                        </>
+                    )}
+                    {submission === 'sent' && 'Answer sent'}
                 </span>
             </div>
             <div className="cyber-card__body">
@@ -535,16 +708,25 @@ function QuestionCard({
                             <button
                                 key={option.label}
                                 type="button"
+                                disabled={locked}
                                 className={`htp-option ${selected.includes(option.label) ? 'htp-option--selected' : ''}`}
                                 onClick={() => {
-                                    const next = multiple
-                                        ? selected.includes(option.label)
-                                            ? selected.filter((label) => label !== option.label)
-                                            : [...selected, option.label]
-                                        : [option.label];
+                                    if (locked || sessionAction.isPending()) {
+                                        return;
+                                    }
+                                    let next;
+                                    if (multiple) {
+                                        if (selected.includes(option.label)) {
+                                            next = selected.filter((label) => label !== option.label);
+                                        } else {
+                                            next = [...selected, option.label];
+                                        }
+                                    } else {
+                                        next = [option.label];
+                                    }
                                     setSelected(next);
                                     if (!multiple) {
-                                        submit(option.label);
+                                        void submit(option.label);
                                     }
                                 }}
                             >
@@ -555,29 +737,104 @@ function QuestionCard({
                         ))}
                     </div>
                 )}
+                {submissionError !== undefined && (
+                    <Alert tone="error" title="Could not submit your answer">
+                        {submissionError}
+                    </Alert>
+                )}
+                {submission === 'unavailable' && (
+                    <Alert tone="warning" title="This question is no longer waiting for an answer" />
+                )}
             </div>
             <form
                 className="cyber-card__footer htp-row"
                 onSubmit={(event) => {
                     event.preventDefault();
-                    submit(multiple && text.trim() === '' ? selected : text.trim());
+                    void submit(multiple && text.trim() === '' ? selected : text.trim());
                 }}
             >
                 <input
                     className="cyber-input cyber-input--sm htp-grow"
                     value={text}
+                    disabled={locked}
                     placeholder={multiple ? 'Or type another answer…' : 'Type an answer…'}
                     onChange={(event) => setText(event.target.value)}
                 />
                 <button
                     type="submit"
                     className="cyber-btn cyber-btn--sm cyber-btn--filled"
-                    disabled={multiple && text.trim() === '' && selected.length === 0}
+                    disabled={locked || (multiple && text.trim() === '' && selected.length === 0)}
                 >
                     Answer
                 </button>
             </form>
         </div>
+    );
+}
+
+function useSuspensionDecision(app: AppController, sessionAction: SessionActionGuard) {
+    const submissionLocked = useRef(false);
+    const [locked, setLocked] = useState(false);
+    const unlock = (): void => {
+        submissionLocked.current = false;
+        setLocked(false);
+    };
+    const submit = async (respond: () => ReturnType<SessionConnection['respond']>): Promise<void> => {
+        if (submissionLocked.current || sessionAction.isPending()) {
+            return;
+        }
+        submissionLocked.current = true;
+        setLocked(true);
+        try {
+            if ((await respond()) === 'unavailable') {
+                app.toast('warning', 'This request is no longer waiting for a response');
+            }
+        } catch (error) {
+            unlock();
+            app.toast('error', 'Could not submit your response', errorMessage(error));
+        }
+    };
+    return { locked: locked || sessionAction.pending, submit };
+}
+
+function SuspensionDecisionCard({
+    app,
+    suspension,
+    onDecide,
+    sessionAction,
+}: {
+    readonly app: AppController;
+    readonly suspension: Suspension;
+    readonly sessionAction: SessionActionGuard;
+    readonly onDecide: (answer: 'Yes' | 'No') => ReturnType<SessionConnection['respond']>;
+}): React.ReactNode {
+    const { locked, submit } = useSuspensionDecision(app, sessionAction);
+    return (
+        <Alert tone="warning" title={`${suspension.toolName} is waiting for you`}>
+            <pre className="htp-pre">{JSON.stringify(suspension.suspendPayload, null, 2)}</pre>
+            <div className="htp-row">
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--sm cyber-btn--filled"
+                    disabled={locked}
+                    onClick={() => {
+                        void submit(() => onDecide('Yes'));
+                    }}
+                >
+                    Continue
+                </button>
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                    disabled={locked}
+                    onClick={() => {
+                        void submit(() => onDecide('No'));
+                    }}
+                >
+                    Decline
+                </button>
+            </div>
+        </Alert>
     );
 }
 
@@ -587,13 +844,16 @@ function PlanCard({
     workspacePath,
     path,
     onDecide,
+    sessionAction,
 }: {
     readonly app: AppController;
     readonly threadId: string;
     readonly workspacePath: string | undefined;
     readonly path: string;
-    readonly onDecide: (action: 'approved' | 'rejected', feedback: string) => void;
+    readonly sessionAction: SessionActionGuard;
+    readonly onDecide: (action: 'approved' | 'rejected', feedback: string) => ReturnType<SessionConnection['respond']>;
 }): React.ReactNode {
+    const { locked, submit } = useSuspensionDecision(app, sessionAction);
     const [plan, setPlan] = useState<string>();
     const [feedback, setFeedback] = useState('');
     useEffect(() => {
@@ -611,7 +871,9 @@ function PlanCard({
                 <button
                     type="button"
                     className="cyber-btn cyber-btn--ghost cyber-btn--sm"
-                    onClick={() => void app.openPlan(threadId, workspacePath, path)}
+                    onClick={() => {
+                        void app.openPlan(threadId, workspacePath, path);
+                    }}
                 >
                     Open file
                 </button>
@@ -623,19 +885,21 @@ function PlanCard({
                 className="cyber-card__footer htp-row"
                 onSubmit={(event) => {
                     event.preventDefault();
-                    onDecide(feedback.trim() ? 'rejected' : 'approved', feedback.trim());
+                    const revision = feedback.trim();
+                    void submit(() => onDecide(revision ? 'rejected' : 'approved', revision));
                 }}
             >
                 <input
                     className="cyber-input cyber-input--sm htp-grow"
                     value={feedback}
+                    disabled={locked}
                     placeholder="Feedback for a revision (optional)"
                     onChange={(event) => setFeedback(event.target.value)}
                 />
                 <button
                     type="submit"
                     className="cyber-btn cyber-btn--sm cyber-btn--filled"
-                    disabled={plan === undefined}
+                    disabled={locked || plan === undefined}
                 >
                     <Icon name="check" size={14} /> Approve and build
                 </button>
@@ -673,97 +937,49 @@ function TaskList({ tasks }: { readonly tasks: DisplayState['tasks'] }): React.R
     );
 }
 
-function SubagentCard({
-    state,
-    label,
-    stats,
+function FollowUps({
+    items,
+    onAction,
+    disabled,
 }: {
-    readonly state: {
-        agentType?: string;
-        displayName?: string;
-        task: string;
-        status: string;
-        toolCalls?: { name: string; isError?: boolean }[];
-        textDelta?: string;
-        result?: string;
-    };
-    readonly label?: string;
-    readonly stats?: SubagentUsage;
+    readonly items: SessionViewState['queuedMessages'];
+    readonly onAction: (id: string, action: 'cancel' | 'steer') => void;
+    readonly disabled: boolean;
 }): React.ReactNode {
-    const name = state.displayName ?? (state.agentType === 'explore' ? 'Explorer' : state.agentType);
-    const result = state.result ?? state.textDelta;
-    const tokens = tokenSummary(stats?.usage);
-    return (
-        <Collapsible
-            className="htp-subagent"
-            summary={
-                <>
-                    {state.status === 'running' ? (
-                        <Spinner />
-                    ) : (
-                        <Icon name={state.status === 'error' ? 'error' : 'check'} size={14} />
-                    )}
-                    <Icon name="users" size={14} />
-                    <span className="htp-tool__name">{name}</span>
-                    <span className="htp-tool__summary">{truncate(state.task, 120)}</span>
-                    {state.toolCalls && state.toolCalls.length > 0 && (
-                        <span className="htp-text-muted">{state.toolCalls.length} tool calls</span>
-                    )}
-                    {label && <span className="htp-tool__status htp-text-muted">{label}</span>}
-                </>
-            }
-        >
-            {state.task && (
-                <div className="htp-tool__block">
-                    <div className="htp-tool__label">Task</div>
-                    <pre className="htp-pre">{state.task}</pre>
-                </div>
-            )}
-            {state.toolCalls && state.toolCalls.length > 0 && (
-                <ul className="htp-pre htp-pre--scroll">
-                    {state.toolCalls.map((call, index) => (
-                        <li key={index}>
-                            {call.isError ? '✗' : '✓'} {call.name}
-                        </li>
-                    ))}
-                </ul>
-            )}
-            {tokens || stats?.children.length ? (
-                <div className="htp-tool__block">
-                    <div className="htp-tool__label">Tokens</div>
-                    {tokens && <div>{tokens}</div>}
-                    {!!stats?.children.length && <SubagentUsageList agents={stats.children} />}
-                </div>
-            ) : null}
-            {result && <Markdown text={result} />}
-        </Collapsible>
-    );
-}
-
-function SubagentUsageList({ agents }: { readonly agents: SubagentUsage[] }): React.ReactNode {
-    return (
-        <ul>
-            {agents.map((agent, index) => (
-                <li key={index}>
-                    {agent.name} · {tokenSummary(agent.usage) || 'Usage unavailable'}
-                    {agent.children.length > 0 && <SubagentUsageList agents={agent.children} />}
-                </li>
-            ))}
-        </ul>
-    );
-}
-
-function FollowUps({ items }: { readonly items: SessionViewState['queuedMessages'] }): React.ReactNode {
     if (items.length === 0) {
         return null;
     }
     return (
         <div className="htp-queued">
             <Icon name="clock" size={14} />
-            Queued for after this turn:
-            {items.map(({ id, text }) => (
+            {items.some(({ retry }) => retry) ? 'Follow-up messages' : 'Queued for after this turn:'}
+            {items.map(({ id, text, pending, retry }) => (
                 <span key={id} className="htp-queued__item">
-                    {truncate(text, 80)}
+                    <span title={text}>{truncate(text, 80)}</span>
+                    {retry && (
+                        <span className="htp-text-muted">
+                            Steering failed. This message will not send automatically. Choose Steer to retry or Cancel
+                            to remove it.
+                        </span>
+                    )}
+                    <button
+                        type="button"
+                        className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                        aria-label={`Steer with queued message: ${truncate(text, 80)}`}
+                        disabled={disabled || pending}
+                        onClick={() => onAction(id, 'steer')}
+                    >
+                        Steer
+                    </button>
+                    <button
+                        type="button"
+                        className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                        aria-label={`Cancel queued message: ${truncate(text, 80)}`}
+                        disabled={disabled || pending}
+                        onClick={() => onAction(id, 'cancel')}
+                    >
+                        Cancel
+                    </button>
                 </span>
             ))}
         </div>
@@ -780,8 +996,12 @@ interface TranscriptProps {
 export function Transcript({ app, connection, view }: TranscriptProps): React.ReactNode {
     const transcript = useRef<HTMLDivElement>(null);
     const content = useRef<HTMLDivElement>(null);
-    const followsLatest = useRef(true);
-    const lastFollowedTop = useRef(0);
+    const lastScrollEnd = useRef(0);
+    const isSessionActionPending = (): boolean => app.state.sessionActions.has(connection.threadId);
+    const sessionAction: SessionActionGuard = {
+        pending: useSyncExternalStore(app.store.subscribe, isSessionActionPending, isSessionActionPending),
+        isPending: isSessionActionPending,
+    };
     const display: DisplayState | null = view.display;
     const liveIds = useMemo(() => new Set(view.liveMessages.map((message) => message.id)), [view.liveMessages]);
     const routedMessages = useMemo(
@@ -792,44 +1012,65 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
         // A message being streamed is not stored yet; once the run ends the reloaded history replaces it.
         return [...view.messages.filter((message) => !liveIds.has(message.id)), ...view.liveMessages];
     }, [view.messages, view.liveMessages, liveIds]);
+    const delegationOwners = useMemo(() => {
+        const owners = new Map<string, string>();
+        for (const message of messages) {
+            if (message.role !== 'assistant') {
+                continue;
+            }
+            for (const part of message.content.parts) {
+                if (
+                    part.type === 'tool-invocation' &&
+                    part.toolInvocation.toolCallId &&
+                    delegationArgs(part.toolInvocation)
+                ) {
+                    owners.set(part.toolInvocation.toolCallId, message.id);
+                }
+            }
+        }
+        return owners;
+    }, [messages]);
+    const activeSubagents = display?.activeSubagents;
+    const timeline = useMemo(() => {
+        // Nested calls and calls whose tool message has not arrived yet have no inline card.
+        const standalone = Object.entries(activeSubagents ?? {})
+            .filter(([id]) => !delegationOwners.has(id))
+            .map(([id, state]) => ({ kind: 'subagent' as const, at: state.startedAt ?? Infinity, id, state }));
+        return orderRunTimeline(messages, view.runStatus?.stops ?? [], standalone);
+    }, [messages, view.runStatus?.stops, activeSubagents, delegationOwners]);
     const approvals = Object.values(display?.pendingApprovals ?? {}) as Approval[];
     const suspensions = Object.values(display?.pendingSuspensions ?? {}) as Suspension[];
     const suspendedIds = new Set(suspensions.map((suspension) => suspension.toolCallId));
-    const liveDelegations = new Set(
-        view.liveMessages.flatMap((message) =>
-            message.content.parts.flatMap((part) => {
-                if (part.type === 'tool-invocation' && delegationArgs(part.toolInvocation)) {
-                    return [part.toolInvocation.toolCallId];
-                }
-                return [];
-            }),
-        ),
-    );
-    const subagents = Object.entries(display?.activeSubagents ?? {}).filter(([id]) => !liveDelegations.has(id));
     const toolsRunning = Object.values(display?.activeTools ?? {}).some((tool) => tool.status === 'running');
     const usage = display?.tokenUsage;
     const tokens = usage?.totalTokens ? tokenSummary(usage) : '';
     const workspaceName = connection.workspacePath?.slice(connection.workspacePath.lastIndexOf('/') + 1) ?? 'this chat';
 
-    const follow = useCallback((): void => {
+    const syncScroll = useCallback((): void => {
         const viewport = transcript.current;
-        if (viewport && followsLatest.current) {
-            // A reader can scroll before the browser delivers its scroll event. A streaming commit or resize
-            // observer must not erase that scroll by racing the event. A layout change can reduce the scroll
-            // range and clamp the previous position, so compare against the currently reachable position.
-            const previousTop = Math.min(lastFollowedTop.current, viewport.scrollHeight - viewport.clientHeight);
-            if (viewport.clientHeight > 0 && viewport.scrollTop < previousTop - 2) {
-                followsLatest.current = false;
-                viewport.dataset.followingLatest = 'false';
-                return;
-            }
-            viewport.scrollTop = viewport.scrollHeight;
-            lastFollowedTop.current = viewport.scrollTop;
+        if (!viewport || viewport.clientHeight === 0) {
+            return;
+        }
+        const end = viewport.scrollHeight - viewport.clientHeight;
+        // A scroll can reach the previous end before growth is observed or the scroll event is delivered.
+        // When content shrinks, the browser can clamp that position to the new end.
+        const reachableEnd = Math.min(lastScrollEnd.current, end);
+        const scrollTop = viewport.scrollTop;
+        const following = scrollTop >= reachableEnd - 2;
+        lastScrollEnd.current = end;
+        viewport.dataset.followingLatest = String(following);
+        if (following && scrollTop !== end) {
+            viewport.scrollTop = end;
         }
     }, []);
 
     // Apply after React commits, including when the opening indicator gives way to loaded history.
-    useLayoutEffect(follow, [follow, messages, view.status]);
+    useLayoutEffect(syncScroll, [syncScroll, timeline, view.status]);
+
+    useEffect(() => {
+        const inner = content.current;
+        return inner ? installChatCopy(inner) : undefined;
+    }, []);
 
     useLayoutEffect(() => {
         const viewport = transcript.current;
@@ -838,11 +1079,11 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
             return undefined;
         }
         // Catch layout changes that occur without a transcript update, such as font loading or resizing the pane.
-        const observer = new ResizeObserver(follow);
+        const observer = new ResizeObserver(syncScroll);
         observer.observe(viewport);
         observer.observe(inner);
         return () => observer.disconnect();
-    }, [follow]);
+    }, [syncScroll]);
 
     return (
         <div
@@ -851,15 +1092,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
             data-following-latest="true"
             role="log"
             aria-live="polite"
-            onScroll={({ currentTarget }) => {
-                const { scrollHeight, scrollTop, clientHeight } = currentTarget;
-                // A scroll event from our last update can arrive after the content has grown again.
-                if (followsLatest.current && scrollTop === lastFollowedTop.current) {
-                    return;
-                }
-                followsLatest.current = scrollHeight - scrollTop - clientHeight <= 2;
-                currentTarget.dataset.followingLatest = String(followsLatest.current);
-            }}
+            onScroll={syncScroll}
             onClick={(event) => {
                 const anchor = event.target instanceof Element ? event.target.closest('.htp-md a[href]') : null;
                 const location = fileLinkLocation(anchor?.getAttribute('href') ?? '');
@@ -870,7 +1103,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                 const file = parseFileLink(location);
                 const path = file && resolveFileLinkPath(file.path, connection.workspacePath);
                 if (path) {
-                    void app.revealFile(path, file?.position?.line, file?.position?.column);
+                    void app.revealFile(path, file.position?.line, file.position?.column);
                 } else {
                     app.toast('warning', 'Could not open the file link', location);
                 }
@@ -893,16 +1126,40 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                         <p>Describe a task. The agent reads, edits and runs commands in {workspaceName}.</p>
                     </div>
                 )}
-                {messages.map((message) => {
+                {timeline.map((item) => {
+                    if (item.kind === 'subagent') {
+                        return <SubagentCard key={`subagent:${item.id}`} state={item.state} />;
+                    }
+                    if (item.kind === 'stop') {
+                        return (
+                            <RunStopNotice
+                                key={`stop:${item.stop.id}`}
+                                stop={item.stop}
+                                current={currentRunStop(view.runStatus)?.id === item.stop.id}
+                                connection={connection}
+                                view={view}
+                                blocked={approvals.length > 0 || suspensions.length > 0}
+                                sessionAction={sessionAction}
+                            />
+                        );
+                    }
+                    const { message } = item;
                     if (isUserMessage(message)) {
+                        const parts = userMessageTextParts(message);
+                        const markdown = parts.join('\n\n');
                         return (
                             <div key={message.id} className="htp-msg htp-msg--user">
                                 <div className="htp-msg__bubble">
-                                    {userMessageTextParts(message).map((text, index) => (
+                                    {parts.map((text, index) => (
                                         <Markdown key={index} text={text} />
                                     ))}
                                 </div>
-                                <MessageTimestamp createdAt={message.createdAt} />
+                                <div className="htp-msg__actions">
+                                    {markdown.trim() && (
+                                        <CopyMessageButton app={app} markdown={markdown} kind="question" />
+                                    )}
+                                    <MessageTimestamp createdAt={message.createdAt} />
+                                </div>
                             </div>
                         );
                     }
@@ -913,7 +1170,9 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                 app={app}
                                 message={message}
                                 suspended={suspendedIds}
-                                subagents={liveIds.has(message.id) ? display?.activeSubagents : undefined}
+                                subagentFor={(callId) =>
+                                    delegationOwners.get(callId) === message.id ? activeSubagents?.[callId] : undefined
+                                }
                                 streaming={view.running && liveIds.has(message.id)}
                                 routingDecision={routedMessages.get(message.id)}
                             />
@@ -929,23 +1188,25 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                     }
                     return null;
                 })}
-                {subagents.map(([id, state]) => (
-                    <SubagentCard key={id} state={state} />
-                ))}
                 <RunStops
                     connection={connection}
                     view={view}
                     blocked={approvals.length > 0 || suspensions.length > 0}
+                    sessionAction={sessionAction}
+                    showStops={false}
                 />
                 {approvals.map((approval) => (
                     <ApprovalCard
                         key={approval.toolCallId}
                         invocation={approval}
+                        sessionAction={sessionAction}
                         policy={view.permissions.categories?.mcp}
-                        onReject={() => void connection.reject(approval.toolCallId)}
-                        onApprove={(always) =>
-                            void connection.approve(approval.toolCallId, { alwaysAllowCategory: always })
-                        }
+                        onReject={() => {
+                            void connection.reject(approval.toolCallId);
+                        }}
+                        onApprove={(always) => {
+                            void connection.approve(approval.toolCallId, { alwaysAllowCategory: always });
+                        }}
                     />
                 ))}
                 {suspensions.map((suspension) => {
@@ -954,7 +1215,8 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                             <QuestionCard
                                 key={suspension.toolCallId}
                                 payload={suspension.suspendPayload as QuestionPayload}
-                                onSubmit={(answer) => void connection.respond(suspension.toolCallId, answer)}
+                                sessionAction={sessionAction}
+                                onSubmit={(answer) => connection.respond(suspension.toolCallId, answer)}
                             />
                         );
                     }
@@ -966,40 +1228,41 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                 threadId={connection.threadId}
                                 workspacePath={connection.workspacePath}
                                 path={(suspension.suspendPayload as { path: string }).path}
+                                sessionAction={sessionAction}
                                 onDecide={(action, feedback) =>
-                                    void connection.respond(suspension.toolCallId, { action, feedback })
+                                    connection.respond(suspension.toolCallId, { action, feedback })
                                 }
                             />
                         );
                     }
                     return (
-                        <Alert
+                        <SuspensionDecisionCard
                             key={suspension.toolCallId}
-                            tone="warning"
-                            title={`${suspension.toolName} is waiting for you`}
-                        >
-                            <pre className="htp-pre">{JSON.stringify(suspension.suspendPayload, null, 2)}</pre>
-                            <div className="htp-row">
-                                <button
-                                    type="button"
-                                    className="cyber-btn cyber-btn--sm cyber-btn--filled"
-                                    onClick={() => void connection.respond(suspension.toolCallId, 'Yes')}
-                                >
-                                    Continue
-                                </button>
-                                <button
-                                    type="button"
-                                    className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                                    onClick={() => void connection.respond(suspension.toolCallId, 'No')}
-                                >
-                                    Decline
-                                </button>
-                            </div>
-                        </Alert>
+                            app={app}
+                            suspension={suspension}
+                            sessionAction={sessionAction}
+                            onDecide={(answer) => connection.respond(suspension.toolCallId, answer)}
+                        />
                     );
                 })}
                 <TaskList tasks={view.tasks} />
-                <FollowUps items={view.queuedMessages} />
+                <FollowUps
+                    items={view.queuedMessages}
+                    disabled={view.status !== 'live' || view.submitting || sessionAction.pending}
+                    onAction={(id, action) => {
+                        if (sessionAction.isPending()) {
+                            return;
+                        }
+                        void connection.actOnQueuedMessage(id, action).catch((error: unknown) => {
+                            app.fail(
+                                error,
+                                action === 'steer'
+                                    ? 'Steering with the queued message'
+                                    : 'Cancelling the queued message',
+                            );
+                        });
+                    }}
+                />
                 {(view.running || tokens) && (
                     <div className="htp-working">
                         {view.running && (

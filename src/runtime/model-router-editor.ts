@@ -21,7 +21,7 @@ import { RouteError } from './util.js';
 const requestSchema = z.strictObject({
     name: z
         .string()
-        .regex(/^[a-z0-9][a-z0-9_-]*$/, 'Use lowercase letters, digits, underscores or hyphens')
+        .regex(/^[a-z0-9][a-z0-9_-]*$/u, 'Use lowercase letters, digits, underscores or hyphens')
         .optional(),
     path: z.string().optional(),
     document: modelRouterDocumentSchema,

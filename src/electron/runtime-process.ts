@@ -22,6 +22,11 @@ export type RuntimeState =
 /** A dropped runtime is restarted with increasing delays, capped so a crashing runtime cannot spin. */
 const RESTART_DELAYS_MS = [500, 1_500, 4_000, 10_000];
 
+function isReady(message: unknown): message is RuntimeReady {
+    const candidate = message as Partial<RuntimeReady> | undefined;
+    return candidate?.type === 'ready' && typeof candidate.url === 'string';
+}
+
 /**
  * Runs the Mastra runtime in an Electron utility process. The shell only owns the lifecycle and a log file;
  * everything about agents happens in the child, so a failing model call or tool can never block the window.
@@ -41,7 +46,7 @@ export class RuntimeHost {
     #stoppedByUser = false;
     readonly #listeners = new Set<(state: RuntimeState) => void>();
 
-    constructor(options: {
+    public constructor(options: {
         entry: string;
         env: NodeJS.ProcessEnv;
         logFile: string;
@@ -53,11 +58,11 @@ export class RuntimeHost {
         this.#chatGptAccess = options.chatGptAccess;
     }
 
-    get generation(): number {
+    public get generation(): number {
         return this.#generation;
     }
 
-    onState(listener: (state: RuntimeState) => void): () => void {
+    public onState(listener: (state: RuntimeState) => void): () => void {
         this.#listeners.add(listener);
         return () => this.#listeners.delete(listener);
     }
@@ -72,16 +77,16 @@ export class RuntimeHost {
         }
     }
 
-    start(): void {
+    public start(): void {
         this.#stoppedByUser = false;
         this.#spawn();
     }
 
-    chatGptChanged(): void {
+    public chatGptChanged(): void {
         this.#child?.postMessage({ type: 'chatgpt-changed' });
     }
 
-    setProviderKeys(keys: Record<string, string>): void {
+    public setProviderKeys(keys: Record<string, string>): void {
         this.#providerKeys = keys;
         this.#child?.postMessage({ type: 'provider-keys', keys });
     }
@@ -159,7 +164,7 @@ export class RuntimeHost {
     }
 
     /** Replaces the running runtime with a new process, for example after its code was rebuilt. */
-    restart(reason: string): void {
+    public restart(reason: string): void {
         const child = this.#child;
         if (!child) {
             return;
@@ -176,7 +181,7 @@ export class RuntimeHost {
     }
 
     /** Stops the runtime and leaves it stopped; call `start()` to run it again. */
-    stop(): void {
+    public stop(): void {
         this.#stoppedByUser = true;
         if (this.#restartTimer) {
             clearTimeout(this.#restartTimer);
@@ -190,9 +195,4 @@ export class RuntimeHost {
             child.once('exit', () => clearTimeout(killer));
         }
     }
-}
-
-function isReady(message: unknown): message is RuntimeReady {
-    const candidate = message as Partial<RuntimeReady> | undefined;
-    return candidate?.type === 'ready' && typeof candidate.url === 'string';
 }

@@ -14,13 +14,16 @@ import { DEFAULT_EXECUTION_SETTINGS } from '../dist/shared/execution-limits.js';
 
 for (const suspend of [false, true]) {
     test(
-        `controller budget pauses beyond the former 1000-step ceiling${suspend ? ' after tool suspension/resume' : ''}`,
+        suspend
+            ? 'controller resume carries a native ceiling above 1000 and pauses at the configured budget'
+            : 'controller run carries a native ceiling above 1000 and pauses at the configured budget',
         { timeout: 180_000 },
         async (t) => {
             const storage = new LibSQLStore({ id: 'controller-budget', url: 'file::memory:' });
             const memory = new Memory({ storage, options: { semanticRecall: false } });
             let calls = 0;
             let executions = 0;
+            const budget = 10;
             const runIds = new Set();
             const events = [];
             const gateway = {
@@ -84,7 +87,7 @@ for (const suspend of [false, true]) {
                 systemPrompt: () => 'Inspect until the execution budget pauses.',
                 executionSettings: () => ({
                     ...DEFAULT_EXECUTION_SETTINGS,
-                    executionMaxSteps: 1002,
+                    executionMaxSteps: budget,
                     executionMaxTokens: 1_000_000,
                     executionStagnantSteps: 10_000,
                 }),
@@ -130,6 +133,13 @@ for (const suspend of [false, true]) {
                 agents: { worker: built.agent },
                 agentControllers: { controller: built.controller },
             });
+            // Observe the real SDK call without changing it, so both paths can check the native ceiling
+            // independently of the smaller execution budget used to keep this test fast.
+            const method = suspend ? 'resumeStream' : 'stream';
+            const originalStream = built.agent[method];
+            const streamCalls = t.mock.method(built.agent, method, function (data, options) {
+                return originalStream.call(this, data, options);
+            });
             t.after(async () => {
                 await built.controller.destroy();
                 try {
@@ -166,8 +176,12 @@ for (const suspend of [false, true]) {
                     resumeData: { approved: true },
                 });
             }
-            // Native resume starts a fresh processor execution: three calls precede it, then 1002 spend its allowance.
-            const expectedCalls = suspend ? 1005 : 1002;
+            assert.ok(streamCalls.mock.callCount() > 0, 'the controller must invoke the SDK');
+            for (const call of streamCalls.mock.calls) {
+                assert.ok(call.arguments[1].maxSteps > 1000, 'run must exceed the old ceiling');
+            }
+            // Native resume starts a fresh processor execution: three calls precede it, then it spends its allowance.
+            const expectedCalls = suspend ? 3 + budget : budget;
             assert.equal(
                 calls,
                 expectedCalls,
@@ -176,7 +190,7 @@ for (const suspend of [false, true]) {
             assert.equal(executions, expectedCalls);
             const goal = await built.agent.getObjective({ threadId });
             assert.equal(goal.status, 'paused');
-            assert.match(goal.pausedReason, /1002-step budget was exhausted/);
+            assert.match(goal.pausedReason, new RegExp(`${budget}-step budget was exhausted`));
         },
     );
 }

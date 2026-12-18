@@ -70,6 +70,12 @@ test('skill guidance directs reuse and preserves the catalog and unrelated instr
     assert.equal(skillsGuidance.processLLMRequest({ prompt: [unrelated] }), undefined);
 });
 
+test('skill guidance leaves an ordinary prompt alone when processor state is absent', async () => {
+    const f = fixture();
+    const prompt = [{ role: 'user', content: [{ type: 'text', text: 'Continue the task.' }] }];
+    assert.equal(await f.processor.processLLMRequest({ prompt }), undefined);
+});
+
 test('unchanged skill and reference loads produce one reusable, deduplicated snapshot', async () => {
     const f = fixture();
     await f.call('skill', { name: 'test-guide' });
@@ -705,6 +711,7 @@ test('prompt compaction preserves unretained ranges, refusals, errors, and unrel
         ...toolExchange('refused', 'skill_read', input, 'Denied by preToolUse hook.'),
         ...toolExchange('error', 'skill_read', input, first, 'error-text'),
         ...toolExchange('other-tool', 'view', { path: 'references/boundaries.md' }, first),
+        { role: 'tool', content: [{ type: 'future-provider-part', marker: 'keep this part' }] },
     ];
     const prompt = [...read, ...others, stateMessage(snapshot)];
     const result = await f.processor.processLLMRequest({ prompt, state: f.state });
@@ -866,7 +873,14 @@ test('successive native skill snapshots replace live copies while preserving his
         doGenerate: async ({ prompt }) => {
             prompts.push(prompt);
             const index = calls++;
-            const skillIndex = index < 2 ? index : index === 3 ? 2 : undefined;
+            let skillIndex;
+            if (index < 2) {
+                skillIndex = index;
+            } else if (index === 3) {
+                skillIndex = 2;
+            } else {
+                skillIndex = undefined;
+            }
             return {
                 content:
                     skillIndex !== undefined

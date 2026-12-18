@@ -210,6 +210,7 @@ export interface Customizations {
     instructions: InstructionFileInfo[];
     skills: SkillInfo[];
     agents: AgentInfo[];
+    personalities: import('./system-prompt.js').PersonalityInfo[];
     modelRouters: ModelRouterDefinition[];
     modelRouterIssues: ModelRouterDiagnostic[];
     mcpServers: McpServerInfo[];
@@ -473,6 +474,8 @@ export interface ExternalFolderGrant {
 }
 
 export const DEFAULT_GIT_CO_AUTHOR = 'Sahaayaka <172057367+sahaayaka[bot]@users.noreply.github.com>';
+export const DEFAULT_TRACE_RETENTION_DAYS = 7;
+export const MAX_TRACE_RETENTION_DAYS = 3650;
 
 export interface RecordedSystemMessage {
     role: 'system';
@@ -480,12 +483,28 @@ export interface RecordedSystemMessage {
     createdAt: string;
 }
 
+export interface QueuedMessage {
+    id: string;
+    text: string;
+    /** The native item was claimed but steering did not reach delivery. */
+    retry?: boolean;
+}
+
 export interface AppSettings extends ExecutionSettings {
+    terminalIgnoreBracketedPasteMode?: boolean;
+    terminalDefaultShell?: string;
+    terminalInheritEnvironment?: boolean;
+    terminalCopyOnSelection?: boolean;
     recentWorkspaces: string[];
     /** Workspaces whose own `.mcp.json` / `.vscode/mcp.json` servers may start without asking again. */
     trustedWorkspaces: string[];
     disabledCustomizations?: string[];
     externalFolderGrants?: ExternalFolderGrant[];
+    allowTemporaryDirectoryAccess?: boolean;
+    /** Runtime status returned by the settings API. */
+    temporaryDirectoryAvailable?: boolean;
+    /** Canonical host path shown before approval. Omitted when unavailable. */
+    temporaryDirectoryPath?: string;
     defaultModelId?: string;
     /** Verified provider-qualified choice decision model; absent disables classification. */
     classifierModelId?: string | null;
@@ -494,12 +513,29 @@ export interface AppSettings extends ExecutionSettings {
     gitCoAuthor: string;
     /** Text that replaces the built-in base prompt. Null uses the built-in prompt. */
     systemPrompt: string | null;
+    disabledSystemPromptSections?: import('./system-prompt.js').SystemPromptSection[];
+    systemPromptSectionText?: import('./system-prompt.js').SystemPromptSectionText;
+    personalityId?: string | null;
     compactionContextTokens: number;
     /** Null follows model capacities automatically; a number opts into an earlier working budget. */
     workingContextTokens: number | null;
     compactionThresholdPercent: number;
     /** Null or omitted follows the session's model. */
     compactionModelId?: string | null;
+    /** Omitted settings retain the existing Observational Memory behavior. */
+    compactionStrategy?: import('./compaction.js').CompactionStrategy;
+    /** Null follows the Observer model. */
+    compactionReflectorModelId?: string | null;
+    /** Null preserves the model-aware legacy threshold calculation. Values count tokens. */
+    compactionMessageTokens?: number | null;
+    compactionObservationTokens?: number | null;
+    compactionCaveman?: boolean;
+    compactionObserveAttachments?: import('./compaction.js').ObserveAttachments;
+    compactionReserveTokens?: number;
+    compactionKeepRecentTokens?: number;
+    /** Null uses the Codex-style 90% trigger; a number caps that trigger. */
+    compactionCodexMaxTokens?: number | null;
+    compactionCodexKeepUserTokens?: number;
     /**
      * Whether the agent has Code Mode: one tool through which it writes a TypeScript program that combines the
      * reading tools. Off when omitted.
@@ -507,6 +543,8 @@ export interface AppSettings extends ExecutionSettings {
     codeMode?: boolean;
     /** Whether new runs write local conversation traces. Off when omitted. */
     conversationTracing?: boolean;
+    /** Maximum age of locally recorded traces and their telemetry, in days. */
+    traceRetentionDays?: number;
 }
 
 export interface PermissionRulesView {

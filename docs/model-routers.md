@@ -48,7 +48,7 @@ Open **Customizations → Model Routers** to inspect definitions and file-specif
 
 ## Configure classification
 
-In **Settings → Models → Model router classification**, choose a supported decision model. This list is distinct from ordinary language models. Configure the matching provider API key under **Settings → Models → API keys**, or use its environment variable. Only choice-capable decision models are offered; a provider's regular chat models, ChatGPT plan and local Ollama models are not interchangeable with decision models.
+In **Settings → Models → Model router classification**, choose a supported decision model. This list is distinct from ordinary language models. Configure the matching provider API key under **Settings → Models → API keys**, or use its environment variable. Only choice-capable decision models are offered: Jev (`typesafe-ai/jev-latest`), GPT-6 Luna (`openai/gpt-6-luna`), Claude Haiku 4.5 (`anthropic/claude-haiku-4-5-20251001`), and Gemini Decision 1 (`google/gemini-decision-1`). A provider's regular chat models, ChatGPT plan and local Ollama models are not interchangeable with decision models.
 
 Classification is skipped when only one route is eligible. If several routes are eligible and the classifier is not configured, sending the first request fails with a configuration error. Runtime refusal, no match, timeout, malformed classifier response, or provider failure falls back to the first eligible route. The response displays the fallback reason. Cancelling the classifier aborts the request instead of falling back.
 

@@ -69,13 +69,13 @@ export class AutomationService {
     readonly #workspaces: WorkspaceManager;
     readonly #log: Logger;
 
-    constructor(mastra: Mastra, workspaces: WorkspaceManager, log: Logger) {
+    public constructor(mastra: Mastra, workspaces: WorkspaceManager, log: Logger) {
         this.#mastra = mastra;
         this.#workspaces = workspaces;
         this.#log = log;
     }
 
-    register(): void {
+    public register(): void {
         const workflow = createAutomationWorkflow(async (input) => {
             const workspace = input.workspacePath
                 ? this.#workspaces.find(input.workspacePath)
@@ -102,7 +102,7 @@ export class AutomationService {
         this.#mastra.addWorkflow(workflow);
     }
 
-    async list(): Promise<ScheduleInfo[]> {
+    public async list(): Promise<ScheduleInfo[]> {
         const rows = (await this.#mastra.schedules.list({
             workflowId: AUTOMATION_WORKFLOW_ID,
             status: 'active',
@@ -140,7 +140,7 @@ export class AutomationService {
         };
     }
 
-    async create(request: CreateScheduleRequest): Promise<ScheduleInfo> {
+    public async create(request: CreateScheduleRequest): Promise<ScheduleInfo> {
         const session = await this.#workspaces.createSession({
             workspacePath: request.workspacePath,
             modeId: request.modeId,
@@ -168,15 +168,15 @@ export class AutomationService {
         return AutomationService.#view(row);
     }
 
-    async pause(id: string): Promise<void> {
+    public async pause(id: string): Promise<void> {
         await this.#mastra.schedules.pause(id);
     }
 
-    async resume(id: string): Promise<void> {
+    public async resume(id: string): Promise<void> {
         await this.#mastra.schedules.resume(id);
     }
 
-    async runNow(id: string): Promise<void> {
+    public async runNow(id: string): Promise<void> {
         await this.#mastra.schedules.run(id);
         // A run on demand bypasses the scheduler, which is the only thing that records when a schedule last fired.
         const row = (await this.#mastra.schedules.get(id)) as unknown as ScheduleRow | null;
@@ -185,12 +185,12 @@ export class AutomationService {
         }
     }
 
-    async remove(id: string): Promise<void> {
+    public async remove(id: string): Promise<void> {
         const row = (await this.#mastra.schedules.get(id)) as unknown as ScheduleRow | undefined;
         await this.#mastra.schedules.delete(id);
         const threadId = row?.inputData?.threadId;
         if (threadId) {
-            await this.#workspaces.markDone(row?.inputData?.workspacePath, threadId, true).catch(() => undefined);
+            await this.#workspaces.markDone(row.inputData?.workspacePath, threadId, true).catch(() => undefined);
         }
     }
 }

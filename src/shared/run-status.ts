@@ -24,8 +24,7 @@ export interface RunStatusSnapshot {
 }
 
 export const RUN_STATUS_KEY = 'htpRunStatus';
-export const CONTINUATION_PROMPT =
-    'Continue working on the outstanding request using the existing conversation history and pending work. Proceed within the existing permissions.';
+export { CONTINUATION_PROMPT } from '../runtime/prompts/guidance.js';
 export const TOKEN_BUDGET_EXPLANATION =
     'Token budgets accumulate input and output across model calls, including repeated and cached input. This is not context-window occupancy.';
 
@@ -34,4 +33,20 @@ export function currentRunStop(snapshot?: RunStatusSnapshot | null): RunStop | u
         return undefined;
     }
     return snapshot.stops.find((stop) => stop.id === snapshot.current?.id);
+}
+
+export function orderRunTimeline<T extends { createdAt: Date }, Entry extends { at: number } = never>(
+    messages: readonly T[],
+    stops: readonly RunStop[],
+    extraEntries: readonly Entry[] = [],
+) {
+    return [
+        ...messages.map((message) => ({ kind: 'message' as const, at: message.createdAt.getTime(), message })),
+        ...stops.map((stop) => ({ kind: 'stop' as const, at: new Date(stop.stoppedAt).getTime(), stop })),
+        ...extraEntries,
+    ].sort((left, right) => {
+        const leftTime = Number.isFinite(left.at) ? left.at : Number.POSITIVE_INFINITY;
+        const rightTime = Number.isFinite(right.at) ? right.at : Number.POSITIVE_INFINITY;
+        return leftTime - rightTime;
+    });
 }

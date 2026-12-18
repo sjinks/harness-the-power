@@ -137,7 +137,9 @@ export function ModelRouterEditor({
             className="htp-router-editor htp-stack"
             aria-label="Model router editor"
             aria-busy={saving}
-            onSubmit={(event) => void save(event)}
+            onSubmit={(event) => {
+                void save(event);
+            }}
         >
             <h3>{router ? `Edit ${router.displayName}` : 'New model router'}</h3>
             <p className="htp-text-muted">
@@ -145,7 +147,7 @@ export function ModelRouterEditor({
                 eligible route is the fallback; models are tried in the listed order. Saving rewrites YAML formatting
                 and comments. Use the file link for raw editing.
             </p>
-            <fieldset disabled={saving} className="htp-stack">
+            <fieldset disabled={saving} className="htp-router-editor__fields htp-stack">
                 {!router && (
                     <>
                         <Field
@@ -170,7 +172,7 @@ export function ModelRouterEditor({
                     const modelIds = route?.model;
                     const models = typeof modelIds === 'string' ? modelIds : modelIds?.join('\n');
                     return (
-                        <fieldset key={id} className="htp-stack">
+                        <fieldset key={id} className="htp-router-editor__route htp-stack">
                             <legend>Route {index + 1}</legend>
                             <Field label="Route name" name={`route-${id}-name`} value={route?.name} required />
                             <Field

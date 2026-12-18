@@ -13,7 +13,16 @@ import { DEFAULT_EXECUTION_SETTINGS } from '../dist/shared/execution-limits.js';
 
 for (const mode of ['hidden', 'body', 'index', 'page']) {
     const hidden = mode === 'hidden';
-    test(`native progress ${hidden ? 'admits a first delivery of hidden Code Mode lines' : `still pauses a reread of ${mode === 'index' ? 'indexed' : mode === 'page' ? 'paged' : 'visible'} Code Mode lines`}`, async (t) => {
+    let kind = 'visible';
+    if (mode === 'index') {
+        kind = 'indexed';
+    } else if (mode === 'page') {
+        kind = 'paged';
+    }
+    const description = hidden
+        ? 'admits a first delivery of hidden Code Mode lines'
+        : `still pauses a reread of ${kind} Code Mode lines`;
+    test(`native progress ${description}`, async (t) => {
         const directory = await mkdtemp(join(tmpdir(), 'htp-visible-progress-'));
         t.after(() => rm(directory, { recursive: true, force: true }));
         const fact = 'FIRST_HIDDEN_DELIVERY_FACT: preserve the deployment cooldown.';

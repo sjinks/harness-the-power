@@ -111,7 +111,7 @@ describe('code mode', () => {
     });
 
     it('lists the tool for the modes that read, as one that needs no approval', async () => {
-        for (const modeId of ['build', 'ask', 'plan']) {
+        for (const modeId of ['build', 'ask', 'plan', 'review']) {
             const tool = await listedTool(modeId, TOOL);
             assert.ok(tool, `${modeId} has the tool`);
             assert.deepEqual(

@@ -6,6 +6,324 @@ import { createServer } from 'vite';
 const server = await createServer({ configFile: false, server: { middlewareMode: true }, appType: 'custom' });
 after(() => server.close());
 const { SessionConnection } = await server.ssrLoadModule('/src/renderer/hooks/useSession.ts');
+const { ApiError } = await server.ssrLoadModule('/src/renderer/api/client.ts');
+
+function queuedFixture(t, overrides = {}, initialQueue = []) {
+    let onEvent;
+    const messages = [];
+    const session = {
+        state: async () => ({}),
+        listMessages: async () => ({ messages: structuredClone(messages) }),
+        getPermissions: async () => ({}),
+        subscribe: async (options) => {
+            onEvent = options.onEvent;
+            return { unsubscribe() {} };
+        },
+    };
+    const api = {
+        mastra: { getAgentController: () => ({ session: () => session }) },
+        resumeSession: async () => undefined,
+        runStatus: async () => ({ version: 1, current: null, stops: [] }),
+        goal: async () => null,
+        sessionRouting: async () => ({ turns: [] }),
+        contextWindow: async () => null,
+        queuedMessages: async () => structuredClone(initialQueue),
+        ...overrides,
+    };
+    const create = () => {
+        const connection = new SessionConnection(api, {
+            controllerId: 'controller',
+            threadId: 'thread',
+            onChanged() {},
+            onError: assert.fail,
+        });
+        t.after(() => connection.close());
+        return connection;
+    };
+    return { create, messages, emit: (event) => onEvent(event) };
+}
+
+for (const action of ['cancel', 'steer']) {
+    for (const status of [200, 410, 409]) {
+        test(`${action} updates only the selected queued row after response ${status}`, async (t) => {
+            const response = Promise.withResolvers();
+            const calls = [];
+            const request = (...args) => {
+                calls.push(args);
+                return response.promise;
+            };
+            const first = { id: 'first', text: 'Keep this queued' };
+            const target = { id: 'second', text: 'Selected message' };
+            const serverQueue = [first, target];
+            const fixture = queuedFixture(t, { sendMessage: request, cancelQueuedMessage: request }, serverQueue);
+            const connection = fixture.create();
+            await connection.open();
+            const result = connection.actOnQueuedMessage(target.id, action);
+            assert.deepEqual(
+                connection.view.state.queuedMessages.map(({ pending }) => pending),
+                [false, true],
+            );
+            await connection.actOnQueuedMessage(target.id, action);
+            assert.deepEqual(calls, [
+                action === 'cancel'
+                    ? ['thread', undefined, target.id]
+                    : ['thread', undefined, target.text, true, undefined, target.id],
+            ]);
+            assert.equal(connection.view.state.submitting, action === 'steer');
+            if (status !== 409) {
+                serverQueue.pop();
+            }
+            if (status === 200) {
+                response.resolve();
+                await result;
+            } else {
+                const failure = assert.rejects(result, { status });
+                response.reject(new ApiError('Fixture response', status));
+                await failure;
+                assert.equal(
+                    connection.view.state.liveMessages.length,
+                    0,
+                    'an unsuccessful steer leaves no optimistic transcript item',
+                );
+            }
+            const expected = status === 409 ? [first, target] : [first];
+            assert.deepEqual(
+                connection.view.state.queuedMessages,
+                expected.map((item) => ({ ...item, pending: false })),
+            );
+            assert.equal(connection.view.state.submitting, false);
+        });
+    }
+}
+
+test(
+    'cancel refreshes a reconnect snapshot that was superseded before a missed follow-up appeared',
+    { timeout: 3000 },
+    async (t) => {
+        const target = { id: 'cancelled', text: 'Cancel this' };
+        const missed = { id: 'missed', text: 'Queued while disconnected' };
+        const reconnect = Promise.withResolvers();
+        const cancelled = Promise.withResolvers();
+        let read = 0;
+        const fixture = queuedFixture(t, {
+            queuedMessages: async () => {
+                read++;
+                if (read === 1) return [target];
+                if (read === 2) return reconnect.promise;
+                return [missed];
+            },
+            cancelQueuedMessage: async () => cancelled.promise,
+        });
+        const connection = fixture.create();
+        await connection.open();
+        fixture.emit({ type: 'follow_up_queued', count: 2 });
+        assert.equal(read, 2);
+        const action = connection.actOnQueuedMessage(target.id, 'cancel');
+        const recovered = Promise.withResolvers();
+        t.after(
+            connection.view.subscribe(() => {
+                if (connection.view.state.queuedMessages.some(({ id }) => id === missed.id)) recovered.resolve();
+            }),
+        );
+        cancelled.resolve();
+        await action;
+        assert.equal(read, 3, 'a successful action replaces the invalidated reconnect request');
+        await recovered.promise;
+        reconnect.resolve([target, missed]);
+        await reconnect.promise;
+        assert.deepEqual(connection.view.state.queuedMessages, [{ ...missed, pending: false }]);
+    },
+);
+
+test('reopening loads the pending queue and reload removes a stored item even without its live event', async (t) => {
+    const delivered = { id: 'delivered', text: 'Pending text' };
+    const remaining = { id: 'remaining', text: 'Other text' };
+    const fixture = queuedFixture(t, {}, [delivered, remaining]);
+    const first = fixture.create();
+    await first.open();
+    first.close();
+    const reopened = fixture.create();
+    await reopened.open();
+    assert.deepEqual(
+        reopened.view.state.queuedMessages.map(({ id }) => id),
+        ['delivered', 'remaining'],
+    );
+    fixture.messages.push({
+        id: delivered.id,
+        role: 'user',
+        createdAt: new Date(),
+        content: { format: 2, parts: [{ type: 'text', text: delivered.text }] },
+    });
+    const loaded = Promise.withResolvers();
+    t.after(
+        reopened.view.subscribe(() => {
+            if (reopened.view.state.messages.some(({ id }) => id === delivered.id)) {
+                loaded.resolve();
+            }
+        }),
+    );
+    fixture.emit({ type: 'agent_end' });
+    await loaded.promise;
+    assert.deepEqual(reopened.view.state.queuedMessages, [{ ...remaining, pending: false }]);
+});
+
+function invocationMessage(id, state, result) {
+    return {
+        id,
+        role: 'assistant',
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        content: {
+            format: 2,
+            parts: [
+                {
+                    type: 'tool-invocation',
+                    toolInvocation: {
+                        state,
+                        toolCallId: 'question-1',
+                        toolName: 'ask_user',
+                        args: { question: 'Color?' },
+                        result,
+                    },
+                },
+            ],
+        },
+    };
+}
+
+async function openQuestion(t) {
+    const question = invocationMessage('assistant-question', 'call');
+    let onEvent;
+    const messages = [];
+    const session = {
+        state: async () => ({}),
+        listMessages: async () => ({ messages: structuredClone(messages) }),
+        getPermissions: async () => ({}),
+        subscribe: async (options) => {
+            onEvent = options.onEvent;
+            return { unsubscribe() {} };
+        },
+    };
+    const api = {
+        mastra: { getAgentController: () => ({ session: () => session }) },
+        resumeSession: async () => undefined,
+        runStatus: async () => ({ version: 1, current: null, stops: [] }),
+        goal: async () => null,
+        sessionRouting: async () => ({ turns: [] }),
+        contextWindow: async () => null,
+    };
+    const connection = new SessionConnection(api, {
+        controllerId: 'controller',
+        threadId: 'thread',
+        onChanged() {},
+        onError(error) {
+            assert.fail(error);
+        },
+    });
+    t.after(() => connection.close());
+    await connection.open();
+    messages.push(question);
+    onEvent({ type: 'message_start', message: question });
+    assert.equal(connection.view.state.liveMessages[0].content.parts[0].toolInvocation.state, 'call');
+    return { connection, messages, session };
+}
+
+for (const [ack, expected] of [
+    [{ ok: true }, 'sent'],
+    [{ ok: false, reason: 'no_pending_suspension' }, 'unavailable'],
+    [{ ok: false, reason: 'not_pending' }, 'unavailable'],
+]) {
+    test(
+        `a question response reports ${ack.reason ?? 'acceptance'} before history loads`,
+        { timeout: 3000 },
+        async (t) => {
+            const { connection, session } = await openQuestion(t);
+            const history = Promise.withResolvers();
+            session.respondToToolSuspension = async () => ack;
+            session.listMessages = () => history.promise;
+            const updated = Promise.withResolvers();
+            t.after(connection.view.subscribe(() => updated.resolve()));
+
+            assert.equal(await connection.respond('question-1', 'Amber'), expected);
+            assert.equal(connection.view.state.liveMessages[0].content.parts[0].toolInvocation.state, 'call');
+            history.resolve({
+                messages: [invocationMessage('assistant-question', 'result', 'User answered: Amber')],
+            });
+            await updated.promise;
+            for (const messages of [connection.view.state.messages, connection.view.state.liveMessages]) {
+                assert.equal(messages[0].content.parts[0].toolInvocation.state, 'result');
+            }
+        },
+    );
+}
+
+for (const [reason, message] of [
+    [undefined, 'The server could not accept the response.'],
+    ['stale_tool_call', 'The server could not accept the response (stale_tool_call).'],
+    ['aborting', 'The server could not accept the response (aborting).'],
+]) {
+    test(`a rejection with ${reason ?? 'no reason'} reports a submission error`, async (t) => {
+        const { connection, session } = await openQuestion(t);
+        session.respondToToolSuspension = async () => (reason ? { ok: false, reason } : { ok: false });
+        await assert.rejects(connection.respond('question-1', 'Amber'), { message });
+    });
+}
+
+test('an accepted question response stays successful when refreshing history fails', async (t) => {
+    const { connection, session } = await openQuestion(t);
+    session.respondToToolSuspension = async () => ({ ok: true });
+    session.listMessages = async () => {
+        throw new Error('History unavailable');
+    };
+    const before = connection.view.state;
+
+    assert.equal(await connection.respond('question-1', 'Amber'), 'sent');
+
+    assert.equal(connection.view.state, before);
+});
+
+test('a delivered follow-up removes only the matching queued message, even when the text is identical', async (t) => {
+    let onEvent;
+    const session = {
+        state: async () => ({}),
+        listMessages: async () => ({ messages: [] }),
+        getPermissions: async () => ({}),
+        subscribe: async (options) => {
+            onEvent = options.onEvent;
+            return { unsubscribe() {} };
+        },
+    };
+    const api = {
+        mastra: { getAgentController: () => ({ session: () => session }) },
+        resumeSession: async () => undefined,
+        runStatus: async () => ({ version: 1, current: null, stops: [] }),
+        goal: async () => null,
+        sessionRouting: async () => ({ turns: [] }),
+        contextWindow: async () => null,
+        sendMessage: async () => undefined,
+    };
+    const connection = new SessionConnection(api, {
+        controllerId: 'controller',
+        threadId: 'thread',
+        onChanged() {},
+        onError: assert.fail,
+    });
+    t.after(() => connection.close());
+    await connection.open();
+    await connection.followUp('Same text');
+    await connection.followUp('Same text');
+    const [first, second] = connection.view.state.queuedMessages;
+    onEvent({
+        type: 'message_start',
+        message: {
+            id: second.id,
+            role: 'user',
+            createdAt: new Date(),
+            content: { format: 2, parts: [{ type: 'text', text: 'Same text' }] },
+        },
+    });
+    assert.deepEqual(connection.view.state.queuedMessages, [first]);
+    assert.equal(connection.view.state.liveMessages[0].id, second.id);
+});
 
 test(
     'end-of-turn reload prevents an older context refresh from replacing newer usage',

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Agent, type ToolsInput } from '@mastra/core/agent';
 import type {
     AgentControllerEvent,
@@ -11,6 +12,8 @@ import { type ToolExecuteContext, createTool } from '@mastra/core/tools';
 import { type Workspace, createWorkspaceTools } from '@mastra/core/workspace';
 import { z } from 'zod';
 import type { SubagentUsage } from '../shared/token-usage.js';
+import { createChatGptAffinity } from './chatgpt-affinity.js';
+import { NATIVE_EXECUTION_MAX_STEPS } from './execution-progress.js';
 import {
     type AgentScope,
     type CallScope,
@@ -26,16 +29,22 @@ import { SUBAGENT_USAGE, addModelUsage, subagentUsage } from './token-usage.js';
 import { GENERIC_SUBAGENT_ID, TOOL } from './tools.js';
 import { firstNonEmpty } from './util.js';
 
+const chatGptAffinity = createChatGptAffinity();
+export const DELEGATING_MODEL_ID = 'htpDelegatingModelId';
+
 /** What an agent that delegates needs from the controller to start another agent the controller's way. */
 export interface NestedSubagentHost {
     /** The tools the controller shares with subagents, carrying the hooks of that path. */
     controllerTools: () => ToolsInput;
     /** The workspace of the controller, whose tools a subagent uses. */
     workspace: () => Workspace | undefined;
+    /** The enabled user skills of the controller, merged with workspace skills by the agent. */
+    userSkillDirs: string[];
     /** The controller's Mastra, which a run has to be registered with to reach the model gateways. */
     mastra: () => Mastra | undefined;
     /** The model a subagent runs on: the one its definition names, else the one the run that started it uses. */
     modelId: (definition: AgentControllerSubagent, requestContext: RequestContext) => string | undefined;
+    executionMaxSteps: () => number;
     genericWorkspaceTools: (starter: DelegatingAgent, requestContext: RequestContext) => Promise<string[]>;
     genericProcessors: InputProcessor[];
     /** The hooks of a `subagent` call, which a nested start runs itself. */
@@ -62,7 +71,17 @@ export interface FreshSubagentInput {
     task: string;
     modelId?: string;
     reasoningEffort?: string;
+    maxSteps?: number;
 }
+
+export const subagentMaxSteps = z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe(
+        'Maximum model steps for a fresh run. Can lower the configured limit. Custom agents default to the session step budget.',
+    );
 
 function messageOf(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -71,6 +90,11 @@ function messageOf(error: unknown): string {
 /** The tools that `names` keeps of `tools`. */
 function pick(tools: ToolsInput, names: Set<string>): ToolsInput {
     return Object.fromEntries(Object.entries(tools).filter(([name]) => names.has(name)));
+}
+
+function separateTool(tools: ToolsInput, name: string): { selected?: ToolsInput[string]; remaining: ToolsInput } {
+    const { [name]: selected, ...remaining } = tools;
+    return { selected, remaining };
 }
 
 /** The text a run that was stopped leaves: what it had answered by then. */
@@ -90,10 +114,10 @@ function controllerLinkOf(context: RequestContext): AgentControllerRequestContex
     return typeof link === 'object' && link !== null ? (link as AgentControllerRequestContext) : undefined;
 }
 
-/** The id of the `subagent` call a run answers to, which tells the controller's stream one start from another. */
-function callIdOf(context: ToolExecuteContext<unknown>, definition: NestedSubagentDefinition): string {
-    const toolCallId = (context as { agent?: { toolCallId?: unknown } }).agent?.toolCallId;
-    return typeof toolCallId === 'string' ? toolCallId : `nested-${definition.id}`;
+/** Nested model calls are outside the main transcript and can reuse its tool call IDs. */
+function callIdOf(context: ToolExecuteContext<unknown> | null | undefined, nested: boolean): string {
+    const toolCallId = (context as { agent?: { toolCallId?: unknown } } | null | undefined)?.agent?.toolCallId;
+    return !nested && typeof toolCallId === 'string' && toolCallId ? toolCallId : `subagent:${randomUUID()}`;
 }
 
 /**
@@ -110,6 +134,8 @@ function descriptionOf(starter: DelegatingAgent, agents: readonly NestedSubagent
 
 Agents that may be started:
 ${listed}
+
+Call list_subagent_models to discover model IDs and supported reasoning settings. Omit modelId to use the agent file model or, if absent, the session model.
 
 Write a self-contained task: the subagent does not see this conversation.`;
 }
@@ -146,7 +172,7 @@ function runContext(
  * rather than refused on call, so that the model does not spend a step on it.
  */
 function ownToolsOf(definition: NestedSubagentDefinition, context: RequestContext): ToolsInput {
-    const { [TOOL.subagent]: agentTool, ...others } = { ...(definition.tools ?? {}) };
+    const { selected: agentTool, remaining: others } = separateTool({ ...(definition.tools ?? {}) }, TOOL.subagent);
     return agentTool && mayDelegate(context) ? { [TOOL.subagent]: agentTool, ...others } : others;
 }
 
@@ -162,21 +188,32 @@ async function runSubagent(
     host: NestedSubagentHost,
     context: ToolExecuteContext<unknown>,
     stats: SubagentUsage,
-): Promise<string> {
+    toolCallId: string,
+): Promise<{ content: string; isError: boolean }> {
     const { task, reasoningEffort } = input;
     const parent = requestContextOf(context);
     const requestContext = runContext(parent, starter, definition);
     requestContext.set(SUBAGENT_USAGE, stats);
-    const modelId = firstNonEmpty(input.modelId?.trim(), host.modelId(definition, requestContext));
+    const override = input.modelId?.trim();
+    if (override && !/^[^/\s]+\/\S+$/u.test(override)) {
+        throw new Error(
+            'Model override must be an exact provider-qualified ID. Call list_subagent_models to discover IDs.',
+        );
+    }
+    const modelId = firstNonEmpty(override, host.modelId(definition, requestContext));
     if (!modelId) {
         throw new Error(
             `Subagent "${definition.name}" has no model to run on: its file names none that is available, and neither does the session.`,
         );
     }
+    requestContext.set(DELEGATING_MODEL_ID, modelId);
     if (reasoningEffort !== undefined) {
         validateEffort(modelId, reasoningEffort);
     }
-    const providerOptions = reasoningProviderOptions(modelId, { modelId, effort: reasoningEffort });
+    stats.modelId = modelId;
+    const reasoningOptions = reasoningProviderOptions(modelId, { modelId, effort: reasoningEffort });
+    const affinity = chatGptAffinity(modelId, requestContext);
+    const providerOptions = affinity ? { ...reasoningOptions, htp: { chatGptSessionId: affinity } } : reasoningOptions;
     const tools: ToolsInput = {
         ...pick(host.controllerTools(), new Set(definition.allowedControllerTools ?? [])),
         ...ownToolsOf(definition, requestContext),
@@ -207,21 +244,29 @@ async function runSubagent(
         model: modelId,
         tools,
         workspace,
+        skills: host.userSkillDirs,
         skillsFormat: 'markdown',
         mastra: host.mastra(),
         inputProcessors: generic ? [...host.genericProcessors, skillsGuidance] : [skillsGuidance],
     });
     const link = controllerLinkOf(requestContext);
     const emit = (event: AgentControllerEvent): void => link?.emitEvent?.(event);
-    const toolCallId = callIdOf(context, definition);
+    const configuredMaxSteps = definition.maxSteps ?? host.executionMaxSteps();
+    const maxSteps = Math.min(
+        configuredMaxSteps || NATIVE_EXECUTION_MAX_STEPS,
+        input.maxSteps ?? NATIVE_EXECUTION_MAX_STEPS,
+    );
     const agentType = definition.id;
     const startedAt = Date.now();
     emit({ type: 'subagent_start', toolCallId, agentType, task, modelId, forked: false });
     let partial = '';
+    let steps = 0;
+    let stopCause: string | undefined;
+    let finishReason: string | undefined;
     try {
         const abortSignal = scopeOf(parent).signal;
         const response = await run.stream(task, {
-            maxSteps: definition.maxSteps ?? (definition.stopWhen ? undefined : 50),
+            maxSteps,
             stopWhen: definition.stopWhen,
             abortSignal,
             requireToolApproval: false,
@@ -231,7 +276,12 @@ async function runSubagent(
         });
         for await (const chunk of response.fullStream) {
             if (chunk.type === 'step-finish') {
-                addModelUsage(stats.usage, chunk.payload.output?.usage);
+                steps++;
+                const payload: Partial<typeof chunk.payload> = chunk.payload;
+                addModelUsage(stats.usage, payload.output?.usage);
+            } else if (chunk.type === 'finish') {
+                stopCause = chunk.payload.stopCause;
+                finishReason = chunk.payload.stepResult.reason;
             } else if (chunk.type === 'text-delta') {
                 partial += chunk.payload.text;
                 emit({ type: 'subagent_text_delta', toolCallId, agentType, textDelta: chunk.payload.text });
@@ -254,18 +304,26 @@ async function runSubagent(
                 });
             }
         }
-        const text = abortSignal?.aborted
-            ? abortedText(partial)
-            : (await response.getFullOutput()).text || partial || 'The subagent returned no text.';
+        const aborted = abortSignal?.aborted;
+        const output = aborted ? abortedText(partial) : (await response.getFullOutput()).text || partial;
+        const exhausted = !aborted && stopCause === 'max_steps';
+        const reason = [stopCause, finishReason].filter(Boolean).join(', ') || 'unknown';
+        let text = output || `The subagent returned no text (observed steps: ${steps}, stop reason: ${reason}).`;
+        if (exhausted) {
+            text = `The subagent reached its ${maxSteps}-step limit (observed steps: ${steps}).`;
+            if (output) {
+                text += `\n\nPartial output:\n${output}`;
+            }
+        }
         emit({
             type: 'subagent_end',
             toolCallId,
             agentType,
             result: text,
-            isError: false,
+            isError: exhausted,
             durationMs: Date.now() - startedAt,
         });
-        return text;
+        return { content: text, isError: exhausted };
     } catch (error) {
         emit({
             type: 'subagent_end',
@@ -285,11 +343,12 @@ export async function runFreshSubagent(
     input: FreshSubagentInput,
     host: NestedSubagentHost,
     context: ToolExecuteContext<unknown>,
+    toolCallId = callIdOf(context, starter.isSubagent),
 ): Promise<{ content: string; isError: boolean; subagentUsage: SubagentUsage }> {
     const stats = subagentUsage(definition.name);
     try {
-        const content = await runSubagent(starter, definition, input, host, context, stats);
-        return { content, isError: false, subagentUsage: stats };
+        const result = await runSubagent(starter, definition, input, host, context, stats, toolCallId);
+        return { ...result, subagentUsage: stats };
     } catch (error) {
         return {
             content: `Subagent "${definition.name}" failed: ${messageOf(error)}`,
@@ -329,11 +388,12 @@ export function createNestedSubagentTool(
                 .string()
                 .optional()
                 .describe(
-                    'Optional model the subagent runs on, in place of the one its file names or the session uses.',
+                    'Exact provider-qualified model ID; call list_subagent_models for choices. If omitted, use the agent file model, otherwise the session model.',
                 ),
             reasoningEffort: subagentReasoningEffort,
+            maxSteps: subagentMaxSteps,
         }),
-        execute: async (input, context) => {
+        execute: async (input, context: ToolExecuteContext<unknown> | null | undefined) => {
             const definition = mayStart.find((agent) => agent.id === input.agentType);
             if (!definition) {
                 return {
@@ -341,6 +401,8 @@ export function createNestedSubagentTool(
                     isError: true,
                 };
             }
+            // A stop hook can call start again for the same tool invocation.
+            const toolCallId = callIdOf(context, starter.isSubagent);
             const start: Execute = async (args, context) => {
                 // The hooks may add context in front of the task, so it is read from the arguments they pass on.
                 const passed: { task?: unknown; modelId?: unknown; reasoningEffort?: unknown } =
@@ -353,9 +415,11 @@ export function createNestedSubagentTool(
                         modelId: typeof passed.modelId === 'string' ? passed.modelId : undefined,
                         reasoningEffort:
                             typeof passed.reasoningEffort === 'string' ? passed.reasoningEffort : undefined,
+                        maxSteps: input.maxSteps,
                     },
                     host,
                     context as ToolExecuteContext<unknown>,
+                    toolCallId,
                 );
             };
             // Mastra runs a subagent's steps without the hooks processor, so a nested start runs the hooks itself.

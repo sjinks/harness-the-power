@@ -31,16 +31,18 @@ function isFixedHttpsUrl(url: string | undefined): url is string {
 }
 
 export function providerApiKeyName(provider: string): string | undefined {
-    const config = bundledProviders[provider];
+    const providers: Partial<typeof bundledProviders> = bundledProviders;
+    const config = providers[provider];
     const url = config?.url ?? defaultUrls.get(provider);
-    return config?.apiKeyEnvVar?.length && isFixedHttpsUrl(url) ? config.name : undefined;
+    return config?.apiKeyEnvVar.length && isFixedHttpsUrl(url) ? config.name : undefined;
 }
 
 class PublishedEndpointGateway extends ModelsDevGateway {
-    override buildUrl(routerId: string): string {
+    public override buildUrl(routerId: string): string {
         const { provider, modelId } = parseModelString(routerId);
         const config = provider ? bundledProviders[provider] : undefined;
-        const url = config?.modelOverrides?.[modelId]?.api ?? config?.url ?? defaultUrls.get(provider ?? '');
+        const overrides: Partial<NonNullable<ProviderConfig['modelOverrides']>> | undefined = config?.modelOverrides;
+        const url = overrides?.[modelId]?.api ?? config?.url ?? defaultUrls.get(provider ?? '');
         if (!isFixedHttpsUrl(url)) {
             throw new Error('This model has no fixed HTTPS endpoint for saved API keys.');
         }
@@ -56,11 +58,17 @@ export class ProviderApiKeyGateway extends ModelsDevGateway {
     #catalogLoad: Promise<Record<string, ProviderConfig>> | undefined;
     #nextCatalogLoad = 0;
 
-    constructor(private readonly savedKey: (provider: string) => string | undefined) {
+    public constructor(
+        private readonly savedKey: (provider: string) => string | undefined,
+        private readonly providerCatalog?: Record<string, ProviderConfig>,
+    ) {
         super(bundledProviders);
     }
 
-    override async fetchProviders(): Promise<Record<string, ProviderConfig>> {
+    public override async fetchProviders(): Promise<Record<string, ProviderConfig>> {
+        if (this.providerCatalog) {
+            return this.providerCatalog;
+        }
         // Mastra treats a supplied gateway as local. Keep the public catalog cached across credential changes.
         if (!this.#catalogLoad && Date.now() >= this.#nextCatalogLoad) {
             this.#catalogLoad = super
@@ -73,7 +81,8 @@ export class ProviderApiKeyGateway extends ModelsDevGateway {
                     },
                     () => {
                         this.#nextCatalogLoad = Date.now() + 60_000;
-                        return (this.#catalog ??= bundledProviders);
+                        this.#catalog ??= bundledProviders;
+                        return this.#catalog;
                     },
                 )
                 .finally(() => {
@@ -83,13 +92,13 @@ export class ProviderApiKeyGateway extends ModelsDevGateway {
         return this.#catalog ?? (await this.#catalogLoad) ?? bundledProviders;
     }
 
-    resolveAuth({ providerId }: GatewayAuthRequest): GatewayAuthResult | undefined {
+    public resolveAuth({ providerId }: GatewayAuthRequest): GatewayAuthResult | undefined {
         const apiKey = providerApiKeyName(providerId) ? this.savedKey(providerId) : undefined;
         // Carry the credential source through Mastra's auth resolution during key replacement or removal.
         return apiKey ? { apiKey, headers: { [SAVED_KEY_HEADER]: '1' } } : undefined;
     }
 
-    override resolveLanguageModel(args: Parameters<ModelsDevGateway['resolveLanguageModel']>[0]) {
+    public override resolveLanguageModel(args: Parameters<ModelsDevGateway['resolveLanguageModel']>[0]) {
         const { [SAVED_KEY_HEADER]: saved, ...headers } = args.headers ?? {};
         const id = `${args.providerId}/${args.modelId}`;
         if (args.providerId === 'openai' && supportsDaybreakBlue(id)) {

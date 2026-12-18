@@ -1,28 +1,39 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MastraClient } from '@mastra/client-js';
+import { ScriptedMockGateway } from '../dist/runtime/mock-model.js';
 import { startRuntime } from '../dist/runtime/runtime.js';
+import { WorkspaceFilesystem } from '../dist/runtime/workspace-filesystem.js';
+import { queuedMessageId } from '../dist/shared/queued-messages.js';
 
 const fixtureToken = '12345:fixture-token';
 const owner = 123;
 const secondUser = 125;
 
-async function botApi(t, { reactionError = () => undefined } = {}) {
+async function botApi(
+    t,
+    {
+        reactionError = () => undefined,
+        sendError = () => undefined,
+        existingCommands = [{ command: 'help', description: 'Show help' }],
+    } = {},
+) {
     const updates = [];
     const sent = [];
     const reactions = [];
+    const cancelledReactions = [];
     const resumptions = [];
     const polls = [];
     let webhook = '';
     let nextId = 100;
     let webhookDeletes = 0;
-    let commands = [{ command: 'help', description: 'Show help' }];
+    let commands = existingCommands;
     const bot = { id: 12345, is_bot: true, first_name: 'Fixture', username: 'fixture_bot' };
     const server = createServer((request, response) => {
         void handle(request, response).catch(() => response.writeHead(500).end());
@@ -57,7 +68,10 @@ async function botApi(t, { reactionError = () => undefined } = {}) {
         }
         if (method === 'setMessageReaction') {
             reactions.push(input);
-            const description = reactionError(input);
+            response.once('close', () => {
+                if (!response.writableEnded) cancelledReactions.push(input);
+            });
+            const description = await reactionError(input);
             if (description) {
                 return response
                     .writeHead(400, { 'Content-Type': 'application/json' })
@@ -73,6 +87,12 @@ async function botApi(t, { reactionError = () => undefined } = {}) {
             return reply(available);
         }
         if (method === 'sendMessage') {
+            const error = sendError(input);
+            if (error) {
+                return response
+                    .writeHead(error.error_code, { 'Content-Type': 'application/json' })
+                    .end(JSON.stringify({ ok: false, ...error }));
+            }
             const messageId = nextId++;
             const message = { ...input, message_id: messageId };
             if (input.text === 'Work resumed.') {
@@ -99,6 +119,7 @@ async function botApi(t, { reactionError = () => undefined } = {}) {
         updates,
         sent,
         reactions,
+        cancelledReactions,
         commands: () => commands,
         resumptions,
         polls,
@@ -110,12 +131,13 @@ async function botApi(t, { reactionError = () => undefined } = {}) {
 }
 
 function push(bot, id, text, { sender = owner, privateChat = true, date = Math.floor(Date.now() / 1000) } = {}) {
+    const command = /^\/(?:new|review)(?:@fixture_bot)?(?=\s|$)/u.exec(text)?.[0];
     bot.updates.push({
         update_id: id,
         message: {
             message_id: id,
             text,
-            ...(text === '/new' ? { entities: [{ type: 'bot_command', offset: 0, length: 4 }] } : {}),
+            ...(command ? { entities: [{ type: 'bot_command', offset: 0, length: command.length }] } : {}),
             date,
             from: { id: sender, is_bot: false, first_name: 'Tester' },
             chat: { id: privateChat ? sender : -123, type: privateChat ? 'private' : 'group' },
@@ -144,6 +166,11 @@ async function waitFor(predicate, label) {
         if (predicate()) return;
     }
     assert.fail(`Timed out waiting for ${label}`);
+}
+
+async function waitForPollingAfterRestart(bot) {
+    const previousPolls = bot.polls.length;
+    await waitFor(() => bot.polls.length > previousPolls, 'polling after runtime restart');
 }
 
 async function harness(t, bot) {
@@ -225,6 +252,7 @@ test(
         assert.match(await send(1, 'Remember my review preference. [mock:memory-save]'), /Amber orchard/);
         assert.match(await send(2, '[mock:memory-read]', secondUser), /"notes":\s*\{\s*\}/);
         await restart();
+        await waitForPollingAfterRestart(bot);
         assert.match(await send(3, '/new'), /New conversation started/);
         assert.match(await send(4, '[mock:memory-read]'), /Amber orchard/);
 
@@ -255,7 +283,7 @@ test(
         assert.match(bot.sent[1].text, /requires approval/);
         assert.equal(bot.sent[1].reply_markup.inline_keyboard.flat()[0].text, 'Approve once');
         tap(bot, 3, bot.sent[1], 0);
-        await waitFor(() => bot.sent.length === 3, 'scratch shell result');
+        await waitFor(() => bot.sent.length === 3 && bot.polls.some((offset) => offset > 3), 'scratch shell result');
         assert.match(bot.sent[2].text, /The shell replied[\s\S]*hello from the agent shell/);
         assert.ok(statSync(scratchPath).isDirectory());
         const sessionsUrl = `/htp/sessions?workspace=${encodeURIComponent(scratchPath)}`;
@@ -263,6 +291,7 @@ test(
         assert.equal(initialSessions.length, 1);
 
         await restart();
+        await waitForPollingAfterRestart(bot);
         push(bot, 4, 'Now check https://github.com/example/second/pull/2. [mock:prompt] "blue orchard"');
         await waitFor(() => bot.sent.length === 4, 'scratch follow-up after restart');
         assert.deepEqual(
@@ -312,8 +341,7 @@ test(
         assert.match(await send(2, '[mock:prompt] "blue orchard"', secondUser), /"blue orchard": absent/);
         await send(3, 'Private fixture phrase: green valley.', secondUser);
         await restart();
-        const previousPolls = bot.polls.length;
-        await waitFor(() => bot.polls.length > previousPolls, 'polling after runtime restart');
+        await waitForPollingAfterRestart(bot);
         assert.match(await send(4, '[mock:prompt] "blue orchard"'), /"blue orchard": present/);
         assert.match(await send(5, '/new'), /New conversation started/);
         assert.match(await send(6, '[mock:prompt] "blue orchard"'), /"blue orchard": absent/);
@@ -396,8 +424,7 @@ test(
         assert.equal(restored.enabled, true);
         assert.deepEqual(restored.senderIds, [String(owner)]);
         assert.equal(restored.tokenConfigured, true);
-        const previousPolls = bot.polls.length;
-        await waitFor(() => bot.polls.length > previousPolls, 'polling after runtime restart');
+        await waitForPollingAfterRestart(bot);
         push(bot, 1, 'Message after restart.');
         await waitFor(() => bot.sent.length > 0, 'reply after runtime restart');
         assert.match(bot.sent[0].text, /Message after restart/);
@@ -467,6 +494,7 @@ test(
         assert.deepEqual(bot.commands(), [
             { command: 'help', description: 'Show help' },
             { command: 'new', description: 'Start a fresh agent conversation' },
+            { command: 'review', description: 'Review a pull request, merge request, or diff' },
         ]);
         assert.equal(enabled.body.tokenConfigured, true);
         assert.equal('botToken' in enabled.body, false);
@@ -497,6 +525,122 @@ test(
         assert.equal(cleared.body.tokenConfigured, false);
     },
 );
+
+test(
+    'Telegram follow-ups stay in the latest Review session until /new returns to the configured mode',
+    { timeout: 30_000 },
+    async (t) => {
+        const resolveModel = ScriptedMockGateway.prototype.resolveLanguageModel;
+        const streams = new Map();
+        t.mock.method(ScriptedMockGateway.prototype, 'resolveLanguageModel', async function (...args) {
+            const model = await resolveModel.apply(this, args);
+            if (!streams.has(model)) streams.set(model, t.mock.method(model, 'doStream'));
+            return model;
+        });
+        const existingCommands = [
+            { command: 'help', description: 'Show help' },
+            { command: 'new', description: 'Existing new command description' },
+        ];
+        const bot = await botApi(t, {
+            existingCommands: [
+                ...existingCommands,
+                { command: 'review', description: 'Review a GitHub PR or diff in a fresh session' },
+            ],
+        });
+        const { api, restart } = await harness(t, bot);
+        const endpoint = '/htp/settings/telegram';
+        assert.equal((await api(endpoint, settings)).body.status, 'polling');
+        assert.deepEqual(bot.commands(), [
+            ...existingCommands,
+            { command: 'review', description: 'Review a pull request, merge request, or diff' },
+        ]);
+
+        const sessions = async () => (await api('/htp/sessions')).body;
+        push(bot, 1, 'Default conversation spruce');
+        await waitFor(() => bot.sent.length === 1, 'Ask reply');
+        const [regular] = await sessions();
+        assert.equal(regular.modeId, 'ask');
+
+        const reviewIds = new Set();
+        const payloads = ['/new', 'Review conversation cedar\n  indented context\n+added line'];
+        for (const [index, payload] of payloads.entries()) {
+            push(bot, index + 2, `/review@fixture_bot\n${payload}`);
+            await waitFor(() => bot.sent.length === index + 2, 'Review reply');
+            assert.match(bot.sent.at(-1).text, /You said/);
+            const reviews = (await sessions()).filter((session) => session.modeId === 'review');
+            assert.equal(reviews.length, index + 1);
+            const created = reviews.find((session) => !reviewIds.has(session.id));
+            assert.ok(created, 'each invocation creates a distinct Review session');
+            reviewIds.add(created.id);
+            const userText = [...streams.values()]
+                .flatMap((stream) => stream.mock.calls.flatMap(({ arguments: [input] }) => input.prompt))
+                .filter((message) => message.role === 'user')
+                .flatMap(({ content }) => (typeof content === 'string' ? [content] : content.map((part) => part.text)));
+            assert.ok(userText.includes(payload), 'the model receives the original payload without the command');
+        }
+
+        await restart();
+        const retry = 'Please try again [mock:prompt] "Review conversation cedar" "Default conversation spruce"';
+        push(bot, 4, retry);
+        await waitFor(() => bot.sent.length === 4, 'Review follow-up reply');
+        assert.match(bot.sent[3].text, /"Review conversation cedar": present/);
+        assert.match(bot.sent[3].text, /"Default conversation spruce": absent/);
+        assert.equal((await api(endpoint)).body.modeId, 'ask');
+        assert.deepEqual(
+            (await sessions()).filter((session) => session.modeId === 'ask').map((session) => session.id),
+            [regular.id],
+        );
+
+        push(bot, 5, '/new');
+        await waitFor(() => bot.sent.length === 5, 'new configured conversation');
+        assert.match(bot.sent[4].text, /New conversation started/);
+        push(bot, 6, retry);
+        await waitFor(() => bot.sent.length === 6, 'configured mode follow-up');
+        assert.match(bot.sent[5].text, /"Review conversation cedar": absent/);
+        assert.match(bot.sent[5].text, /"Default conversation spruce": absent/);
+        assert.equal((await sessions()).filter((session) => session.modeId === 'ask').length, 2);
+    },
+);
+
+test('Telegram /review requires content in a fresh authorized private message', { timeout: 20_000 }, async (t) => {
+    const bot = await botApi(t);
+    const { api } = await harness(t, bot);
+    push(bot, 1, '/review Old patch', { date: 1 });
+    assert.equal((await api('/htp/settings/telegram', settings)).body.status, 'polling');
+    push(bot, 2, '/review Unauthorized patch', { sender: secondUser });
+    push(bot, 3, '/review Group patch', { privateChat: false });
+    push(bot, 4, '/review \n  ');
+    await waitFor(() => bot.polls.some((offset) => offset > 4) && bot.sent.length > 0, 'empty Review usage reply');
+
+    assert.equal(bot.sent.length, 1);
+    assert.match(bot.sent[0].text, /Send \/review followed by a pull request or merge request link/);
+    assert.deepEqual(bot.reactions, []);
+    assert.deepEqual((await api('/htp/sessions')).body, []);
+});
+
+test('Telegram Review runs workspace commands after confirmation', { timeout: 25_000 }, async (t) => {
+    const bot = await botApi(t);
+    const { api } = await harness(t, bot);
+    const endpoint = '/htp/settings/telegram';
+    const { scratchWorkspacePath } = (await api(endpoint)).body;
+    assert.equal((await api('/htp/settings', { permissionPreset: 'manual' })).body.permissionPreset, 'manual');
+    assert.equal((await api(endpoint, { ...settings, workspacePath: scratchWorkspacePath })).body.status, 'polling');
+
+    push(bot, 1, '/review https://git.example.test/team/project/-/merge_requests/42 [mock:command]');
+    await waitFor(() => bot.sent.length === 1, 'command approval for the Review session');
+    assert.deepEqual(bot.reactions, [
+        { chat_id: String(owner), message_id: 1, reaction: [{ type: 'emoji', emoji: '👀' }] },
+    ]);
+    assert.match(bot.sent[0].text, /execute\\_command requires approval/);
+    const sessions = (await api(`/htp/sessions?workspace=${encodeURIComponent(scratchWorkspacePath)}`)).body;
+    assert.deepEqual(
+        sessions.map(({ modeId }) => modeId),
+        ['review'],
+    );
+    tap(bot, 2, bot.sent[0], 0);
+    await waitFor(() => bot.sent.length === 2, 'output from the approved Review command');
+    assert.match(bot.sent[1].text, /The shell replied[\s\S]*hello from the agent shell/);
+});
 
 test(
     'Telegram falls back when reactions fail and still replies to the message and follow-up',
@@ -574,20 +718,62 @@ async function steeringTask(t, { content = '[mock:command]', prepareSession } = 
     }
     const sessions = (await api(`/htp/sessions?workspace=${encodeURIComponent(project)}`)).body;
     const live = await workspace.built.controller.getSession(sessions[0].id);
+    const dispatch = (content, options) =>
+        api(`/htp/sessions/${sessions[0].id}/messages`, { workspacePath: project, content, ...options }, 'POST');
     const steer = async (content) => {
-        assert.equal(
-            (
-                await api(
-                    `/htp/sessions/${sessions[0].id}/messages`,
-                    { workspacePath: project, content, steer: true },
-                    'POST',
-                )
-            ).status,
-            200,
-        );
+        assert.equal((await dispatch(content, { steer: true })).status, 200);
     };
-    return { bot, live, steer, startup: prepared };
+    return { bot, live, steer, dispatch, startup: prepared };
 }
+
+test(
+    'Telegram delivers the replacement answer when a queued message steers its task',
+    { timeout: 30_000 },
+    async (t) => {
+        const { bot, dispatch } = await steeringTask(t);
+        const id = queuedMessageId();
+        const content = 'Queued steering replacement';
+        assert.equal((await dispatch(content, { queue: true, queuedMessageId: id })).status, 200);
+        assert.equal((await dispatch(content, { steer: true, queuedMessageId: id })).status, 200);
+        await waitFor(() => bot.sent.some((message) => message.text.includes(content)), 'queued replacement answer');
+        assert.equal(
+            bot.sent.some((message) => /ended early/.test(message.text)),
+            false,
+        );
+        assert.equal(bot.sent.filter((message) => message.text.includes(content)).length, 1);
+        assert.equal(bot.sent.find((message) => message.text.includes(content)).reply_parameters.message_id, 1);
+    },
+);
+
+test('Telegram releases its task when the queued steering replacement is rejected', { timeout: 30_000 }, async (t) => {
+    const { bot, live, dispatch } = await steeringTask(t);
+    const id = queuedMessageId();
+    const content = 'Rejected queued steering replacement';
+    assert.equal((await dispatch(content, { queue: true, queuedMessageId: id })).status, 200);
+
+    // Reject only replacement admission, after the real SDK has delivered the interrupted run's terminal event.
+    const ended = Promise.withResolvers();
+    const unsubscribe = live.subscribe((event) => {
+        if (event.type === 'agent_end' && event.reason === 'aborted') {
+            ended.resolve();
+        }
+    });
+    t.after(unsubscribe);
+    const sendSignal = t.mock.method(live, 'sendSignal', () => ({
+        accepted: ended.promise.then(() => {
+            throw new Error('Fixture rejected the replacement signal');
+        }),
+    }));
+    assert.equal((await dispatch(content, { steer: true, queuedMessageId: id })).status, 409);
+    sendSignal.mock.restore();
+    await waitFor(() => bot.sent.some((message) => /ended early/.test(message.text)), 'replacement failure notice');
+    assert.equal(bot.sent.filter((message) => /ended early/.test(message.text)).length, 1);
+    push(bot, 2, 'Task after rejected queued steering');
+    await waitFor(
+        () => bot.sent.some((message) => /Task after rejected queued steering/.test(message.text)),
+        'released job slot',
+    );
+});
 
 test(
     'Telegram retains its task across repeated steering and delivers the replacement answer once',
@@ -856,6 +1042,111 @@ for (const ending of ['cancel', 'error', 'replacement startup failure']) {
         );
     });
 }
+
+test('Telegram cancels an in-flight acknowledgement when its job finishes', { timeout: 20_000 }, async (t) => {
+    const lateReaction = Promise.withResolvers();
+    t.after(() => lateReaction.resolve('Bad Request: REACTION_INVALID'));
+    const bot = await botApi(t, {
+        reactionError: ({ message_id }) => (message_id === 1 ? lateReaction.promise : undefined),
+    });
+    const { api } = await harness(t, bot);
+    assert.equal((await api('/htp/settings/telegram', settings)).body.status, 'polling');
+
+    push(bot, 1, 'Complete before the acknowledgement.');
+    await waitFor(
+        () =>
+            bot.sent.length === 1 &&
+            bot.cancelledReactions.length > 0 &&
+            bot.cancelledReactions.length === bot.reactions.length,
+        'reply and reaction cancellation',
+    );
+    // A slow run may hit the request timeout and retry before the first job finishes.
+    const firstJobAttempts = bot.reactions.length;
+    lateReaction.resolve('Bad Request: REACTION_INVALID');
+    push(bot, 2, 'Start a fresh job.');
+    await waitFor(() => bot.sent.length === 2, 'fresh job reply');
+
+    assert.deepEqual(
+        bot.reactions.slice(firstJobAttempts).map(({ message_id }) => message_id),
+        [2],
+    );
+    assert.deepEqual(
+        bot.sent.map(({ reply_parameters }) => reply_parameters.message_id),
+        [1, 2],
+    );
+});
+
+test('Telegram retains a rejected generated reply without rerunning the model', { timeout: 20_000 }, async (t) => {
+    let attempts = 0;
+    const bot = await botApi(t, {
+        sendError: () => {
+            attempts += 1;
+            return { error_code: 403, description: 'Forbidden' };
+        },
+    });
+    const { api } = await harness(t, bot);
+    const endpoint = '/htp/settings/telegram';
+    assert.equal((await api(endpoint, settings)).body.status, 'polling');
+    push(bot, 1, 'Retain this answer.');
+    let failures = [];
+    await waitFor(() => bot.polls.some((offset) => offset > 1), 'processed update');
+    for (const start = performance.now(); performance.now() - start < 10_000; await delay(25)) {
+        failures = (await api(endpoint)).body.deliveryFailures;
+        if (failures.length) break;
+    }
+    assert.equal(failures.length, 1);
+    assert.match(failures[0].message, /Retain this answer/);
+    assert.equal(failures[0].reason, 'permanent');
+    assert.equal(attempts, 1);
+    assert.deepEqual(bot.sent, []);
+    const sessions = (await api('/htp/sessions')).body;
+    assert.equal(sessions.length, 1);
+});
+
+test(
+    'Telegram retries the generated reply without calling the model or writing the file again',
+    { timeout: 20_000 },
+    async (t) => {
+        const resolveModel = ScriptedMockGateway.prototype.resolveLanguageModel;
+        const streams = new Map();
+        t.mock.method(ScriptedMockGateway.prototype, 'resolveLanguageModel', async function (...args) {
+            const model = await resolveModel.apply(this, args);
+            if (!streams.has(model)) streams.set(model, t.mock.method(model, 'doStream'));
+            return model;
+        });
+        const write = t.mock.method(WorkspaceFilesystem.prototype, 'writeFile');
+        const attempts = [];
+        const bot = await botApi(t, {
+            sendError: (input) => {
+                attempts.push(input);
+                return attempts.length === 1 ? { error_code: 503, description: 'Temporarily unavailable' } : undefined;
+            },
+        });
+        const { api, dataDir, runtime } = await harness(t, bot);
+        const project = join(dataDir, 'project');
+        mkdirSync(project);
+        await runtime.services.workspaces.open(project);
+        const endpoint = '/htp/settings/telegram';
+        const configured = await api(endpoint, { ...settings, workspacePath: project, modeId: 'build' });
+        assert.equal(configured.body.status, 'polling');
+
+        push(bot, 1, 'Write a note [mock:write]');
+        await waitFor(() => bot.sent.length > 0, 'generated reply after transient failure');
+        assert.equal(attempts.length, 2);
+        assert.deepEqual(attempts[0], attempts[1]);
+        assert.match(bot.sent[0].text, /Created .*mock-note\.md/);
+        assert.equal(
+            readFileSync(join(project, 'mock-note.md'), 'utf8'),
+            '# Mock note\n\nWritten by the scripted mock model.\n',
+        );
+        assert.equal(write.mock.calls.filter(({ arguments: [path] }) => basename(path) === 'mock-note.md').length, 1);
+        assert.equal(
+            [...streams.values()].reduce((count, stream) => count + stream.mock.callCount(), 0),
+            2,
+        );
+        assert.deepEqual((await api(endpoint)).body.deliveryFailures, []);
+    },
+);
 
 test(
     'Telegram rejects an empty allowlist and leaves an existing bot webhook in place',

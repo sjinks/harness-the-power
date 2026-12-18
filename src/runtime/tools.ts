@@ -31,6 +31,7 @@ export const TOOL = {
     skillRead: 'skill_read',
     skillSearch: 'skill_search',
     subagent: 'subagent',
+    subagentModels: 'list_subagent_models',
     askUser: 'ask_user',
     submitPlan: 'submit_plan',
     taskWrite: 'task_write',
@@ -78,7 +79,7 @@ const RENAMES: Partial<Record<WorkspaceToolName, string>> = {
 };
 
 /** Copilot's built-in tool aliases, mapped onto the tools this harness exposes. `code` is this harness's own. */
-export const TOOL_SETS: Record<string, readonly string[]> = {
+export const TOOL_SETS: Partial<Record<string, readonly string[]>> = {
     read: [
         TOOL.view,
         TOOL.findFiles,
@@ -101,13 +102,13 @@ export const TOOL_SETS: Record<string, readonly string[]> = {
         TOOL.editExternalFile,
     ],
     execute: [TOOL.executeCommand, TOOL.getProcessOutput, TOOL.killProcess],
-    agent: [TOOL.subagent],
+    agent: [TOOL.subagent, TOOL.subagentModels],
     code: [TOOL.codeMode],
     todo: [TOOL.taskWrite, TOOL.taskUpdate, TOOL.taskComplete, TOOL.taskCheck, TOOL.taskCheckpoint],
 };
 
 // External file tools stay uncategorized so a category grant cannot approve them.
-const CATEGORIES: Record<string, ToolCategory> = {
+const CATEGORIES: Partial<Record<string, ToolCategory>> = {
     [TOOL.view]: 'read',
     [TOOL.findFiles]: 'read',
     [TOOL.searchContent]: 'read',
@@ -128,6 +129,7 @@ const CATEGORIES: Record<string, ToolCategory> = {
     [TOOL.getProcessOutput]: 'execute',
     [TOOL.killProcess]: 'execute',
     [TOOL.subagent]: 'other',
+    [TOOL.subagentModels]: 'read',
     [TOOL.askUser]: 'other',
     [TOOL.submitPlan]: 'other',
     [TOOL.taskWrite]: 'other',
@@ -260,7 +262,12 @@ export function resolveToolRefs(
             }
             continue;
         }
-        const server = ref.endsWith('/*') ? ref.slice(0, -2) : ref.includes('_') || ref.includes('/') ? undefined : ref;
+        let server: string | undefined;
+        if (ref.endsWith('/*')) {
+            server = ref.slice(0, -2);
+        } else if (!ref.includes('_') && !ref.includes('/')) {
+            server = ref;
+        }
         const serverTools = server ? ofServer(server) : [];
         if (serverTools.length > 0) {
             for (const name of serverTools) {
@@ -269,7 +276,7 @@ export function resolveToolRefs(
             continue;
         }
         // One tool of an MCP server. Mastra exposes it as `server_tool`.
-        const part = /^([\w.-]+)\/([\w.-]+)$/.exec(ref);
+        const part = /^([\w.-]+)\/([\w.-]+)$/u.exec(ref);
         if (part && mcpToolNames.has(`${part[1]}_${part[2]}`)) {
             resolved.add(`${part[1]}_${part[2]}`);
             continue;

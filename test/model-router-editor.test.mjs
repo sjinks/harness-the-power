@@ -225,6 +225,27 @@ test('an exclusive-open collision never removes the file created by the competin
     assert.equal(await readFile(file, 'utf8'), 'competing writer contents');
 });
 
+test('customizations API refreshes externally added model routers', async (t) => {
+    let runtime;
+    t.after(() => runtime?.stop());
+    const paths = await fixture(t);
+    runtime = await startRuntime({ env: { HOME: paths.home, COPILOT_HOME: paths.copilotHome } });
+
+    const before = await runtime.call('GET', '/htp/customizations');
+    assert.equal(before.modelRouters.length, 0);
+
+    const directory = join(paths.copilotHome, 'model-routers');
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+        join(directory, 'external.model-router.yaml'),
+        dump({ ...document, 'display-name': 'External router' }),
+    );
+
+    const after = await runtime.call('GET', '/htp/customizations');
+    assert.equal(after.modelRouters.length, 1);
+    assert.equal(after.modelRouters[0].displayName, 'External router');
+});
+
 test('management API creates and updates discoverable routers while reporting catalog diagnostics', async (t) => {
     let runtime;
     t.after(() => runtime?.stop());

@@ -3,20 +3,32 @@ import { type MastraDBMessage } from '@mastra/core/agent';
 import type { AgentControllerEvent } from '@mastra/core/agent-controller';
 import { type MastraModelGatewayInterface, ModelRouterLanguageModel } from '@mastra/core/llm';
 import type { MastraCompositeStore } from '@mastra/core/storage';
-import { Memory } from '@mastra/memory';
 import { z } from 'zod';
 import type { ContextMessage, ContextWindowSnapshot, ContextWindowUsage } from '../shared/context-window.js';
+import {
+    CODEX_CONTEXT_PERCENT,
+    type CompactionStrategy,
+    DEFAULT_CODEX_KEEP_USER_TOKENS,
+    DEFAULT_PI_KEEP_RECENT_TOKENS,
+    DEFAULT_PI_RESERVE_TOKENS,
+} from '../shared/compaction.js';
 import type { OllamaGateway } from './models.js';
 import type { SettingsStore } from './settings.js';
 import { observationSkillsProjection } from './skills-guidance.js';
 import { RouteError } from './util.js';
+import { ContextMemory } from './context-memory.js';
+import { RollingMemory } from './rolling-compaction.js';
+import {
+    CAVEMAN_GUIDANCE,
+    CONTINUATION_GUIDANCE,
+    RECALL_INSTRUCTIONS,
+    RECAP_INSTRUCTIONS,
+} from './prompts/compaction.js';
 
 const CATALOG_URL = 'https://models.dev/api.json';
 const CATALOG_TTL_MS = 5 * 60_000;
 const CATALOG_RETRY_MS = 30_000;
 const MAX_MEMORY_CONFIGURATIONS = 32;
-const CONTINUATION_GUIDANCE =
-    'Preserve a coding-task continuation checkpoint: the active user request and latest corrections, constraints and preferences, current progress and key decisions, confirmed findings, relevant file paths and line ranges, edits already made, completed validation and its outcomes, unresolved blockers, and concrete next actions. Retain small exact code excerpts needed for an outstanding edit. Distinguish completed inspection from code still needed and passing checks from failed or unrun checks. Do not turn a completed investigation into a generic instruction to continue inspecting; when a fix is established, preserve that fix as the next action. Do not invent findings or advance work that has not actually been done.';
 
 const tokens = z.number().int().positive();
 const modelLimits = z.object({
@@ -42,7 +54,7 @@ class ModelsDevLimits {
     #nextRefresh = 0;
     #refresh: Promise<void> | undefined;
 
-    async get(modelId: string): Promise<ModelLimits | undefined> {
+    public async get(modelId: string): Promise<ModelLimits | undefined> {
         if (modelId.startsWith('mock/')) {
             return undefined;
         }
@@ -96,8 +108,6 @@ function conversationBudget(limits: ModelLimits): number {
     return Math.max(2, Math.floor(inputTokens * 0.85));
 }
 
-type MemoryContext = Awaited<ReturnType<Memory['getContext']>>;
-
 const CONTEXT_LIMITATIONS = [
     'This is retained memory from storage, not the full input to the next model request.',
     'Agent and mode instructions, tool schemas, and transient or in-flight processor additions are excluded.',
@@ -109,34 +119,16 @@ function contextMessage({ id, role, content }: MastraDBMessage): ContextMessage 
     return { id, role, content };
 }
 
-/** Reuse Mastra's own local estimator, including its multimodal message heuristics. */
-class ContextMemory extends Memory {
-    readonly #counter = this.createMemoryTokenCounter();
-
-    estimate(context: MemoryContext, modelId: string | undefined) {
-        return this.#counter.runWithModelContext(modelId, () => {
-            const messages = context.messages;
-            const messageTokens = messages.length ? this.#counter.countMessages(messages) : 0;
-            const retained = context.continuationMessage ? [...messages, context.continuationMessage] : messages;
-            return {
-                messageTokens,
-                observationTokens: context.omRecord?.observationTokenCount ?? 0,
-                estimatedTokens:
-                    (retained.length ? this.#counter.countMessages(retained) : 0) +
-                    (context.systemMessage ? this.#counter.countString(context.systemMessage) : 0),
-            };
-        });
-    }
-}
-
 /** Choose a memory configuration on each run while storing all histories and observations together in LibSQL. */
 export class CompactionMemory {
     readonly #catalog = new ModelsDevLimits();
     readonly #plain: ContextMemory;
     readonly #memories = new Map<string, ContextMemory>();
     readonly #workingBudgets = new WeakMap<ContextMemory, number>();
+    readonly #thresholds = new WeakMap<ContextMemory, number>();
+    readonly #strategies = new WeakMap<ContextMemory, CompactionStrategy>();
 
-    constructor(
+    public constructor(
         private readonly storage: MastraCompositeStore,
         private readonly settings: SettingsStore,
         private readonly ollama: OllamaGateway,
@@ -166,8 +158,7 @@ export class CompactionMemory {
             modelId ? this.#limits(modelId, fallback) : { contextWindow: fallback, source: 'fallback' as const },
         ]);
         const context = await memory.getContext({ threadId, resourceId });
-        const config = memory.getMergedThreadConfig().observationalMemory;
-        const threshold = typeof config === 'object' ? config.observation?.messageTokens : undefined;
+        const threshold = this.#thresholds.get(memory);
         const usage: ContextWindowUsage = {
             modelId: modelId ?? null,
             contextWindowTokens: limits.contextWindow,
@@ -175,13 +166,14 @@ export class CompactionMemory {
             limitSource: limits.source,
             ...memory.estimate(context, modelId),
             compactionThresholdTokens: typeof threshold === 'number' ? threshold : null,
+            compactionStrategy: this.#strategies.get(memory) ?? null,
             hasObservations: context.hasObservations,
             updatedAt: new Date().toISOString(),
         };
         return { context, usage };
     }
 
-    async contextWindow(
+    public async contextWindow(
         threadId: string,
         resourceId: string,
         modelId: string | undefined,
@@ -189,7 +181,11 @@ export class CompactionMemory {
         return (await this.#readContext(threadId, resourceId, modelId)).usage;
     }
 
-    async context(threadId: string, resourceId: string, modelId: string | undefined): Promise<ContextWindowSnapshot> {
+    public async context(
+        threadId: string,
+        resourceId: string,
+        modelId: string | undefined,
+    ): Promise<ContextWindowSnapshot> {
         const { context, usage } = await this.#readContext(threadId, resourceId, modelId);
         return {
             usage,
@@ -203,18 +199,31 @@ export class CompactionMemory {
         };
     }
 
-    async compact(
+    public async compact(
         threadId: string,
         resourceId: string,
         modelId: string,
         emit?: (event: AgentControllerEvent) => void,
     ): Promise<boolean> {
         const memory = await this.forModel(modelId);
+        if (memory instanceof RollingMemory) {
+            const failures = new Set<string>();
+            const compacted = await memory.compact(threadId, resourceId, (event) => {
+                if (event.type === 'om_observation_failed') {
+                    failures.add(event.type);
+                }
+                emit?.(event);
+            });
+            if (failures.size > 0) {
+                throw new RouteError('The conversation could not be compacted.', 502);
+            }
+            return compacted;
+        }
         const engine = await memory.omEngine;
         if (!engine) {
             throw new RouteError('Conversation compaction is not available.', 409);
         }
-        let failed = false;
+        const failures = new Set<string>();
         const initial = emit
             ? await memory
                   .getContext({ threadId, resourceId })
@@ -228,7 +237,7 @@ export class CompactionMemory {
         // These are telemetry hooks, not transforms. Never include raw observations or provider errors in events.
         const record = () => engine.getRecord(threadId, resourceId).catch(() => null);
         const observationFailed = () => {
-            failed = true;
+            failures.add('observation');
             if (observationStart !== undefined) {
                 const durationMs = Date.now() - observationStart;
                 observationStart = undefined;
@@ -241,7 +250,7 @@ export class CompactionMemory {
             }
         };
         const reflectionFailed = () => {
-            failed = true;
+            failures.add('reflection');
             if (reflectionStart !== undefined) {
                 const durationMs = Date.now() - reflectionStart;
                 reflectionStart = undefined;
@@ -315,7 +324,7 @@ export class CompactionMemory {
                 if (observationStart !== undefined) {
                     observationFailed();
                 }
-                if (failed) {
+                if (failures.size > 0) {
                     throw new RouteError('The conversation could not be compacted.', 502);
                 }
                 throw error;
@@ -340,13 +349,13 @@ export class CompactionMemory {
                 });
             }
         }
-        if (failed) {
+        if (failures.size > 0) {
             throw new RouteError('The conversation could not be compacted.', 502);
         }
         return result.observed || result.reflected;
     }
 
-    async recap(threadId: string, resourceId: string, modelId: string): Promise<string> {
+    public async recap(threadId: string, resourceId: string, modelId: string): Promise<string> {
         const settings = this.settings.get();
         const summaryModel = settings.compactionModelId ?? modelId;
         const limits = await this.#limits(summaryModel, settings.compactionContextTokens);
@@ -355,35 +364,98 @@ export class CompactionMemory {
             resourceId,
             model: new ModelRouterLanguageModel(summaryModel, this.gateways),
             maxInputTokens: conversationBudget(limits),
-            instructions:
-                'Summarize the conversation so far for the user. Include progress, decisions, and open items.',
+            instructions: RECAP_INSTRUCTIONS,
         });
         return summary;
     }
 
-    async forModel(modelId: string | undefined): Promise<ContextMemory> {
+    public async forModel(modelId: string | undefined): Promise<ContextMemory> {
         if (!modelId) {
             return this.#plain;
         }
         const settings = this.settings.get();
         const summaryModel = settings.compactionModelId ?? modelId;
+        const strategy = settings.compactionStrategy ?? 'observational';
+        const reflectorModel = settings.compactionReflectorModelId ?? summaryModel;
         const fallback = settings.compactionContextTokens;
         const sessionLimits = this.#limits(modelId, fallback);
-        const [model, summary] = await Promise.all([
+        const [model, summary, reflector] = await Promise.all([
             sessionLimits,
             summaryModel === modelId ? sessionLimits : this.#limits(summaryModel, fallback),
+            strategy === 'observational' ? this.#limits(reflectorModel, fallback) : sessionLimits,
         ]);
         const budget = Math.min(
             settings.workingContextTokens ?? Infinity,
             conversationBudget(model),
             conversationBudget(summary),
         );
-        const observationTokens = Math.max(1, Math.min(16_000, Math.floor(budget / 5)));
+        if (strategy !== 'observational') {
+            // Small models must retain useful raw context rather than triggering at one token.
+            const reserve = Math.min(
+                settings.compactionReserveTokens ?? DEFAULT_PI_RESERVE_TOKENS,
+                Math.floor(budget / 2),
+            );
+            const threshold =
+                strategy === 'pi'
+                    ? Math.max(1, budget - reserve)
+                    : Math.max(
+                          1,
+                          Math.min(
+                              Math.floor((budget * CODEX_CONTEXT_PERCENT) / 100),
+                              settings.compactionCodexMaxTokens ?? Infinity,
+                          ),
+                      );
+            const target =
+                strategy === 'pi'
+                    ? (settings.compactionKeepRecentTokens ?? DEFAULT_PI_KEEP_RECENT_TOKENS)
+                    : (settings.compactionCodexKeepUserTokens ?? DEFAULT_CODEX_KEEP_USER_TOKENS);
+            const config = {
+                strategy,
+                modelId,
+                summaryModelId: summaryModel,
+                budget,
+                threshold,
+                keepRecentTokens: Math.min(target, threshold - 1),
+            };
+            const key = JSON.stringify(config);
+            const cached = this.#memories.get(key);
+            if (cached) {
+                return cached;
+            }
+            const memory = new RollingMemory(this.storage, this.gateways, config);
+            this.#remember(key, memory, budget, threshold, strategy);
+            return memory;
+        }
+        const automaticObservations = Math.max(1, Math.min(16_000, Math.floor(budget / 5)));
+        const observationTokens = Math.max(
+            1,
+            Math.min(
+                settings.compactionObservationTokens ?? automaticObservations,
+                Math.floor(budget / 2),
+                conversationBudget(reflector),
+            ),
+        );
         const messageTokens = Math.max(
             1,
-            Math.floor(((budget - observationTokens) * settings.compactionThresholdPercent) / 100),
+            Math.min(
+                settings.compactionMessageTokens ??
+                    Math.floor(((budget - observationTokens) * settings.compactionThresholdPercent) / 100),
+                budget - observationTokens,
+            ),
         );
-        const key = JSON.stringify([summaryModel, budget, messageTokens, observationTokens]);
+        const attachments = settings.compactionObserveAttachments ?? 'sdk-default';
+        const caveman = settings.compactionCaveman ?? false;
+        const instruction = caveman ? `${CONTINUATION_GUIDANCE}\n\n${CAVEMAN_GUIDANCE}` : CONTINUATION_GUIDANCE;
+        const key = JSON.stringify([
+            strategy,
+            summaryModel,
+            reflectorModel,
+            budget,
+            messageTokens,
+            observationTokens,
+            attachments,
+            caveman,
+        ]);
         const cached = this.#memories.get(key);
         if (cached) {
             return cached;
@@ -394,21 +466,31 @@ export class CompactionMemory {
                 observationalMemory: {
                     retrieval: {
                         scope: 'thread',
-                        instructions:
-                            'Use recall to verify exact requirements, corrections, code excerpts, error messages, or validation results when observations omit detail or appear inconsistent. Start with a small low-detail page, then request only the relevant message or part at high detail. Historical results describe earlier checks; rerun verification when current state matters.',
+                        instructions: RECALL_INSTRUCTIONS,
                     },
                     hooks: { beforeObservation: observationSkillsProjection(this.storage) },
-                    model: () => new ModelRouterLanguageModel(summaryModel, this.gateways),
                     observation: {
+                        model: () => new ModelRouterLanguageModel(summaryModel, this.gateways),
                         messageTokens,
+                        ...(attachments !== 'sdk-default' && { observeAttachments: attachments }),
                         bufferTokens: false,
                         failurePolicy: 'continue',
-                        instruction: CONTINUATION_GUIDANCE,
+                        instruction,
                     },
-                    reflection: { observationTokens, failurePolicy: 'continue', instruction: CONTINUATION_GUIDANCE },
+                    reflection: {
+                        model: () => new ModelRouterLanguageModel(reflectorModel, this.gateways),
+                        observationTokens,
+                        failurePolicy: 'continue',
+                        instruction,
+                    },
                 },
             },
         });
+        this.#remember(key, memory, budget, messageTokens, strategy);
+        return memory;
+    }
+
+    #remember(key: string, memory: ContextMemory, budget: number, threshold: number, strategy: CompactionStrategy) {
         if (this.#memories.size >= MAX_MEMORY_CONFIGURATIONS) {
             const oldest = this.#memories.keys().next().value;
             if (oldest !== undefined) {
@@ -417,6 +499,7 @@ export class CompactionMemory {
         }
         this.#memories.set(key, memory);
         this.#workingBudgets.set(memory, budget);
-        return memory;
+        this.#thresholds.set(memory, threshold);
+        this.#strategies.set(memory, strategy);
     }
 }

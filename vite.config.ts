@@ -78,7 +78,7 @@ function monaco(): Plugin {
 export default defineConfig({
     root: join(projectRoot, 'src', 'renderer'),
     base: './',
-    publicDir: false,
+    publicDir: join(projectRoot, 'src', 'renderer', 'public'),
     clearScreen: false,
     build: {
         outDir: join(projectRoot, 'ui'),

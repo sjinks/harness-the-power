@@ -26,9 +26,14 @@ export function browserAddress(input: string): string {
     if (!text || text.length > 4096) {
         throw new Error('Enter an HTTP or HTTPS address (up to 4,096 characters).');
     }
-    const hasScheme = /^[a-z][a-z\d+.-]*:/i.test(text) && !/^[^/:]+:\d+(?:[/?#]|$)/.test(text);
-    const local = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(text);
-    const url = new URL(hasScheme ? text : `${local ? 'http' : 'https'}://${text}`);
+    const hasScheme = /^[a-zA-Z][a-zA-Z\d+.-]*:/u.test(text) && !/^[^/:]+:\d+(?:[/?#]|$)/u.test(text);
+    const local = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?(?:[/?#]|$)/u.test(text.toLowerCase());
+    let address = text;
+    if (!hasScheme) {
+        const scheme = local ? 'http' : 'https';
+        address = `${scheme}://${text}`;
+    }
+    const url = new URL(address);
     if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) {
         throw new Error('Only HTTP/HTTPS addresses without embedded credentials are supported.');
     }

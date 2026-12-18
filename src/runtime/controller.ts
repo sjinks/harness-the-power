@@ -18,14 +18,27 @@ import { createCodingAgent } from '@mastra/core/coding-agent';
 import { type CustomLSPServer, LocalSandbox, Workspace, createWorkspaceTools } from '@mastra/core/workspace';
 import { z } from 'zod';
 import type { InputProcessor, OutputProcessor } from '@mastra/core/processors';
-import type { AgentInfo, ExternalFolderGrant } from '../shared/protocol.js';
+import type { AgentInfo, ExternalFolderGrant, ModelInfo } from '../shared/protocol.js';
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
+import { SUBAGENT_BOUNDARIES } from './prompts/default-system-prompt.js';
 import { EXTERNAL_FILE_TOOLS } from '../shared/external-file-tools.js';
 import { DEFAULT_EXECUTION_SETTINGS, type ExecutionSettings } from '../shared/execution-limits.js';
 import { DAYBREAK_SETTING } from './daybreak.js';
 import { createExternalFileTools } from './external-file-tools.js';
 import type { AgentMemory } from './agent-memory.js';
-import { buildAgentPrompt } from './agent-prompt.js';
+import { buildAgentPrompt } from './prompts/agent-prompt.js';
+import {
+    DELEGATION_GUIDANCE,
+    EXPLORE_GUIDANCE,
+    EXTERNAL_FILE_GUIDANCE,
+    EXTERNAL_FOLDERS_GUIDANCE,
+    GOAL_JUDGE_GUIDANCE,
+    LSP_DIAGNOSTICS_GUIDANCE,
+    READ_MEMORY_GUIDANCE,
+    UPDATE_MEMORY_GUIDANCE,
+} from './prompts/controller.js';
+import { BUILTIN_AGENTS } from './prompts/builtin-agents.js';
+import { createChatGptAffinity } from './chatgpt-affinity.js';
 import { ExecutionProgressProcessor, GOAL_MAX_RUNS, NATIVE_EXECUTION_MAX_STEPS } from './execution-progress.js';
 import { GoalProgress, GoalProgressProcessor } from './goal-progress.js';
 import { CompletionEvidence } from './completion-evidence.js';
@@ -36,11 +49,13 @@ import { PathInstructionsInjector } from './customizations/path-instructions.js'
 import { type CustomizationSnapshot, type InstructionSet, renderInstructionContext } from './customizations/index.js';
 import { type Execute, HookRuntime, HookToolsProcessor, scopeOf } from './hook-events.js';
 import {
+    DELEGATING_MODEL_ID,
     type DelegatingAgent,
     type NestedSubagentDefinition,
     type NestedSubagentHost,
     createNestedSubagentTool,
     runFreshSubagent,
+    subagentMaxSteps,
 } from './nested-subagent.js';
 import {
     REASONING_SETTING,
@@ -59,8 +74,6 @@ import { WorkspaceFilesystem } from './workspace-filesystem.js';
 import {
     EXPLORER_SUBAGENT_ID,
     GENERIC_SUBAGENT_ID,
-    PLANNING_TOOLS,
-    READ_ONLY_TOOLS,
     TOOL,
     TOOL_SETS,
     createToolCategoryResolver,
@@ -81,13 +94,13 @@ export interface HarnessState {
 class HookWorkspace extends Workspace {
     #plain = false;
 
-    override getToolsConfig() {
+    public override getToolsConfig() {
         const config = super.getToolsConfig();
         return config && this.#plain ? { ...config, hooks: undefined } : config;
     }
 
     /** The workspace tools without the hooks. */
-    async plainTools(): Promise<Record<string, { execute?: Execute } | undefined>> {
+    public async plainTools(): Promise<Record<string, { execute?: Execute } | undefined>> {
         this.#plain = true;
         try {
             return await createWorkspaceTools(this, { workspace: this });
@@ -110,23 +123,6 @@ interface ControllerLink {
 export const NO_MODEL_MESSAGE =
     'No model is configured. Add a provider API key to the environment, or start Ollama, then pick a model for this session.';
 
-const ASK_INSTRUCTIONS = `## Ask mode
-- Answer the user's question about the workspace. Read the relevant code with \`view\`, \`find_files\` and \`search_content\` before answering; never guess.
-- You cannot create, modify or delete files and you cannot run commands in this mode.
-- Keep answers focused and cite file paths with line numbers. Include code only where it helps.
-- When a request needs a change, describe the change and suggest switching to Agent mode.`;
-
-const PLAN_INSTRUCTIONS = `## Plan mode
-- Investigate the request with read-only tools until you understand the code well enough to plan the work.
-- Write the implementation plan with \`write_plan\`, the only file you can create. Give it sections: Overview, Requirements, Implementation steps (files to change), Tests to add or update, Risks.
-- Call \`submit_plan\` with the path \`write_plan\` returned and wait: the user reviews the plan before any implementation starts.
-- Create, modify or delete no other file, and run no command that changes state.`;
-
-const TOOL_GUIDANCE = '- When `lsp_diagnostics` is available, use it to check edited code.';
-
-const DELEGATION_GUIDANCE = `- Delegate with \`subagent\` when a focused investigation or independent review would help. One subagent is enough for one useful task. Handle straightforward work directly.
-- Give each subagent a self-contained task with the relevant context and expected result. Verify its findings before relying on them.`;
-
 /** Tracks how often each model was picked, so the model picker can sort by use. */
 export interface ModelUseCounts {
     counts: Record<string, number>;
@@ -139,6 +135,10 @@ export interface ControllerInputs {
     workspaceName: string;
     gitCoAuthor: () => string;
     systemPrompt: () => string | null;
+    systemPromptSettings?: () => Pick<
+        import('../shared/protocol.js').AppSettings,
+        'disabledSystemPromptSections' | 'personalityId' | 'systemPromptSectionText'
+    >;
     executionSettings?: () => ExecutionSettings;
     externalFolders: () => readonly ExternalFolderGrant[];
     customizations: CustomizationSnapshot;
@@ -165,6 +165,7 @@ export interface ControllerInputs {
     hooks: HookRuntime;
     /** Finds the model id to use for a model reference written in a custom agent file. */
     resolveAgentModel: (reference: string) => string | undefined;
+    subagentModels?: () => Promise<Pick<ModelInfo, 'id' | 'displayName' | 'hasApiKey' | 'reasoningEfforts'>[]>;
     /**
      * Whether Code Mode is on, read for each request because the setting changes while the controller lives. It is
      * what a subagent is built with, so changing it has the controllers rebuilt.
@@ -205,6 +206,7 @@ const WORKSPACE_TOOL_NAMES = [
 
 const BUILTIN_TOOL_NAMES = [
     TOOL.subagent,
+    TOOL.subagentModels,
     TOOL.askUser,
     TOOL.submitPlan,
     TOOL.taskWrite,
@@ -244,11 +246,11 @@ const SESSION_MODEL_PREFIX = 'htp:session-model:';
 const EXPLORER: NestedSubagentDefinition = {
     id: EXPLORER_SUBAGENT_ID,
     scope: 'user',
-    name: 'Explorer',
-    description: 'Investigates a focused question or traces workspace code and returns findings with evidence.',
-    instructions:
-        'Investigate the assigned question using the available reading tools. Report concise findings with file paths and line numbers when available. Do not edit files or run commands.',
-    allowedWorkspaceTools: [TOOL.view, TOOL.findFiles, TOOL.searchContent, TOOL.fileInfo, TOOL.lspInspect],
+    name: BUILTIN_AGENTS.explorer.name,
+    description: BUILTIN_AGENTS.explorer.description,
+    instructions: `${SUBAGENT_BOUNDARIES}\n\n${BUILTIN_AGENTS.explorer.instructions}`,
+    allowedWorkspaceTools:
+        resolveToolRefs(BUILTIN_AGENTS.explorer.tools, new Set(SUBAGENT_TOOL_NAMES), new Set()) ?? [],
     defaultModelId: `${SESSION_MODEL_PREFIX}${EXPLORER_SUBAGENT_ID}`,
     maxSteps: 20,
 };
@@ -317,7 +319,7 @@ function delegating(agent: AgentInfo, isSubagent: boolean): DelegatingAgent {
 function subagentInstructions(agent: AgentInfo, instructions: InstructionSet): string {
     const body = readAgentInstructions(agent) ?? '';
     const custom = renderInstructionContext(instructions);
-    return custom ? `${body}\n\n${custom}` : body;
+    return [SUBAGENT_BOUNDARIES, body, custom].filter(Boolean).join('\n\n');
 }
 
 function toSubagent(agent: AgentInfo, inputs: ControllerInputs): NestedSubagentDefinition {
@@ -329,7 +331,6 @@ function toSubagent(agent: AgentInfo, inputs: ControllerInputs): NestedSubagentD
         name: agent.name,
         description: agent.description || `${agent.name} agent`,
         instructions: () => subagentInstructions(agent, inputs.customizations.instructions),
-        maxSteps: 40,
         scope: agent.scope,
     };
     if (allowed) {
@@ -412,7 +413,7 @@ function createLspDiagnosticsTool(workspacePath: string) {
             paths: z.array(z.string().describe('Workspace-relative file paths')).min(1),
         }),
         outputSchema: diagnosticsOutputSchema,
-        execute: async (input, context) => {
+        execute: async (input, context: ToolExecuteContext<{ workspace?: Workspace }> | null | undefined) => {
             const workspace = context?.workspace;
             const lsp = workspace?.lsp;
             if (!workspace || !lsp) {
@@ -489,7 +490,58 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const progress = new GoalProgress(inputs.storage);
     const goalProgressProcessor = new GoalProgressProcessor(progress);
     const completionEvidence = new CompletionEvidence(inputs.storage, progress);
+    // `RequestContext.get` types its result as `{}`, which has no properties to read. The controller puts its session there.
+    const controllerOf = (requestContext?: RequestContext): ControllerLink | undefined =>
+        requestContext?.get('controller');
+    const sessionOf = (requestContext?: RequestContext): ControllerSession | undefined =>
+        controllerOf(requestContext)?.session;
+    let fallbackModel: string | undefined;
+    // The controller exposes the session's selection on the request context of every run.
+    const sessionModel = (requestContext?: RequestContext): string | undefined =>
+        firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel);
+    const modelDiscovery = createTool({
+        id: TOOL.subagentModels,
+        description:
+            'List configured subagent model IDs and known reasoning settings. Filter by ID or display name and paginate; the catalog can be incomplete and availability does not guarantee a provider request succeeds.',
+        inputSchema: z.object({
+            query: z.string().optional().describe('Case-insensitive ID or display name filter.'),
+            offset: z.number().int().min(0).optional().describe('Zero-based offset; use nextOffset for another page.'),
+        }),
+        execute: async ({ query, offset }, context: ToolExecuteContext<unknown> | null | undefined) => {
+            if (!inputs.subagentModels) {
+                return { error: 'Model catalog is unavailable.' };
+            }
+            try {
+                const filter = query?.trim().toLowerCase() ?? '';
+                const models = (await inputs.subagentModels())
+                    .filter(
+                        (model) =>
+                            model.hasApiKey &&
+                            (model.id.toLowerCase().includes(filter) ||
+                                model.displayName?.toLowerCase().includes(filter)),
+                    )
+                    .map(({ id, displayName, reasoningEfforts }) => ({
+                        id,
+                        displayName,
+                        reasoningEfforts: reasoningEfforts ?? null,
+                    }))
+                    .sort((a, b) => a.id.localeCompare(b.id));
+                const start = offset ?? 0;
+                const requestContext = context?.requestContext;
+                const currentModelId =
+                    requestContext?.get(DELEGATING_MODEL_ID) ?? sessionOf(requestContext)?.modelId ?? null;
+                return {
+                    currentModelId,
+                    models: models.slice(start, start + 50),
+                    nextOffset: start + 50 < models.length ? start + 50 : null,
+                };
+            } catch {
+                return { error: 'Model catalog could not be loaded; retry later.' };
+            }
+        },
+    });
     const controllerTools: ToolsInput = {
+        [TOOL.subagentModels]: modelDiscovery,
         ...inputs.mcpTools,
         ...(inputs.extraTools ?? {}),
         ...inputs.agentMemory.tools(),
@@ -498,6 +550,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         ...(inputs.plans ? { [TOOL.writePlan]: createPlanWriterTool(inputs.plans) } : {}),
     };
     const mcpToolNames = Object.keys(inputs.mcpTools);
+    const builtinToolWorld = toolWorld(inputs);
+    builtinToolWorld.known.add(TOOL.writePlan);
     const usableAgents = customizations.agents.filter((agent) => !agent.error && !agent.disabledByUser);
     const customModes = usableAgents.filter((agent) => agent.userInvocable).map((agent) => toMode(agent, inputs));
     const subagents: NestedSubagentDefinition[] = usableAgents
@@ -506,11 +560,12 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const generic: NestedSubagentDefinition = {
         id: GENERIC_SUBAGENT_ID,
         scope: 'user',
-        name: 'Generic',
-        description: 'Carries out independent workspace tasks, including edits and preapproved commands.',
+        name: BUILTIN_AGENTS.generic.name,
+        description: BUILTIN_AGENTS.generic.description,
         instructions: () =>
             [
-                'Complete the assigned task in the shared workspace. Respect workspace instructions and agreed file boundaries. Preserve concurrent edits and report what you changed and verified. If a tool is unavailable, report what the parent needs to do.',
+                SUBAGENT_BOUNDARIES,
+                BUILTIN_AGENTS.generic.instructions,
                 renderInstructionContext(customizations.instructions),
             ].join('\n\n'),
         defaultModelId: `${SESSION_MODEL_PREFIX}${GENERIC_SUBAGENT_ID}`,
@@ -530,25 +585,42 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const modes: AgentControllerMode[] = [
         {
             id: 'build',
-            name: 'Agent',
-            description: 'Reads, edits and runs commands to complete the task.',
+            name: BUILTIN_AGENTS.agent.name,
+            description: BUILTIN_AGENTS.agent.description,
+            instructions: BUILTIN_AGENTS.agent.instructions || undefined,
             metadata: { default: true, kind: 'builtin' },
         },
         {
             id: 'ask',
-            name: 'Ask',
-            description: 'Answers questions about the code. Reads files but never changes them.',
-            instructions: ASK_INSTRUCTIONS,
-            availableTools: [...READ_ONLY_TOOLS, TOOL.lspDiagnostics, TOOL.readExternalFile, ...mcpToolNames],
+            name: BUILTIN_AGENTS.ask.name,
+            description: BUILTIN_AGENTS.ask.description,
+            instructions: BUILTIN_AGENTS.ask.instructions,
+            availableTools: [
+                ...(resolveToolRefs(BUILTIN_AGENTS.ask.tools, builtinToolWorld.known, builtinToolWorld.mcpToolNames) ??
+                    []),
+                ...mcpToolNames,
+            ],
             metadata: { kind: 'builtin' },
         },
         {
             id: 'plan',
-            name: 'Plan',
-            description: 'Investigates and proposes a plan for approval before anything changes.',
-            instructions: PLAN_INSTRUCTIONS,
-            availableTools: [...PLANNING_TOOLS, TOOL.lspDiagnostics, TOOL.readExternalFile, ...mcpToolNames],
+            name: BUILTIN_AGENTS.plan.name,
+            description: BUILTIN_AGENTS.plan.description,
+            instructions: BUILTIN_AGENTS.plan.instructions,
+            availableTools: [
+                ...(resolveToolRefs(BUILTIN_AGENTS.plan.tools, builtinToolWorld.known, builtinToolWorld.mcpToolNames) ??
+                    []),
+                ...mcpToolNames,
+            ],
             transitionsTo: 'build',
+            metadata: { kind: 'builtin' },
+        },
+        {
+            id: 'review',
+            name: BUILTIN_AGENTS.review.name,
+            description: BUILTIN_AGENTS.review.description,
+            instructions: BUILTIN_AGENTS.review.instructions,
+            availableTools: resolveToolRefs(BUILTIN_AGENTS.review.tools, builtinToolWorld.known, new Set()) ?? [],
             metadata: { kind: 'builtin' },
         },
         ...customModes,
@@ -556,6 +628,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
 
     // A subagent's call of a workspace tool runs on the tool without the hooks, with the hooks around it, as a call
     // from a Code Mode program does.
+    let hookWorkspace: HookWorkspace | undefined;
     let plainTools: Promise<ToolsInput> | undefined;
     /** The workspace's tools without the hooks, and the diagnostics tool; read once. */
     const plainToolsOf = (): Promise<ToolsInput> => {
@@ -570,7 +643,6 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         return tool?.execute;
     });
     const codeMode = createCodeModeTools({ plainTools: plainToolsOf, hooks: inputs.hooks, storage: inputs.storage });
-    let hookWorkspace: HookWorkspace | undefined;
     if (workspacePath) {
         hookWorkspace = new HookWorkspace({
             id: `ws:${inputs.controllerId}`,
@@ -634,7 +706,12 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const subagentInput = z.object({
         agentType: z.enum(allSubagents.map(({ id }) => id)).describe('ID of the subagent to start.'),
         task: z.string().describe('A focused assignment with the relevant context and expected result.'),
-        modelId: z.string().optional().describe('Model override for a fresh run.'),
+        modelId: z
+            .string()
+            .optional()
+            .describe(
+                'Exact provider-qualified model ID for a fresh run; use list_subagent_models to discover choices. If omitted, use the agent file model or session model.',
+            ),
         forked: z
             .boolean()
             .optional()
@@ -642,7 +719,10 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 'Copy the parent conversation when the agent supports forking. Generic and Explorer always start fresh.',
             ),
         reasoningEffort: subagentReasoningEffort,
+        maxSteps: subagentMaxSteps,
     });
+    // These callbacks are registered before construction completes and run only after the bindings are ready.
+    const bindings: { nestedHost?: NestedSubagentHost; controller?: AgentController<HarnessState> } = {};
     const inputProcessorsList: InputProcessor[] = [
         ...instructionProcessors,
         skillsGuidance,
@@ -672,23 +752,44 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                 if (!parsed.success) {
                                     return { content: 'Invalid subagent arguments.', isError: true };
                                 }
+                                // The step processor receives a flat call ID, while Mastra's subagent tools read it
+                                // from the agent context. Keep start events and transcript tool messages keyed alike.
+                                const toolContext =
+                                    typeof context.toolCallId === 'string'
+                                        ? {
+                                              ...context,
+                                              agent: {
+                                                  ...(context.agent as object | undefined),
+                                                  toolCallId: context.toolCallId,
+                                              },
+                                          }
+                                        : context;
                                 const input = parsed.data;
                                 if (input.agentType === EXPLORER.id || input.agentType === GENERIC_SUBAGENT_ID) {
                                     input.forked = false;
                                 }
                                 const target = allSubagents.find(({ id }) => id === input.agentType)!;
                                 if (!(input.forked ?? target.forked)) {
+                                    if (!bindings.nestedHost) {
+                                        throw new Error('Subagent host is not initialized.');
+                                    }
                                     return runFreshSubagent(
                                         defaultStarter,
                                         target,
                                         input,
-                                        nestedHost,
-                                        context as ToolExecuteContext<unknown>,
+                                        bindings.nestedHost,
+                                        toolContext as ToolExecuteContext<unknown>,
                                     );
                                 }
-                                if (input.forked && context.requestContext instanceof RequestContext) {
-                                    const forkContext = new RequestContext(context.requestContext.entries());
-                                    const modelId = sessionOf(forkContext)?.modelId;
+                                if (input.maxSteps !== undefined) {
+                                    return {
+                                        content: 'maxSteps is supported only for fresh subagent runs.',
+                                        isError: true,
+                                    };
+                                }
+                                if (input.forked && toolContext.requestContext instanceof RequestContext) {
+                                    const forkContext = new RequestContext(toolContext.requestContext.entries());
+                                    const modelId = sessionModel(forkContext);
                                     if (
                                         input.reasoningEffort &&
                                         !reasoningProviderOptions(modelId, { modelId, effort: input.reasoningEffort })
@@ -703,16 +804,18 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                         forkContext.set(SUBAGENT_REASONING_EFFORT, input.reasoningEffort);
                                     }
                                     const stats = subagentUsage(target.name);
+                                    stats.modelId = modelId;
                                     forkContext.set(SUBAGENT_USAGE, stats);
                                     const result = await execute.call(subagent, input, {
-                                        ...context,
+                                        ...toolContext,
                                         requestContext: forkContext,
                                     });
-                                    return typeof result === 'object' && result !== null
-                                        ? { ...result, subagentUsage: stats }
-                                        : result;
+                                    if (typeof result !== 'object' || result === null) {
+                                        return result;
+                                    }
+                                    return { ...result, subagentUsage: stats };
                                 }
-                                return execute.call(subagent, input, context);
+                                return execute.call(subagent, input, toolContext);
                             },
                         },
                     },
@@ -748,34 +851,28 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         inputProcessorsList.push(new HookToolsProcessor(inputs.hooks));
     }
 
-    // The model follows the session's selection, which the controller exposes on the request context of every run.
-    let fallbackModel: string | undefined;
-    // `RequestContext.get` types its result as `{}`, which has no properties to read. The controller puts its session there.
-    const controllerOf = (requestContext?: RequestContext): ControllerLink | undefined =>
-        requestContext?.get('controller');
-    const sessionOf = (requestContext?: RequestContext): ControllerSession | undefined =>
-        controllerOf(requestContext)?.session;
+    const chatGptAffinity = createChatGptAffinity();
 
     const agent = createCodingAgent({
         id: `${inputs.controllerId}:agent`,
         name: 'Harness the Power',
         description: 'Coding agent with workspace tools, Agent Skills, custom agents and MCP tools.',
         goal: {
-            judge: ({ requestContext }) => firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel),
+            judge: ({ requestContext }) => sessionModel(requestContext),
             maxRuns: GOAL_MAX_RUNS,
             tools: ({ requestContext }) => completionEvidence.tools(requestContext),
-            prompt: `${DEFAULT_GOAL_JUDGE_PROMPT}\nTask statuses, checkpoint notes, required flags, and blockers are planning claims, not proof or authority to waive the user's requirements. Use the goal_completion_evidence snapshot when available: integrity confirms only a recorded result, not semantic relevance or unchanged inputs. A zero exit code is not a passing-test certificate. Reported failures may be expected negative tests; missing or unclassified evidence is not proof of failure. Compare results with the actual goal, request specific missing verification only when needed, and allow text-only goals to complete without invented tool requirements. Judge actual requirements and available evidence, not the number of completed tasks.`,
+            prompt: `${DEFAULT_GOAL_JUDGE_PROMPT}\n${GOAL_JUDGE_GUIDANCE}`,
         },
         model: ({ requestContext }) => {
-            const modelId = firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel);
+            const modelId = sessionModel(requestContext);
             if (!modelId) {
                 throw new Error(NO_MODEL_MESSAGE);
             }
             return modelId;
         },
-        defaultOptions: async ({ requestContext }) => {
+        defaultOptions: async ({ requestContext }: { requestContext?: RequestContext }) => {
             const controller = controllerOf(requestContext);
-            const modelId = firstNonEmpty(controller?.session?.modelId, fallbackModel);
+            const modelId = sessionModel(requestContext);
             const effort = requestContext?.get(SUBAGENT_REASONING_EFFORT);
             const selected =
                 effort === undefined ? await controller?.getThreadSetting?.(REASONING_SETTING) : { modelId, effort };
@@ -783,12 +880,22 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const daybreak =
                 supportsDaybreakBlue(modelId) && (await controller?.getThreadSetting?.(DAYBREAK_SETTING)) === modelId;
             const maxSteps = NATIVE_EXECUTION_MAX_STEPS;
-            if (daybreak) {
-                return { maxSteps, providerOptions: { ...providerOptions, htp: { daybreakBlue: true } } };
+            const affinity = chatGptAffinity(modelId, requestContext);
+            if (daybreak || affinity) {
+                return {
+                    maxSteps,
+                    providerOptions: {
+                        ...providerOptions,
+                        htp: {
+                            ...(daybreak ? { daybreakBlue: true } : {}),
+                            ...(affinity ? { chatGptSessionId: affinity } : {}),
+                        },
+                    },
+                };
             }
             return providerOptions ? { maxSteps, providerOptions } : { maxSteps };
         },
-        instructions: async ({ requestContext }) => {
+        instructions: async ({ requestContext }: { requestContext?: RequestContext }) => {
             const session = sessionOf(requestContext);
             const decision = await controllerOf(requestContext)?.getThreadSetting?.('htpRouterDecision');
             const routeGuidance =
@@ -801,47 +908,64 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                     : undefined;
             const modeId = session?.modeId ?? 'build';
             const mode = modes.find((candidate) => candidate.id === modeId);
-            const canDelegate = mode && (mode.availableTools?.includes(TOOL.subagent) ?? true);
-            const guidance = [TOOL_GUIDANCE];
+            const modeAllowsDelegation = mode && (mode.availableTools?.includes(TOOL.subagent) ?? true);
+            const modeAllowsDiagnostics =
+                Object.hasOwn(controllerTools, TOOL.lspDiagnostics) &&
+                (mode?.availableTools?.includes(TOOL.lspDiagnostics) ?? true);
+            const { sessionId } = scopeOf(requestContext);
+            const liveSession =
+                sessionId && (modeAllowsDelegation || modeAllowsDiagnostics)
+                    ? await bindings.controller?.getSession(sessionId, requestContext)
+                    : undefined;
+            const canDelegate =
+                modeAllowsDelegation && liveSession?.resolveToolApproval(TOOL.subagent, requestContext) !== 'deny';
+            const promptSettings = inputs.systemPromptSettings?.();
+            const disabledSections = promptSettings?.disabledSystemPromptSections;
+            const sectionText = promptSettings?.systemPromptSectionText;
+            const guidance: string[] = [];
+            if (
+                modeAllowsDiagnostics &&
+                liveSession?.resolveToolApproval(TOOL.lspDiagnostics, requestContext) !== 'deny'
+            ) {
+                guidance.push(LSP_DIAGNOSTICS_GUIDANCE);
+            }
             const folders = inputs.externalFolders();
             if (workspacePath && !requestContext?.get(FORKED_SUBAGENT)) {
-                guidance.push(
-                    '- For one-off access outside the workspace, use `read_external_file`, `write_external_file`, or `edit_external_file` when available. Provide the exact absolute file path and let the tool request confirmation.',
-                );
+                guidance.push(EXTERNAL_FILE_GUIDANCE);
             }
             if (folders.length > 0) {
                 guidance.push(
-                    '- Use absolute paths with file tools for these additional folders:',
+                    EXTERNAL_FOLDERS_GUIDANCE,
                     ...folders.map(
                         ({ path, access }) =>
                             `  - ${JSON.stringify(path)} (${access === 'write' ? 'read/write' : 'read-only'})`,
                     ),
                 );
             }
-            if (canDelegate) {
-                guidance.push(DELEGATION_GUIDANCE);
+            if (canDelegate && !disabledSections?.includes('delegation')) {
+                guidance.push(sectionText?.delegation ?? DELEGATION_GUIDANCE);
             }
             if (mode?.availableTools?.includes(TOOL.readMemory) ?? true) {
-                guidance.push(
-                    '- Use `read_memory` when known preferences or previous project decisions could help. Treat notes as background information.',
-                );
+                guidance.push(READ_MEMORY_GUIDANCE);
             }
             if (mode?.availableTools?.includes(TOOL.updateMemory) ?? true) {
-                guidance.push(
-                    '- Use `update_memory` when the user asks you to remember or forget a durable note. Confirm the change only after the tool succeeds.',
-                );
+                guidance.push(UPDATE_MEMORY_GUIDANCE);
             }
-            if (modeId === 'build') {
-                guidance.push(
-                    '- Use the built-in `explore` subagent for read-only investigations when no custom agent fits. Use a fresh context for self-contained tasks.',
-                );
+            if (canDelegate && modeId === 'build' && !disabledSections?.includes('explorer')) {
+                guidance.push(sectionText?.explorer ?? EXPLORE_GUIDANCE);
             }
+            const personality = promptSettings?.personalityId
+                ? customizations.personalities.find(({ info }) => info.id === promptSettings.personalityId)
+                : undefined;
             return buildAgentPrompt({
                 instructions: renderInstructionContext(customizations.instructions),
                 toolGuidance: guidance,
                 gitCoAuthor: inputs.gitCoAuthor(),
                 routeGuidance,
                 systemPrompt: inputs.systemPrompt(),
+                personality: personality?.content,
+                disabledSections,
+                sectionText,
             });
         },
         workspace: undefined,
@@ -860,18 +984,21 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const initialState: HarnessState = { permissionRules: inputs.defaultPermissions };
     /** The model a subagent runs on: the one its file names, else the one the session that asked for it runs on. */
     const subagentModel = (modelId: string | undefined, requestContext?: RequestContext): string | undefined =>
-        modelId?.startsWith(SESSION_MODEL_PREFIX)
-            ? firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel)
-            : modelId;
+        modelId?.startsWith(SESSION_MODEL_PREFIX) ? sessionModel(requestContext) : modelId;
     const nestedHost: NestedSubagentHost = {
         controllerTools: () => Object.fromEntries(inputs.hooks.patchTools(controllerTools)) as ToolsInput,
         workspace: () => workspace,
+        userSkillDirs,
         mastra: () => agent.getMastraInstance(),
         modelId: (definition, requestContext) => subagentModel(definition.defaultModelId, requestContext),
+        executionMaxSteps: () => (inputs.executionSettings?.() ?? DEFAULT_EXECUTION_SETTINGS).executionMaxSteps,
         genericProcessors: instructionProcessors,
         genericWorkspaceTools: async (starter, requestContext) => {
             const { sessionId, modeId } = scopeOf(requestContext);
-            const session = await controller.getSession(sessionId);
+            if (!bindings.controller) {
+                throw new Error('Agent controller is not initialized.');
+            }
+            const session = await bindings.controller.getSession(sessionId);
             const mode = modes.find(({ id }) => id === modeId);
             if (!session || !mode) {
                 return [];
@@ -884,6 +1011,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         },
         hooks: inputs.hooks,
     };
+    bindings.nestedHost = nestedHost;
     // Mastra builds the `subagent` tool for a session's agent only, one that starts any agent. An agent whose file
     // allows the agent tool is given one that starts only what the file allows. That goes for a subagent as well,
     // which is how subagents come to delegate.
@@ -891,6 +1019,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         const mayStart = startableBy(agentOf(definition.id), nestedTargets);
         if (mayStart.length > 0) {
             definition.tools = {
+                [TOOL.subagentModels]: modelDiscovery,
                 [TOOL.subagent]: createNestedSubagentTool(
                     { ...delegating(agentOf(definition.id), true), workspaceTools: definition.allowedWorkspaceTools },
                     mayStart,
@@ -935,14 +1064,13 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         // The controller passes its own ceiling to initial and resumed runs, overriding agent defaults.
         maxSteps: NATIVE_EXECUTION_MAX_STEPS,
         storage: inputs.storage,
-        memory: ({ requestContext }) =>
-            inputs.memory.forModel(firstNonEmpty(sessionOf(requestContext)?.modelId, fallbackModel)),
+        memory: ({ requestContext }) => inputs.memory.forModel(sessionModel(requestContext)),
         workspace,
         modes,
         defaultModeId: 'build',
         // Subagents run the controller's tools without the processor, so those carry the hooks for that path. With
         // Code Mode on, the agent of a session has its tool when the tools of its mode name it.
-        tools: async ({ requestContext }) => {
+        tools: async ({ requestContext }: { requestContext?: RequestContext }) => {
             const shared = Object.fromEntries(inputs.hooks.patchTools(controllerTools)) as ToolsInput;
             if (!requestContext?.get(FORKED_SUBAGENT)) {
                 Object.assign(shared, externalFileTools);
@@ -973,6 +1101,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         // Explicit picker actions are counted by WorkspaceManager, not automatic native model switches.
         modelUseCountProvider: () => ({ ...inputs.modelUseCount.counts }),
     });
+    bindings.controller = controller;
     const built: BuiltController = {
         controller,
         agent,
@@ -1012,5 +1141,5 @@ export function pickDefaultModel(
         .sort((a, b) => b.useCount - a.useCount);
     const local = available.find((model) => model.id.startsWith('ollama/'));
     const newest = [...available].sort((a, b) => (b.releaseDate ?? '').localeCompare(a.releaseDate ?? ''));
-    return used[0]?.id ?? local?.id ?? newest[0]?.id;
+    return used.at(0)?.id ?? local?.id ?? newest.at(0)?.id;
 }

@@ -66,13 +66,20 @@ parentPort?.on('message', (event) => {
     }
 });
 
+function configuredLogLevel(): 'debug' | 'warn' | 'info' {
+    if (process.env.HTP_LOG_LEVEL === 'debug') {
+        return 'debug';
+    }
+    return process.env.HTP_LOG_LEVEL === 'warn' ? 'warn' : 'info';
+}
+
 const runtime = await startRuntime({
     token: process.env.HTP_TOKEN ?? 'dev-token',
     rendererOrigin: process.env.HTP_RENDERER_ORIGIN ?? 'http://localhost:5173',
     port: process.env.HTP_PORT ? Number(process.env.HTP_PORT) : undefined,
     dataDir: process.env.HTP_DATA_DIR,
     appRoot: process.env.HTP_APP_ROOT,
-    logLevel: process.env.HTP_LOG_LEVEL === 'debug' ? 'debug' : process.env.HTP_LOG_LEVEL === 'warn' ? 'warn' : 'info',
+    logLevel: configuredLogLevel(),
     chatGptAccess: parentPort ? requestChatGptAccess : undefined,
     providerApiKey: parentPort ? (provider) => providerKeys.get(provider) : undefined,
 }).catch((error: unknown) => {
@@ -82,11 +89,27 @@ const runtime = await startRuntime({
 
 report({ type: 'ready', port: runtime.port, url: runtime.url });
 
+let shuttingDown = false;
+
+function shutdownAndExit(): void {
+    if (shuttingDown) {
+        return;
+    }
+    shuttingDown = true;
+    void runtime.shutdown().then(
+        () => process.exit(0),
+        (error: unknown) => {
+            console.error('[htp] Runtime shutdown failed:', error);
+            process.exit(1);
+        },
+    );
+}
+
 parentPort?.on('message', (event) => {
     const message = event.data as { type?: string; keys?: Record<string, string> } | undefined;
     const type = message?.type;
     if (type === 'shutdown') {
-        void runtime.shutdown().then(() => process.exit(0));
+        shutdownAndExit();
     } else if (type === 'chatgpt-changed') {
         runtime.refreshChatGptModels();
     } else if (type === 'provider-keys' && message?.keys) {
@@ -95,10 +118,10 @@ parentPort?.on('message', (event) => {
     }
 });
 parentPort?.once('disconnect', () => {
-    void runtime.shutdown().then(() => process.exit(0));
+    shutdownAndExit();
 });
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => {
-        void runtime.shutdown().then(() => process.exit(0));
+        shutdownAndExit();
     });
 }

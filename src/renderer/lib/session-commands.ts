@@ -39,11 +39,15 @@ export async function runGoalCommand(
     session: SessionConnection | undefined,
     args: string,
 ): Promise<void> {
-    const [verb] = args.split(/\s/, 1);
-    const action = /^(edit|status|pause|resume|clear)$/i.test(verb) ? verb.toLowerCase() : 'set';
+    const [verb] = args.split(/\s/u, 1);
+    const lowerVerb = verb.toLowerCase();
+    const action = /^(edit|status|pause|resume|clear)$/u.test(lowerVerb) ? lowerVerb : 'set';
     const value = action === 'set' ? args : args.slice(verb.length).trim();
     if (action !== 'set' && action !== 'edit' && value) {
         app.toast('info', `/goal ${action} takes no arguments.`);
+        return;
+    }
+    if (session && args && action !== 'status' && app.state.sessionActions.has(session.threadId)) {
         return;
     }
     const current = session && (await app.api.goal(session.threadId, session.workspacePath));
@@ -73,6 +77,10 @@ export async function runGoalCommand(
         }
         return;
     }
+    // The initial read can outlive the start of an archive, restore, or delete action.
+    if (session && app.state.sessionActions.has(session.threadId)) {
+        return;
+    }
     if (action !== 'set' && !current) {
         app.toast('info', 'This conversation has no goal.');
         return;
@@ -83,16 +91,15 @@ export async function runGoalCommand(
         }
         const goal = await app.api.goal(session.threadId, session.workspacePath, { action });
         session.view.set({ goal });
-        app.toast(
-            'success',
-            goal
-                ? goal.status === 'paused'
-                    ? 'Goal paused'
-                    : goal.status === 'done'
-                      ? 'Goal already completed'
-                      : 'Goal resumed'
-                : 'Goal cleared',
-        );
+        let message = 'Goal cleared';
+        if (goal?.status === 'paused') {
+            message = 'Goal paused';
+        } else if (goal?.status === 'done') {
+            message = 'Goal already completed';
+        } else if (goal) {
+            message = 'Goal resumed';
+        }
+        app.toast('success', message);
         return;
     }
     const objective =
@@ -113,7 +120,7 @@ export async function runGoalCommand(
     }
     const created = session ? undefined : await app.newSession();
     const threadId = session?.threadId ?? created?.id;
-    if (threadId) {
+    if (threadId && !app.state.sessionActions.has(threadId)) {
         const goal = await app.api.goal(threadId, session?.workspacePath ?? created?.workspacePath, {
             action: action === 'edit' ? 'edit' : 'set',
             objective,
@@ -194,12 +201,14 @@ async function saveTranscript(filename: string, content: string, format: 'md' | 
     if (window.htp) {
         return window.htp.saveTranscript(filename, content);
     }
-    const type =
-        format === 'json'
-            ? 'application/json;charset=utf-8'
-            : format === 'jsonl'
-              ? 'application/jsonl;charset=utf-8'
-              : 'text/markdown;charset=utf-8';
+    let type;
+    if (format === 'json') {
+        type = 'application/json;charset=utf-8';
+    } else if (format === 'jsonl') {
+        type = 'application/jsonl;charset=utf-8';
+    } else {
+        type = 'text/markdown;charset=utf-8';
+    }
     const url = URL.createObjectURL(new Blob([content], { type }));
     const link = document.createElement('a');
     link.href = url;
@@ -219,32 +228,6 @@ function clearCommandProgress(app: AppController, threadId: string): void {
     });
 }
 
-/** Shared by slash commands and direct controls, including duplicate suppression while a result dialog is open. */
-export async function runSessionCommand(
-    app: AppController,
-    session: SessionConnection,
-    name: (typeof SESSION_COMMANDS)[number]['id'],
-    args: string,
-): Promise<void> {
-    let pending = pendingCommands.get(app);
-    if (!pending) {
-        pending = new Set();
-        pendingCommands.set(app, pending);
-    }
-    if (pending.has(session.threadId)) {
-        return;
-    }
-    pending.add(session.threadId);
-    const progress = SESSION_COMMANDS.find((command) => command.id === name)!.progress;
-    app.set((state) => ({ commandProgress: new Map(state.commandProgress).set(session.threadId, progress) }));
-    try {
-        await executeSessionCommand(app, session, name, args);
-    } finally {
-        pending.delete(session.threadId);
-        clearCommandProgress(app, session.threadId);
-    }
-}
-
 async function executeSessionCommand(
     app: AppController,
     session: SessionConnection,
@@ -260,7 +243,9 @@ async function executeSessionCommand(
         }
         const snapshot = await app.api.contextSnapshot(threadId, workspacePath);
         clearCommandProgress(app, threadId);
-        void session.refreshContextWindow();
+        if (!app.state.sessionActions.has(threadId)) {
+            void session.refreshContextWindow();
+        }
         const json = `${JSON.stringify(snapshot, null, 2)}\n`;
         if (action === 'save') {
             if (await saveTranscript(`context-${threadId}.json`, json, 'json')) {
@@ -301,7 +286,9 @@ async function executeSessionCommand(
     }
     if (name === '/compact') {
         const { compacted } = await app.api.compactConversation(threadId, workspacePath);
-        await session.refreshContextWindow();
+        if (!app.state.sessionActions.has(threadId)) {
+            await session.refreshContextWindow();
+        }
         app.toast('success', compacted ? 'Conversation compacted' : 'No new context to compact');
         return;
     }
@@ -324,7 +311,7 @@ async function executeSessionCommand(
         }
         return;
     }
-    if (name === '/export' && /^debug$/i.test(args)) {
+    if (name === '/export' && /^debug$/iu.test(args)) {
         const consent = await app.confirm({
             title: 'Export sensitive session diagnostics?',
             message:
@@ -337,7 +324,7 @@ async function executeSessionCommand(
         }
         const bundle = await app.api.sessionDiagnostics(threadId, workspacePath);
         const content = `${JSON.stringify(bundle, null, 2)}\n`;
-        const filename = `session-${threadId.replace(/[^a-z0-9_-]/gi, '-').slice(0, 80)}-debug.json`;
+        const filename = `session-${threadId.replace(/[^a-zA-Z0-9_-]/gu, (match) => '-'.repeat(match.length)).slice(0, 80)}-debug.json`;
         if (await saveTranscript(filename, content, 'json')) {
             app.toast(
                 'success',
@@ -358,15 +345,19 @@ async function executeSessionCommand(
         return;
     }
     const title =
-        app.state.sessions.find(({ id }) => id === threadId)?.title.replace(/[\r\n]+/g, ' ') ?? 'Conversation';
-    const selectJsonl = /^jsonl$/i.test(args);
+        app.state.sessions.find(({ id }) => id === threadId)?.title.replace(/[\r\n]+/gu, ' ') ?? 'Conversation';
+    const selectJsonl = args.toLowerCase() === 'jsonl';
     const filenameHint = selectJsonl ? '' : args;
-    const format = selectJsonl || /\.jsonl$/i.test(filenameHint) ? 'jsonl' : 'md';
+    const format = selectJsonl || filenameHint.toLowerCase().endsWith('.jsonl') ? 'jsonl' : 'md';
     const system = format === 'jsonl' ? await app.api.recordedSystemPrompt(threadId, workspacePath) : [];
-    const content =
-        format === 'jsonl'
-            ? [...system, ...messages].map((message) => `${JSON.stringify(message)}\n`).join('')
-            : `${[`# ${title}`, ...markdownTurns(messages).map(({ role, text }) => `## ${role}\n\n${text}`)].join('\n\n')}\n`;
+    let content;
+    if (format === 'jsonl') {
+        content = [...system, ...messages].map((message) => `${JSON.stringify(message)}\n`).join('');
+    } else {
+        const heading = `# ${title}`;
+        const turns = markdownTurns(messages).map(({ role, text }) => `## ${role}\n\n${text}`);
+        content = `${[heading, ...turns].join('\n\n')}\n`;
+    }
     const choice = filenameHint
         ? 'save'
         : await app.choose({
@@ -382,11 +373,44 @@ async function executeSessionCommand(
         await copyText(content);
         app.toast('success', 'Conversation copied to clipboard', detail);
     } else if (choice === 'save') {
-        const filename = (filenameHint || title).replace(/[<>:"/\\|?*]/g, '-').slice(0, 120);
+        const filename = (filenameHint || title).replace(/[<>:"/\\|?*]/gu, '-').slice(0, 120);
         const extension = `.${format}`;
         const suggestedName = filename.toLowerCase().endsWith(extension) ? filename : `${filename}${extension}`;
         if (await saveTranscript(suggestedName, content, format)) {
             app.toast('success', 'Conversation exported', detail);
         }
+    }
+}
+
+/** Shared by slash commands and direct controls, including duplicate suppression while a result dialog is open. */
+export async function runSessionCommand(
+    app: AppController,
+    session: SessionConnection,
+    name: (typeof SESSION_COMMANDS)[number]['id'],
+    args: string,
+): Promise<void> {
+    // Recap also reserves the conversation for model work. Snapshot and export reads do not.
+    if (
+        app.state.sessionActions.has(session.threadId) &&
+        (name === '/compact' || name === '/recap' || name === '/daybreak')
+    ) {
+        return;
+    }
+    let pending = pendingCommands.get(app);
+    if (!pending) {
+        pending = new Set();
+        pendingCommands.set(app, pending);
+    }
+    if (pending.has(session.threadId)) {
+        return;
+    }
+    pending.add(session.threadId);
+    const progress = SESSION_COMMANDS.find((command) => command.id === name)!.progress;
+    app.set((state) => ({ commandProgress: new Map(state.commandProgress).set(session.threadId, progress) }));
+    try {
+        await executeSessionCommand(app, session, name, args);
+    } finally {
+        pending.delete(session.threadId);
+        clearCommandProgress(app, session.threadId);
     }
 }

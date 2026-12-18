@@ -8,8 +8,22 @@ import { type ObserverMessageTransform, skillResultRedactor } from '@mastra/memo
 import { z } from 'zod';
 
 const SKILLS_GUIDANCE_ID = 'htp-skills-guidance';
-const GUIDANCE =
-    'When a skill matches the task, load it with `skill` by name unless its instructions are already available in the current context or loaded-skills snapshot. If names collide, pass the listed location as the name. Use `skill_read` for supporting files that are not already available. Reuse unchanged loaded instructions while continuing a task, including after a summary or automatic continuation. Applying a skill to each operation means checking that operation against its rules; it does not mean loading the skill again. Reload when instructions are unavailable, the source changed, or the user explicitly requests a fresh read. After loading the required guidance, perform the next task action instead of repeating preparation.';
+import { LOADED_SKILLS_NOTICE, SKILLS_GUIDANCE } from './prompts/guidance.js';
+
+type StateSignalInput = Omit<ComputeStateSignalArgs, 'activeStateSignals'> & {
+    activeStateSignals?: ComputeStateSignalArgs['activeStateSignals'] | null;
+};
+type StoredMessageContent = Parameters<ObserverMessageTransform>[0]['messages'][number]['content'];
+
+function storedMessageParts(content: Partial<StoredMessageContent>) {
+    return content.parts ?? [];
+}
+
+function mapStoredParts<T>(parts: T[], project: (part: T, index: number) => T): T[];
+function mapStoredParts<T>(parts: T[] | null | undefined, project: (part: T, index: number) => T): T[] | undefined;
+function mapStoredParts<T>(parts: T[] | null | undefined, project: (part: T, index: number) => T): T[] | undefined {
+    return parts?.map(project);
+}
 
 const MAX_ENTRIES = 32;
 const MAX_CHARACTERS = 64_000;
@@ -33,6 +47,60 @@ const skillStateSchema = z.object({
     }),
 });
 const redactSkillResults = skillResultRedactor({ toolNames: ['skill', 'skill_read'] });
+
+function entryOf(toolName: string, args: unknown, result: unknown): Entry | undefined {
+    // Missing skills/files are returned as strings by Mastra, rather than thrown errors.
+    if (
+        typeof result !== 'string' ||
+        /^(?:Skill ".*" not found\.|File ".*" (?:not found in skill|has \d+ lines)|Binary file:)/su.test(result)
+    ) {
+        return undefined;
+    }
+    let input;
+    if (toolName === 'skill') {
+        input = args;
+    } else if (toolName === 'skill_read' && args && typeof args === 'object') {
+        input = { ...args, name: (args as { skillName?: unknown }).skillName };
+    } else {
+        input = undefined;
+    }
+    const parsed = entrySchema.safeParse(input);
+    return parsed.success ? parsed.data : undefined;
+}
+
+function keyOf(entry: Entry): string {
+    return JSON.stringify([entry.name, entry.path, entry.startLine, entry.endLine]);
+}
+
+function digestOf(content: string): string {
+    return createHash('sha256').update(content).digest('hex');
+}
+
+export const skillsGuidance: InputProcessor = {
+    id: SKILLS_GUIDANCE_ID,
+    processLLMRequest({ prompt }) {
+        // Keep Mastra's catalog and file aliases. Replace only its guidance immediately after the catalog.
+        const index = prompt.findIndex((message, index) => {
+            const previous = index > 0 ? prompt[index - 1] : undefined;
+            return (
+                previous?.role === 'system' &&
+                previous.content.startsWith('# Available Skills\n\n') &&
+                message.role === 'system' &&
+                message.content.startsWith(
+                    'IMPORTANT: Skills are NOT tools. Do not call skill names directly as tool names.',
+                )
+            );
+        });
+        if (index < 0) {
+            return undefined;
+        }
+        return {
+            prompt: prompt.map((message, position) =>
+                position === index && message.role === 'system' ? { ...message, content: SKILLS_GUIDANCE } : message,
+            ),
+        };
+    },
+};
 
 /** The worker retains instructions separately; observe task facts rather than duplicate skill text. */
 export function projectObservationSkills(input: Parameters<ObserverMessageTransform>[0], selection?: unknown) {
@@ -96,10 +164,11 @@ export function projectObservationSkills(input: Parameters<ObserverMessageTransf
             ) {
                 return [];
             }
-            if (
-                message.role !== 'assistant' ||
-                (!message.content.parts?.some(eligiblePart) && !message.content.toolInvocations?.some(eligible))
-            ) {
+            if (message.role !== 'assistant') {
+                return [message];
+            }
+            const content: Partial<typeof message.content> = message.content;
+            if (!content.parts?.some(eligiblePart) && !content.toolInvocations?.some(eligible)) {
                 return [message];
             }
             const projected = redactSkillResults({ ...input, messages: [message] })?.messages[0];
@@ -113,7 +182,7 @@ export function projectObservationSkills(input: Parameters<ObserverMessageTransf
                     ...projected,
                     content: {
                         ...projected.content,
-                        parts: projected.content.parts?.map((part, index) => {
+                        parts: mapStoredParts(projected.content.parts, (part, index) => {
                             const original = message.content.parts[index];
                             return eligiblePart(original) ? part : original;
                         }),
@@ -185,38 +254,14 @@ interface ReadTool {
     execute: (input: unknown, context: { requestContext?: RequestContext }) => Promise<unknown>;
 }
 
-function entryOf(toolName: string, args: unknown, result: unknown): Entry | undefined {
-    // Missing skills/files are returned as strings by Mastra, rather than thrown errors.
-    if (
-        typeof result !== 'string' ||
-        /^(?:Skill ".*" not found\.|File ".*" (?:not found in skill|has \d+ lines)|Binary file:)/s.test(result)
-    ) {
-        return undefined;
-    }
-    const input =
-        toolName === 'skill'
-            ? args
-            : toolName === 'skill_read' && args && typeof args === 'object'
-              ? { ...args, name: (args as { skillName?: unknown }).skillName }
-              : undefined;
-    const parsed = entrySchema.safeParse(input);
-    return parsed.success ? parsed.data : undefined;
-}
-
-function keyOf(entry: Entry): string {
-    return JSON.stringify([entry.name, entry.path, entry.startLine, entry.endLine]);
-}
-
-function digestOf(content: string): string {
-    return createHash('sha256').update(content).digest('hex');
-}
-
 function sectionOf(entry: Entry, content: string): string {
     const range =
         entry.startLine !== undefined || entry.endLine !== undefined
             ? ` (lines ${entry.startLine ?? 'start'}-${entry.endLine ?? 'end'})`
             : '';
-    return `### ${entry.name}${entry.path ? `: ${entry.path}${range}` : ''}\n\n${content}`;
+    const name = entry.name;
+    const path = entry.path ? `: ${entry.path}${range}` : '';
+    return `### ${name}${path}\n\n${content}`;
 }
 
 function mergeDigests(...digests: string[][]): string[] {
@@ -229,11 +274,11 @@ function mergeAliases(...aliases: (string[] | undefined)[]): string[] {
 
 /** Retain only guidance actually read, using Mastra's durable, thread-scoped state lane. */
 export class SkillsGuidanceProcessor implements Processor {
-    readonly id = SKILLS_GUIDANCE_ID;
+    public readonly id = SKILLS_GUIDANCE_ID;
 
-    constructor(private readonly skills: () => Promise<WorkspaceSkills>) {}
+    public constructor(private readonly skills: () => Promise<WorkspaceSkills>) {}
 
-    async processToolResult({ toolName, args, result, state, requestContext }: ProcessToolResultArgs) {
+    public async processToolResult({ toolName, args, result, state, requestContext }: ProcessToolResultArgs) {
         const entry = entryOf(toolName, args, result);
         if (entry) {
             const registry = await this.skills();
@@ -255,7 +300,8 @@ export class SkillsGuidanceProcessor implements Processor {
             if (sectionOf(canonical, result as string).length > MAX_CHARACTERS) {
                 return;
             }
-            const pending = (state.pending ??= []) as RetainedEntry[];
+            state.pending ??= [];
+            const pending = state.pending as RetainedEntry[];
             const prior = pending.find((item) => keyOf(item) === keyOf(canonical));
             const retained = {
                 ...canonical,
@@ -269,7 +315,7 @@ export class SkillsGuidanceProcessor implements Processor {
         }
     }
 
-    async computeStateSignal(args: ComputeStateSignalArgs) {
+    public async computeStateSignal(args: StateSignalInput) {
         const priorProjection = args.state.retentionProjection as RetentionProjection | undefined;
         delete args.state.retentionProjection;
         const previous = snapshotSchema.safeParse(args.lastSnapshot?.metadata?.loadedSkills);
@@ -284,7 +330,7 @@ export class SkillsGuidanceProcessor implements Processor {
             if (message.role !== 'assistant') {
                 continue;
             }
-            for (const part of message.content.parts ?? []) {
+            for (const part of storedMessageParts(message.content)) {
                 if (part.type === 'tool-invocation' && part.toolInvocation.state === 'result') {
                     const invocation = part.toolInvocation;
                     const entry = entryOf(invocation.toolName, invocation.args, invocation.result);
@@ -437,10 +483,7 @@ export class SkillsGuidanceProcessor implements Processor {
             }
         }
         const ordered = [...retained].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
-        const contents = [
-            '# Loaded skills\n\nThis snapshot replaces earlier retained skill context. Reuse these already loaded instructions and file excerpts within each skill’s scope. Current versions below supersede earlier successful reads of the same entries. Apply their rules to the next task action without rereading. Only the sections below are retained; load other required guidance when needed.',
-            ...ordered.map((entry) => sections.get(keyOf(entry))),
-        ].join('\n\n');
+        const contents = [LOADED_SKILLS_NOTICE, ...ordered.map((entry) => sections.get(keyOf(entry)))].join('\n\n');
         const projectionEntries = new Map(retained.map((entry) => [keyOf(entry), entry]));
         // Keep durable metadata bounded. Older, already-verified versions can still
         // be compacted when their proof is available in this request or a native
@@ -460,7 +503,7 @@ export class SkillsGuidanceProcessor implements Processor {
                     if (message.role !== 'assistant') {
                         continue;
                     }
-                    for (const part of message.content.parts ?? []) {
+                    for (const part of storedMessageParts(message.content)) {
                         if (part.type === 'tool-invocation' && part.toolInvocation.state === 'result') {
                             const invocation = part.toolInvocation;
                             if (entryOf(invocation.toolName, invocation.args, invocation.result)) {
@@ -513,7 +556,7 @@ export class SkillsGuidanceProcessor implements Processor {
     }
 
     /** Keep the complete replacement in the live window without deleting the stored audit trail. */
-    #pruneSnapshots(args: ComputeStateSignalArgs, keepId?: string): void {
+    #pruneSnapshots(args: StateSignalInput, keepId?: string): void {
         const superseded = (args.activeStateSignals ?? [])
             .filter((signal) => {
                 const state = signal.metadata?.state;
@@ -530,16 +573,18 @@ export class SkillsGuidanceProcessor implements Processor {
         }
     }
 
-    processLLMRequest: NonNullable<InputProcessor['processLLMRequest']> = async (args) => {
+    public processLLMRequest: NonNullable<InputProcessor['processLLMRequest']> = async (args) => {
         const guidance = await skillsGuidance.processLLMRequest!(args);
         const prompt = guidance?.prompt ?? args.prompt;
-        const retention = args.state?.retentionProjection as RetentionProjection | undefined;
+        // Some callers do not provide per-run processor state.
+        const request: Partial<typeof args> = args;
+        const retention = request.state?.retentionProjection as RetentionProjection | undefined;
         if (!retention?.entries.size) {
             return guidance;
         }
         // The installed Mastra version renders the native state signal as a user text part.
         // Only compact results if the complete replacement is actually present in this request.
-        const snapshot = `<state>${retention.contents.replace(/<\/state\s*>/gi, (tag) => tag.replaceAll('<', '&lt;').replaceAll('>', '&gt;'))}</state>`;
+        const snapshot = `<state>${retention.contents.replace(/<\/[sS][tT][aA][tT][eE]\s*>/gu, (tag) => tag.replaceAll('<', '&lt;').replaceAll('>', '&gt;'))}</state>`;
         if (
             !prompt.some(
                 (message) =>
@@ -560,15 +605,16 @@ export class SkillsGuidanceProcessor implements Processor {
             }
         }
         const identities = new Map<string, Promise<string | undefined>>();
-        let changed = false;
         const compacted = await Promise.all(
             prompt.map(async (message) => {
                 if (message.role !== 'tool') {
-                    return message;
+                    return { message, changed: false };
                 }
                 const content = await Promise.all(
                     message.content.map(async (part) => {
-                        if (part.type !== 'tool-result' || part.output.type !== 'text') {
+                        // Preserve unfamiliar provider parts even when the SDK type only lists tool results here.
+                        const toolPart: { type: string } = part;
+                        if (toolPart.type !== 'tool-result' || part.output.type !== 'text') {
                             return part;
                         }
                         const call = calls.get(part.toolCallId);
@@ -592,39 +638,17 @@ export class SkillsGuidanceProcessor implements Processor {
                         if (!retained || !retained.digests?.includes(digestOf(part.output.value))) {
                             return part;
                         }
-                        changed = true;
                         return { ...part, output: { type: 'text' as const, value: 'See loaded-skills snapshot.' } };
                     }),
                 );
-                return { ...message, content };
+                return {
+                    message: { ...message, content },
+                    changed: content.some((part, index) => part !== message.content[index]),
+                };
             }),
         );
-        return changed ? { prompt: compacted } : guidance;
+        return compacted.some((entry) => entry.changed)
+            ? { prompt: compacted.map((entry) => entry.message) }
+            : guidance;
     };
 }
-
-export const skillsGuidance: InputProcessor = {
-    id: SKILLS_GUIDANCE_ID,
-    processLLMRequest({ prompt }) {
-        // Keep Mastra's catalog and file aliases. Replace only its guidance immediately after the catalog.
-        const index = prompt.findIndex((message, index) => {
-            const previous = prompt[index - 1];
-            return (
-                previous?.role === 'system' &&
-                previous.content.startsWith('# Available Skills\n\n') &&
-                message.role === 'system' &&
-                message.content.startsWith(
-                    'IMPORTANT: Skills are NOT tools. Do not call skill names directly as tool names.',
-                )
-            );
-        });
-        if (index < 0) {
-            return undefined;
-        }
-        return {
-            prompt: prompt.map((message, position) =>
-                position === index && message.role === 'system' ? { ...message, content: GUIDANCE } : message,
-            ),
-        };
-    },
-};

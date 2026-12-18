@@ -11,13 +11,14 @@ export class TelegramProgress {
     #updateQueued = false;
     #activity = '';
 
-    constructor(private readonly post: TelegramReply) {}
+    public constructor(private readonly post: TelegramReply) {}
 
-    reply(message: AdapterPostableMessage): void {
-        this.#replies = this.#replies.then(() => this.post(message));
+    public reply(message: AdapterPostableMessage): void {
+        // The delivery callback reports failures; keep the queue usable for later replies.
+        this.#replies = this.#replies.then(() => this.post(message)).catch(() => undefined);
     }
 
-    working(activity: string): void {
+    public working(activity: string): void {
         this.#activity = activity;
         if (this.#timer) {
             return;
@@ -33,6 +34,8 @@ export class TelegramProgress {
                     if (this.#timer === timer) {
                         await this.post(`Still working. ${this.#activity}`);
                     }
+                } catch {
+                    // Delivery failures must not block the result queued behind this update.
                 } finally {
                     this.#updateQueued = false;
                 }
@@ -42,7 +45,7 @@ export class TelegramProgress {
         this.#timer = timer;
     }
 
-    pause(): void {
+    public pause(): void {
         clearInterval(this.#timer);
         this.#timer = undefined;
     }

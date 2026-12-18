@@ -9,6 +9,7 @@ import { GOAL_RECOVERY_CONTEXT } from './goal-progress.js';
 import { scopeOf } from './hook-events.js';
 import { FORKED_SUBAGENT } from './subagent-depth.js';
 import { TOOL } from './tools.js';
+import { TASK_COMPLETION_GUIDANCE } from './prompts/progress.js';
 
 const TASK_WRITES = new Set<string>([TOOL.taskWrite, TOOL.taskUpdate, TOOL.taskComplete]);
 interface CompletionState {
@@ -16,13 +17,15 @@ interface CompletionState {
     touched: boolean;
     reviewed: boolean;
 }
+type OutputStepInput = Omit<ProcessOutputStepArgs, 'retryCount'> & { retryCount?: number | null };
 
 /** A one-shot review of fresh unfinished task claims, not a second goal judge or an unconditional continuation loop. */
 export class TaskCompletionProcessor implements Processor {
-    readonly id = 'htp-task-completion';
+    public readonly id = 'htp-task-completion';
 
     private stateOf({ state, messages }: Pick<ProcessInputStepArgs, 'state' | 'messages'>): CompletionState {
-        const current = (state.completion ??= { touched: false, reviewed: false }) as CompletionState;
+        state.completion ??= { touched: false, reviewed: false };
+        const current = state.completion as CompletionState;
         const user = messages.findLast(
             (message) =>
                 message.id !== 'om-continuation' &&
@@ -38,12 +41,12 @@ export class TaskCompletionProcessor implements Processor {
         return current;
     }
 
-    processInputStep(args: ProcessInputStepArgs) {
+    public processInputStep(args: ProcessInputStepArgs) {
         this.stateOf(args);
         return args.messageList;
     }
 
-    processToolResult(args: ProcessToolResultArgs) {
+    public processToolResult(args: ProcessToolResultArgs) {
         const state = this.stateOf(args);
         if (
             TASK_WRITES.has(args.toolName) &&
@@ -58,7 +61,7 @@ export class TaskCompletionProcessor implements Processor {
         return args.messageList;
     }
 
-    processOutputStep(args: ProcessOutputStepArgs) {
+    public processOutputStep(args: OutputStepInput) {
         const state = this.stateOf(args);
         const scope = scopeOf(args.requestContext);
         if (
@@ -84,10 +87,7 @@ export class TaskCompletionProcessor implements Processor {
         state.reviewed = true;
         return args.abort(
             [
-                'Completion review: tasks updated during this user turn are still open.',
-                'Compare the latest user request with the task claims below before ending. Continue the next actionable authorized requirement when it remains undone.',
-                'If the user changed scope, the actual request is satisfied, or required work is genuinely blocked, report that accurately. Identify a concrete missing prerequisite or remaining gap when blocked; do not invent work, permissions, verification requirements, or successful results.',
-                'Task statuses are planning claims, not proof. Do not mark tasks complete merely to end the run. This review does not renew execution budgets.',
+                ...TASK_COMPLETION_GUIDANCE,
                 JSON.stringify({
                     incomplete: incomplete.length,
                     claims: incomplete.slice(0, 8).map((task) => ({

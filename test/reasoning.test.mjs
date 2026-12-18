@@ -36,9 +36,10 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             }
         }
     });
-    const reasoningModel = 'chatgpt/gpt-5';
+    const reasoningModel = 'chatgpt/gpt-5.1';
     const otherModel = 'chatgpt/gpt-4o';
     const requests = [];
+    const sessionIds = [];
     const daybreakHeaders = [];
     await mkdir(join(dataDir, 'agents'));
     await writeFile(
@@ -63,7 +64,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         if (target.href === 'https://api.openai.com/v1/models') {
             return Response.json({
                 models: [
-                    { slug: 'gpt-5', display_name: 'GPT-5', visibility: 'list' },
+                    { slug: 'gpt-5.1', display_name: 'GPT-5.1', visibility: 'list' },
                     { slug: 'gpt-4o', display_name: 'GPT-4o', visibility: 'list' },
                     { slug: 'gpt-6-sol', display_name: 'GPT-6 Sol', visibility: 'list' },
                 ],
@@ -72,14 +73,50 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         if (target.href === 'https://api.openai.com/v1/responses') {
             const request = JSON.parse(init.body);
             requests.push(request);
+            sessionIds.push(new Headers(init.headers).get('session-id'));
             daybreakHeaders.push(new Headers(init.headers).get('x-htp-daybreak-blue'));
             const last = request.input?.at(-1);
+            if (last?.role === 'user' && JSON.stringify(last.content).includes('List fixture models')) {
+                const item = {
+                    type: 'function_call',
+                    id: 'fc_models',
+                    call_id: 'call_models',
+                    name: 'list_subagent_models',
+                    arguments: JSON.stringify({ query: 'chatgpt/gpt-5.1' }),
+                };
+                return streamed([
+                    { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+                    { type: 'response.output_item.done', output_index: 0, item: { ...item, status: 'completed' } },
+                    { type: 'response.completed', response: {} },
+                ]);
+            }
+            if (last?.role === 'user' && JSON.stringify(last.content).includes('Delegate invalid display name')) {
+                const item = {
+                    type: 'function_call',
+                    id: 'fc_invalid_model',
+                    call_id: 'call_invalid_model',
+                    name: 'subagent',
+                    arguments: JSON.stringify({
+                        agentType: 'explore',
+                        task: 'Say hello',
+                        modelId: 'GPT-6 Luna',
+                        reasoningEffort: 'low',
+                    }),
+                };
+                return streamed([
+                    { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+                    { type: 'response.output_item.done', output_index: 0, item: { ...item, status: 'completed' } },
+                    { type: 'response.completed', response: {} },
+                ]);
+            }
             const delegation =
                 last?.role === 'user' &&
-                /Delegate fixture (fresh|forked|allowlisted)/.exec(JSON.stringify(last.content));
+                /Delegate fixture (fresh|forked-fallback|forked-failure|forked|allowlisted)/.exec(
+                    JSON.stringify(last.content),
+                );
             if (delegation) {
                 const kind = delegation[1];
-                const forked = kind === 'forked';
+                const forked = kind.startsWith('forked');
                 const item = {
                     type: 'function_call',
                     id: `fc_reasoning_${kind}`,
@@ -88,7 +125,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                     arguments: JSON.stringify({
                         agentType: forked ? 'agent:fixture-worker' : 'generic',
                         task: `Reasoning fixture assignment for ${kind}`,
-                        reasoningEffort: 'low',
+                        ...(kind === 'forked-fallback' ? {} : { reasoningEffort: 'low' }),
                         ...(forked && { forked: true, modelId: otherModel }),
                     }),
                 };
@@ -97,6 +134,9 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                     { type: 'response.output_item.done', output_index: 0, item: { ...item, status: 'completed' } },
                     { type: 'response.completed', response: {} },
                 ]);
+            }
+            if (last?.role === 'user' && JSON.stringify(last.content).includes('assignment for forked-failure')) {
+                return Response.json({ error: { message: 'Fixture rejected the forked request' } }, { status: 400 });
             }
             const id = `message_${requests.length}`;
             return streamed([
@@ -165,7 +205,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                     env: ['OPENAI_API_KEY'],
                     npm: '@ai-sdk/openai',
                     api: 'https://api.openai.com/v1',
-                    models: { 'gpt-5': {}, 'gpt-6-sol': {} },
+                    models: { 'gpt-5.1': {}, 'gpt-6-sol': {} },
                 },
                 anthropic: {
                     env: ['ANTHROPIC_API_KEY'],
@@ -181,7 +221,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 'zai-coding-plan': {
                     env: ['ZHIPU_API_KEY'],
                     api: 'https://api.z.ai/api/coding/paas/v4',
-                    models: { 'glm-5.2': {} },
+                    models: { 'glm-5.3': {} },
                 },
                 google: {
                     env: ['GOOGLE_API_KEY'],
@@ -221,7 +261,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
 
     const { models } = await (await call('models')).json();
     assert.deepEqual(models.find(({ id }) => id === reasoningModel)?.reasoningEfforts, [
-        'minimal',
+        'none',
         'low',
         'medium',
         'high',
@@ -238,7 +278,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
 
     const response = await call('sessions', 'POST', {
         modelId: reasoningModel,
-        reasoning: { modelId: reasoningModel, effort: 'minimal' },
+        reasoning: { modelId: reasoningModel, effort: 'low' },
     });
     assert.equal(response.status, 200);
     const created = await response.json();
@@ -249,6 +289,11 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         .session(created.id);
     closeSession = () => controller.deleteSession({ sessionId: created.id });
     let session = await WorkspaceManager.resume(workspace, created.id);
+    const delegationResult = async (kind) =>
+        (await messages.listMessages(created.id))
+            .flatMap(({ content }) => content.parts)
+            .find(({ toolInvocation }) => toolInvocation?.toolCallId === `call_reasoning_${kind}`)?.toolInvocation
+            .result;
     async function requestFor(content, expectedModel) {
         const count = requests.length;
         await session.sendMessage({ content, untilIdle: true });
@@ -263,7 +308,30 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         assert.equal(request.reasoning?.effort ?? request.output_config?.effort, expectedEffort);
     }
 
-    await send('First fixture prompt', 'gpt-5', 'minimal');
+    await session.sendMessage({ content: 'List fixture models', untilIdle: true });
+    const discovery = (await messages.listMessages(created.id))
+        .flatMap(({ content }) => content.parts)
+        .find(({ toolInvocation }) => toolInvocation?.toolCallId === 'call_models')?.toolInvocation.result;
+    assert.equal(discovery.currentModelId, reasoningModel);
+    assert.deepEqual(discovery.models.find(({ id }) => id === reasoningModel)?.reasoningEfforts, [
+        'none',
+        'low',
+        'medium',
+        'high',
+    ]);
+    assert.equal(
+        discovery.models.some(({ id }) => id === otherModel),
+        false,
+    );
+
+    await session.sendMessage({ content: 'Delegate invalid display name', untilIdle: true });
+    const invalidModel = (await messages.listMessages(created.id))
+        .flatMap(({ content }) => content.parts)
+        .find(({ toolInvocation }) => toolInvocation?.toolCallId === 'call_invalid_model')?.toolInvocation.result;
+    assert.equal(invalidModel.isError, true);
+    assert.match(invalidModel.content, /provider-qualified ID/);
+
+    await send('First fixture prompt', 'gpt-5.1', 'low');
     const change = (modelId, effort) => call(`sessions/${created.id}/reasoning`, 'PUT', { modelId, effort });
     assert.equal((await change(reasoningModel, 'high')).status, 200);
     assert.equal((await change(reasoningModel, 'xhigh')).status, 400);
@@ -273,7 +341,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         modelId: reasoningModel,
         effort: 'high',
     });
-    await send('Resumed fixture prompt', 'gpt-5', 'high');
+    await send('Resumed fixture prompt', 'gpt-5.1', 'high');
 
     for (const kind of ['fresh', 'forked', 'allowlisted']) {
         await context.test(`${kind} subagent uses the requested effort and stores its own token usage`, async () => {
@@ -281,27 +349,49 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 await session.mode.switch({ modeId: 'agent:fixture-delegator' });
             }
             const start = requests.length;
-            await session.sendMessage({ content: `Delegate fixture ${kind}`, untilIdle: true });
+            const calls = [];
+            const unsubscribe = session.subscribe((event) => {
+                if (event.type === 'subagent_start') {
+                    calls.push(event.toolCallId);
+                }
+            });
+            try {
+                await session.sendMessage({ content: `Delegate fixture ${kind}`, untilIdle: true });
+            } finally {
+                unsubscribe();
+            }
+            assert.deepEqual(calls, [`call_reasoning_${kind}`]);
             const sent = requests.slice(start);
             const tool = sent[0]?.tools
                 ?.flatMap((entry) => (entry.type === 'namespace' ? entry.tools : [entry]))
                 .find(({ name }) => name === 'subagent');
             assert.equal(tool?.parameters?.properties?.reasoningEffort?.type, 'string');
+            const discoveryTool = sent[0]?.tools
+                ?.flatMap((entry) => (entry.type === 'namespace' ? entry.tools : [entry]))
+                .find(({ name }) => name === 'list_subagent_models');
+            assert.ok(discoveryTool, `${kind} delegator can discover model IDs`);
             const delegated = sent.find(({ input }) =>
                 input.some(
                     ({ role, content }) =>
                         role === 'user' && JSON.stringify(content).includes(`Reasoning fixture assignment for ${kind}`),
                 ),
             );
-            assert.equal(delegated?.model, 'gpt-5');
+            assert.equal(delegated?.model, 'gpt-5.1');
             assert.equal(delegated?.reasoning?.effort, 'low');
             assert.equal(sent[0].reasoning?.effort, 'high');
             assert.equal(sent.at(-1).reasoning?.effort, 'high');
-            const result = (await messages.listMessages(created.id))
-                .flatMap(({ content }) => content.parts)
-                .filter(({ type }) => type === 'tool-invocation')
-                .find(({ toolInvocation }) => toolInvocation.toolCallId === `call_reasoning_${kind}`)
-                ?.toolInvocation.result;
+            const rootAffinity = sessionIds[start];
+            const childAffinity = sessionIds[start + sent.indexOf(delegated)];
+            assert.match(rootAffinity, /^[a-f0-9]{64}$/);
+            assert.match(childAffinity, /^[a-f0-9]{64}$/);
+            assert.notEqual(
+                childAffinity,
+                rootAffinity,
+                'a fresh or forked delegate must not borrow root-thread affinity',
+            );
+            assert.equal(sessionIds[start + sent.length - 1], rootAffinity, 'the parent loop keeps its own affinity');
+            const result = await delegationResult(kind);
+            assert.equal(result?.subagentUsage?.modelId, reasoningModel);
             assert.deepEqual(result?.subagentUsage?.usage, {
                 promptTokens: 14,
                 completionTokens: 4,
@@ -312,15 +402,47 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     }
     await session.mode.switch({ modeId: 'build' });
 
+    await context.test('a failed fork saves the model that the provider rejected', async () => {
+        await session.sendMessage({ content: 'Delegate fixture forked-failure', untilIdle: true });
+        const result = await delegationResult('forked-failure');
+        assert.equal(result?.isError, true);
+        assert.match(result.content, /Fixture rejected the forked request/);
+        assert.equal(result.subagentUsage?.modelId, reasoningModel);
+    });
+
+    await context.test('a fork with an empty session model uses and saves the default model', async (t) => {
+        const { agent, setDefaultModel } = workspace.built;
+        setDefaultModel(reasoningModel);
+        t.after(() => setDefaultModel(runtime.services.workspaces.defaultModel()));
+        // Simulate an empty context model at the SDK boundary without modifying the stored session.
+        const stream = agent.stream;
+        t.mock.method(agent, 'stream', function (input, options) {
+            const link = options.requestContext.get('controller');
+            options.requestContext.set('controller', { ...link, session: { ...link.session, modelId: '' } });
+            return stream.call(this, input, options);
+        });
+        const start = requests.length;
+        await session.sendMessage({ content: 'Delegate fixture forked-fallback', untilIdle: true });
+        const delegated = requests
+            .slice(start)
+            .find(({ input }) =>
+                JSON.stringify(input.at(-1)?.content ?? '').includes('assignment for forked-fallback'),
+            );
+        const result = await delegationResult('forked-fallback');
+        assert.equal(result?.isError, false, result?.content);
+        assert.equal(delegated?.model, 'gpt-5.1');
+        assert.equal(result.subagentUsage?.modelId, reasoningModel);
+    });
+
     await session.model.switch(otherModel);
     assert.equal((await change(reasoningModel, 'low')).status, 409);
     await send('Different model fixture prompt', 'gpt-4o', undefined);
 
     await session.model.switch(reasoningModel);
     assert.equal((await change(reasoningModel, null)).status, 200);
-    await send('Default effort fixture prompt', 'gpt-5', undefined);
+    await send('Default effort fixture prompt', 'gpt-5.1', undefined);
 
-    for (const modelId of ['openai/gpt-5', 'anthropic/claude-sonnet-4-6']) {
+    for (const modelId of ['openai/gpt-5.1', 'anthropic/claude-sonnet-4-6']) {
         await context.test(`${modelId} receives the saved effort in its native request`, async () => {
             await session.model.switch(modelId);
             assert.equal((await change(modelId, 'medium')).status, 200);
@@ -340,7 +462,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     for (const [modelId, effort, expected] of [
         ['zai/glm-4.7', 'disabled', { thinking: { type: 'disabled' } }],
         ['zai/glm-5.3', 'max', { reasoning_effort: 'max' }],
-        ['zai-coding-plan/glm-5.2', 'disabled', { thinking: { type: 'disabled' } }],
+        ['zai-coding-plan/glm-5.3', 'high', { reasoning_effort: 'high' }],
         ['deepseek/deepseek-v4-pro', 'low', { reasoning_effort: 'low' }],
         ['deepseek/deepseek-v4-pro', 'disabled', { thinking: { type: 'disabled' } }],
         ['openrouter/z-ai/glm-5.3', 'high', { reasoning: { effort: 'high' } }],

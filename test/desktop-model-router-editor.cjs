@@ -140,7 +140,10 @@ async function run() {
             await wait(() => !document.querySelector('form') && document.body.textContent.includes('Daily router'));
             check(window.fixture.app.state.modelRouters[0]?.displayName === 'Daily router', 'picker was not refreshed');
             check(window.fixture.refreshes === 1, 'customizations were not refreshed');
-            button('Edit router').click();
+            const routerLink = [...document.querySelectorAll('.htp-router-link')].find((item) => item.textContent.includes('Daily router'));
+            check(routerLink, 'saved router name is not an edit target');
+            check(!routerLink.querySelector('div'), 'router edit button contains non-phrasing content');
+            routerLink.click();
             await wait(() => document.querySelector('[name="display-name"]'));
             check(!document.querySelector('[name="filename"]'), 'editing must not rename identity');
             check(document.querySelector('[name="route-0-name"]').value === 'quick', 'route order was not retained');

@@ -90,6 +90,8 @@ export interface SessionDraft {
     permissions?: PermissionPreset;
 }
 
+export type SessionAction = 'archive' | 'restore' | 'delete';
+
 export interface AppState {
     phase: 'waiting-runtime' | 'connecting' | 'ready' | 'error';
     runtimeError?: string;
@@ -97,7 +99,10 @@ export interface AppState {
     settings: AppSettings | null;
     workspaces: WorkspaceInfo[];
     sessions: SessionSummary[];
+    sessionActions: ReadonlyMap<string, SessionAction>;
     activeSessionId?: string;
+    /** Use the welcome composer’s autofocus unless a session deletion should preserve the current focus. */
+    focusWelcomeComposer?: boolean;
     draft: SessionDraft;
     models: ModelInfo[];
     modelRouters: ModelRouterDefinition[];
@@ -136,20 +141,25 @@ const DRAFT_KEY = 'htp.draft';
 const THEME_KEY = 'htp.theme';
 const TERMINALS_KEY = 'htp.terminals';
 
+function isSavedTerminal(value: unknown): value is EditorTab {
+    if (!value || typeof value !== 'object') {
+        return false;
+    }
+    const tab = value as Partial<EditorTab>;
+    return (
+        tab.kind === 'terminal' &&
+        typeof tab.id === 'string' &&
+        typeof tab.title === 'string' &&
+        (tab.workspacePath === undefined || typeof tab.workspacePath === 'string')
+    );
+}
+
 function restoreTerminals(): Pick<AppState, 'tabs' | 'activeTabId' | 'activeSessionId'> {
     try {
         const saved = JSON.parse(sessionStorage.getItem(TERMINALS_KEY) ?? '{}') as Partial<
             Pick<AppState, 'tabs' | 'activeTabId' | 'activeSessionId'>
         > | null;
-        const tabs = Array.isArray(saved?.tabs)
-            ? saved.tabs.filter(
-                  (tab) =>
-                      tab?.kind === 'terminal' &&
-                      typeof tab.id === 'string' &&
-                      typeof tab.title === 'string' &&
-                      (tab.workspacePath === undefined || typeof tab.workspacePath === 'string'),
-              )
-            : [];
+        const tabs = Array.isArray(saved?.tabs) ? saved.tabs.filter(isSavedTerminal) : [];
         return {
             tabs,
             activeTabId: tabs.some(({ id }) => id === saved?.activeTabId) ? saved?.activeTabId : undefined,
@@ -200,6 +210,7 @@ export function initialState(): AppState {
         settings: null,
         workspaces: [],
         sessions: [],
+        sessionActions: new Map(),
         draft: { workspacePath, modeId, modelId, selection, reasoning },
         models: [],
         modelRouters: [],

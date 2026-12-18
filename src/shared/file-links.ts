@@ -24,15 +24,15 @@ export interface FilePosition {
 /** Accepts Markdown file targets such as readme.txt:35 and src/main.ts#L12. */
 export function parseFileLink(location: string): { path: string; position?: FilePosition } | undefined {
     let target = location;
-    if (/^file:/i.test(target)) {
+    if (/^file:/iu.test(target)) {
         const url = URL.parse(target);
         if (!url || url.hostname) {
             return undefined;
         }
-        target = url.pathname.replace(/^\/(?=[a-z]:\/)/i, '') + url.hash;
+        target = url.pathname.replace(/^\/(?=[a-zA-Z]:\/)/u, '') + url.hash;
     }
-    const fragment = /#L(\d+)(?:C(\d+))?(?:-L\d+(?:C\d+)?)?$/i.exec(target);
-    const suffix = /:(\d+)(?::(\d+))?$/.exec(target);
+    const fragment = /#L(\d+)(?:C(\d+))?(?:-L\d+(?:C\d+)?)?$/iu.exec(target);
+    const suffix = /:(\d+)(?::(\d+))?$/u.exec(target);
     const position = fragment ?? suffix;
     const encodedPath = position ? target.slice(0, position.index) : target;
     let path: string;
@@ -41,14 +41,14 @@ export function parseFileLink(location: string): { path: string; position?: File
     } catch {
         return undefined;
     }
-    const windowsAbsolute = /^[a-z]:\//i.test(path);
+    const windowsAbsolute = /^[a-zA-Z]:\//u.test(path);
     if (
         !path ||
         /[\r\n#?]/u.test(path) ||
         path.includes('\0') ||
         path.startsWith('//') ||
         (!windowsAbsolute && path.includes(':')) ||
-        (position === suffix && suffix && !/[./]/.test(path))
+        (position === suffix && suffix && !/[./]/u.test(path))
     ) {
         return undefined;
     }
@@ -56,7 +56,8 @@ export function parseFileLink(location: string): { path: string; position?: File
         return { path };
     }
     const line = Number(position[1]);
-    const column = position[2] === undefined ? undefined : Number(position[2]);
+    const columnText = position.at(2);
+    const column = columnText === undefined ? undefined : Number(columnText);
     if (
         !Number.isSafeInteger(line) ||
         line < 1 ||
@@ -68,7 +69,7 @@ export function parseFileLink(location: string): { path: string; position?: File
 }
 
 export function resolveFileLinkPath(path: string, workspace?: string): string | undefined {
-    if (path.startsWith('/') || /^[a-z]:\//i.test(path)) {
+    if (path.startsWith('/') || /^[a-zA-Z]:\//u.test(path)) {
         return path;
     }
     if (!workspace) {
@@ -87,5 +88,5 @@ export function resolveFileLinkPath(path: string, workspace?: string): string | 
             relative.push(segment);
         }
     }
-    return relative.length ? `${workspace.replaceAll('\\', '/').replace(/\/$/, '')}/${relative.join('/')}` : undefined;
+    return relative.length ? `${workspace.replaceAll('\\', '/').replace(/\/$/u, '')}/${relative.join('/')}` : undefined;
 }

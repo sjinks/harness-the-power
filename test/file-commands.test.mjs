@@ -170,6 +170,41 @@ test('delete identifies a nonempty folder, requires confirmation and closes only
 });
 
 for (const command of ['rename', 'delete']) {
+    for (const response of [undefined, {}]) {
+        test(`${command} reconciles editors when an older runtime returns ${response ? 'no tab list' : 'no body'}`, async (t) => {
+            const f = await fixture(t);
+            await f.app.openFile(f.file, f.root, 'каталог/source file.ts');
+            const originalId = f.app.state.activeTabId;
+            const method = command === 'rename' ? 'renameEntry' : 'deleteEntry';
+            const mutate = f.app.api[method];
+            f.app.api[method] = async (...args) => {
+                await mutate(...args);
+                return response;
+            };
+
+            const pending = runFileCommand(
+                f.app,
+                { path: f.folder, workspacePath: f.root, type: 'directory' },
+                command,
+            );
+            f.app.answerDialog(command === 'rename' ? 'renamed' : true);
+            await pending;
+
+            if (command === 'rename') {
+                const renamed = join(f.root, 'renamed/source file.ts');
+                assert.equal(await readFile(renamed, 'utf8'), 'original');
+                assert.equal(f.app.state.tabs[0].id, originalId);
+                assert.equal(f.app.state.tabs[0].path, renamed);
+                assert.equal(f.app.state.tabs[0].relativePath, 'renamed/source file.ts');
+            } else {
+                await assert.rejects(stat(f.folder), { code: 'ENOENT' });
+                assert.equal(f.app.state.tabs.length, 0);
+            }
+        });
+    }
+}
+
+for (const command of ['rename', 'delete']) {
     test(`${command} prevents opening stale editors while its response is pending`, async (t) => {
         let release;
         let notifyStarted;
@@ -591,6 +626,11 @@ test('tree path construction and relative paths agree for Windows and POSIX root
         assert.equal(relativeFilePath(root, full), 'a.ts');
         assert.equal(relativeFilePath(root, root), '.');
     }
+});
+
+test('non-ASCII case-fold equivalents are not treated as Windows drive letters', () => {
+    assert.equal(treePath('K:\\repo', 'a.ts'), 'K:\\repo/a.ts');
+    assert.equal(treePath('ſ:\\repo', 'a.ts'), 'ſ:\\repo/a.ts');
 });
 
 test(

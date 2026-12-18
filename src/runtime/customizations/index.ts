@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Customizations } from '../../shared/protocol.js';
@@ -8,6 +9,7 @@ import { type HookConfig, type HookSet, allHooks, applyHookPreferences, discover
 import { discoverSkills, skillRoots } from './skills.js';
 import { customizationToggle } from './preferences.js';
 import { discoverModelRouters } from './model-routers.js';
+import { type LoadedPersonality, discoverPersonalities } from './personalities.js';
 
 export interface CustomizationSources {
     workspaceRoot?: string;
@@ -21,6 +23,7 @@ export interface CustomizationSnapshot {
     instructions: InstructionSet;
     skills: Customizations['skills'];
     agents: Customizations['agents'];
+    personalities: LoadedPersonality[];
     modelRouters: Customizations['modelRouters'];
     modelRouterIssues: Customizations['modelRouterIssues'];
     /** Hooks of the Copilot hook files and of the settings files' `hooks` blocks. */
@@ -33,7 +36,7 @@ export interface CustomizationSnapshot {
 
 function fingerprintOf(paths: string[]): string {
     const parts: string[] = [];
-    for (const path of [...new Set(paths)].sort()) {
+    for (const path of [...new Set(paths)].sort((a, b) => Number(a > b) - Number(a < b))) {
         try {
             const stats = statSync(path);
             parts.push(`${path}:${Math.trunc(stats.mtimeMs)}:${stats.size}`);
@@ -72,6 +75,7 @@ export function discoverCustomizations(sources: CustomizationSources): Customiza
     }
     const hooks = discoverHooks({ workspaceRoot, copilotHome, dataDir });
     const routers = discoverModelRouters({ home, copilotHome });
+    const personalities = discoverPersonalities(workspaceRoot, dataDir);
     applyHookPreferences(allHooks(hooks, [...agentHooks.values()].flat()), disabled);
     // A rejected map of an agent's hooks is a problem of a file; a dropped entry is reported as such.
     hooks.errors.push(...hookIssues.filter((issue) => issue.event === undefined));
@@ -97,11 +101,16 @@ export function discoverCustomizations(sources: CustomizationSources): Customiza
         instructions,
         skills,
         agents,
+        personalities,
         hooks,
         agentHooks,
         modelRouters: routers.routers,
         modelRouterIssues: routers.diagnostics,
-        fingerprint: JSON.stringify([fingerprint, preferences]),
+        fingerprint: JSON.stringify([
+            fingerprint,
+            preferences,
+            createHash('sha256').update(JSON.stringify(personalities)).digest('hex'),
+        ]),
     };
 }
 

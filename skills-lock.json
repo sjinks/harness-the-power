@@ -41,13 +41,19 @@
       "source": "mastra-ai/skills",
       "sourceType": "github",
       "skillPath": "skills/mastra/SKILL.md",
-      "computedHash": "d008b149f95114c0cf34426bbe5680eda9e2d08e255dc0749b8a432943e6a901"
+      "computedHash": "edb4426572fb5ec96411230faaffa97b0296c0a8b3f666e8ee3915997594fb3e"
     },
     "single-pass-review-completeness": {
       "source": "sjinks/ai-skills",
       "sourceType": "github",
       "skillPath": "skills/single-pass-review-completeness/SKILL.md",
       "computedHash": "1c75cccd07779525fb7b2af446405f27f54ec2a1a17c76fb35956fcf36c700fa"
+    },
+    "test-suite-audit": {
+      "source": "sjinks/ai-skills",
+      "sourceType": "github",
+      "skillPath": "skills/test-suite-audit/SKILL.md",
+      "computedHash": "5bab946516fa140b53033cd992d3ff8ef5d797f8fa62aa4964ca1323404d3427"
     }
   }
 }

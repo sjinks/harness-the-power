@@ -1,0 +1,199 @@
+{
+    "version": 1,
+    "date": "2026-12-11",
+    "baseRevision": "0914a36c23ee39aa6be8396d146ece2079aabc8a",
+    "versions": {
+        "@ai-sdk/openai": "4.0.133",
+        "@mastra/core": "1.89.0",
+        "@mastra/memory": "1.44.0"
+    },
+    "codexVersion": "0.174.0",
+    "measurement": "Input includes cached input. Uncached input is input minus cached input; output is separate. model_step trace totals independently cross-check the SDK meter.",
+    "fixture": "2026-12-11-cache-task.fixture.json",
+    "runs": [
+        {
+            "name": "htp-before",
+            "model": "gpt-6-luna",
+            "reasoningEffort": "medium",
+            "codeMode": false,
+            "inputTokens": 40712,
+            "cachedInputTokens": 8960,
+            "uncachedInputTokens": 31752,
+            "outputTokens": 918,
+            "requests": 5,
+            "durationMs": 21883.077261000002,
+            "passed": true,
+            "onlySourceChanged": true,
+            "unknownUsage": 0,
+            "appendOnly": true,
+            "stableToolsAndSettings": true,
+            "traceModelSteps": {
+                "requests": 5,
+                "input": 40712,
+                "output": 918,
+                "cachedInput": 8960
+            }
+        },
+        {
+            "name": "htp-after",
+            "model": "gpt-6-luna",
+            "reasoningEffort": "medium",
+            "codeMode": false,
+            "inputTokens": 40864,
+            "cachedInputTokens": 30848,
+            "uncachedInputTokens": 10016,
+            "outputTokens": 857,
+            "requests": 5,
+            "durationMs": 22627.776057,
+            "passed": true,
+            "onlySourceChanged": true,
+            "unknownUsage": 0,
+            "appendOnly": true,
+            "stableToolsAndSettings": true,
+            "traceModelSteps": {
+                "requests": 5,
+                "input": 40864,
+                "output": 857,
+                "cachedInput": 30848
+            }
+        },
+        {
+            "name": "htp-code-mode-before",
+            "model": "gpt-6-luna",
+            "reasoningEffort": "medium",
+            "codeMode": true,
+            "inputTokens": 47789,
+            "cachedInputTokens": 14592,
+            "uncachedInputTokens": 33197,
+            "outputTokens": 1051,
+            "requests": 5,
+            "durationMs": 27319.322684,
+            "passed": true,
+            "onlySourceChanged": true,
+            "unknownUsage": 0,
+            "appendOnly": true,
+            "stableToolsAndSettings": true,
+            "traceModelSteps": {
+                "requests": 5,
+                "input": 47789,
+                "output": 1051,
+                "cachedInput": 14592
+            }
+        },
+        {
+            "name": "codex-native",
+            "model": "gpt-6-luna",
+            "reasoningEffort": "medium",
+            "inputTokens": 297608,
+            "cachedInputTokens": 263936,
+            "uncachedInputTokens": 33672,
+            "outputTokens": 2279,
+            "reasoningOutputTokens": 920,
+            "passed": true,
+            "onlySourceChanged": true,
+            "limits": {
+                "timeoutSeconds": 180,
+                "sandbox": "workspace-write"
+            },
+            "caveat": "Native CLI instructions and tool contracts differ from the isolated HtP profile; global Codex instructions were still loaded despite --ignore-user-config."
+        }
+    ],
+    "affinityProbes": [
+        {
+            "mode": "control",
+            "requests": 12,
+            "inputTokens": 25200,
+            "cachedInputTokens": 17280,
+            "outputTokens": 60,
+            "cacheHits": 9,
+            "cacheWriteTokens": 0,
+            "perRepeat": [
+                {
+                    "repeat": 0,
+                    "cachedInputTokens": [1920, 1920, 0, 0]
+                },
+                {
+                    "repeat": 1,
+                    "cachedInputTokens": [1920, 1920, 1920, 0]
+                },
+                {
+                    "repeat": 2,
+                    "cachedInputTokens": [1920, 1920, 1920, 1920]
+                }
+            ]
+        },
+        {
+            "mode": "cache-key",
+            "requests": 12,
+            "inputTokens": 25200,
+            "cachedInputTokens": 9600,
+            "outputTokens": 60,
+            "cacheHits": 5,
+            "cacheWriteTokens": 0,
+            "perRepeat": [
+                {
+                    "repeat": 0,
+                    "cachedInputTokens": [1920, 1920, 0, 0]
+                },
+                {
+                    "repeat": 1,
+                    "cachedInputTokens": [0, 0, 0, 0]
+                },
+                {
+                    "repeat": 2,
+                    "cachedInputTokens": [1920, 0, 1920, 1920]
+                }
+            ]
+        },
+        {
+            "mode": "session-header",
+            "header": "session-id",
+            "requests": 12,
+            "inputTokens": 25200,
+            "cachedInputTokens": 23040,
+            "outputTokens": 60,
+            "cacheHits": 12,
+            "cacheWriteTokens": 0,
+            "perRepeat": [
+                {
+                    "repeat": 0,
+                    "cachedInputTokens": [1920, 1920, 1920, 1920]
+                },
+                {
+                    "repeat": 1,
+                    "cachedInputTokens": [1920, 1920, 1920, 1920]
+                },
+                {
+                    "repeat": 2,
+                    "cachedInputTokens": [1920, 1920, 1920, 1920]
+                }
+            ]
+        }
+    ],
+    "rejectedProbes": [
+        {
+            "case": "explicit prompt_cache_breakpoint",
+            "result": "HTTP 400; not enabled"
+        },
+        {
+            "case": "provider comparison diagnostics",
+            "result": "unavailable; not enabled by default"
+        }
+    ],
+    "excludedTrials": [
+        {
+            "case": "v1 task copies",
+            "reason": "Immutable baseline modes propagated to working copies, confounding writes; replaced with verified writable v2 copies."
+        },
+        {
+            "case": "affinity v1/v2",
+            "reason": "Used underscore session_id, not the canonical session-id header; not evidence for the implemented hint."
+        }
+    ],
+    "limitations": [
+        "Small synthetic task, one successful coding run per configuration; not a quality/performance benchmark for all repositories.",
+        "Affinity probes used an already warm synthetic prompt, three balanced arm orders, four requests per arm; first replies are not cold-cache measurements.",
+        "Native Codex and HtP instruction/tool/authentication surfaces differ; cross-harness totals are descriptive, not isolated causal attribution.",
+        "The change reduces uncached input through reuse; it does not reduce submitted prompt length, cached input included in cumulative usage, or promise hits on every provider/model."
+    ]
+}

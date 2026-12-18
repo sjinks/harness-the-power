@@ -8,6 +8,13 @@
             "groupName": "Chat SDK",
             "groupSlug": "chat-sdk",
             "separateMajorMinor": false
+        },
+        {
+            "matchManagers": ["npm"],
+            "matchPackageNames": ["@ai-sdk/*"],
+            "groupName": "AI SDK",
+            "groupSlug": "ai-sdk",
+            "separateMajorMinor": false
         }
     ]
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, parse } from 'node:path';
 import { test } from 'node:test';
 import { Workspace, createWorkspaceTools } from '@mastra/core/workspace';
 import { SettingsStore } from '../dist/runtime/settings.js';
@@ -15,13 +15,107 @@ async function fixture(t) {
     await Promise.all([project, docs, skills, other].map((path) => mkdir(path)));
     const settingsPath = join(directory, 'settings.json');
     const settings = new SettingsStore(settingsPath);
-    const filesystem = new WorkspaceFilesystem(project, () =>
-        (settings.get().externalFolderGrants ?? []).filter(({ workspacePath }) => workspacePath === project),
-    );
+    const filesystem = new WorkspaceFilesystem(project, () => settings.externalFoldersFor(project));
     const workspace = new Workspace({ filesystem, tools: workspaceToolsConfig() });
     const tools = await createWorkspaceTools(workspace);
     return { project, docs, skills, other, settings, settingsPath, filesystem, context: { workspace }, tools };
 }
+
+test('temporary directory access grants live read/write access to every workspace and can be revoked', async (t) => {
+    const { project, docs, other, settings, settingsPath, context, tools } = await fixture(t);
+    const output = join(docs, 'command-output.txt');
+    await writeFile(output, 'build output\n');
+    const view = () => tools.view.execute({ path: output }, context);
+    const write = () => tools.write_file.execute({ path: output, content: 'updated output\n' }, context);
+    const otherFilesystem = new WorkspaceFilesystem(other, () => settings.externalFoldersFor(other));
+    const grant = { workspacePath: project, path: docs, access: 'read' };
+    assert.equal(settings.get().allowTemporaryDirectoryAccess, false);
+    await assert.rejects(view(), { name: 'PermissionError' });
+    await assert.rejects(write(), { name: 'PermissionError' });
+
+    settings.update({ externalFolderGrants: [grant], allowTemporaryDirectoryAccess: true }, await realpath(tmpdir()));
+    assert.equal(new SettingsStore(settingsPath).get().allowTemporaryDirectoryAccess, true);
+    assert.deepEqual(settings.externalFoldersFor(project), [
+        { workspacePath: project, path: await realpath(tmpdir()), access: 'write' },
+    ]);
+    assert.match(await view(), /build output/);
+    await write();
+    assert.equal(await otherFilesystem.readFile(output, { encoding: 'utf-8' }), 'updated output\n');
+
+    assert.throws(() => settings.update({ allowTemporaryDirectoryAccess: 'false' }), { status: 400 });
+    assert.equal(settings.get().allowTemporaryDirectoryAccess, true);
+    settings.update({ allowTemporaryDirectoryAccess: false });
+    await assert.rejects(otherFilesystem.readFile(output), { name: 'PermissionError' });
+    assert.match(await view(), /updated output/);
+    await assert.rejects(write(), { name: 'PermissionError' });
+});
+
+test('an unavailable temp directory suspends access and preserves the saved preference', async (t) => {
+    const { project, docs, settingsPath } = await fixture(t);
+    const temp = join(dirname(project), 'temporary');
+    const moved = join(dirname(project), 'moved');
+    await mkdir(temp);
+    const settings = new SettingsStore(settingsPath, temp);
+    settings.update({ allowTemporaryDirectoryAccess: true }, temp);
+    await rename(temp, moved);
+
+    const reopened = new SettingsStore(settingsPath, temp);
+    assert.equal(reopened.get().allowTemporaryDirectoryAccess, true);
+    assert.equal(reopened.get().temporaryDirectoryAvailable, false);
+    assert.deepEqual(reopened.externalFoldersFor(project), []);
+    assert.throws(() => reopened.update({ allowTemporaryDirectoryAccess: true }), { status: 400 });
+
+    reopened.update({ externalFolderGrants: [{ workspacePath: project, path: docs, access: 'read' }] });
+    const persisted = JSON.parse(await readFile(settingsPath, 'utf8'));
+    assert.equal(persisted.allowTemporaryDirectoryAccess, true);
+    assert.equal(Object.hasOwn(persisted, 'temporaryDirectoryAvailable'), false);
+    await rename(moved, temp);
+    assert.equal(reopened.get().temporaryDirectoryAvailable, true);
+    assert.ok(reopened.externalFoldersFor(project).some(({ path, access }) => path === temp && access === 'write'));
+});
+
+test('a different canonical temp directory requires renewed approval, including after restart', async (t) => {
+    const { project, docs, other, settingsPath } = await fixture(t);
+    const temp = join(dirname(project), 'temporary');
+    await mkdir(temp);
+    const settings = new SettingsStore(settingsPath, temp);
+    settings.update({ allowTemporaryDirectoryAccess: true }, temp);
+    await rename(temp, join(docs, 'old-temp'));
+    const withoutDirectory = new SettingsStore(settingsPath, temp);
+    await symlink(other, temp, process.platform === 'win32' ? 'junction' : 'dir');
+    for (const store of [settings, withoutDirectory, new SettingsStore(settingsPath, temp)]) {
+        assert.equal(store.get().allowTemporaryDirectoryAccess, true);
+        assert.equal(store.get().temporaryDirectoryAvailable, false);
+        assert.deepEqual(store.externalFoldersFor(project), []);
+        assert.throws(() => store.update({ allowTemporaryDirectoryAccess: true }), { status: 400 });
+    }
+    const reopened = new SettingsStore(settingsPath, temp);
+    reopened.update({ allowTemporaryDirectoryAccess: false });
+    assert.equal(reopened.get().temporaryDirectoryPath, other);
+    assert.throws(() => reopened.update({ allowTemporaryDirectoryAccess: true }, temp), { status: 409 });
+    assert.deepEqual(reopened.externalFoldersFor(project), []);
+    reopened.update({ allowTemporaryDirectoryAccess: true }, other);
+    assert.deepEqual(new SettingsStore(settingsPath, temp).externalFoldersFor(project), [
+        { workspacePath: project, path: other, access: 'write' },
+    ]);
+});
+
+test('filesystem roots cannot be approved for global temp-directory access', async (t) => {
+    const { project, settingsPath } = await fixture(t);
+    const settings = new SettingsStore(settingsPath, parse(project).root);
+    assert.equal(settings.get().temporaryDirectoryAvailable, false);
+    assert.throws(() => settings.update({ allowTemporaryDirectoryAccess: true }), { status: 400 });
+    assert.deepEqual(settings.externalFoldersFor(project), []);
+});
+
+test('a saved preference without an approved path cannot activate a temp grant', async (t) => {
+    const { project, docs, settingsPath } = await fixture(t);
+    await writeFile(settingsPath, JSON.stringify({ allowTemporaryDirectoryAccess: true }));
+    const settings = new SettingsStore(settingsPath, docs);
+    assert.equal(settings.get().allowTemporaryDirectoryAccess, true);
+    assert.equal(settings.get().temporaryDirectoryAvailable, false);
+    assert.deepEqual(settings.externalFoldersFor(project), []);
+});
 
 test('file tools read and search granted folders, write only with write access, and respect revocation', async (t) => {
     const { project, docs, skills, other, settings, settingsPath, context, tools } = await fixture(t);

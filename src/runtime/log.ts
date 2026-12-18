@@ -12,17 +12,6 @@ export interface Logger {
     child(bindings: Record<string, unknown>): Logger;
 }
 
-function write(level: LogLevel, scope: string, message: string, details?: Record<string, unknown>): void {
-    if (ORDER[level] < ORDER[minimumLevel]) {
-        return;
-    }
-    const line = [`[${new Date().toISOString()}] ${level.toUpperCase().padEnd(5)} ${scope} ${message}`];
-    if (details && Object.keys(details).length > 0) {
-        line.push(safeStringify(details));
-    }
-    process.stdout.write(`${line.join(' ')}\n`);
-}
-
 function safeStringify(value: unknown): string {
     const seen = new WeakSet<object>();
     try {
@@ -39,6 +28,17 @@ function safeStringify(value: unknown): string {
     } catch {
         return '[Unserializable]';
     }
+}
+
+function write(level: LogLevel, scope: string, message: string, details?: Record<string, unknown>): void {
+    if (ORDER[level] < ORDER[minimumLevel]) {
+        return;
+    }
+    const line = [`[${new Date().toISOString()}] ${level.toUpperCase().padEnd(5)} ${scope} ${message}`];
+    if (details && Object.keys(details).length > 0) {
+        line.push(safeStringify(details));
+    }
+    process.stdout.write(`${line.join(' ')}\n`);
 }
 
 export function createLogger(scope: string, bindings: Record<string, unknown> = {}): Logger {

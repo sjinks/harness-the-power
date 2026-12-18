@@ -7,12 +7,12 @@ class RuntimeEvents {
     readonly #listeners = new Set<Listener>();
     readonly #history: RuntimeEvent[] = [];
 
-    on(listener: Listener): () => void {
+    public on(listener: Listener): () => void {
         this.#listeners.add(listener);
         return () => this.#listeners.delete(listener);
     }
 
-    emit(event: RuntimeEvent): void {
+    public emit(event: RuntimeEvent): void {
         if (event.type === 'log') {
             this.#history.push(event);
             if (this.#history.length > 500) {
@@ -28,7 +28,7 @@ class RuntimeEvents {
         }
     }
 
-    recentLog(): RuntimeEvent[] {
+    public recentLog(): RuntimeEvent[] {
         return this.#history;
     }
 }

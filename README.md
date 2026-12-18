@@ -102,11 +102,16 @@ Choose **Default** to use the provider’s default behavior.
 
 In **Settings → Workspace & data → External folders**, select a workspace and add a folder by absolute path or with `~/`. Choose
 **Read-only** to let agents open, list, and search files there, or **Read/write** to also allow in-place edits.
-Grants apply to that workspace’s file tools, including its Telegram sessions. Remove a grant to revoke access.
+Grants apply to that workspace’s file tools, including its Telegram sessions. Removing a grant revokes the access it provides.
+
+**Allow access to the system temporary directory** grants every workspace read/write access to the host’s temp
+directory. While this option is active, a read-only or removed folder grant inside the temp directory still leaves
+that folder writable under the global grant. Turn off the option to rely on individual folder grants again.
 
 For one-off access, give the agent the full path to an external file. In a workspace chat, `read_external_file`,
 `write_external_file`, and `edit_external_file` ask for confirmation for each operation, including with **Allow All**
-enabled. Ask and Plan offer the read tool. Writes and edits respect read-only folder grants.
+enabled. Ask, Plan and Review offer the read tool. Writes and edits respect read-only folder grants unless the
+global temporary-directory grant covers the file.
 
 ### Agent memory
 
@@ -136,11 +141,12 @@ In **Settings → Agent → Git**, set **Commit co-author** to `Name <email>` to
 ### Context compaction
 
 Long conversations are automatically summarized while their original messages remain in the transcript. In
-**Settings → Agent → Context compaction**, choose a summarizing model, a fallback context window, a working context budget,
-and a trigger percentage. The working budget defaults to **Auto (model-aware)**, using the session and summarizing
+**Settings → Compaction**, choose Observational Memory, Pi, or Codex and configure its summarizing model and token limits.
+See [Compaction strategies](docs/compaction-strategies.md) for strategy settings, defaults, and retention behavior.
+The working budget defaults to **Auto (model-aware)**, using the session and summarizing
 models' available capacities. Choose **Custom budget** only when you want earlier compaction to reduce repeated input costs.
-By default the session’s model summarizes, the fallback is 32,768 tokens, and summarization starts at 80% of the
-conversation budget. The runtime uses provider-specific limits from [models.dev](https://models.dev/) when available
+By default Observational Memory uses the session’s model, a 32,768-token fallback, and an 80% observation trigger
+after reserving summary space. The runtime uses provider-specific limits from [models.dev](https://models.dev/) when available
 and accounts for a smaller window allocated by Ollama. ChatGPT model IDs use the matching OpenAI catalog entry;
 unknown models or an unavailable catalog use the configured fallback, not an assumed large context window. The
 smallest of the session model’s and summarizer’s budgets, and an optional custom budget, controls automatic compaction. The conversation budget
@@ -299,6 +305,9 @@ offered:
 - Agent mode has everything: the tools that read and change the folder, run commands and query language servers; the
   skill tools; `ask_user`, `submit_plan`, the task tools and `subagent`; the tools of the MCP servers.
 - Ask mode has the reading tools only. Plan mode adds the plan file, `submit_plan` and the task tools.
+- Choose **Review** in the composer or use `/review`. Provide a pull request or merge request link, paste the diff, or
+  point Review to a readable patch file. In a workspace, Review can run commands to inspect a change and run tests.
+  Commands follow the conversation's permission settings.
 - A custom agent has the tools its file names, and none of the others.
 
 Tools a mode leaves out are shown greyed, after the ones it has. Each row says where the tool comes from, how
@@ -358,7 +367,7 @@ nothing beyond calling the tools it was given. Those are the reading tools the w
 `find_files`, `search_content`, `file_info`, `lsp_inspect` and `lsp_diagnostics`. So the tool counts as reading and
 never waits for an approval, and nothing that writes or runs a command is given to it.
 
-- Agent, Ask and Plan mode have the tool. A custom agent has it when its file names `code` (or `execute_typescript`),
+- Agent, Ask, Plan and Review modes have the tool. A custom agent has it when its file names `code` (or `execute_typescript`),
   or gives it every tool, and its programs can call only the reading tools the file allows. The same goes for a
   subagent.
 - The hooks of a session run for a tool the program calls. A `preToolUse` hook that denies it fails the program, and
@@ -515,7 +524,7 @@ npm run dev -- --shell   # the Electron shell on the hot-reloading renderer inst
 npm run dev -- --mock    # with the scripted model
 npm test                 # unit tests and runtime integration tests; builds the runtime first
 npm run build:ui && npm run test:desktop   # drives the real Electron window end to end
-npm run typecheck && npm run lint && npm run format:check
+npm run typecheck && npm run lint
 ```
 
 `npm run dev` keeps its data in `.htp/` inside the project, which is not committed. The desktop test draws no window,
@@ -752,15 +761,20 @@ user IDs separated by commas. To find an ID, have that user send the new bot a p
 an open project workspace, or **Quick Chat**, select an agent or mode, then enable **Accept tasks from Telegram** and save.
 
 The app creates Scratch Workspace under its data directory and opens it on demand, including after a restart.
-Select **Agent** mode to use shell tools such as `gh` with approval from Telegram. You can send PR links from
-different repositories in the same conversation without switching the workspace.
+Use an open workspace or Scratch Workspace to run commands in Agent or Review mode. For remote reviews, install and
+authenticate the appropriate CLI on the machine running the app, for example [GitHub CLI](https://cli.github.com/manual/gh_auth_login)
+or [GitLab CLI](https://docs.gitlab.com/cli/auth/login/).
 
 Each allowed user has a separate conversation in the selected workspace and mode. Follow-ups keep their context
 across restarts. Send `/new` or select it from the bot's command menu to start a fresh conversation. New Telegram
 conversations use the permission preset in **Settings → Agent → New sessions** and share access to the selected workspace.
 
-The bot acknowledges each accepted task with 👀, or a reply if it cannot react, and posts an activity update every
-two minutes while the agent is working.
+Send `/review` followed by a pull request or merge request link, a pasted diff, or a readable patch path to start a fresh session
+in Review mode. Follow-up messages continue that review. Send `/new` to start a fresh conversation in the mode selected
+in Telegram settings.
+
+The bot acknowledges task messages and `/review` commands with 👀, or a reply if it cannot react. It posts an activity
+update every two minutes while the agent is working.
 It sends immediate notices when the agent needs approval or input, resumes work, or finishes. Periodic updates pause
 while the agent is waiting for you.
 

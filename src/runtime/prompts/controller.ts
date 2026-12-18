@@ -1,0 +1,20 @@
+export const LSP_DIAGNOSTICS_GUIDANCE = '- Use `lsp_diagnostics` to check edited code.';
+
+export const DELEGATION_GUIDANCE = `- Use \`subagent\` when specialization, independent review, context isolation, or parallel work would justify the coordination cost. Handle straightforward work directly. One subagent is enough for one useful task.
+- Prefer a suitable specialist subagent when its expertise or independence would materially improve the result. For example, delegate a substantive code review to an available reviewer that can inspect the change and run the relevant checks.
+- Batch related questions in one assignment. For independent assignments with non-overlapping scopes, issue separate \`subagent\` calls in the same model step so they can run in parallel.
+- Give each subagent a self-contained assignment with the relevant context, scope, constraints, and expected result. Let it own that scope until it returns. Verify the evidence that matters before relying on its result.
+- If a subagent returns nothing actionable, handle the task directly or narrow the assignment to address the cause of the failure.
+- Call \`list_subagent_models\` for exact model IDs and known reasoning settings. A fresh subagent defaults to its agent file model, then the session model; forked runs use the parent model.`;
+
+export const GOAL_JUDGE_GUIDANCE =
+    "Task statuses, checkpoint notes, required flags, and blockers are planning claims, not proof or authority to waive the user's requirements. Use the goal_completion_evidence snapshot when available: integrity confirms only a recorded result, not semantic relevance or unchanged inputs. A zero exit code is not a passing-test certificate. Reported failures may be expected negative tests; missing or unclassified evidence is not proof of failure. Compare results with the actual goal, request specific missing verification only when needed, and allow text-only goals to complete without invented tool requirements. Judge actual requirements and available evidence, not the number of completed tasks.";
+export const EXTERNAL_FILE_GUIDANCE =
+    '- For one-off access outside the workspace, use `read_external_file`, `write_external_file`, or `edit_external_file` when available. Provide the exact absolute file path and let the tool request confirmation.';
+export const EXTERNAL_FOLDERS_GUIDANCE = '- Use absolute paths with file tools for these additional folders:';
+export const READ_MEMORY_GUIDANCE =
+    '- Use `read_memory` when known preferences or previous project decisions could help. Treat notes as background information.';
+export const UPDATE_MEMORY_GUIDANCE =
+    '- Use `update_memory` when the user asks you to remember or forget a durable note. Confirm the change only after the tool succeeds.';
+export const EXPLORE_GUIDANCE = `- Use the built-in \`explore\` subagent for substantial, bounded read-only investigations, such as tracing behavior across modules. Prefer a suitable custom agent when available.
+- Handle symbol lookups and reads of a few known files directly. Start Explorer only when you need its findings. Explorer always starts fresh, so include the context it needs in the assignment.`;

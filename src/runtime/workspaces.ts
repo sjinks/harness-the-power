@@ -8,6 +8,7 @@ import type {
     AgentControllerThinkingLevel,
     AvailableModel,
     CustomAvailableModel,
+    PermissionPolicy,
     Session,
 } from '@mastra/core/agent-controller';
 import type { Mastra } from '@mastra/core/mastra';
@@ -16,6 +17,7 @@ import { SpanType } from '@mastra/core/observability';
 import type { MastraCompositeStore } from '@mastra/core/storage';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../shared/context-window.js';
 import { CONTINUATION_PROMPT, type RunStatusSnapshot, type RunStopKind, currentRunStop } from '../shared/run-status.js';
+import { GOAL_CONTINUATION_PROMPT } from './prompts/guidance.js';
 import { RunStatusJournal } from './run-status.js';
 import { guardSessionStartup, steerSession } from './steering.js';
 import { goalMaxRunsFromNative, nativeGoalMaxRuns } from '../shared/execution-limits.js';
@@ -31,6 +33,7 @@ import type {
     McpServerInfo,
     ModelInfo,
     PermissionPreset,
+    QueuedMessage,
     RecordedSystemMessage,
     SessionStatus,
     SessionSummary,
@@ -65,6 +68,7 @@ import { supportsDaybreakBlue } from '../shared/daybreak.js';
 import { DAYBREAK_SETTING } from './daybreak.js';
 import { providerApiKeyName } from './gateways/provider-api-keys.js';
 import { type DiagnosticAttachmentRoot, exportSessionDiagnostics } from './session-diagnostics.js';
+import { RuntimeStorage } from './storage.js';
 import { readLatestRecordedContext } from './recorded-context.js';
 import type { SettingsStore } from './settings.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
@@ -90,7 +94,7 @@ type CatalogModel = (AvailableModel | CustomAvailableModel) &
 
 const CATALOG_WAIT_MS = 8_000;
 /** Shape of a model id that names its provider, such as `ollama/qwen3:8b`. */
-const AVAILABLE_ID_PATTERN = /^[\w.-]+\/[\w:.-]+$/;
+const AVAILABLE_ID_PATTERN = /^[\w.-]+\/[\w:.-]+$/u;
 
 const MODEL_SELECTION = 'htpModelSelection';
 const ROUTER_SNAPSHOT = 'htpRouterSnapshot';
@@ -187,6 +191,16 @@ export interface OpenWorkspace {
     unsubscribers: (() => void)[];
 }
 
+/** A workspace is not published until its controller is ready, but its hooks and cleanup can run during construction. */
+function builtIfReady(workspace: { built?: BuiltController }): BuiltController | undefined {
+    return workspace.built;
+}
+
+/** Runs synchronously after all preparation, with no await before the native handoff. */
+export interface SessionDispatchGuard {
+    beforeDispatch: (session: Session, generation: number) => void;
+}
+
 export interface WorkspaceManagerOptions {
     mastra: Mastra;
     storage: MastraCompositeStore;
@@ -240,10 +254,41 @@ export function pathsOfEdit(toolName: string, args: unknown): string[] {
     if (toolName === TOOL.applyPatch && typeof record.patch === 'string') {
         return record.patch
             .split('\n')
-            .filter((line) => /^\*\*\* (Add|Update|Delete) File: /.test(line))
-            .map((line) => line.replace(/^\*\*\* (Add|Update|Delete) File: /, ''));
+            .filter((line) => /^\*\*\* (Add|Update|Delete) File: /u.test(line))
+            .map((line) => line.replace(/^\*\*\* (Add|Update|Delete) File: /u, ''));
     }
     return [];
+}
+
+/** A message of the user's own, as the hooks see it: its session may be resumed, and it is announced first. */
+async function announcePrompt(workspace: OpenWorkspace, session: Session, content: string): Promise<void> {
+    const { hooks } = workspace;
+    if (hooks.empty) {
+        return;
+    }
+    const sessionId = session.identity.getId();
+    if (!workspace.hookSessions.get(sessionId)) {
+        // A session this process has not seen begins again where it was left.
+        await hooks.sessionStarted(sessionId, 'resume');
+    }
+    hooks.noteUserTurn(sessionId);
+    await hooks.promptSubmitted(sessionId, content);
+}
+
+async function applyPermissions(session: Session, preset: PermissionPreset): Promise<void> {
+    const rules = permissionRulesFor(preset);
+    for (const [category, policy] of Object.entries<PermissionPolicy | undefined>(rules.categories)) {
+        if (policy) {
+            await session.permissions.setForCategory({
+                category: category as Parameters<typeof session.permissions.setForCategory>[0]['category'],
+                policy,
+            });
+        }
+    }
+}
+
+function reasoningModel(selection: { modelId?: string } | null | undefined): string | undefined {
+    return selection?.modelId;
 }
 
 /**
@@ -257,6 +302,8 @@ export class WorkspaceManager {
     readonly #sessionMutations = new Map<string, Promise<unknown>>();
     readonly #mutatingWorkspaces = new Map<OpenWorkspace, number>();
     readonly #dispatchedTurns = new Map<string, { count: number; workspace: OpenWorkspace }>();
+    readonly #queuedMessages = new WeakMap<OpenWorkspace, Map<string, Map<string, QueuedMessage>>>();
+    readonly #dispatchGenerations = new WeakMap<Session, number>();
     readonly #routingAborts = new Map<string, Set<AbortController>>();
     readonly #historyWrites = new Map<string, Promise<void>>();
     readonly #options: WorkspaceManagerOptions;
@@ -270,7 +317,7 @@ export class WorkspaceManager {
     readonly #stopMcpConfigWatch: () => void;
     readonly #stopMcpToolWatch: () => void;
 
-    constructor(options: WorkspaceManagerOptions) {
+    public constructor(options: WorkspaceManagerOptions) {
         this.#options = options;
         this.#runStatus = new RunStatusJournal((error) =>
             options.log.warn('Could not persist session stop status', { error: String(error) }),
@@ -315,27 +362,27 @@ export class WorkspaceManager {
     }
 
     /** The controller for chats that are not tied to a folder: user instructions and user skills only. */
-    quick(): OpenWorkspace | undefined {
+    public quick(): OpenWorkspace | undefined {
         return this.#open.get(QUICK_CONTROLLER_ID);
     }
 
-    find(path?: string): OpenWorkspace | undefined {
+    public find(path?: string): OpenWorkspace | undefined {
         if (path === undefined) {
             return this.quick();
         }
         return this.list().find((workspace) => workspace.path === path);
     }
 
-    findByController(controllerId: string): OpenWorkspace | undefined {
+    public findByController(controllerId: string): OpenWorkspace | undefined {
         return [...this.#open.values()].find((workspace) => workspace.controllerId === controllerId);
     }
 
-    list(): OpenWorkspace[] {
+    public list(): OpenWorkspace[] {
         return [...this.#open.values()].filter((workspace) => workspace.path !== undefined);
     }
 
     /** The hooks of a workspace as the Customizations view lists them, and what was wrong with their files. */
-    static hookView(workspace: OpenWorkspace): { hooks: HookInfo[]; hookIssues: HookIssue[] } {
+    public static hookView(workspace: OpenWorkspace): { hooks: HookInfo[]; hookIssues: HookIssue[] } {
         const { hooks, agentHooks, agents } = workspace.customizations;
         const disabledBy = new Map(hooks.disabled.map((entry) => [entry.hook, entry.by]));
         const disabledAgents = new Set(agents.filter((agent) => agent.disabledByUser).map((agent) => agent.id));
@@ -353,7 +400,7 @@ export class WorkspaceManager {
         };
     }
 
-    static info(workspace: OpenWorkspace): WorkspaceInfo {
+    public static info(workspace: OpenWorkspace): WorkspaceInfo {
         return {
             path: workspace.path ?? '',
             name: workspace.name,
@@ -413,7 +460,7 @@ export class WorkspaceManager {
     }
 
     /** Resolves a model reference from a custom agent file: a bare name such as `gpt-5.4`, or a full `provider/model` id. */
-    resolveModelReference(reference: string): string | undefined {
+    public resolveModelReference(reference: string): string | undefined {
         const wanted = reference.trim();
         return (
             this.#modelCatalog.find((model) => model.hasApiKey && model.id === wanted)?.id ??
@@ -429,7 +476,10 @@ export class WorkspaceManager {
         controller.__registerMastra(this.#options.mastra);
     }
 
-    async #dispose(workspace: OpenWorkspace, built: BuiltController | undefined = workspace.built): Promise<void> {
+    async #dispose(
+        workspace: OpenWorkspace,
+        built: BuiltController | undefined = builtIfReady(workspace),
+    ): Promise<void> {
         await this.#runStatus.interruptResource(
             workspace.resourceId,
             'The workspace controller was closed or rebuilt before the run finished.',
@@ -457,6 +507,10 @@ export class WorkspaceManager {
             const toolNames = new Map<string, string>();
             session.subscribe((event) => {
                 this.#runStatus.event(session, event);
+                const threadId = session.thread.getId();
+                if (event.type === 'message_start' && threadId) {
+                    this.#forgetQueuedMessage(workspace, threadId, event.message.id);
+                }
                 if (event.type === 'message_start' && event.message.role === 'assistant') {
                     this.#recordRoutedMessage(workspace, session, event.message.id);
                 }
@@ -588,7 +642,8 @@ export class WorkspaceManager {
             sessions: workspace.hookSessions,
             log: this.#options.log.child({ source: 'hooks' }),
             approvalOf: async (sessionId, toolName, requestContext) => {
-                const session = workspace.built && (await workspace.built.controller.getSession(sessionId));
+                const built = builtIfReady(workspace);
+                const session = built && (await built.controller.getSession(sessionId));
                 return session ? session.resolveToolApproval(toolName, requestContext) : 'ask';
             },
             abort: (sessionId) => {
@@ -605,7 +660,7 @@ export class WorkspaceManager {
     }
 
     static async #liveSession(workspace: OpenWorkspace, sessionId: string): Promise<Session | undefined> {
-        return workspace.built && WorkspaceManager.resume(workspace, sessionId);
+        return builtIfReady(workspace) && WorkspaceManager.resume(workspace, sessionId);
     }
 
     /**
@@ -613,7 +668,7 @@ export class WorkspaceManager {
      * the session's messages cannot be read.
      */
     async #transcript(workspace: OpenWorkspace, sessionId: string): Promise<string | undefined> {
-        const controller = workspace.built?.controller;
+        const controller = builtIfReady(workspace)?.controller;
         if (!controller) {
             return undefined;
         }
@@ -646,7 +701,7 @@ export class WorkspaceManager {
     }
 
     /** Lets the hooks see a prompt that is about to reach a session by another way than the user typing it. */
-    async announce(workspacePath: string | undefined, session: Session, content: string): Promise<void> {
+    public async announce(workspacePath: string | undefined, session: Session, content: string): Promise<void> {
         const workspace = workspacePath ? this.find(workspacePath) : this.quick();
         if (workspace) {
             await announcePrompt(workspace, session, content);
@@ -657,7 +712,7 @@ export class WorkspaceManager {
      * Ends the sessions this process still has open, for their `sessionEnd` hooks, and stops the hooks. The hooks
      * get a moment to finish, as they would be cut off with the process.
      */
-    async shutdown(): Promise<void> {
+    public async shutdown(): Promise<void> {
         this.#stopMcpConfigWatch();
         this.#stopMcpToolWatch();
         for (const threadId of this.#routingAborts.keys()) {
@@ -672,7 +727,7 @@ export class WorkspaceManager {
         } catch (error) {
             this.#options.log.warn('Could not flush session stop status during shutdown', { error: String(error) });
         }
-        const open = [...this.#open.values()].filter((candidate) => candidate.built);
+        const open = [...this.#open.values()].filter((candidate) => builtIfReady(candidate));
         const ends = open.flatMap((workspace) =>
             workspace.hookSessions.ids().map((sessionId) => workspace.hooks.sessionEnded(sessionId, 'user_exit')),
         );
@@ -751,19 +806,27 @@ export class WorkspaceManager {
                 const toggle = customizationToggle(disabled, 'lsp', server.sourceFile, server.name);
                 return { ...server, ...toggle, disabled: server.disabled || toggle.disabledByUser };
             });
-        workspace.lspServers = workspace.lspConfig.map((server) => ({
-            name: server.name,
-            scope: server.scope,
-            sourceFile: server.scope === 'builtin' ? undefined : server.sourceFile,
-            command: server.command,
-            args: server.args,
-            fileExtensions: server.fileExtensions,
-            enabled: !server.disabled,
-            status: server.disabled ? 'unavailable' : server.error ? 'error' : 'idle',
-            error: server.error,
-            toggleId: server.toggleId,
-            disabledByUser: server.disabledByUser,
-        }));
+        workspace.lspServers = workspace.lspConfig.map((server) => {
+            let status: LspServerInfo['status'] = 'idle';
+            if (server.disabled) {
+                status = 'unavailable';
+            } else if (server.error) {
+                status = 'error';
+            }
+            return {
+                name: server.name,
+                scope: server.scope,
+                sourceFile: server.scope === 'builtin' ? undefined : server.sourceFile,
+                command: server.command,
+                args: server.args,
+                fileExtensions: server.fileExtensions,
+                enabled: !server.disabled,
+                status,
+                error: server.error,
+                toggleId: server.toggleId,
+                disabledByUser: server.disabledByUser,
+            };
+        });
         workspace.fingerprint = JSON.stringify([
             workspace.customizations.fingerprint,
             workspace.mcpConfig,
@@ -836,11 +899,9 @@ export class WorkspaceManager {
             workspaceName: workspace.name,
             gitCoAuthor: () => this.#options.settings.get().gitCoAuthor,
             systemPrompt: () => this.#options.settings.get().systemPrompt,
+            systemPromptSettings: () => this.#options.settings.get(),
             executionSettings: () => this.#options.settings.get(),
-            externalFolders: () =>
-                (this.#options.settings.get().externalFolderGrants ?? []).filter(
-                    ({ workspacePath }) => workspacePath === workspace.path,
-                ),
+            externalFolders: () => this.#options.settings.externalFoldersFor(workspace.path),
             customizations: workspace.customizations,
             mcpTools: workspace.mcpTools,
             hooks: workspace.hooks,
@@ -862,6 +923,7 @@ export class WorkspaceManager {
                 ? { lsp: toMastraLspConfig(workspace.lspConfig, workspace.path) }
                 : {}),
             resolveAgentModel: (reference) => this.resolveModelReference(reference),
+            subagentModels: () => this.models({ timeoutMs: CATALOG_WAIT_MS }),
             codeMode: () => this.#options.settings.get().codeMode === true,
             log,
         });
@@ -872,10 +934,11 @@ export class WorkspaceManager {
             await this.#dispose(workspace, built);
             throw error;
         }
-        workspace.built = built;
-        workspace.generation += 1;
-        workspace.stale = false;
-        this.#watchSessions(workspace, built.controller);
+        const readyWorkspace = workspace;
+        readyWorkspace.built = built;
+        readyWorkspace.generation += 1;
+        readyWorkspace.stale = false;
+        this.#watchSessions(readyWorkspace, built.controller);
         built.setDefaultModel(this.defaultModel());
         // The Code Mode tools describe themselves from the workspace's tools, which are read here, once.
         await built.prepareCodeMode();
@@ -887,7 +950,7 @@ export class WorkspaceManager {
      * what the controller is rebuilt from (the custom agents, the MCP servers and their tools), and a rebuild makes
      * a new workspace state, which starts without a listing.
      */
-    async toolListing(workspace: OpenWorkspace): Promise<ToolListing> {
+    public async toolListing(workspace: OpenWorkspace): Promise<ToolListing> {
         if (workspace.toolListing?.ok && !this.#refreshes.has(workspace)) {
             return workspace.toolListing;
         }
@@ -913,7 +976,7 @@ export class WorkspaceManager {
             if (workspace.toolListing?.ok) {
                 return workspace.toolListing;
             }
-            const built = workspace.built;
+            const built = builtIfReady(workspace);
             if (!built || this.#open.get(workspace.controllerId) !== workspace) {
                 return { ok: false, reason: 'failed', detail: 'The workspace is not open' };
             }
@@ -933,11 +996,11 @@ export class WorkspaceManager {
     }
 
     #all(): OpenWorkspace[] {
-        return [...this.#open.values()].filter((workspace) => workspace.built);
+        return [...this.#open.values()].filter((workspace) => builtIfReady(workspace));
     }
 
     /** The model new sessions start with when neither they nor their agent names one. */
-    defaultModel(): string | undefined {
+    public defaultModel(): string | undefined {
         return pickDefaultModel(this.#modelCatalog, this.#options.settings.get().defaultModelId);
     }
 
@@ -958,7 +1021,7 @@ export class WorkspaceManager {
 
     async #loadCatalog(refresh = false): Promise<CatalogModel[]> {
         const generation = ++this.#catalogGeneration;
-        const source = this.quick() ?? [...this.#open.values()].find((candidate) => candidate.built);
+        const source = this.quick() ?? [...this.#open.values()].find((candidate) => builtIfReady(candidate));
         try {
             if (refresh && source) {
                 source.built.controller.invalidateAvailableModelsCache();
@@ -990,7 +1053,7 @@ export class WorkspaceManager {
      * The models every workspace can use, the same for all of them. The first load may have to download the model
      * catalog; `timeoutMs` bounds how long to wait for a load that is still running, and answers with what is known.
      */
-    async models({ timeoutMs = Infinity, refresh = false } = {}): Promise<CatalogModel[]> {
+    public async models({ timeoutMs = Infinity, refresh = false } = {}): Promise<CatalogModel[]> {
         if (refresh || (!this.#catalogLoad && this.#all().length > 0)) {
             this.#catalogLoad = this.#loadCatalog(refresh);
         }
@@ -1009,7 +1072,7 @@ export class WorkspaceManager {
     }
 
     /** Record one accepted draft picker choice; session creation must not count it again. */
-    async recordModelSelection(modelId: string): Promise<void> {
+    public async recordModelSelection(modelId: string): Promise<void> {
         await this.models({ timeoutMs: CATALOG_WAIT_MS });
         const resolved = this.#sessionModel(modelId);
         this.#trackModelSelection(resolved);
@@ -1054,7 +1117,7 @@ export class WorkspaceManager {
         throw new RouteError(`Model "${requested}" is not available. Pick one from the model list.`, 400);
     }
 
-    async setCustomizationEnabled(id: string, enabled: boolean): Promise<void> {
+    public async setCustomizationEnabled(id: string, enabled: boolean): Promise<void> {
         const disabled = new Set(this.#options.settings.get().disabledCustomizations);
         if (enabled === !disabled.has(id)) {
             return;
@@ -1071,7 +1134,7 @@ export class WorkspaceManager {
     }
 
     /** Rescans a workspace and rebuilds its controller when something changed. Returns whether it was rebuilt. */
-    async refresh(workspace: OpenWorkspace, options: { force?: boolean } = {}): Promise<boolean> {
+    public async refresh(workspace: OpenWorkspace, options: { force?: boolean } = {}): Promise<boolean> {
         const previous = this.#refreshes.get(workspace);
         const pending = Promise.resolve(previous)
             .catch(() => false)
@@ -1107,7 +1170,7 @@ export class WorkspaceManager {
     }
 
     async #refresh(workspace: OpenWorkspace, options: { force?: boolean }): Promise<boolean> {
-        if (!workspace.built || this.#open.get(workspace.controllerId) !== workspace) {
+        if (!builtIfReady(workspace) || this.#open.get(workspace.controllerId) !== workspace) {
             return false;
         }
         // The folder's `.env` goes first: it can change which models have credentials, and what its servers expand to.
@@ -1116,7 +1179,9 @@ export class WorkspaceManager {
             void this.models({ refresh: true });
         }
         const variables = WorkspaceManager.#variablesFor(workspace);
-        workspace.branch = workspace.path && workspace.isGitRepo ? await gitBranch(workspace.path) : undefined;
+        const branch = workspace.path && workspace.isGitRepo ? await gitBranch(workspace.path) : undefined;
+        const refreshedWorkspace = workspace;
+        refreshedWorkspace.branch = branch;
         const before = workspace.fingerprint;
         this.#rescan(workspace, variables);
         if (!options.force && !workspace.stale && before === workspace.fingerprint) {
@@ -1154,6 +1219,7 @@ export class WorkspaceManager {
             instructions: { files: [], always: [], nested: [], matching: [], manual: [] },
             skills: [],
             agents: [],
+            personalities: [],
             hooks: emptyHookSet(),
             agentHooks: new Map<string, HookConfig[]>(),
             modelRouters: [],
@@ -1208,7 +1274,7 @@ export class WorkspaceManager {
     }
 
     /** Opens a folder, or makes sure the no-workspace "quick" controller exists when called without a path. */
-    async open(
+    public async open(
         inputPath?: string,
         options: { trusted?: boolean; backgroundMcp?: boolean } = {},
     ): Promise<OpenWorkspace> {
@@ -1239,7 +1305,7 @@ export class WorkspaceManager {
         }
     }
 
-    async close(path: string): Promise<void> {
+    public async close(path: string): Promise<void> {
         await this.#opening.get(keyFor(path))?.catch(() => undefined);
         const workspace = this.find(path);
         if (!workspace?.path) {
@@ -1268,7 +1334,7 @@ export class WorkspaceManager {
     }
 
     /** Records that the user does or does not trust the folder, and applies or takes back everything it defines. */
-    async setTrusted(path: string, trusted: boolean): Promise<OpenWorkspace> {
+    public async setTrusted(path: string, trusted: boolean): Promise<OpenWorkspace> {
         const workspace = this.find(path);
         if (!workspace?.path) {
             throw new Error('Workspace is not open');
@@ -1281,7 +1347,7 @@ export class WorkspaceManager {
     }
 
     /** Discover saved history without opening folders or starting their execution machinery. */
-    async allSessions(): Promise<SessionSummary[]> {
+    public async allSessions(): Promise<SessionSummary[]> {
         const quick = this.quick();
         if (!quick) {
             return [];
@@ -1323,7 +1389,7 @@ export class WorkspaceManager {
         };
     }
 
-    static async sessions(workspace: OpenWorkspace): Promise<SessionSummary[]> {
+    public static async sessions(workspace: OpenWorkspace): Promise<SessionSummary[]> {
         const { controller } = workspace.built;
         const summaries: SessionSummary[] = [];
         for (const thread of await controller.queryThreads({ resourceId: workspace.resourceId })) {
@@ -1334,7 +1400,7 @@ export class WorkspaceManager {
     }
 
     /** Live session for a stored thread, recreated from storage when the runtime restarted in between. */
-    static async resume(workspace: OpenWorkspace, threadId: string): Promise<Session | undefined> {
+    public static async resume(workspace: OpenWorkspace, threadId: string): Promise<Session | undefined> {
         try {
             const { controller } = workspace.built;
             const thread = await controller.queryThreadById({ threadId });
@@ -1373,7 +1439,7 @@ export class WorkspaceManager {
         }
     }
 
-    async createSession(request: CreateSessionRequest, tags?: Record<string, string>): Promise<SessionSummary> {
+    public async createSession(request: CreateSessionRequest, tags?: Record<string, string>): Promise<SessionSummary> {
         const workspace = request.workspacePath ? this.find(request.workspacePath) : this.quick();
         if (!workspace) {
             throw new Error('Open the workspace before starting a session in it');
@@ -1401,16 +1467,20 @@ export class WorkspaceManager {
         );
         const router =
             selection?.kind === 'router' ? WorkspaceManager.#selectedRouter(workspace, selection.routerId) : undefined;
-        const modelId = router
-            ? WorkspaceManager.#routerPlaceholder(router, this.#modelCatalog)
-            : ((selection ? undefined : mode?.defaultModelId) ??
-              this.#sessionModel(selection?.kind === 'model' ? selection.modelId : undefined));
+        let modelId: string;
+        if (router) {
+            modelId = WorkspaceManager.#routerPlaceholder(router, this.#modelCatalog);
+        } else {
+            modelId =
+                (selection ? undefined : mode?.defaultModelId) ??
+                this.#sessionModel(selection?.kind === 'model' ? selection.modelId : undefined);
+        }
         const selected = request.reasoning;
         if (router && selected !== undefined) {
             throw new RouteError('The router controls reasoning effort.', 400);
         }
         if (selected !== undefined) {
-            if (selected?.modelId !== modelId) {
+            if (reasoningModel(selected) !== modelId) {
                 throw new RouteError('The model changed before its reasoning effort was saved', 409);
             }
             validateEffort(modelId, selected.effort);
@@ -1458,7 +1528,7 @@ export class WorkspaceManager {
     }
 
     static #routerPlaceholder(router: ModelRouterDefinition, models: CatalogModel[]): string {
-        const first = eligibleModelRoutes(router, models).eligible[0];
+        const first = eligibleModelRoutes(router, models).eligible.at(0);
         if (!first) {
             throw new RouteError(
                 `No eligible model is available for router "${router.displayName}". Check its model preferences and provider credentials.`,
@@ -1526,7 +1596,7 @@ export class WorkspaceManager {
         return session;
     }
 
-    async selectModel(
+    public async selectModel(
         workspace: OpenWorkspace,
         threadId: string,
         requested: ModelSelection,
@@ -1557,9 +1627,12 @@ export class WorkspaceManager {
                     selection.kind === 'router'
                         ? WorkspaceManager.#selectedRouter(workspace, selection.routerId)
                         : undefined;
-                const modelId = router
-                    ? WorkspaceManager.#routerPlaceholder(router, models)
-                    : this.#sessionModel(selection.kind === 'model' ? selection.modelId : undefined);
+                let modelId: string;
+                if (router) {
+                    modelId = WorkspaceManager.#routerPlaceholder(router, models);
+                } else {
+                    modelId = this.#sessionModel(selection.kind === 'model' ? selection.modelId : undefined);
+                }
                 const changed = session.model.get() !== modelId;
                 if (this.#hasActiveTurn(session, threadId)) {
                     throw new RouteError('Wait for the current action to finish.', 409);
@@ -1596,7 +1669,7 @@ export class WorkspaceManager {
         });
     }
 
-    async routing(
+    public async routing(
         workspace: OpenWorkspace,
         threadId: string,
     ): Promise<{
@@ -1619,13 +1692,13 @@ export class WorkspaceManager {
     }
 
     /** Cancel routing/pre-dispatch without allowing classifier failure to trigger a fallback. */
-    abortRouting(threadId: string): void {
+    public abortRouting(threadId: string): void {
         for (const controller of this.#routingAborts.get(threadId) ?? []) {
             controller.abort();
         }
     }
 
-    isRouting(threadId: string): boolean {
+    public isRouting(threadId: string): boolean {
         return this.#routingAborts.has(threadId) || this.#sessionMutations.has(threadId);
     }
 
@@ -1697,7 +1770,12 @@ export class WorkspaceManager {
         return decision;
     }
 
-    async setReasoning(workspace: OpenWorkspace, threadId: string, modelId: string, effort: unknown): Promise<void> {
+    public async setReasoning(
+        workspace: OpenWorkspace,
+        threadId: string,
+        modelId: string,
+        effort: unknown,
+    ): Promise<void> {
         await this.#serializeSession(threadId, () =>
             this.#withWorkspaceMutation(workspace, async () => {
                 const session = await this.#sessionForMutation(workspace, threadId);
@@ -1719,7 +1797,10 @@ export class WorkspaceManager {
         );
     }
 
-    async toggleDaybreak(workspace: OpenWorkspace, threadId: string): Promise<{ enabled: boolean; modelId: string }> {
+    public async toggleDaybreak(
+        workspace: OpenWorkspace,
+        threadId: string,
+    ): Promise<{ enabled: boolean; modelId: string }> {
         const thread = await workspace.built.controller.queryThreadById({ threadId });
         const session =
             thread?.resourceId === workspace.resourceId && (await WorkspaceManager.resume(workspace, threadId));
@@ -1748,7 +1829,7 @@ export class WorkspaceManager {
         }
     }
 
-    async conversationGoal(
+    public async conversationGoal(
         workspace: OpenWorkspace,
         threadId: string,
         change?: GoalAction,
@@ -1832,7 +1913,7 @@ export class WorkspaceManager {
                             status: 'active',
                             maxRuns: nativeGoalMaxRuns(goalMaxRuns, runsUsed),
                         });
-                        prompt = 'Continue working toward the current goal.';
+                        prompt = GOAL_CONTINUATION_PROMPT;
                         break;
                     }
                     case 'clear':
@@ -1870,7 +1951,7 @@ export class WorkspaceManager {
     }
 
     /** System messages from the earliest recorded model call in this conversation. */
-    async recordedSystemPrompt(workspace: OpenWorkspace, threadId: string): Promise<RecordedSystemMessage[]> {
+    public async recordedSystemPrompt(workspace: OpenWorkspace, threadId: string): Promise<RecordedSystemMessage[]> {
         const { resourceId } = workspace;
         const thread = await workspace.built.controller.queryThreadById({ threadId });
         if (thread?.resourceId !== resourceId) {
@@ -1933,12 +2014,12 @@ export class WorkspaceManager {
         return typeof stored === 'string' && stored ? stored : undefined;
     }
 
-    async contextWindow(workspace: OpenWorkspace, threadId: string): Promise<ContextWindowUsage> {
+    public async contextWindow(workspace: OpenWorkspace, threadId: string): Promise<ContextWindowUsage> {
         const modelId = await WorkspaceManager.#contextModel(workspace, threadId);
         return this.#options.memory.contextWindow(threadId, workspace.resourceId, modelId);
     }
 
-    async sessionDiagnostics(workspace: OpenWorkspace, threadId: string, appVersion: string) {
+    public async sessionDiagnostics(workspace: OpenWorkspace, threadId: string, appVersion: string) {
         await WorkspaceManager.#contextModel(workspace, threadId);
         return exportSessionDiagnostics({
             mastra: this.#options.mastra,
@@ -1962,7 +2043,7 @@ export class WorkspaceManager {
         });
     }
 
-    async contextSnapshot(workspace: OpenWorkspace, threadId: string): Promise<ContextWindowSnapshot> {
+    public async contextSnapshot(workspace: OpenWorkspace, threadId: string): Promise<ContextWindowSnapshot> {
         const modelId = await WorkspaceManager.#contextModel(workspace, threadId);
         const snapshot = await this.#options.memory.context(threadId, workspace.resourceId, modelId);
         const lastModelRequest = await readLatestRecordedContext(this.#options.mastra, this.#options.storage, {
@@ -1972,7 +2053,7 @@ export class WorkspaceManager {
         return { ...snapshot, lastModelRequest };
     }
 
-    async summarizeConversation(workspace: OpenWorkspace, threadId: string, command: 'compact' | 'recap') {
+    public async summarizeConversation(workspace: OpenWorkspace, threadId: string, command: 'compact' | 'recap') {
         const thread = await workspace.built.controller.queryThreadById({ threadId });
         const session =
             thread?.resourceId === workspace.resourceId && (await WorkspaceManager.resume(workspace, threadId));
@@ -2014,7 +2095,7 @@ export class WorkspaceManager {
     }
 
     /** Sends a user message through the in-process session so the workspace is rescanned first. */
-    async runStatus(workspace: OpenWorkspace, threadId: string): Promise<RunStatusSnapshot> {
+    public async runStatus(workspace: OpenWorkspace, threadId: string): Promise<RunStatusSnapshot> {
         const session = await WorkspaceManager.resume(workspace, threadId);
         if (!session) {
             throw new RouteError('Session not found', 404);
@@ -2023,7 +2104,7 @@ export class WorkspaceManager {
     }
 
     async #abortWithStatus(session: Session, kind: RunStopKind, reason: string, begin = false): Promise<void> {
-        const writes: Promise<void>[] = [];
+        const writes: Promise<unknown>[] = [];
         if (begin) {
             writes.push(this.#runStatus.begin(session));
         }
@@ -2036,7 +2117,7 @@ export class WorkspaceManager {
         }
     }
 
-    async abortSession(workspace: OpenWorkspace, threadId: string): Promise<void> {
+    public async abortSession(workspace: OpenWorkspace, threadId: string): Promise<void> {
         const preparing = this.#routingAborts.has(threadId);
         this.abortRouting(threadId);
         const session = await WorkspaceManager.resume(workspace, threadId);
@@ -2048,7 +2129,30 @@ export class WorkspaceManager {
         await this.#abortWithStatus(session, 'cancelled', 'The user cancelled the run.', begin);
     }
 
-    async continueSession(workspace: OpenWorkspace, threadId: string, stopId: string): Promise<void> {
+    /** Identifies native dispatches, including local sends, steering and queued turns. */
+    public dispatchGeneration(session: Session): number {
+        return this.#dispatchGenerations.get(session) ?? 0;
+    }
+
+    /** Unlike local stop, this must not cancel routing or a newer dispatch before ownership is checked. */
+    public async abortSessionIf(
+        workspace: OpenWorkspace,
+        threadId: string,
+        ownsSession: (session: Session) => boolean,
+    ): Promise<boolean> {
+        return this.#serializeSession(threadId, async () => {
+            const session = await WorkspaceManager.resume(workspace, threadId);
+            if (!session || !ownsSession(session)) {
+                return false;
+            }
+            // No await between ownership validation and native abort inside #abortWithStatus.
+            const begin = (session.suspensions.hasPending() || session.approval.isArmed()) && !session.run.isRunning();
+            await this.#abortWithStatus(session, 'cancelled', 'The user cancelled the run.', begin);
+            return true;
+        });
+    }
+
+    public async continueSession(workspace: OpenWorkspace, threadId: string, stopId: string): Promise<void> {
         if (this.#continuations.has(threadId)) {
             throw new RouteError('Continuation is already starting.', 409);
         }
@@ -2081,7 +2185,7 @@ export class WorkspaceManager {
                     await workspace.built.agent.updateObjectiveOptions({
                         ...options,
                         status: 'active',
-                        maxRuns: nativeGoalMaxRuns(this.#options.settings.get().goalMaxRuns, goal.runsUsed ?? 0),
+                        maxRuns: nativeGoalMaxRuns(this.#options.settings.get().goalMaxRuns, goal.runsUsed),
                     });
                 }
             });
@@ -2090,14 +2194,15 @@ export class WorkspaceManager {
         }
     }
 
-    async sendMessage(
+    public async sendMessage(
         workspacePath: string | undefined,
         threadId: string,
         content: string,
-        beforeSend?: (session: Session) => void | Promise<void>,
+        beforeSend?: ((session: Session) => void | Promise<void>) | SessionDispatchGuard,
         steer = false,
-        routeUserTurn = beforeSend === undefined,
+        routeUserTurn = typeof beforeSend !== 'function',
         queue = false,
+        queuedMessageId?: string,
     ): Promise<void> {
         if (this.#conversationCommands.has(threadId)) {
             throw new RouteError('Wait for the current conversation command to finish.', 409);
@@ -2124,6 +2229,17 @@ export class WorkspaceManager {
                     if (!session) {
                         throw new RouteError('Session not found', 404);
                     }
+                    if (steer && queuedMessageId) {
+                        await this.#steerQueuedMessage(
+                            workspace,
+                            session,
+                            threadId,
+                            queuedMessageId,
+                            content,
+                            abort.signal,
+                        );
+                        return;
+                    }
                     const decision = routeUserTurn
                         ? await this.#resolveRouterForTurn(workspace, session, threadId, content, abort.signal)
                         : routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
@@ -2135,7 +2251,9 @@ export class WorkspaceManager {
                         });
                         await session.thread.setSetting({ key: 'htpSnippet', value: true });
                     }
-                    await beforeSend?.(session);
+                    if (typeof beforeSend === 'function') {
+                        await beforeSend(session);
+                    }
                     await announcePrompt(workspace, session, content);
                     abort.signal.throwIfAborted();
                     if (steer && session.run.isRunning()) {
@@ -2145,38 +2263,67 @@ export class WorkspaceManager {
                             'The previous run was stopped to apply a steering message.',
                         );
                     }
-                    await this.#runStatus.begin(session);
-                    abort.signal.throwIfAborted();
+                    const reservedRun = !(queue && queuedMessageId) && (await this.#runStatus.begin(session));
+                    const generation = this.dispatchGeneration(session) + 1;
+                    try {
+                        abort.signal.throwIfAborted();
+                        if (beforeSend && typeof beforeSend !== 'function') {
+                            beforeSend.beforeDispatch(session, generation);
+                        }
+                    } catch (error) {
+                        // Only this dispatch's speculative reservation needs a synthetic terminal event.
+                        // Queued turns and no-op begins do not own the existing lifecycle.
+                        if (reservedRun && !session.run.isRunning()) {
+                            await this.#runStatus.requestedStop(
+                                session,
+                                abort.signal.aborted ? 'cancelled' : 'failed',
+                                abort.signal.aborted
+                                    ? 'Message dispatch was cancelled before execution.'
+                                    : 'Message dispatch was rejected before execution.',
+                            );
+                        }
+                        throw error;
+                    }
+                    this.#dispatchGenerations.set(session, generation);
                     // Keep selection stable from handoff through run/queue setup, before Mastra reports a live run.
                     const count = (this.#dispatchedTurns.get(threadId)?.count ?? 0) + 1;
                     this.#dispatchedTurns.set(threadId, { count, workspace });
-                    const turn = steer
-                        ? steerSession(session, content)
-                        : guardSessionStartup(session, () => {
-                              if (queue) {
-                                  return session.followUp({ content });
-                              }
-                              return session.sendMessage({
-                                  content,
-                                  ...(decision ? { tracingOptions: { metadata: { routerDecision: decision } } } : {}),
-                              });
-                          });
+                    let turn;
+                    if (steer) {
+                        turn = steerSession(session, () => session.steer({ content }));
+                    } else if (queue && queuedMessageId) {
+                        turn = this.#queueMessage(workspace, session, threadId, queuedMessageId, content, abort.signal);
+                    } else {
+                        turn = guardSessionStartup(session, () =>
+                            queue
+                                ? session.followUp({ content })
+                                : session.sendMessage({
+                                      content,
+                                      ...(decision
+                                          ? { tracingOptions: { metadata: { routerDecision: decision } } }
+                                          : {}),
+                                  }),
+                        );
+                    }
                     // The turn runs on the session event stream, without delaying the HTTP acknowledgement.
-                    void turn
-                        .catch((error: unknown) => {
+                    const dispatched = turn.finally(() => {
+                        const remaining = (this.#dispatchedTurns.get(threadId)?.count ?? 1) - 1;
+                        if (remaining) {
+                            this.#dispatchedTurns.set(threadId, { count: remaining, workspace });
+                        } else {
+                            this.#dispatchedTurns.delete(threadId);
+                        }
+                    });
+                    if (queue && queuedMessageId) {
+                        await dispatched;
+                    } else {
+                        void dispatched.catch((error: unknown) => {
                             session.emit({
                                 type: 'error',
                                 error: error instanceof Error ? error : new Error(String(error)),
                             });
-                        })
-                        .finally(() => {
-                            const remaining = (this.#dispatchedTurns.get(threadId)?.count ?? 1) - 1;
-                            if (remaining) {
-                                this.#dispatchedTurns.set(threadId, { count: remaining, workspace });
-                            } else {
-                                this.#dispatchedTurns.delete(threadId);
-                            }
                         });
+                    }
                 });
             });
         } catch (error) {
@@ -2192,7 +2339,157 @@ export class WorkspaceManager {
         }
     }
 
-    async markDone(workspacePath: string | undefined, threadId: string, done: boolean): Promise<void> {
+    #forgetQueuedMessage(workspace: OpenWorkspace, threadId: string, id: string): void {
+        const threads = this.#queuedMessages.get(workspace);
+        const queue = threads?.get(threadId);
+        if (queue?.delete(id) && !queue.size) {
+            threads?.delete(threadId);
+        }
+    }
+
+    async #queueMessage(
+        workspace: OpenWorkspace,
+        session: Session,
+        threadId: string,
+        id: string,
+        content: string,
+        abortSignal: AbortSignal,
+    ): Promise<void> {
+        const { machinery } = session;
+        await machinery.authorizeExecute?.();
+        const resourceId = session.identity.getResourceId();
+        const agent = machinery.getAgent();
+        // Session.followUp generates its own ID. Use the same native queue with the renderer's ID
+        // so actions and transcript events can identify the exact message even when the text repeats.
+        session.ensureFollowUpBinding(agent, resourceId, threadId);
+        const streamOptions = await machinery.buildStreamOptions({ abortSignal });
+        abortSignal.throwIfAborted();
+        const threads = this.#queuedMessages.get(workspace) ?? new Map<string, Map<string, QueuedMessage>>();
+        const queue = threads.get(threadId) ?? new Map<string, QueuedMessage>();
+        if (queue.has(id)) {
+            throw new RouteError('This message is already queued.', 409);
+        }
+        queue.set(id, { id, text: content });
+        threads.set(threadId, queue);
+        this.#queuedMessages.set(workspace, threads);
+        try {
+            const accepted = await agent.queueSignal(
+                { id, type: 'user', tagName: 'user', contents: content },
+                { resourceId, threadId, ifIdle: { streamOptions } },
+            ).accepted;
+            if (accepted.action !== 'deliver' && accepted.action !== 'wake') {
+                throw new RouteError('The session could not accept the queued message.', 409);
+            }
+        } catch (error) {
+            this.#forgetQueuedMessage(workspace, threadId, id);
+            throw error;
+        }
+    }
+
+    async #claimQueuedMessage(workspace: OpenWorkspace, session: Session, threadId: string, id: string): Promise<void> {
+        const { cancelledSignalIds } = await session.machinery.getAgent().cancelQueuedMessages({
+            resourceId: session.identity.getResourceId(),
+            threadId,
+            signalIds: [id],
+        });
+        if (!cancelledSignalIds.includes(id)) {
+            this.#forgetQueuedMessage(workspace, threadId, id);
+            throw new RouteError('This message is no longer queued.', 410);
+        }
+    }
+
+    async #steerQueuedMessage(
+        workspace: OpenWorkspace,
+        session: Session,
+        threadId: string,
+        id: string,
+        content: string,
+        signal: AbortSignal,
+    ): Promise<void> {
+        const queue = this.#queuedMessages.get(workspace)?.get(threadId);
+        const message = queue?.get(id);
+        if (!message) {
+            throw new RouteError('This message is no longer queued.', 410);
+        }
+        if (message.text !== content) {
+            throw new RouteError('The steering text does not match the queued message.', 409);
+        }
+        const interruptedRun = session.stream.activeRunId() ?? session.run.getRunId();
+        signal.throwIfAborted();
+        if (!message.retry) {
+            await this.#claimQueuedMessage(workspace, session, threadId, id);
+        }
+        // Once claimed, keep the original text available until a replacement is accepted.
+        message.retry = true;
+        try {
+            signal.throwIfAborted();
+            const activeRun = session.stream.activeRunId() ?? session.run.getRunId();
+            const deliver = async (decision?: ModelRouterDecision): Promise<void> => {
+                signal.throwIfAborted();
+                const { action } = await session.sendSignal(
+                    { content: message.text },
+                    {
+                        requireDelivery: true,
+                        ifActive: { behavior: 'discard' },
+                        ...(decision ? { tracingOptions: { metadata: { routerDecision: decision } } } : {}),
+                    },
+                ).accepted;
+                if (action !== 'wake' && action !== 'deliver') {
+                    throw new Error('The runtime did not accept the steering message.');
+                }
+            };
+            if (activeRun || session.run.isRunning()) {
+                if (!interruptedRun || activeRun !== interruptedRun) {
+                    throw new Error('Another run started while claiming the queued message.');
+                }
+                await steerSession(
+                    session,
+                    async () => {
+                        await session.abort();
+                        await deliver();
+                    },
+                    (error) =>
+                        session.emit({
+                            type: 'error',
+                            error: error instanceof Error ? error : new Error(String(error)),
+                        }),
+                );
+            } else {
+                const decision = await this.#resolveRouterForTurn(workspace, session, threadId, message.text, signal);
+                await deliver(decision);
+            }
+        } catch (error) {
+            this.#options.log.warn('Could not deliver queued steering message', { error: String(error) });
+            throw new RouteError('Steering failed before delivery. The message is available to retry.', 409);
+        }
+        this.#forgetQueuedMessage(workspace, threadId, id);
+    }
+
+    public async queuedMessages(workspace: OpenWorkspace, threadId: string): Promise<QueuedMessage[]> {
+        return this.#serializeSession(threadId, async () => {
+            const thread = await workspace.built.controller.queryThreadById({ threadId });
+            if (thread?.resourceId !== workspace.resourceId) {
+                throw new RouteError('Session not found', 404);
+            }
+            return [...(this.#queuedMessages.get(workspace)?.get(threadId)?.values() ?? [])];
+        });
+    }
+
+    public async cancelQueuedMessage(workspacePath: string | undefined, threadId: string, id: string): Promise<void> {
+        await this.#serializeSession(threadId, async () => {
+            const workspace = workspacePath ? this.find(workspacePath) : this.quick();
+            const session = workspace && (await WorkspaceManager.resume(workspace, threadId));
+            if (!session) {
+                throw new RouteError('Session not found', 404);
+            }
+            if (!this.#queuedMessages.get(workspace)?.get(threadId)?.get(id)?.retry) {
+                await this.#claimQueuedMessage(workspace, session, threadId, id);
+            }
+            this.#forgetQueuedMessage(workspace, threadId, id);
+        });
+    }
+
+    public async markDone(workspacePath: string | undefined, threadId: string, done: boolean): Promise<void> {
         this.abortRouting(threadId);
         await this.#serializeSession(threadId, async () => {
             const workspace = workspacePath ? this.find(workspacePath) : this.quick();
@@ -2206,7 +2503,7 @@ export class WorkspaceManager {
         });
     }
 
-    async deleteSession(workspacePath: string | undefined, threadId: string): Promise<void> {
+    public async deleteSession(workspacePath: string | undefined, threadId: string): Promise<void> {
         this.abortRouting(threadId);
         await this.#serializeSession(threadId, async () => {
             const workspace = workspacePath ? this.find(workspacePath) : this.quick();
@@ -2220,18 +2517,27 @@ export class WorkspaceManager {
                 return;
             }
             await session.abort();
+            await session.abortSettled({ untilIdle: true });
+            await this.#options.mastra.observability.flush();
             // Like `/clear` in Copilot CLI: the hooks run in the background and the session is not held for them.
             void workspace.hooks.sessionEnded(threadId, 'user_exit');
-            await unlink(join(this.#options.dataDir, 'transcripts', `${threadId}.jsonl`)).catch(() => undefined);
             await this.#historyWrites.get(threadId);
             await session.thread.delete({ threadId });
+            this.#queuedMessages.get(workspace)?.delete(threadId);
+            const storage = this.#options.storage;
+            if (storage instanceof RuntimeStorage) {
+                await storage.flushDeletedTelemetry().catch((error: unknown) => {
+                    this.#options.log.warn('Could not delete conversation telemetry', { error: String(error) });
+                });
+            }
+            await unlink(join(this.#options.dataDir, 'transcripts', `${threadId}.jsonl`)).catch(() => undefined);
             await workspace.built.controller.deleteSession({ sessionId: threadId });
             this.#scheduleSessionNotification(workspacePath);
         });
     }
 
     /** Files a session changed through edit tools, read from its stored tool calls. */
-    async sessionEdits(workspacePath: string | undefined, threadId: string): Promise<GitFileInfo[]> {
+    public async sessionEdits(workspacePath: string | undefined, threadId: string): Promise<GitFileInfo[]> {
         const workspace = workspacePath ? this.find(workspacePath) : this.quick();
         if (!workspace?.path) {
             return [];
@@ -2270,39 +2576,12 @@ export class WorkspaceManager {
     }
 
     /** Absolute path of a file inside a workspace, or `undefined` when the path escapes it. */
-    resolveWorkspaceFile(workspacePath: string, relativePath: string): string | undefined {
+    public resolveWorkspaceFile(workspacePath: string, relativePath: string): string | undefined {
         const workspace = this.find(workspacePath);
         if (!workspace?.path) {
             return undefined;
         }
         const absolute = join(workspace.path, relativePath);
         return displayRelative(workspace.path, absolute).startsWith('..') ? undefined : absolute;
-    }
-}
-
-/** A message of the user's own, as the hooks see it: its session may be resumed, and it is announced first. */
-async function announcePrompt(workspace: OpenWorkspace, session: Session, content: string): Promise<void> {
-    const { hooks } = workspace;
-    if (hooks.empty) {
-        return;
-    }
-    const sessionId = session.identity.getId();
-    if (!workspace.hookSessions.get(sessionId)) {
-        // A session this process has not seen begins again where it was left.
-        await hooks.sessionStarted(sessionId, 'resume');
-    }
-    hooks.noteUserTurn(sessionId);
-    await hooks.promptSubmitted(sessionId, content);
-}
-
-async function applyPermissions(session: Session, preset: PermissionPreset): Promise<void> {
-    const rules = permissionRulesFor(preset);
-    for (const [category, policy] of Object.entries(rules.categories)) {
-        if (policy) {
-            await session.permissions.setForCategory({
-                category: category as Parameters<typeof session.permissions.setForCategory>[0]['category'],
-                policy,
-            });
-        }
     }
 }

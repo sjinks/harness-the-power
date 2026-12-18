@@ -17,6 +17,10 @@ const APP_ORIGIN = `${APP_SCHEMA}://${APP_HOST}`;
 /** Vite dev server URL; when unset the packaged renderer is served from the `app://` scheme. */
 const DEV_RENDERER_URL = process.env.HTP_RENDERER_URL;
 const offscreen = process.env.HTP_OFFSCREEN === '1';
+function dirname(path: string): string {
+    return path.slice(0, path.lastIndexOf(sep));
+}
+
 const here = dirname(fileURLToPath(import.meta.url));
 // The cyan circuit mark from the welcome screen, exported as a native icon.
 const APP_ICON_PATH = join(app.getAppPath(), 'assets', 'icon.png');
@@ -50,10 +54,6 @@ const CONTENT_SECURITY_POLICY = [
     "object-src 'none'",
     "base-uri 'self'",
 ].join('; ');
-
-function dirname(path: string): string {
-    return path.slice(0, path.lastIndexOf(sep));
-}
 
 /** A workspace folder given on the command line, e.g. `electron . ~/project` or `harness-the-power .`. */
 function workspaceArgument(argv: string[] = process.argv): string | undefined {
@@ -123,116 +123,14 @@ function lockUserData(): boolean {
     return app.requestSingleInstanceLock();
 }
 
-async function launch(): Promise<void> {
-    if (lockUserData()) {
-        await startApp();
-    } else {
-        app.quit();
+/** Latest runtime state; kept across windows and renderer reloads. */
+let runtimeState: RuntimeState = { type: 'starting' };
+
+function openExternalUrl(url: string): void {
+    // Only let the browser handle web links; anything else would be a request from page content.
+    if (/^https?:\/\//u.test(url.toLowerCase())) {
+        void shell.openExternal(url);
     }
-}
-
-void launch().catch((error: unknown) => {
-    console.error('[htp] Failed to start the shell:', error);
-    app.exit(1);
-});
-
-async function startApp(): Promise<void> {
-    app.enableSandbox();
-    protocol.registerSchemesAsPrivileged([
-        {
-            scheme: APP_SCHEMA,
-            privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
-        },
-    ]);
-    await app.whenReady();
-    app.setAppUserModelId('dev.harness-the-power');
-    app.dock?.setIcon(APP_ICON_PATH);
-
-    const uiDir = resolve(here, '..', '..', 'ui');
-    protocol.handle(APP_SCHEMA, async (request) => {
-        const url = new URL(request.url);
-        const relative = decodeURIComponent(url.pathname) === '/' ? '/index.html' : decodeURIComponent(url.pathname);
-        const file = resolve(uiDir, `.${relative}`);
-        if (!file.startsWith(`${uiDir}${sep}`) || !existsSync(file)) {
-            return new Response('Not found', { status: 404 });
-        }
-        return new Response(readFileSync(file), {
-            headers: {
-                'Content-Type': MIME_TYPES[extname(file)] ?? 'application/octet-stream',
-                'Content-Security-Policy': CONTENT_SECURITY_POLICY,
-            },
-        });
-    });
-
-    const rendererUrl = DEV_RENDERER_URL ?? APP_ORIGIN;
-    const protectedStorage: ProtectedStorage = {
-        async isAvailable() {
-            return (
-                (await safeStorage.isAsyncEncryptionAvailable()) &&
-                (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
-            );
-        },
-        encrypt: (value) => safeStorage.encryptStringAsync(value),
-        decrypt: (value) => safeStorage.decryptStringAsync(value),
-    };
-    const chatGpt = new ChatGptAccounts(
-        join(app.getPath('userData'), 'chatgpt-accounts.enc'),
-        protectedStorage,
-        async (url) => {
-            try {
-                await shell.openExternal(url);
-            } catch {
-                throw new Error('Could not open the browser for ChatGPT sign-in.');
-            }
-        },
-        (modelsChanged) => {
-            if (modelsChanged) {
-                runtimeHost?.chatGptChanged();
-            }
-            sendToRenderer('htp:chatgpt-changed', undefined);
-        },
-    );
-    const runtime = new RuntimeHost({
-        entry: resolve(here, '..', 'runtime', 'main.js'),
-        // `URL.origin` is "null" for custom schemes, so the app origin is assembled from its parts.
-        env: {
-            ...process.env,
-            HTP_APP_ROOT: app.getAppPath(),
-            HTP_DATA_DIR: app.getPath('userData'),
-            HTP_RENDERER_ORIGIN: DEV_RENDERER_URL ? new URL(DEV_RENDERER_URL).origin : APP_ORIGIN,
-        },
-        logFile: join(app.getPath('userData'), 'logs', 'runtime.log'),
-        chatGptAccess: () => chatGpt.access(),
-    });
-    const providerKeys = new ProviderKeys(
-        join(app.getPath('userData'), 'provider-keys.enc'),
-        protectedStorage,
-        (keys) => runtime.setProviderKeys(keys),
-    );
-
-    hardenSession();
-    runtimeHost = runtime;
-    if (DEV_RENDERER_URL) {
-        // Development: the runtime is rebuilt in the background, so its new code runs as soon as it is on disk.
-        let timer: NodeJS.Timeout | undefined;
-        const rebuilt = watch(resolve(here, '..', 'runtime'), { recursive: true }, () => {
-            clearTimeout(timer);
-            timer = setTimeout(() => runtime.restart('The runtime was rebuilt'), 500);
-        });
-        app.once('before-quit', () => rebuilt.close());
-    }
-    mainWindow = createWindow(rendererUrl);
-    registerIpc(chatGpt, providerKeys, rendererUrl);
-    app.once('before-quit', () => chatGpt.cancel());
-    Menu.setApplicationMenu(buildMenu());
-    runtime.start();
-    void providerKeys.restore().catch(() => console.warn('Could not restore saved provider API keys.'));
-    app.on('activate', () => {
-        // macOS keeps the app alive without windows; re-open one on demand.
-        if (BrowserWindow.getAllWindows().length === 0 && runtimeHost) {
-            mainWindow = createWindow(rendererUrl);
-        }
-    });
 }
 
 function hardenSession(): void {
@@ -313,13 +211,6 @@ function createWindow(rendererUrl: string): BrowserWindow {
     return window;
 }
 
-function openExternalUrl(url: string): void {
-    // Only let the browser handle web links; anything else would be a request from page content.
-    if (/^https?:\/\//i.test(url)) {
-        void shell.openExternal(url);
-    }
-}
-
 function buildMenu(): Menu {
     const send = (action: string): void => BrowserWindow.getAllWindows()[0]?.webContents.send('htp:menu', action);
     const template: Electron.MenuItemConstructorOptions[] = [
@@ -376,7 +267,12 @@ function buildMenu(): Menu {
         {
             label: '&Help',
             submenu: [
-                { label: 'Open &Logs Folder', click: () => void shell.openPath(join(app.getPath('userData'), 'logs')) },
+                {
+                    label: 'Open &Logs Folder',
+                    click: () => {
+                        void shell.openPath(join(app.getPath('userData'), 'logs'));
+                    },
+                },
                 {
                     label: '&Documentation',
                     click: () => openExternalUrl('https://github.com/sjinks/harness-the-power'),
@@ -388,9 +284,6 @@ function buildMenu(): Menu {
     // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
     return Menu.buildFromTemplate(template);
 }
-
-/** Latest runtime state; kept across windows and renderer reloads. */
-let runtimeState: RuntimeState = { type: 'starting' };
 
 function sendToRenderer(channel: string, payload: unknown): void {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -450,19 +343,22 @@ function registerIpc(chatGpt: ChatGptAccounts, providerKeys: ProviderKeys, rende
             throw new TypeError('Expected a filename and transcript text.');
         }
         let title = 'Export conversation';
-        if (/-debug\.json$/i.test(filename)) {
+        const lowerFilename = filename.toLowerCase();
+        if (lowerFilename.endsWith('-debug.json')) {
             title = 'Export session diagnostics';
-        } else if (/\.json$/i.test(filename)) {
+        } else if (lowerFilename.endsWith('.json')) {
             title = 'Export context';
+        }
+        let filters = [{ name: 'Markdown', extensions: ['md'] }];
+        if (lowerFilename.endsWith('.jsonl')) {
+            filters = [{ name: 'JSON Lines', extensions: ['jsonl'] }];
+        } else if (lowerFilename.endsWith('.json')) {
+            filters = [{ name: 'JSON', extensions: ['json'] }];
         }
         const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
             title,
             defaultPath: join(app.getPath('downloads'), basename(filename)),
-            filters: /\.jsonl$/i.test(filename)
-                ? [{ name: 'JSON Lines', extensions: ['jsonl'] }]
-                : /\.json$/i.test(filename)
-                  ? [{ name: 'JSON', extensions: ['json'] }]
-                  : [{ name: 'Markdown', extensions: ['md'] }],
+            filters,
         });
         if (canceled || !filePath) {
             return false;
@@ -570,6 +466,118 @@ function registerIpc(chatGpt: ChatGptAccounts, providerKeys: ProviderKeys, rende
         return undefined;
     });
 }
+
+async function startApp(): Promise<void> {
+    app.enableSandbox();
+    protocol.registerSchemesAsPrivileged([
+        {
+            scheme: APP_SCHEMA,
+            privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
+        },
+    ]);
+    await app.whenReady();
+    app.setAppUserModelId('dev.harness-the-power');
+    app.dock?.setIcon(APP_ICON_PATH);
+
+    const uiDir = resolve(here, '..', '..', 'ui');
+    protocol.handle(APP_SCHEMA, async (request) => {
+        const url = new URL(request.url);
+        const relative = decodeURIComponent(url.pathname) === '/' ? '/index.html' : decodeURIComponent(url.pathname);
+        const file = resolve(uiDir, `.${relative}`);
+        if (!file.startsWith(`${uiDir}${sep}`) || !existsSync(file)) {
+            return new Response('Not found', { status: 404 });
+        }
+        return new Response(readFileSync(file), {
+            headers: {
+                'Content-Type': MIME_TYPES[extname(file)] ?? 'application/octet-stream',
+                'Content-Security-Policy': CONTENT_SECURITY_POLICY,
+            },
+        });
+    });
+
+    const rendererUrl = DEV_RENDERER_URL ?? APP_ORIGIN;
+    const protectedStorage: ProtectedStorage = {
+        async isAvailable() {
+            return (
+                (await safeStorage.isAsyncEncryptionAvailable()) &&
+                (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
+            );
+        },
+        encrypt: (value) => safeStorage.encryptStringAsync(value),
+        decrypt: (value) => safeStorage.decryptStringAsync(value),
+    };
+    const chatGpt = new ChatGptAccounts(
+        join(app.getPath('userData'), 'chatgpt-accounts.enc'),
+        protectedStorage,
+        async (url) => {
+            try {
+                await shell.openExternal(url);
+            } catch {
+                throw new Error('Could not open the browser for ChatGPT sign-in.');
+            }
+        },
+        (modelsChanged) => {
+            if (modelsChanged) {
+                runtimeHost?.chatGptChanged();
+            }
+            sendToRenderer('htp:chatgpt-changed', undefined);
+        },
+    );
+    const runtime = new RuntimeHost({
+        entry: resolve(here, '..', 'runtime', 'main.js'),
+        // `URL.origin` is "null" for custom schemes, so the app origin is assembled from its parts.
+        env: {
+            ...process.env,
+            HTP_APP_ROOT: app.getAppPath(),
+            HTP_DATA_DIR: app.getPath('userData'),
+            HTP_RENDERER_ORIGIN: DEV_RENDERER_URL ? new URL(DEV_RENDERER_URL).origin : APP_ORIGIN,
+        },
+        logFile: join(app.getPath('userData'), 'logs', 'runtime.log'),
+        chatGptAccess: () => chatGpt.access(),
+    });
+    const providerKeys = new ProviderKeys(
+        join(app.getPath('userData'), 'provider-keys.enc'),
+        protectedStorage,
+        (keys) => runtime.setProviderKeys(keys),
+    );
+
+    hardenSession();
+    runtimeHost = runtime;
+    if (DEV_RENDERER_URL) {
+        // Development: the runtime is rebuilt in the background, so its new code runs as soon as it is on disk.
+        let timer: NodeJS.Timeout | undefined;
+        const rebuilt = watch(resolve(here, '..', 'runtime'), { recursive: true }, () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => runtime.restart('The runtime was rebuilt'), 500);
+        });
+        app.once('before-quit', () => rebuilt.close());
+    }
+    mainWindow = createWindow(rendererUrl);
+    registerIpc(chatGpt, providerKeys, rendererUrl);
+    app.once('before-quit', () => chatGpt.cancel());
+    Menu.setApplicationMenu(buildMenu());
+    runtime.start();
+    void providerKeys.restore().catch(() => console.warn('Could not restore saved provider API keys.'));
+    app.on('activate', () => {
+        // macOS keeps the app alive without windows; re-open one on demand.
+        if (BrowserWindow.getAllWindows().length === 0 && runtimeHost) {
+            mainWindow = createWindow(rendererUrl);
+        }
+    });
+}
+
+async function launch(): Promise<void> {
+    if (lockUserData()) {
+        await startApp();
+    } else {
+        app.quit();
+    }
+}
+
+void launch().catch((error: unknown) => {
+    console.error('[htp] Failed to start the shell:', error);
+    app.exit(1);
+});
 
 // Launching the app again with a folder opens that folder in the running window.
 app.on('second-instance', (_event, argv) => {

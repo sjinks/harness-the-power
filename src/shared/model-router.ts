@@ -61,5 +61,8 @@ export interface ModelRouterDecision {
  * https://ai-sdk.dev/providers/ai-sdk-providers/openai#decision-models
  */
 export const ROUTER_CLASSIFIER_MODELS = [
+    { id: 'typesafe-ai/jev-latest', displayName: 'Jev', provider: 'typesafe-ai' },
     { id: 'openai/gpt-6-luna', displayName: 'GPT-6 Luna', provider: 'openai' },
+    { id: 'anthropic/claude-haiku-4-5-20251001', displayName: 'Claude Haiku 4.5', provider: 'anthropic' },
+    { id: 'google/gemini-decision-1', displayName: 'Gemini Decision 1', provider: 'google' },
 ] as const;

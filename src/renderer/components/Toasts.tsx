@@ -1,6 +1,18 @@
 import type { Toast } from '../state/app';
 import { Icon } from './ui';
 
+function toastClass(kind: Toast['kind']): string {
+    const modifier = kind === 'info' ? '' : `cyber-toast--${kind}`;
+    return `cyber-toast ${modifier}`;
+}
+
+function toastIcon(kind: Toast['kind']): 'error' | 'warning' | 'success' | 'info' {
+    if (kind === 'error' || kind === 'warning' || kind === 'success') {
+        return kind;
+    }
+    return 'info';
+}
+
 /** Notifications pinned to the bottom corner; errors stay longer because they need reading. */
 export function Toasts({
     toasts,
@@ -14,22 +26,11 @@ export function Toasts({
             {toasts.map((toast) => (
                 <div
                     key={toast.id}
-                    className={`cyber-toast ${toast.kind === 'info' ? '' : `cyber-toast--${toast.kind}`}`}
+                    className={toastClass(toast.kind)}
                     role={toast.kind === 'error' ? 'alert' : 'status'}
                 >
                     <div className="cyber-toast__title">
-                        <Icon
-                            name={
-                                toast.kind === 'error'
-                                    ? 'error'
-                                    : toast.kind === 'warning'
-                                      ? 'warning'
-                                      : toast.kind === 'success'
-                                        ? 'success'
-                                        : 'info'
-                            }
-                            size={15}
-                        />
+                        <Icon name={toastIcon(toast.kind)} size={15} />
                         {toast.message}
                     </div>
                     {toast.detail && <div className="cyber-toast__message">{toast.detail}</div>}

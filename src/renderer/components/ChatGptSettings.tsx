@@ -8,7 +8,7 @@ export function ChatGptSettings({ app }: { readonly app: AppController }): React
     const [status, setStatus] = useState<ChatGptStatus>();
     const [busy, setBusy] = useState<ChatGptAction>();
     const [error, setError] = useState('');
-    const cancelRequested = useRef(false);
+    const cancellation = useRef({ requested: false });
 
     useEffect(() => {
         if (!bridge) {
@@ -44,7 +44,7 @@ export function ChatGptSettings({ app }: { readonly app: AppController }): React
     const run = async (action: ChatGptAction, id?: string): Promise<void> => {
         setBusy(action);
         setError('');
-        cancelRequested.current = false;
+        cancellation.current = { requested: false };
         try {
             const next = await bridge.chatGpt(action, id);
             setStatus(next);
@@ -58,7 +58,7 @@ export function ChatGptSettings({ app }: { readonly app: AppController }): React
                 });
             }
         } catch (failure) {
-            if (!cancelRequested.current) {
+            if (!cancellation.current.requested) {
                 setError(String(failure));
             }
         } finally {
@@ -78,7 +78,9 @@ export function ChatGptSettings({ app }: { readonly app: AppController }): React
                     aria-label="Active ChatGPT account"
                     disabled={busy !== undefined || Boolean(signingIn)}
                     value={status.activeId}
-                    onChange={(event) => void run('select', event.target.value)}
+                    onChange={(event) => {
+                        void run('select', event.target.value);
+                    }}
                 >
                     {status.accounts.map((account) => (
                         <option key={account.id} value={account.id}>
@@ -96,7 +98,7 @@ export function ChatGptSettings({ app }: { readonly app: AppController }): React
                         type="button"
                         className="cyber-btn cyber-btn--sm cyber-btn--ghost"
                         onClick={() => {
-                            cancelRequested.current = true;
+                            cancellation.current.requested = true;
                             void bridge
                                 .chatGpt('cancel')
                                 .then(setStatus, (failure: unknown) => setError(String(failure)));
@@ -113,7 +115,9 @@ export function ChatGptSettings({ app }: { readonly app: AppController }): React
                             className="cyber-btn cyber-btn--sm"
                             data-oai-siwc-button
                             disabled={Boolean(busy)}
-                            onClick={() => void run('sign-in', active?.id)}
+                            onClick={() => {
+                                void run('sign-in', active?.id);
+                            }}
                         >
                             {active?.signedIn ? 'Enable ChatGPT plan usage' : 'Continue with ChatGPT'}
                         </button>
@@ -123,7 +127,9 @@ export function ChatGptSettings({ app }: { readonly app: AppController }): React
                             type="button"
                             className="cyber-btn cyber-btn--sm cyber-btn--ghost"
                             disabled={Boolean(busy)}
-                            onClick={() => void run('sign-in')}
+                            onClick={() => {
+                                void run('sign-in');
+                            }}
                         >
                             Add account
                         </button>
@@ -133,7 +139,9 @@ export function ChatGptSettings({ app }: { readonly app: AppController }): React
                             type="button"
                             className="cyber-btn cyber-btn--sm cyber-btn--ghost"
                             disabled={Boolean(busy)}
-                            onClick={() => void run('sign-out')}
+                            onClick={() => {
+                                void run('sign-out');
+                            }}
                         >
                             Sign out
                         </button>

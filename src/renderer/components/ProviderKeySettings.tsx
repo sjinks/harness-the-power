@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProviderKeyStatus } from '../../shared/bridge';
 import type { ModelInfo } from '../../shared/protocol';
+import type { ClassifierModelInfo } from '../api/client';
 import { Alert } from './ui';
 
 export function ProviderKeySettings({
     models,
+    classifierModels,
     active,
 }: {
     readonly models: ModelInfo[];
+    readonly classifierModels: ClassifierModelInfo[];
     readonly active: boolean;
 }): React.ReactNode {
     const bridge = window.htp;
@@ -32,6 +35,14 @@ export function ProviderKeySettings({
         return 'Unlock or enable your system keyring to save API keys here.';
     }
     const providers = new Map<string, string>(status?.savedProviders.map((id) => [id, id]));
+    for (const [id, name] of [
+        ['typesafe-ai', 'TypeSafe AI'],
+        ['anthropic', 'Anthropic'],
+        ['google', 'Google'],
+        ['openai', 'OpenAI'],
+    ]) {
+        providers.set(id, name);
+    }
     for (const model of models) {
         if (model.apiKeyProviderName) {
             providers.set(model.provider, model.apiKeyProviderName);
@@ -39,6 +50,16 @@ export function ProviderKeySettings({
     }
     const saved = status?.savedProviders.includes(provider);
     const model = models.find((entry) => entry.provider === provider);
+    const configured =
+        models.some((entry) => entry.provider === provider && entry.hasApiKey) ||
+        classifierModels.some((entry) => entry.id.startsWith(`${provider}/`) && entry.configured);
+    let statusLabel = 'No API key';
+    if (saved) {
+        statusLabel = 'Saved securely';
+    } else if (configured) {
+        statusLabel = 'Using environment or .env';
+    }
+    const providerName = providers.get(provider);
     const update = async (key: string | null): Promise<void> => {
         setBusy(true);
         setError('');
@@ -92,13 +113,13 @@ export function ProviderKeySettings({
                 </select>
                 {provider && (
                     <span role="status" className="htp-text-muted">
-                        {saved ? 'Saved securely' : model?.hasApiKey ? 'Using environment or .env' : 'No API key'}
+                        {statusLabel}
                     </span>
                 )}
             </div>
             {provider && (
                 <div className="htp-row">
-                    {model?.apiKeyProviderName && (
+                    {(model?.apiKeyProviderName ?? providerName) && (
                         <>
                             <input
                                 ref={input}
@@ -121,7 +142,9 @@ export function ProviderKeySettings({
                             type="button"
                             className="cyber-btn cyber-btn--sm cyber-btn--ghost"
                             disabled={busy}
-                            onClick={() => void update(null)}
+                            onClick={() => {
+                                void update(null);
+                            }}
                         >
                             Remove saved key
                         </button>

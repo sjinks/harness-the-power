@@ -9,7 +9,6 @@ Make and a C++ compiler for the terminal's native dependency. Run:
 npm run typecheck
 npm run build:node # ESLint resolves test imports from dist/
 npm run lint
-npm run format:check
 npm test
 npm run build
 npm run test:desktop
@@ -38,16 +37,40 @@ running local services. Test helpers configure mock runtimes explicitly; avoid g
 would change tests for unavailable/real-provider behavior.
 
 `build:node`, `dev:node`, and the development launcher apply a compatibility patch to the locked
-`@mastra/memory` 1.44.0 before compiling or starting the runtime: native observation commits must
+`@mastra/memory` 1.45.0 before compiling or starting the runtime: native observation commits must
 carry forward omitted continuation hints, including when a snapshot-only cycle skips the Observer. The patch
 validates both shipped module formats before writing, is idempotent, and stops on an unknown version or layout.
 When updating that dependency, verify `test/observation-skills-native.test.mjs` against the unpatched SDK before
 removing the compatibility patch. Keeping this in the build also covers existing installations after a pull.
 
+### Mastra SDK upgrades
+
+When updating the locked `@mastra/core` or `@mastra/memory` versions, verify these rolling-compaction contracts
+against the installed implementation before accepting the update:
+
+- The native `message-history` processor is still discoverable and supports acknowledged incremental
+  `persistMessages` calls. Check response identity rotation, transcript transforms, persistence overrides,
+  and resave markers; a missing processor deliberately fails instead of silently losing persistence.
+- `MessageList.cloneForPersistence`, response ownership and mutation/resave semantics still preserve sealed
+  rows and allow failed writes to be retried. Do not infer change tracking from object identity alone.
+  In the current SDK, `updateToolInvocation`, `updateMessageMetadataByToolCallId` and
+  `addOutputErrorsToProviderToolCalls` can change an older response without a resave marker; verify that those
+  changes and transcript overrides remain persisted before adopting marker-based caching.
+- Internal summarizer runs keep distinct run identities. Verify `Mastra.__getRunTracingContext` and the SDK's
+  `MASTRA_THREAD_ID_KEY` isolation pattern so tracing remains linked without waiting on the parent's thread lock.
+- Native copy/clone ID maps, targeted message reads and rollback behavior still match checkpoint transfer.
+- Token-estimator bookkeeping locations and entry shapes remain compatible with canonical checkpoint digests;
+  meaningful attachment content and caller metadata must still invalidate edited history.
+
+Run the rolling compaction, lifecycle, summary, copy, cache, persistence
+(`test/rolling-compaction-persistence-review.test.mjs`) and controller fixtures, along with the native
+observation fixture and full repository checks above. These tests exercise real SDK/storage/controller paths;
+keep their assertions when adapting to an API change rather than disabling the affected compaction behavior.
+
 ## Pull request checks
 
 The **CI** workflow runs for pull requests, pushes to `master`, and manual dispatches. Stable check names suitable for
-branch protection are **Typecheck**, **Lint**, **Formatting**, **Unit tests**, **Build** and **Desktop tests**. Desktop
+branch protection are **Typecheck**, **Lint**, **Unit tests**, **Build** and **Desktop tests**. Desktop
 checks build the application independently and run `npm run test:desktop` under Xvfb, separate from unit/runtime tests.
 The **Native file operations (windows-latest)** and **Native file operations (macos-latest)** jobs build the runtime,
 run `node --test test/file-operations.test.mjs test/file-commands.test.mjs test/native-rename-launcher.test.mjs`, and

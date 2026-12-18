@@ -18,6 +18,7 @@ import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import './patch-observer-continuation.mjs';
+import './copy-builtin-agents.mjs';
 import { createServer } from 'vite';
 
 const require = createRequire(import.meta.url);
@@ -92,7 +93,14 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 
 /** Opens a URL in the default browser without waiting for it. */
 function openInBrowser(url) {
-    const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
+    let command;
+    if (process.platform === 'darwin') {
+        command = 'open';
+    } else if (process.platform === 'win32') {
+        command = 'cmd';
+    } else {
+        command = 'xdg-open';
+    }
     const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
     try {
         const child = spawn(command, args, { stdio: 'ignore', detached: true });

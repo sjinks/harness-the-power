@@ -96,7 +96,7 @@ function registerLanguageFeatures(monaco: typeof Monaco, language: string): void
                 return null;
             }
             // The editor shows one file: a definition elsewhere opens that file, as the Files panel would.
-            const first = result.locations[0];
+            const first = result.locations.at(0);
             if (!first) {
                 return null;
             }
@@ -280,30 +280,31 @@ export function MonacoEditor({
         if (!lsp || !editorReady) {
             return undefined;
         }
-        let cancelled = false;
+        const cancellation = new AbortController();
+        const cancelled = (): boolean => cancellation.signal.aborted;
         const refresh = async (): Promise<void> => {
             const result = await lsp({ kind: 'diagnostics', path, content: value, line: 1, character: 1 }).catch(
                 () => undefined,
             );
-            if (cancelled || result?.kind !== 'diagnostics') {
+            if (cancelled() || result?.kind !== 'diagnostics') {
                 return;
             }
             const monaco = await loadMonaco();
             const model = editor.current?.getModel();
-            if (cancelled || !model) {
+            if (cancelled() || !model) {
                 return;
             }
-            const severity = {
+            const severity: Partial<Record<string, Monaco.MarkerSeverity>> = {
                 error: monaco.MarkerSeverity.Error,
                 warning: monaco.MarkerSeverity.Warning,
                 info: monaco.MarkerSeverity.Info,
                 hint: monaco.MarkerSeverity.Hint,
-            } as const;
+            };
             monaco.editor.setModelMarkers(
                 model,
                 DIAGNOSTICS_OWNER,
                 result.diagnostics.map((diagnostic) => ({
-                    severity: severity[diagnostic.severity as keyof typeof severity] ?? monaco.MarkerSeverity.Info,
+                    severity: severity[diagnostic.severity] ?? monaco.MarkerSeverity.Info,
                     message: diagnostic.message,
                     startLineNumber: diagnostic.line,
                     startColumn: diagnostic.character,
@@ -313,10 +314,12 @@ export function MonacoEditor({
                 })),
             );
         };
-        // Not awaited: the effect only schedules the check, and `cancelled` is what stops a result that comes late.
-        const timer = setTimeout(() => void refresh(), DIAGNOSTICS_DELAY_MS);
+        // Not awaited: the effect schedules the check, and the cancellation signal stops a late result.
+        const timer = setTimeout(() => {
+            void refresh();
+        }, DIAGNOSTICS_DELAY_MS);
         return (): void => {
-            cancelled = true;
+            cancellation.abort();
             clearTimeout(timer);
         };
     }, [value, lsp, path, editorReady]);

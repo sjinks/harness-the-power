@@ -62,7 +62,7 @@ export async function git(cwd: string, args: string[], input?: string): Promise<
 }
 
 function toStatus(xy: string): { status: GitFileInfo['status']; staged: boolean } {
-    const [index, worktree] = [xy[0] ?? ' ', xy[1] ?? ' '];
+    const [index, worktree] = [xy.at(0) ?? ' ', xy.at(1) ?? ' '];
     if (xy === '??') {
         return { status: 'untracked', staged: false };
     }
@@ -70,14 +70,16 @@ function toStatus(xy: string): { status: GitFileInfo['status']; staged: boolean 
         return { status: 'conflicted', staged: false };
     }
     const letter = worktree !== ' ' ? worktree : index;
-    const status =
-        letter === 'D'
-            ? 'deleted'
-            : letter === 'A'
-              ? 'added'
-              : letter === 'R' || letter === 'C'
-                ? 'renamed'
-                : 'modified';
+    let status: GitFileInfo['status'];
+    if (letter === 'D') {
+        status = 'deleted';
+    } else if (letter === 'A') {
+        status = 'added';
+    } else if (letter === 'R' || letter === 'C') {
+        status = 'renamed';
+    } else {
+        status = 'modified';
+    }
     return { status, staged: index !== ' ' };
 }
 
@@ -88,7 +90,10 @@ async function countLines(root: string, path: string): Promise<number> {
             return 0;
         }
         const text = content.toString('utf8');
-        return text.length === 0 ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
+        if (text.length === 0) {
+            return 0;
+        }
+        return text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
     } catch {
         return 0;
     }

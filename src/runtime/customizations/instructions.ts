@@ -107,12 +107,19 @@ function loadInstructionFile(
     const { data, content, error } = parseFrontmatter(text);
     const globs = kind === 'claude-rule' ? asStringList(data.paths) : asStringList(data.applyTo);
     const description = asString(data.description);
-    const name = asString(data.name) ?? basename(path).replace(/\.md$/i, '');
+    const name = asString(data.name) ?? basename(path).replace(/\.md$/iu, '');
     // An `excludeAgent` frontmatter key opts a file out for the named agent; honour it for a generic agent too.
     if (asStringList(data.excludeAgent)?.length) {
         return undefined;
     }
-    const activation = globs ? 'matching' : kind === 'claude-rule' || !description ? 'always' : 'manual';
+    let activation: 'matching' | 'always' | 'manual';
+    if (globs) {
+        activation = 'matching';
+    } else if (kind === 'claude-rule' || !description) {
+        activation = 'always';
+    } else {
+        activation = 'manual';
+    }
     return loadFile(
         path,
         { scope, kind, name, description, applyTo: globs, activation, precedence: 0, error, content },
@@ -203,17 +210,18 @@ function loadLegacyCopilotInstructions(
         );
         return failed ? [failed] : [];
     }
-    const entries = Array.isArray((document as { instructions?: unknown })?.instructions)
-        ? ((document as { instructions: unknown[] }).instructions ?? [])
-        : [];
+    const instructions =
+        document && typeof document === 'object' ? (document as { instructions?: unknown }).instructions : undefined;
+    const entries = Array.isArray(instructions) ? instructions : [];
     const general: string[] = [];
     const scoped: { globs: string[]; text: string }[] = [];
     for (const entry of entries) {
-        const text = asString((entry as { text?: unknown })?.text);
+        const row = entry && typeof entry === 'object' ? (entry as { text?: unknown; files?: unknown }) : undefined;
+        const text = asString(row?.text);
         if (!text) {
             continue;
         }
-        const globs = asStringList((entry as { files?: unknown })?.files);
+        const globs = asStringList(row?.files);
         if (globs) {
             scoped.push({ globs, text });
         } else {
@@ -378,7 +386,7 @@ export function discoverInstructions(sources: InstructionSources): InstructionSe
 
 // Compiles a Copilot `applyTo` glob (`*.py`, `src/`**`/*.ts`, `**`) into a matcher for workspace-relative POSIX paths.
 export function compileGlob(pattern: string): RegExp {
-    const normalized = pattern.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    const normalized = pattern.trim().replace(/\\/gu, '/').replace(/^\.\//u, '');
     let source = '';
     for (let i = 0; i < normalized.length;) {
         if (normalized.startsWith('**/', i)) {
@@ -394,10 +402,11 @@ export function compileGlob(pattern: string): RegExp {
             source += '[^/]';
             i += 1;
         } else {
-            source += normalized[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            source += normalized[i].replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
             i += 1;
         }
     }
+    // eslint-disable-next-line require-unicode-regexp -- Glob wildcards match UTF-16 code units for compatibility.
     return new RegExp(`^${source}$`);
 }
 
@@ -444,9 +453,11 @@ export function renderInstructionContext(set: InstructionSet): string | undefine
         );
     }
     if (set.matching.length > 0) {
-        const lines = set.matching.map(
-            (file) => `- \`${file.relativePath}\` applies to ${file.applyTo!.map((glob) => `\`${glob}\``).join(', ')}`,
-        );
+        const lines = set.matching.map((file) => {
+            const path = file.relativePath;
+            const globs = file.applyTo!.map((glob) => `\`${glob}\``).join(', ');
+            return `- \`${path}\` applies to ${globs}`;
+        });
         sections.push(
             `## File-pattern instructions\nThese instruction files are provided automatically when you work with a file that matches their pattern. Follow them for those files.\n\n${lines.join(
                 '\n',
@@ -454,9 +465,11 @@ export function renderInstructionContext(set: InstructionSet): string | undefine
         );
     }
     if (set.manual.length > 0) {
-        const lines = set.manual.map(
-            (file) => `- \`${file.relativePath}\`${file.description ? `: ${file.description}` : ''}`,
-        );
+        const lines = set.manual.map((file) => {
+            const path = file.relativePath;
+            const description = file.description ? `: ${file.description}` : '';
+            return `- \`${path}\`${description}`;
+        });
         sections.push(
             `## On-demand instructions\nThe workspace has instruction files for specific tasks. When a task matches a description below, read the file with the \`view\` tool first and follow it.\n\n${lines.join(
                 '\n',

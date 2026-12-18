@@ -60,9 +60,10 @@ function MemoryNotes({
     const remove = async (noteKey?: string): Promise<void> => {
         setBusy(true);
         try {
+            const subject = noteKey ? `Delete “${noteKey}”` : 'Delete every note';
             const confirmed = await app.confirm({
                 title: noteKey ? 'Delete memory' : 'Clear all memories',
-                message: `${noteKey ? `Delete “${noteKey}”` : 'Delete every note'} for ${owner.label} in ${workspacePath ?? 'chats without a workspace'}? This cannot be undone.`,
+                message: `${subject} for ${owner.label} in ${workspacePath ?? 'chats without a workspace'}? This cannot be undone.`,
                 confirmLabel: noteKey ? 'Delete' : 'Clear all',
                 danger: true,
             });
@@ -112,7 +113,9 @@ function MemoryNotes({
                     type="button"
                     className="cyber-btn cyber-btn--sm cyber-btn--ghost"
                     disabled={busy || count === 0}
-                    onClick={() => void remove()}
+                    onClick={() => {
+                        void remove();
+                    }}
                 >
                     Clear all
                 </button>
@@ -148,7 +151,9 @@ function MemoryNotes({
                                 type="button"
                                 className="cyber-btn cyber-btn--sm cyber-btn--ghost"
                                 disabled={busy}
-                                onClick={() => void remove(noteKey)}
+                                onClick={() => {
+                                    void remove(noteKey);
+                                }}
                             >
                                 Delete
                             </button>

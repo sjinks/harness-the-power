@@ -32,6 +32,43 @@ const write = (base, relative, content) => {
     writeFileSync(file, content);
 };
 
+describe('personalities', () => {
+    it('discovers personal and workspace files, skips invalid definitions, and refreshes edited instructions', (t) => {
+        const home = mkdtempSync(join(tmpdir(), 'htp-personalities-'));
+        t.after(() => rmSync(home, { recursive: true, force: true }));
+        const dataDir = join(home, 'data');
+        const workspaceRoot = join(home, 'workspace');
+        const sources = { home, copilotHome: join(home, '.copilot'), dataDir, workspaceRoot };
+        write(dataDir, 'personalities/direct.personality.md', '---\ndescription: Direct style\n---\nBe direct.');
+        write(
+            workspaceRoot,
+            '.htp/personalities/local.personality.md',
+            '---\nname: Local style\ndescription: Workspace voice\n---\nBe specific.',
+        );
+        write(workspaceRoot, '.htp/personalities/broken.personality.md', '---\nname: [\n---\nInvalid YAML.');
+        write(workspaceRoot, '.htp/personalities/empty.personality.md', '---\ndescription: Empty\n---\n');
+        write(workspaceRoot, '.htp/personalities/other.md', '---\ndescription: Other\n---\nUnrelated.');
+
+        const snapshot = discoverCustomizations(sources);
+        assert.deepEqual(
+            snapshot.personalities.map(({ info, content }) => [info.name, info.scope, content]),
+            [
+                ['direct', 'user', 'Be direct.'],
+                ['Local style', 'workspace', 'Be specific.'],
+            ],
+        );
+        assert.deepEqual(
+            discoverCustomizations({ ...sources, workspaceRoot: undefined }).personalities.map(({ info }) => info.name),
+            ['direct'],
+        );
+        write(dataDir, 'personalities/direct.personality.md', '---\ndescription: Direct style\n---\nBe candid.');
+        const updated = discoverCustomizations(sources);
+        assert.notEqual(updated.fingerprint, snapshot.fingerprint);
+        assert.equal(updated.personalities[0].info.id, snapshot.personalities[0].info.id);
+        assert.equal(updated.personalities[0].content, 'Be candid.');
+    });
+});
+
 describe('front matter', () => {
     it('splits YAML front matter from the body', () => {
         const parsed = parseFrontmatter(
@@ -77,6 +114,11 @@ describe('applyTo patterns', () => {
         assert.equal(globMatches('v1.2/*.ts', 'v1x2/app.ts'), false, 'a dot in the pattern is a dot');
         assert.equal(globMatches('./src/*.ts', 'src/app.ts'), true, 'a leading "./" is allowed');
         assert.equal(globMatches('src\\*.ts', 'src/app.ts'), true, 'backslashes are allowed');
+    });
+
+    it('matches glob question marks as UTF-16 code units', () => {
+        assert.equal(globMatches('?.txt', '😀.txt'), false);
+        assert.equal(globMatches('??.txt', '😀.txt'), true);
     });
 
     it('resolves a path the agent passed to its form relative to the workspace', () => {
@@ -562,8 +604,10 @@ describe('custom agents', () => {
     });
 
     it('gives an agent every tool when `tools` is absent or a star, and none when it is empty', () => {
-        const file = (tools) =>
-            `---\nname: scoped\ndescription: Has a scope of tools\n${tools === undefined ? '' : `tools: ${tools}\n`}---\nBody\n`;
+        const file = (tools) => {
+            const toolsLine = tools === undefined ? '' : `tools: ${tools}\n`;
+            return `---\nname: scoped\ndescription: Has a scope of tools\n${toolsLine}---\nBody\n`;
+        };
         const read = (tools) => {
             write(workspace, '.github/agents/scoped.agent.md', file(tools));
             return byName(discoverAgents(agentRoots(workspace, copilotHome, home)), 'scoped');

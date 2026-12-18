@@ -1,17 +1,28 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { z } from 'zod';
+import { DEFAULT_TERMINAL_SETTINGS, terminalSettingsSchema } from '../shared/terminal-settings.js';
 import {
+    DEFAULT_CODEX_KEEP_USER_TOKENS,
     DEFAULT_COMPACTION_CONTEXT_TOKENS,
     DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+    DEFAULT_PI_KEEP_RECENT_TOKENS,
+    DEFAULT_PI_RESERVE_TOKENS,
     MAX_COMPACTION_CONTEXT_TOKENS,
     MIN_COMPACTION_CONTEXT_TOKENS,
 } from '../shared/compaction.js';
-import { type AppSettings, DEFAULT_GIT_CO_AUTHOR, type ExternalFolderGrant } from '../shared/protocol.js';
+import {
+    type AppSettings,
+    DEFAULT_GIT_CO_AUTHOR,
+    DEFAULT_TRACE_RETENTION_DAYS,
+    type ExternalFolderGrant,
+    MAX_TRACE_RETENTION_DAYS,
+} from '../shared/protocol.js';
 import { DEFAULT_EXECUTION_SETTINGS, EXECUTION_SETTING_RANGES } from '../shared/execution-limits.js';
 import { RouteError } from './util.js';
 import { ROUTER_CLASSIFIER_MODELS } from '../shared/model-router.js';
+import { SYSTEM_PROMPT_SECTIONS, type SystemPromptSection } from '../shared/system-prompt.js';
 
 const classifierModelId = z
     .string()
@@ -20,10 +31,29 @@ const classifierModelId = z
 
 const contextTokens = z.number().int().min(MIN_COMPACTION_CONTEXT_TOKENS).max(MAX_COMPACTION_CONTEXT_TOKENS);
 const thresholdPercent = z.number().int().min(1).max(100);
+const traceRetentionDays = z.number().int().min(1).max(MAX_TRACE_RETENTION_DAYS);
 const systemPrompt = z
     .string()
     .nullable()
     .transform((value) => (value?.trim() ? value : null));
+const promptSection = z.enum(Object.keys(SYSTEM_PROMPT_SECTIONS) as SystemPromptSection[]);
+const promptOptions = z.object({
+    disabledSystemPromptSections: z
+        .array(promptSection)
+        .transform((sections) => [...new Set(sections)])
+        .optional(),
+    systemPromptSectionText: z
+        .partialRecord(
+            promptSection,
+            z.string().refine((text) => Boolean(text.trim())),
+        )
+        .optional(),
+    personalityId: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/u)
+        .nullable()
+        .optional(),
+});
 const gitCoAuthor = z
     .string()
     .trim()
@@ -35,12 +65,26 @@ const modelId = z
     .min(1)
     .regex(/^[^/\s]+\/[^/\s]\S*$/u)
     .nullable();
+const positiveCompactionTokens = z.number().int().positive().max(MAX_COMPACTION_CONTEXT_TOKENS).nullable();
+const compactionTokenLimit = z.number().int().min(0).max(MAX_COMPACTION_CONTEXT_TOKENS);
+const compactionStrategy = z.enum(['observational', 'pi', 'codex']);
+const compactionObserveAttachments = z.union([z.literal('sdk-default'), z.literal('auto'), z.boolean()]);
 const compactionPatch = z
     .object({
         compactionContextTokens: contextTokens,
         workingContextTokens: contextTokens.nullable(),
         compactionThresholdPercent: thresholdPercent,
         compactionModelId: modelId,
+        compactionStrategy,
+        compactionReflectorModelId: modelId,
+        compactionMessageTokens: positiveCompactionTokens,
+        compactionObservationTokens: positiveCompactionTokens,
+        compactionCaveman: z.boolean(),
+        compactionObserveAttachments,
+        compactionReserveTokens: compactionTokenLimit,
+        compactionKeepRecentTokens: compactionTokenLimit,
+        compactionCodexMaxTokens: positiveCompactionTokens,
+        compactionCodexKeepUserTokens: compactionTokenLimit,
     })
     .partial();
 
@@ -56,6 +100,7 @@ const executionPatch = z.object({
 });
 
 const DEFAULTS: AppSettings = {
+    ...DEFAULT_TERMINAL_SETTINGS,
     ...DEFAULT_EXECUTION_SETTINGS,
     recentWorkspaces: [],
     trustedWorkspaces: [],
@@ -65,8 +110,19 @@ const DEFAULTS: AppSettings = {
     compactionContextTokens: DEFAULT_COMPACTION_CONTEXT_TOKENS,
     workingContextTokens: null,
     compactionThresholdPercent: DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+    compactionStrategy: 'observational',
+    compactionReflectorModelId: null,
+    compactionMessageTokens: null,
+    compactionObservationTokens: null,
+    compactionCaveman: false,
+    compactionObserveAttachments: 'sdk-default',
+    compactionReserveTokens: DEFAULT_PI_RESERVE_TOKENS,
+    compactionKeepRecentTokens: DEFAULT_PI_KEEP_RECENT_TOKENS,
+    compactionCodexMaxTokens: null,
+    compactionCodexKeepUserTokens: DEFAULT_CODEX_KEEP_USER_TOKENS,
     codeMode: false,
     conversationTracing: false,
+    traceRetentionDays: DEFAULT_TRACE_RETENTION_DAYS,
 };
 
 const MAX_RECENT = 20;
@@ -133,18 +189,33 @@ function normalizeFolderGrants(value: unknown, existing: readonly ExternalFolder
     return grants;
 }
 
+type StoredSettings = AppSettings & { approvedTemporaryDirectory?: string };
+
 /** Application preferences in the data directory. Sessions live in Mastra storage. */
 export class SettingsStore {
     readonly #file: string;
+    readonly #temporaryDirectoryPath: string;
+    #approvedTemporaryDirectory: string | undefined;
     #value: AppSettings;
     readonly #listeners = new Set<(settings: AppSettings) => void>();
 
-    constructor(file: string) {
+    public constructor(file: string, temporaryDirectoryPath = tmpdir()) {
         this.#file = file;
-        const saved = this.#read();
-        this.#value = {
+        this.#temporaryDirectoryPath = temporaryDirectoryPath;
+        const { approvedTemporaryDirectory, ...saved } = this.#read();
+        if (typeof approvedTemporaryDirectory === 'string' && isAbsolute(approvedTemporaryDirectory)) {
+            this.#approvedTemporaryDirectory = approvedTemporaryDirectory;
+        }
+        this.#value = this.#withTemporaryDirectoryStatus({
             ...DEFAULTS,
             ...saved,
+            ...Object.fromEntries(
+                Object.entries(terminalSettingsSchema.shape).map(([key, schema]) => [
+                    key,
+                    schema.safeParse(saved[key as keyof AppSettings]).data ??
+                        DEFAULT_TERMINAL_SETTINGS[key as keyof typeof DEFAULT_TERMINAL_SETTINGS],
+                ]),
+            ),
             executionMaxSteps: executionLimit('executionMaxSteps')
                 .catch(DEFAULTS.executionMaxSteps)
                 .parse(saved.executionMaxSteps),
@@ -157,6 +228,13 @@ export class SettingsStore {
             goalMaxRuns: executionLimit('goalMaxRuns').catch(DEFAULTS.goalMaxRuns).parse(saved.goalMaxRuns),
             gitCoAuthor: gitCoAuthor.catch(DEFAULT_GIT_CO_AUTHOR).parse(saved.gitCoAuthor),
             systemPrompt: systemPrompt.catch(null).parse(saved.systemPrompt),
+            disabledSystemPromptSections: promptOptions.shape.disabledSystemPromptSections
+                .catch([])
+                .parse(saved.disabledSystemPromptSections),
+            personalityId: promptOptions.shape.personalityId.catch(null).parse(saved.personalityId),
+            systemPromptSectionText: promptOptions.shape.systemPromptSectionText
+                .catch({})
+                .parse(saved.systemPromptSectionText),
             compactionContextTokens: contextTokens
                 .catch(DEFAULTS.compactionContextTokens)
                 .parse(saved.compactionContextTokens),
@@ -165,18 +243,38 @@ export class SettingsStore {
                 .catch(DEFAULTS.compactionThresholdPercent)
                 .parse(saved.compactionThresholdPercent),
             compactionModelId: modelId.optional().catch(undefined).parse(saved.compactionModelId),
+            compactionStrategy: compactionStrategy.catch('observational').parse(saved.compactionStrategy),
+            compactionReflectorModelId: modelId.catch(null).parse(saved.compactionReflectorModelId),
+            compactionMessageTokens: positiveCompactionTokens.catch(null).parse(saved.compactionMessageTokens),
+            compactionObservationTokens: positiveCompactionTokens.catch(null).parse(saved.compactionObservationTokens),
+            compactionCaveman: z.boolean().catch(false).parse(saved.compactionCaveman),
+            compactionObserveAttachments: compactionObserveAttachments
+                .catch('sdk-default')
+                .parse(saved.compactionObserveAttachments),
+            compactionReserveTokens: compactionTokenLimit
+                .catch(DEFAULT_PI_RESERVE_TOKENS)
+                .parse(saved.compactionReserveTokens),
+            compactionKeepRecentTokens: compactionTokenLimit
+                .catch(DEFAULT_PI_KEEP_RECENT_TOKENS)
+                .parse(saved.compactionKeepRecentTokens),
+            compactionCodexMaxTokens: positiveCompactionTokens.catch(null).parse(saved.compactionCodexMaxTokens),
+            compactionCodexKeepUserTokens: compactionTokenLimit
+                .catch(DEFAULT_CODEX_KEEP_USER_TOKENS)
+                .parse(saved.compactionCodexKeepUserTokens),
             classifierModelId: classifierModelId.optional().catch(undefined).parse(saved.classifierModelId),
             codeMode: z.boolean().catch(false).parse(saved.codeMode),
             conversationTracing: z.boolean().catch(false).parse(saved.conversationTracing),
+            traceRetentionDays: traceRetentionDays.catch(DEFAULT_TRACE_RETENTION_DAYS).parse(saved.traceRetentionDays),
             disabledCustomizations: disabledCustomizations.catch([]).parse(saved.disabledCustomizations),
+            allowTemporaryDirectoryAccess: saved.allowTemporaryDirectoryAccess === true,
             externalFolderGrants: externalFolderGrants
                 .catch([])
                 .parse(saved.externalFolderGrants)
                 .filter(({ path, workspacePath }) => isAbsolute(path) && isAbsolute(workspacePath)),
-        };
+        });
     }
 
-    #read(): Partial<AppSettings> {
+    #read(): Partial<StoredSettings> {
         if (!existsSync(this.#file)) {
             return {};
         }
@@ -188,11 +286,75 @@ export class SettingsStore {
         }
     }
 
-    get(): AppSettings {
+    public get(): AppSettings {
         return this.#value;
     }
 
-    update(patch: Partial<AppSettings>): AppSettings {
+    #withTemporaryDirectoryStatus(settings: AppSettings): AppSettings {
+        return Object.defineProperties(settings, {
+            temporaryDirectoryAvailable: {
+                enumerable: true,
+                get: () => this.#temporaryDirectory(settings.allowTemporaryDirectoryAccess === true) !== undefined,
+            },
+            temporaryDirectoryPath: {
+                enumerable: true,
+                get: () => this.#temporaryDirectory(false),
+            },
+        });
+    }
+
+    #temporaryDirectory(requireApproval: boolean): string | undefined {
+        try {
+            const path = canonicalFolder(this.#temporaryDirectoryPath);
+            if (dirname(path) !== path && (!requireApproval || path === this.#approvedTemporaryDirectory)) {
+                return path;
+            }
+        } catch {
+            // Availability is reported separately from the saved preference.
+        }
+        return undefined;
+    }
+
+    public externalFoldersFor(workspacePath: string | undefined): ExternalFolderGrant[] {
+        if (!workspacePath) {
+            return [];
+        }
+        const temp = this.#value.allowTemporaryDirectoryAccess ? this.#temporaryDirectory(true) : undefined;
+        const grants = (this.#value.externalFolderGrants ?? []).filter(
+            (grant) => grant.workspacePath === workspacePath && (!temp || !containsFolder(temp, grant.path)),
+        );
+        if (temp) {
+            grants.push({ workspacePath, path: temp, access: 'write' });
+        }
+        return grants;
+    }
+
+    public update(patch: Partial<AppSettings>, expectedTemporaryDirectory?: string): AppSettings {
+        if (
+            patch.allowTemporaryDirectoryAccess !== undefined &&
+            typeof patch.allowTemporaryDirectoryAccess !== 'boolean'
+        ) {
+            throw new RouteError('Temporary directory access must be true or false.', 400);
+        }
+        let approvedTemporaryDirectory = this.#approvedTemporaryDirectory;
+        if (patch.allowTemporaryDirectoryAccess === true) {
+            approvedTemporaryDirectory = this.#temporaryDirectory(this.#value.allowTemporaryDirectoryAccess === true);
+            if (!approvedTemporaryDirectory) {
+                throw new RouteError('The system temporary directory is unavailable or needs renewed approval.', 400);
+            }
+            if (approvedTemporaryDirectory !== expectedTemporaryDirectory) {
+                throw new RouteError(
+                    'The system temporary directory has changed. Review its path before enabling access.',
+                    409,
+                );
+            }
+        } else if (patch.allowTemporaryDirectoryAccess === false) {
+            approvedTemporaryDirectory = undefined;
+        }
+        const terminal = terminalSettingsSchema.partial().safeParse(patch);
+        if (!terminal.success) {
+            throw new RouteError('Invalid terminal settings. Choose a shell executable and boolean options.', 400);
+        }
         const classifier = classifierModelId.optional().safeParse(patch.classifierModelId);
         if (!classifier.success) {
             throw new RouteError('Choose a supported decision model from the classifier settings.', 400);
@@ -215,6 +377,12 @@ export class SettingsStore {
         if (patch.conversationTracing !== undefined && typeof patch.conversationTracing !== 'boolean') {
             throw new RouteError('Conversation tracing must be true or false.', 400);
         }
+        if (!traceRetentionDays.optional().safeParse(patch.traceRetentionDays).success) {
+            throw new RouteError(
+                `Trace retention must be a whole number from 1 to ${MAX_TRACE_RETENTION_DAYS} days.`,
+                400,
+            );
+        }
         const coAuthor = gitCoAuthor.optional().safeParse(patch.gitCoAuthor);
         if (!coAuthor.success) {
             throw new RouteError('Enter a co-author as Name <email> on one line, or leave the field blank.', 400);
@@ -223,11 +391,25 @@ export class SettingsStore {
         if (!prompt.success) {
             throw new RouteError('The system prompt must be text or null.', 400);
         }
+        const promptPreferences = promptOptions.safeParse(patch);
+        if (!promptPreferences.success) {
+            throw new RouteError('Invalid system prompt options.', 400);
+        }
         const disabled = disabledCustomizations.optional().safeParse(patch.disabledCustomizations);
         if (!disabled.success) {
             throw new RouteError('Invalid disabled customizations', 400);
         }
-        const next = { ...this.#value, ...patch, ...validated.data, ...execution.data };
+        const next: StoredSettings = {
+            ...this.#value,
+            ...patch,
+            ...validated.data,
+            ...execution.data,
+            ...terminal.data,
+            ...promptPreferences.data,
+        };
+        delete next.approvedTemporaryDirectory;
+        delete next.temporaryDirectoryAvailable;
+        delete next.temporaryDirectoryPath;
         if (coAuthor.data !== undefined) {
             next.gitCoAuthor = coAuthor.data;
         }
@@ -242,25 +424,26 @@ export class SettingsStore {
         }
         mkdirSync(dirname(this.#file), { recursive: true });
         const temporary = `${this.#file}.tmp`;
-        writeFileSync(temporary, JSON.stringify(next, null, 4));
+        writeFileSync(temporary, JSON.stringify({ ...next, approvedTemporaryDirectory }, null, 4));
         renameSync(temporary, this.#file);
-        this.#value = next;
+        this.#approvedTemporaryDirectory = approvedTemporaryDirectory;
+        this.#value = this.#withTemporaryDirectoryStatus(next);
         for (const listener of this.#listeners) {
             listener(this.#value);
         }
         return this.#value;
     }
 
-    rememberWorkspace(path: string): void {
+    public rememberWorkspace(path: string): void {
         const recent = [path, ...this.#value.recentWorkspaces.filter((entry) => entry !== path)];
         this.update({ recentWorkspaces: recent.slice(0, MAX_RECENT) });
     }
 
-    forgetWorkspace(path: string): void {
+    public forgetWorkspace(path: string): void {
         this.update({ recentWorkspaces: this.#value.recentWorkspaces.filter((entry) => entry !== path) });
     }
 
-    onChange(listener: (settings: AppSettings) => void): () => void {
+    public onChange(listener: (settings: AppSettings) => void): () => void {
         this.#listeners.add(listener);
         return () => this.#listeners.delete(listener);
     }

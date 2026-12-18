@@ -18,13 +18,9 @@ const STATUS_LETTERS: Record<GitFileInfo['status'], { letter: string; tone: stri
 function FileRow({ file, onOpen }: { readonly file: GitFileInfo; readonly onOpen: () => void }): React.ReactNode {
     const status = STATUS_LETTERS[file.status];
     const cut = file.path.lastIndexOf('/');
+    const previous = file.previousPath ? ` (was ${file.previousPath})` : '';
     return (
-        <button
-            type="button"
-            className="htp-filerow"
-            title={`${file.path}${file.previousPath ? ` (was ${file.previousPath})` : ''}`}
-            onClick={onOpen}
-        >
+        <button type="button" className="htp-filerow" title={`${file.path}${previous}`} onClick={onOpen}>
             <span className={`htp-filerow__status cyber-text-${status.tone}`}>{status.letter}</span>
             <span className="htp-filerow__name">
                 {cut >= 0 && <span className="htp-text-muted">{file.path.slice(0, cut + 1)}</span>}
@@ -80,7 +76,13 @@ function ChangesView({
                 ) : (
                     workspacePath && <span className="htp-panel__caption">Session changes</span>
                 )}
-                <IconButton icon="refresh" label="Refresh changes" onClick={() => void app.refreshGit(workspacePath)} />
+                <IconButton
+                    icon="refresh"
+                    label="Refresh changes"
+                    onClick={() => {
+                        void app.refreshGit(workspacePath);
+                    }}
+                />
             </div>
             {!workspacePath && <p className="htp-panel__note">Open a workspace to see its changes.</p>}
             {workspacePath && !isRepo && (
@@ -138,7 +140,9 @@ export function SecondaryPanel({ app }: { readonly app: AppController }): React.
                 <IconButton
                     icon="x"
                     label="Hide panel (Ctrl+Alt+B)"
-                    onClick={() => void app.menuAction('toggle-secondary')}
+                    onClick={() => {
+                        void app.menuAction('toggle-secondary');
+                    }}
                 />
             </div>
             <div className="htp-secondary__body">

@@ -51,12 +51,16 @@ export async function readLatestRecordedContext(
                     continue;
                 }
                 const { model, provider, tools } = span.attributes ?? {};
-                const modelId =
-                    typeof model === 'string'
-                        ? typeof provider === 'string' && !model.startsWith(`${provider}/`)
-                            ? `${provider}/${model}`
-                            : model
-                        : undefined;
+                let modelId;
+                if (typeof model === 'string') {
+                    if (typeof provider === 'string' && !model.startsWith(`${provider}/`)) {
+                        modelId = `${provider}/${model}`;
+                    } else {
+                        modelId = model;
+                    }
+                } else {
+                    modelId = undefined;
+                }
                 return {
                     capturedAt: candidate.startedAt.toISOString(),
                     messages: span.input,

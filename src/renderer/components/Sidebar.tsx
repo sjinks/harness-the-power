@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
+import { type RefObject, useMemo, useRef, useState } from 'react';
 import type { SessionSummary, WorkspaceInfo } from '../../shared/protocol';
 import { relativeTime } from '../lib/format';
 import { sessionGroups } from '../lib/session-groups';
-import { type AppState, workspaceName } from '../state/app';
+import { type AppState, type SessionAction, workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
+import { sessionActionLabel } from './session-action-label';
 import { Dropdown, DropdownDivider, DropdownItem, Icon, IconButton, Spinner } from './ui';
 
 function StatusIcon({ session }: { readonly session: SessionSummary }): React.ReactNode {
@@ -24,13 +25,42 @@ function SessionRow({
     app,
     session,
     active,
+    action,
+    actionFocus,
 }: {
     readonly app: AppController;
     readonly session: SessionSummary;
     readonly active: boolean;
+    readonly action?: SessionAction;
+    readonly actionFocus: RefObject<HTMLInputElement | null>;
 }): React.ReactNode {
+    const row = useRef<HTMLDivElement>(null);
+
+    async function confirmDelete(): Promise<void> {
+        if (app.state.sessionActions.has(session.id)) {
+            return;
+        }
+        const yes = await app.confirm({
+            title: 'Delete the session',
+            message: `Delete the session "${session.title}"? Its conversation is removed for good.`,
+            confirmLabel: 'Delete',
+            danger: true,
+        });
+        const deleting = yes && !app.state.sessionActions.has(session.id);
+
+        // Once the dialog is gone, restore focus only if nothing else has claimed it.
+        if (app.state.dialogs.length === 0 && document.activeElement === document.body) {
+            const focusTarget = deleting ? actionFocus.current : row.current;
+            focusTarget?.focus();
+        }
+        if (deleting) {
+            await app.deleteSession(session.id);
+        }
+    }
+
     return (
         <div
+            ref={row}
             role="treeitem"
             aria-selected={active}
             tabIndex={0}
@@ -42,76 +72,77 @@ function SessionRow({
                 }
             }}
         >
-            <StatusIcon session={session} />
+            {action ? <Spinner size={13} /> : <StatusIcon session={session} />}
             <span className="htp-session__title" title={session.title}>
                 {session.title}
             </span>
-            <span className="htp-session__spacer" />
-            <span className="htp-session__time" title={new Date(session.updatedAt).toLocaleString()}>
-                {relativeTime(session.updatedAt)}
-            </span>
-            <Dropdown
-                align="end"
-                className="htp-session__menu"
-                label={<Icon name="menu-dots" size={15} />}
-                triggerClass="htp-icon-button"
-                triggerTitle="Session actions"
-            >
-                {(close) => [
-                    <DropdownItem
-                        key="rename"
-                        icon="edit"
-                        onSelect={() => {
-                            close();
-                            void (async () => {
-                                const title = await app.askText({
-                                    title: 'Rename the session',
-                                    label: 'Session title',
-                                    value: session.title,
-                                    confirmLabel: 'Rename',
-                                });
-                                if (title) {
-                                    await app.renameSession(session.id, title);
+            {action ? (
+                <span className="htp-session__time" role="status">
+                    {sessionActionLabel[action]}
+                </span>
+            ) : (
+                <span className="htp-session__time" title={new Date(session.updatedAt).toLocaleString()}>
+                    {relativeTime(session.updatedAt, undefined, 'short')}
+                </span>
+            )}
+            {!action && (
+                <Dropdown
+                    align="end"
+                    className="htp-session__menu"
+                    label={<Icon name="menu-dots" size={15} />}
+                    triggerClass="htp-icon-button"
+                    triggerTitle="Session actions"
+                >
+                    {(close) => [
+                        <DropdownItem
+                            key="rename"
+                            icon="edit"
+                            onSelect={() => {
+                                close();
+                                if (app.state.sessionActions.has(session.id)) {
+                                    return;
                                 }
-                            })();
-                        }}
-                    >
-                        Rename
-                    </DropdownItem>,
-                    <DropdownItem
-                        key="done"
-                        icon={session.done ? 'undo' : 'check'}
-                        onSelect={() => {
-                            close();
-                            void app.setSessionDone(session.id, !session.done);
-                        }}
-                    >
-                        {session.done ? 'Move back to chats' : 'Mark as done'}
-                    </DropdownItem>,
-                    <DropdownDivider key="divider" />,
-                    <DropdownItem
-                        key="delete"
-                        icon="delete"
-                        danger
-                        onSelect={() => {
-                            close();
-                            void (async () => {
-                                const yes = await app.confirm({
-                                    title: 'Delete the session',
-                                    message: `Delete the session "${session.title}"? Its conversation is removed for good.`,
-                                    confirmLabel: 'Delete',
-                                    danger: true,
-                                });
-                                if (yes) {
-                                    await app.deleteSession(session.id);
-                                }
-                            })();
-                        }}
-                    >
-                        Delete
-                    </DropdownItem>,
-                ]}
-            </Dropdown>
+                                void (async () => {
+                                    const title = await app.askText({
+                                        title: 'Rename the session',
+                                        label: 'Session title',
+                                        value: session.title,
+                                        confirmLabel: 'Rename',
+                                    });
+                                    if (title && !app.state.sessionActions.has(session.id)) {
+                                        await app.renameSession(session.id, title);
+                                    }
+                                })();
+                            }}
+                        >
+                            Rename
+                        </DropdownItem>,
+                        <DropdownItem
+                            key="done"
+                            icon={session.done ? 'undo' : 'check'}
+                            onSelect={() => {
+                                // The filter stays mounted even when the row moves to a different group.
+                                close(actionFocus.current);
+                                void app.setSessionDone(session.id, !session.done);
+                            }}
+                        >
+                            {session.done ? 'Move back to chats' : 'Mark as done'}
+                        </DropdownItem>,
+                        <DropdownDivider key="divider" />,
+                        <DropdownItem
+                            key="delete"
+                            icon="delete"
+                            danger
+                            onSelect={() => {
+                                close();
+                                void confirmDelete();
+                            }}
+                        >
+                            Delete
+                        </DropdownItem>,
+                    ]}
+                </Dropdown>
+            )}
         </div>
     );
 }
@@ -121,14 +152,20 @@ function WorkspaceGroup({
     state,
     workspace,
     sessions,
+    actionFocus,
 }: {
     readonly app: AppController;
     readonly state: AppState;
     readonly workspace: WorkspaceInfo;
     readonly sessions: SessionSummary[];
+    readonly actionFocus: RefObject<HTMLInputElement | null>;
 }): React.ReactNode {
     const [open, setOpen] = useState(true);
-    const needsTrust = workspace.trustReasons.length > 0;
+    const needsTrust = !workspace.trusted;
+    const trustTooltip =
+        workspace.trustReasons.length > 0
+            ? `This folder has ${workspace.trustReasons.join(' and ')}. None of it starts or applies until you trust the folder; trusting it makes its variables part of this app's environment.`
+            : 'Trust this workspace to allow its customizations to run and make it available for trusted-workspace features such as A2A publication.';
     return (
         <section className="htp-group htp-group--workspace">
             <div className="htp-group__header">
@@ -152,7 +189,9 @@ function WorkspaceGroup({
                 <IconButton
                     icon="plus"
                     label="New session in this workspace"
-                    onClick={() => void app.newSession({ workspacePath: workspace.path })}
+                    onClick={() => {
+                        void app.newSession({ workspacePath: workspace.path });
+                    }}
                 />
                 <Dropdown
                     align="end"
@@ -234,19 +273,21 @@ function WorkspaceGroup({
                             app={app}
                             session={session}
                             active={state.activeSessionId === session.id}
+                            action={state.sessionActions.get(session.id)}
+                            actionFocus={actionFocus}
                         />
                     ))}
                     {needsTrust && (
                         <button
                             type="button"
                             className="htp-trust"
-                            title={`This folder has ${workspace.trustReasons.join(' and ')}. None of it starts or applies until you trust the folder; trusting it makes its variables part of this app's environment.`}
-                            onClick={() =>
-                                void app.api
+                            title={trustTooltip}
+                            onClick={() => {
+                                app.api
                                     .trustWorkspace(workspace.path, true)
                                     .then(() => app.refreshWorkspaces())
-                                    .catch((error: unknown) => app.fail(error, 'Trusting the workspace'))
-                            }
+                                    .catch((error: unknown) => app.fail(error, 'Trusting the workspace'));
+                            }}
                         >
                             <Icon name="shield" size={14} /> Trust this workspace
                         </button>
@@ -262,6 +303,7 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
     const state = useStore(app.store);
     const [filter, setFilter] = useState('');
     const [doneOpen, setDoneOpen] = useState(false);
+    const actionFocus = useRef<HTMLInputElement>(null);
 
     const groups = useMemo(
         () => sessionGroups(state.sessions, state.workspaces, filter),
@@ -275,7 +317,7 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
             <div className="htp-sidebar__top">
                 <button
                     type="button"
-                    className="cyber-btn cyber-btn--sm htp-new-session"
+                    className="cyber-btn cyber-btn--sm cyber-btn--filled htp-new-session"
                     title="New session (Ctrl+N)"
                     onClick={() => app.selectSession()}
                 >
@@ -285,21 +327,27 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                     <button
                         type="button"
                         className="htp-destination"
-                        onClick={() => void app.openTabKind('memories', 'Memories')}
+                        onClick={() => {
+                            void app.openTabKind('memories', 'Memories');
+                        }}
                     >
                         <Icon name="file-text" size={16} /> Memories
                     </button>
                     <button
                         type="button"
                         className="htp-destination"
-                        onClick={() => void app.openTabKind('automations', 'Automations')}
+                        onClick={() => {
+                            void app.openTabKind('automations', 'Automations');
+                        }}
                     >
                         <Icon name="calendar" size={16} /> Automations
                     </button>
                     <button
                         type="button"
                         className="htp-destination"
-                        onClick={() => void app.openTabKind('customizations', 'Customizations')}
+                        onClick={() => {
+                            void app.openTabKind('customizations', 'Customizations');
+                        }}
                     >
                         <Icon name="sliders" size={16} /> Customizations
                         {(state.customizations?.agents.length ?? 0) + (state.customizations?.skills.length ?? 0) >
@@ -330,6 +378,7 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                 <label className="htp-search">
                     <Icon name="search" size={14} />
                     <input
+                        ref={actionFocus}
                         className="cyber-input cyber-input--sm"
                         type="search"
                         placeholder="Filter sessions"
@@ -346,7 +395,9 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                         <IconButton
                             icon="plus"
                             label="New session without a workspace"
-                            onClick={() => void app.newSession({ workspacePath: undefined })}
+                            onClick={() => {
+                                void app.newSession({ workspacePath: undefined });
+                            }}
                         />
                     </div>
                     {groups.chats.length > 0 && (
@@ -357,6 +408,8 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                                     app={app}
                                     session={session}
                                     active={state.activeSessionId === session.id}
+                                    action={state.sessionActions.get(session.id)}
+                                    actionFocus={actionFocus}
                                 />
                             ))}
                         </div>
@@ -364,14 +417,23 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                 </section>
                 {groups.workspaces.map(({ path, workspace, sessions }) =>
                     workspace ? (
-                        <WorkspaceGroup key={path} app={app} state={state} workspace={workspace} sessions={sessions} />
+                        <WorkspaceGroup
+                            key={path}
+                            app={app}
+                            state={state}
+                            workspace={workspace}
+                            sessions={sessions}
+                            actionFocus={actionFocus}
+                        />
                     ) : (
                         <section key={path} className="htp-group htp-group--workspace">
                             <button
                                 type="button"
                                 className="htp-group__header htp-group__header--button"
                                 title={`${path} — open this folder to resume its sessions`}
-                                onClick={() => void app.openWorkspace(path)}
+                                onClick={() => {
+                                    void app.openWorkspace(path);
+                                }}
                             >
                                 <Icon name="folder" size={15} />
                                 <span className="htp-truncate">{workspaceName(path)}</span>
@@ -384,6 +446,8 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                                         app={app}
                                         session={session}
                                         active={state.activeSessionId === session.id}
+                                        action={state.sessionActions.get(session.id)}
+                                        actionFocus={actionFocus}
                                     />
                                 ))}
                             </div>
@@ -411,6 +475,8 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                                         app={app}
                                         session={session}
                                         active={state.activeSessionId === session.id}
+                                        action={state.sessionActions.get(session.id)}
+                                        actionFocus={actionFocus}
                                     />
                                 ))}
                             </div>
@@ -422,7 +488,13 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                 )}
             </div>
             <div className="htp-sidebar__footer">
-                <button type="button" className="htp-destination" onClick={() => void app.pickWorkspace()}>
+                <button
+                    type="button"
+                    className="htp-destination"
+                    onClick={() => {
+                        void app.pickWorkspace();
+                    }}
+                >
                     <Icon name="folder-open" size={16} /> Open folder
                 </button>
                 <button
@@ -436,7 +508,9 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                 <IconButton
                     icon="menu"
                     label="Toggle sidebar (Ctrl+B)"
-                    onClick={() => void app.menuAction('toggle-sidebar')}
+                    onClick={() => {
+                        void app.menuAction('toggle-sidebar');
+                    }}
                 />
             </div>
         </aside>

@@ -30,8 +30,11 @@ import { type RuntimeServices, editableRoots } from './services.js';
 import { type OpenWorkspace, WorkspaceManager } from './workspaces.js';
 import { RouteError, firstNonEmpty, isAllowedPath, isInside } from './util.js';
 import type { ModelSelection } from '../shared/model-router.js';
+import { isQueuedMessageId } from '../shared/queued-messages.js';
 import { saveModelRouter } from './model-router-editor.js';
 import { ROUTER_CLASSIFIER_MODELS, eligibleModelRoutes } from './model-router.js';
+
+import type { A2aCallerInput, A2aConfiguration, A2aPublicationInput } from '../shared/a2a.js';
 
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
@@ -60,12 +63,14 @@ function route(path: string, method: Method, handler: Handler): ApiRoute {
                 return await handler(asRouteContext(c));
             } catch (error) {
                 const status = error instanceof RouteError ? error.status : 500;
-                const message =
-                    error instanceof RouteError
-                        ? error.message
-                        : error instanceof Error
-                          ? error.message
-                          : String(error);
+                let message: string;
+                if (error instanceof RouteError) {
+                    message = error.message;
+                } else if (error instanceof Error) {
+                    message = error.message;
+                } else {
+                    message = String(error);
+                }
                 return new Response(JSON.stringify({ error: message }), {
                     status,
                     headers: { 'Content-Type': 'application/json' },
@@ -83,14 +88,14 @@ async function body<T extends object>(c: RouteContext): Promise<T> {
     return parsed;
 }
 
-/** The workspace of a request, `undefined` when the query parameter is absent or empty. */
-function queryWorkspace(c: RouteContext): string | undefined {
-    return blankToUndefined(c.req.query('workspace'));
-}
-
 /** `undefined` for an absent or empty string, which is how a query parameter says "not given". */
 function blankToUndefined(value: string | undefined): string | undefined {
     return value === undefined || value === '' ? undefined : value;
+}
+
+/** The workspace of a request, `undefined` when the query parameter is absent or empty. */
+function queryWorkspace(c: RouteContext): string | undefined {
+    return blankToUndefined(c.req.query('workspace'));
 }
 
 function workspaceOf(services: RuntimeServices, c: RouteContext): OpenWorkspace {
@@ -134,6 +139,7 @@ function customizationView(
         instructions: workspace.customizations.instructions.files.map(({ content: _content, ...info }) => info),
         skills: workspace.customizations.skills,
         agents: workspace.customizations.agents,
+        personalities: workspace.customizations.personalities.map(({ info }) => info),
         modelRouters: workspace.customizations.modelRouters,
         modelRouterIssues: workspace.customizations.modelRouterIssues,
         mcpServers: workspace.mcpServers.map((server) => {
@@ -181,13 +187,13 @@ function renderHover(hover: unknown): string | null {
     }
     if (Array.isArray(contents)) {
         return contents
-            .map((item) =>
-                typeof item === 'string'
-                    ? item
-                    : typeof (item as { value?: unknown })?.value === 'string'
-                      ? (item as { value: string }).value
-                      : '',
-            )
+            .map((item) => {
+                if (typeof item === 'string') {
+                    return item;
+                }
+                const value = (item as { value?: unknown } | null | undefined)?.value;
+                return typeof value === 'string' ? value : '';
+            })
             .filter(Boolean)
             .join('\n\n');
     }
@@ -196,12 +202,15 @@ function renderHover(hover: unknown): string | null {
 }
 
 function toLocation(location: unknown): { path: string; line: number; character: number } | undefined {
-    const record = location as {
-        uri?: string;
-        targetUri?: string;
-        range?: { start?: { line?: number; character?: number } };
-        targetRange?: { start?: { line?: number; character?: number } };
-    };
+    const record = location as
+        | {
+              uri?: string;
+              targetUri?: string;
+              range?: { start?: { line?: number; character?: number } };
+              targetRange?: { start?: { line?: number; character?: number } };
+          }
+        | null
+        | undefined;
     const uri = record?.uri ?? record?.targetUri;
     const start = (record?.range ?? record?.targetRange)?.start;
     if (typeof uri !== 'string' || typeof start?.line !== 'number' || typeof start.character !== 'number') {
@@ -253,11 +262,17 @@ async function runLspQuery(services: RuntimeServices, query: LspQuery): Promise<
         if (query.kind === 'hover') {
             return { kind: 'hover', hover: renderHover(await prepared.client.queryHover(prepared.uri, position)) };
         }
-        const result =
+        const result: unknown =
             query.kind === 'definition'
                 ? await prepared.client.queryDefinition(prepared.uri, position)
                 : await prepared.client.queryImplementation(prepared.uri, position);
-        const locations = (Array.isArray(result) ? result : result ? [result] : [])
+        let results;
+        if (Array.isArray(result)) {
+            results = result;
+        } else {
+            results = result ? [result] : [];
+        }
+        const locations = results
             .map(toLocation)
             .filter((location): location is NonNullable<typeof location> => location !== undefined);
         return { kind: query.kind, locations };
@@ -302,6 +317,10 @@ function eventStream(request: Request): Response {
 /** How long the bootstrap request waits for the model catalog, whose first load may have to download it. */
 const BOOTSTRAP_MODEL_WAIT_MS = 5_000;
 
+function capitalize(name: string): string {
+    return name ? name.charAt(0).toUpperCase() + name.slice(1) : name;
+}
+
 /** Application routes under `/htp`. Mastra's own `/api` routes serve the agent-controller session stream. */
 export function createRoutes(services: RuntimeServices): ApiRoute[] {
     const recentWorkspaces = (): string[] =>
@@ -339,8 +358,28 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         }),
 
         route('/htp/settings', 'GET', async (c) => c.json(services.settings.get())),
-        route('/htp/settings', 'PUT', async (c) =>
-            c.json(services.settings.update(await body<Partial<AppSettings>>(c))),
+        route('/htp/settings', 'PUT', async (c) => {
+            const { expectedTemporaryDirectory, ...patch } = await body<
+                Partial<AppSettings> & { expectedTemporaryDirectory?: string }
+            >(c);
+            return c.json(services.settings.update(patch, expectedTemporaryDirectory));
+        }),
+        route('/htp/a2a', 'GET', async (c) => c.json(await services.a2a.status())),
+        route('/htp/a2a', 'PUT', async (c) => c.json(await services.a2a.configure(await body<A2aConfiguration>(c)))),
+        route('/htp/a2a/reset', 'POST', async (c) =>
+            c.json(await services.a2a.resetStorage(await body<{ confirmation?: unknown }>(c))),
+        ),
+        route('/htp/a2a/publications', 'POST', async (c) =>
+            c.json(await services.a2a.publish(await body<A2aPublicationInput>(c))),
+        ),
+        route('/htp/a2a/publications/:id', 'DELETE', async (c) =>
+            c.json(await services.a2a.unpublish(c.req.param('id'))),
+        ),
+        route('/htp/a2a/callers', 'POST', async (c) =>
+            c.json(await services.a2a.issueCaller(await body<A2aCallerInput>(c))),
+        ),
+        route('/htp/a2a/callers/:id', 'DELETE', async (c) =>
+            c.json(await services.a2a.revokeCaller(c.req.param('id'))),
         ),
         route('/htp/settings/telegram', 'GET', async (c) => c.json(services.telegram.view())),
         route('/htp/settings/telegram', 'PUT', async (c) =>
@@ -401,6 +440,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
         route('/htp/customizations', 'GET', async (c) => {
             const workspace = workspaceOf(services, c);
+            await services.workspaces.refresh(workspace);
             return c.json(customizationView(services, workspace, await services.workspaces.toolListing(workspace)));
         }),
         route('/htp/customizations/enabled', 'PUT', async (c) => {
@@ -451,11 +491,12 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ ok: true });
         }),
         route('/htp/sessions/:threadId/messages', 'POST', async (c) => {
-            const { workspacePath, content, steer, queue } = await body<{
+            const { workspacePath, content, steer, queue, queuedMessageId } = await body<{
                 workspacePath?: string;
                 content: string;
                 steer?: boolean;
                 queue?: boolean;
+                queuedMessageId?: string;
             }>(c);
             if (typeof content !== 'string' || !content.trim()) {
                 throw new RouteError('The message is empty', 400);
@@ -469,6 +510,9 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             if (queue && steer) {
                 throw new RouteError('A message cannot be both queued and steered', 400);
             }
+            if (queuedMessageId !== undefined && ((!queue && !steer) || !isQueuedMessageId(queuedMessageId))) {
+                throw new RouteError('Invalid queued message ID', 400);
+            }
             await services.workspaces.sendMessage(
                 workspacePath,
                 c.req.param('threadId'),
@@ -477,9 +521,21 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 steer,
                 true,
                 queue,
+                queuedMessageId,
             );
             return c.json({ ok: true });
         }),
+        route('/htp/sessions/:threadId/queued-messages/:messageId', 'DELETE', async (c) => {
+            const id = c.req.param('messageId');
+            if (!isQueuedMessageId(id)) {
+                throw new RouteError('Invalid queued message ID', 400);
+            }
+            await services.workspaces.cancelQueuedMessage(queryWorkspace(c), c.req.param('threadId'), id);
+            return c.json({ ok: true });
+        }),
+        route('/htp/sessions/:threadId/queued-messages', 'GET', async (c) =>
+            c.json(await services.workspaces.queuedMessages(workspaceOf(services, c), c.req.param('threadId'))),
+        ),
         route('/htp/sessions/:threadId/reasoning', 'PUT', async (c) => {
             const { modelId, effort } = await body<{ modelId: string; effort: string | null }>(c);
             await services.workspaces.setReasoning(workspaceOf(services, c), c.req.param('threadId'), modelId, effort);
@@ -505,10 +561,25 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
         }),
         route('/htp/classifier-models', 'GET', async (c) =>
             c.json({
-                models: ROUTER_CLASSIFIER_MODELS.map((model) => ({
-                    ...model,
-                    configured: Boolean(firstNonEmpty(services.providerApiKey?.('openai'), process.env.OPENAI_API_KEY)),
-                })),
+                models: ROUTER_CLASSIFIER_MODELS.map((model) => {
+                    const envKey = {
+                        'typesafe-ai': 'TYPESAFE_AI_API_KEY',
+                        openai: 'OPENAI_API_KEY',
+                        anthropic: 'ANTHROPIC_API_KEY',
+                        google: 'GOOGLE_GENERATIVE_AI_API_KEY',
+                    }[model.provider];
+                    return {
+                        ...model,
+                        configured: Boolean(
+                            firstNonEmpty(
+                                services.providerApiKey?.(model.provider),
+                                ...(model.provider === 'google'
+                                    ? [process.env.GOOGLE_API_KEY, process.env.GOOGLE_GENERATIVE_AI_API_KEY]
+                                    : [process.env[envKey]]),
+                            ),
+                        ),
+                    };
+                }),
             }),
         ),
         route('/htp/sessions/:threadId/selection', 'PUT', async (c) => {
@@ -618,7 +689,15 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ path: file, plan: readFileContent(file).content });
         }),
         route('/htp/sessions/:threadId', 'DELETE', async (c) => {
-            await services.workspaces.deleteSession(queryWorkspace(c), c.req.param('threadId'));
+            const requestedPath = queryWorkspace(c);
+            const workspacePath = requestedPath
+                ? (services.workspaces.find(requestedPath)?.path ?? requestedPath)
+                : undefined;
+            const threadId = c.req.param('threadId');
+            if (workspacePath) {
+                await services.a2a.sessionDeleted(workspacePath, threadId);
+            }
+            await services.workspaces.deleteSession(requestedPath, threadId);
             return c.json({ ok: true });
         }),
 
@@ -786,7 +865,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             c.json((await services.automations.list()) satisfies ScheduleInfo[]),
         ),
         route('/htp/automations', 'POST', async (c) => {
-            const request = await body<CreateScheduleRequest>(c);
+            const request = await body<Partial<CreateScheduleRequest>>(c);
             const name = request.name?.trim() ?? '';
             const prompt = request.prompt?.trim() ?? '';
             if (!name) {
@@ -831,8 +910,4 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
         route('/htp/events', 'GET', async (c) => eventStream(c.req.raw)),
     ];
-}
-
-function capitalize(name: string): string {
-    return name ? name.charAt(0).toUpperCase() + name.slice(1) : name;
 }

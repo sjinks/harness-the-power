@@ -16,6 +16,7 @@ for (const outcome of ['resolve', 'reject']) {
         await writeFile(thread, 'thread');
 
         const manager = new WorkspaceManager({
+            mastra: { observability: { flush: async () => undefined } },
             dataDir: dir,
             settings: { get: () => ({}), onChange() {} },
             mcp: { onToolsChanged: () => () => undefined },
@@ -42,6 +43,7 @@ for (const outcome of ['resolve', 'reject']) {
                 signalStarted();
                 return abortPending;
             },
+            abortSettled: async () => undefined,
             thread: { delete: async () => unlink(thread) },
         };
         const workspace = {

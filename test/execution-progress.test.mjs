@@ -22,7 +22,7 @@ import {
     NATIVE_EXECUTION_MAX_STEPS,
     recordNestedRead,
 } from '../dist/runtime/execution-progress.js';
-import { buildAgentPrompt } from '../dist/runtime/agent-prompt.js';
+import { buildAgentPrompt } from '../dist/runtime/prompts/agent-prompt.js';
 import { ScriptedMockGateway } from '../dist/runtime/mock-model.js';
 
 function fixture(limits = {}) {
@@ -90,8 +90,10 @@ test('overlapping reads reuse evidence while missing lines and changed contents 
 
 test('mixed new and repeated direct reads get reuse guidance without losing novel progress', async () => {
     const f = fixture();
-    const lines = (path, value = 'known') =>
-        `${path}\n${Array.from({ length: 12 }, (_, i) => `${i + 1}→${value}-${i}`).join('\n')}`;
+    const lines = (path, value = 'known') => {
+        const numbered = Array.from({ length: 12 }, (_, i) => `${i + 1}→${value}-${i}`).join('\n');
+        return `${path}\n${numbered}`;
+    };
     await f.tool('view', { path: 'a.ts' }, lines('a.ts'));
     await f.input();
     f.output(2);
@@ -113,7 +115,8 @@ test('mixed new and repeated direct reads get reuse guidance without losing nove
 test('large replayed reads retain reuse guidance with linear retained-evidence traversal', async () => {
     const f = fixture();
     const size = 4096;
-    const body = `large.ts\n${Array.from({ length: size }, (_, i) => `${i + 1}→source-${i}`).join('\n')}`;
+    const numbered = Array.from({ length: size }, (_, i) => `${i + 1}→source-${i}`).join('\n');
+    const body = `large.ts\n${numbered}`;
     await f.tool('view', { path: 'large.ts' }, body);
     assert.equal(f.context.state.progress.surfaced.length, size);
     let elementReads = 0;
@@ -142,8 +145,10 @@ test('nested read guidance counts only content already delivered, including mixe
         plainTools: async () => ({
             view: {
                 inputSchema: z.object({ path: z.string() }),
-                execute: async ({ path }) =>
-                    `${path}\n${Array.from({ length: 12 }, (_, i) => `${i + 1}→${path}-line-${i}`).join('\n')}`,
+                execute: async ({ path }) => {
+                    const numbered = Array.from({ length: 12 }, (_, i) => `${i + 1}→${path}-line-${i}`).join('\n');
+                    return `${path}\n${numbered}`;
+                },
             },
         }),
         hooks: { nestedTools: (tools) => tools },
@@ -796,12 +801,14 @@ for (const portion of ['whole ID', 'leading ID fragment', 'trailing ID fragment'
             outcomes.push(outcome);
             const serialized = JSON.stringify(outcome);
             const start = serialized.lastIndexOf(outcome.resultId);
-            const offset =
-                portion === 'whole ID'
-                    ? start - 20
-                    : portion === 'leading ID fragment'
-                      ? start + 18 - 6000
-                      : start + 18;
+            let offset;
+            if (portion === 'whole ID') {
+                offset = start - 20;
+            } else if (portion === 'leading ID fragment') {
+                offset = start + 18 - 6000;
+            } else {
+                offset = start + 18;
+            }
             const args = { resultId: outcome.resultId, offset };
             const page = await tool.execute(args, context);
             assert.equal(page.success, true);
@@ -810,12 +817,14 @@ for (const portion of ['whole ID', 'leading ID fragment', 'trailing ID fragment'
                 serialized.slice(offset, offset + 6000),
                 'the real retrieval remains unchanged',
             );
-            const idFragment =
-                portion === 'whole ID'
-                    ? outcome.resultId
-                    : portion === 'leading ID fragment'
-                      ? outcome.resultId.slice(0, 18)
-                      : outcome.resultId.slice(18);
+            let idFragment;
+            if (portion === 'whole ID') {
+                idFragment = outcome.resultId;
+            } else if (portion === 'leading ID fragment') {
+                idFragment = outcome.resultId.slice(0, 18);
+            } else {
+                idFragment = outcome.resultId.slice(18);
+            }
             assert.ok(page.page.text.includes(idFragment), 'the requested page contains serialized retrieval metadata');
             pages.push(page.page.text);
             await f.tool('execute_typescript', args, page);

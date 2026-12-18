@@ -227,6 +227,13 @@ describe('hook files', () => {
         );
     });
 
+    it('accepts legacy identity escapes in ordinary hook matchers', () => {
+        const {
+            always: [{ matcher }],
+        } = read({ version: 1, hooks: { postToolUse: [{ command: 'echo x', matcher: '\\q' }] } });
+        assert.equal(matcher.test('q'), true);
+    });
+
     it("leaves a matcher in Claude's format as written: its rules are applied when a tool is matched", () => {
         const readMatcher = (event) => read({ version: 1, hooks: { [event]: [{ command: 'echo x', matcher: '*' }] } });
         const claude = readMatcher('PreToolUse').always[0];
@@ -606,6 +613,7 @@ describe('tool names for hooks', () => {
             [true, true, false],
         );
         assert.equal(toolMatches(claude('Task'), 'subagent'), true);
+        assert.equal(toolMatches(claude('\\q'), 'q'), true);
         assert.deepEqual(
             ['write_file', 'edit_file'].map((tool) => toolMatches(claude('Read|Write.*'), tool)),
             [true, false],

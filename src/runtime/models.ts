@@ -14,23 +14,23 @@ const runningModel = z.object({ model: z.string(), context_length: z.number().in
  * Models are addressed as `ollama/<tag>`, e.g. `ollama/qwen3:4b`.
  */
 export class OllamaGateway implements MastraModelGatewayInterface {
-    readonly id = OLLAMA_PROVIDER_ID;
-    readonly name = 'Ollama';
-    readonly baseUrl: string;
+    public readonly id = OLLAMA_PROVIDER_ID;
+    public readonly name = 'Ollama';
+    public readonly baseUrl: string;
     #cache: { at: number; models: string[]; reachable: boolean } | undefined;
     #runningContexts: { expires: number; values: Promise<Map<string, number>> } | undefined;
 
-    constructor(baseUrl = process.env.OLLAMA_HOST ?? 'http://127.0.0.1:11434') {
+    public constructor(baseUrl = process.env.OLLAMA_HOST ?? 'http://127.0.0.1:11434') {
         // Ollama's own `OLLAMA_HOST` may omit the scheme.
         this.baseUrl = baseUrl.startsWith('http') ? baseUrl : `http://${baseUrl}`;
     }
 
-    get reachable(): boolean {
+    public get reachable(): boolean {
         return this.#cache?.reachable ?? false;
     }
 
     /** Lists installed models, probing the server at most once per TTL so the model picker stays cheap. */
-    async listModels(): Promise<{ reachable: boolean; models: string[] }> {
+    public async listModels(): Promise<{ reachable: boolean; models: string[] }> {
         if (this.#cache && Date.now() - this.#cache.at < CACHE_TTL_MS) {
             return { reachable: this.#cache.reachable, models: [...this.#cache.models] };
         }
@@ -43,7 +43,7 @@ export class OllamaGateway implements MastraModelGatewayInterface {
             const models = (body.models ?? [])
                 .map((model) => model.name)
                 .filter((name): name is string => typeof name === 'string' && name.length > 0)
-                .sort();
+                .sort((a, b) => Number(a > b) - Number(a < b));
             this.#cache = { at: Date.now(), models, reachable: true };
         } catch {
             this.#cache = { at: Date.now(), models: [], reachable: false };
@@ -51,13 +51,13 @@ export class OllamaGateway implements MastraModelGatewayInterface {
         return { reachable: this.#cache.reachable, models: [...this.#cache.models] };
     }
 
-    invalidate(): void {
+    public invalidate(): void {
         this.#cache = undefined;
         this.#runningContexts = undefined;
     }
 
     /** Ollama can allocate a smaller window than the model advertises. */
-    async contextWindow(modelId: string): Promise<number | undefined> {
+    public async contextWindow(modelId: string): Promise<number | undefined> {
         if (!this.handlesModel(modelId)) {
             return undefined;
         }
@@ -88,11 +88,11 @@ export class OllamaGateway implements MastraModelGatewayInterface {
         return contexts;
     }
 
-    handlesModel(modelId: string): boolean {
+    public handlesModel(modelId: string): boolean {
         return modelId.startsWith(`${this.id}/`);
     }
 
-    async fetchProviders(): Promise<Record<string, ProviderConfig>> {
+    public async fetchProviders(): Promise<Record<string, ProviderConfig>> {
         const { models } = await this.listModels();
         if (models.length === 0) {
             return {};
@@ -109,19 +109,19 @@ export class OllamaGateway implements MastraModelGatewayInterface {
         };
     }
 
-    buildUrl(): string {
+    public buildUrl(): string {
         return `${this.baseUrl}/v1`;
     }
 
-    async getApiKey(): Promise<string> {
+    public async getApiKey(): Promise<string> {
         return 'ollama';
     }
 
-    async resolveAuth(): Promise<{ apiKey: string; source: 'gateway' }> {
+    public async resolveAuth(): Promise<{ apiKey: string; source: 'gateway' }> {
         return { apiKey: 'ollama', source: 'gateway' };
     }
 
-    async resolveLanguageModel({
+    public async resolveLanguageModel({
         modelId,
         providerId,
         apiKey,
@@ -143,7 +143,7 @@ export class OllamaGateway implements MastraModelGatewayInterface {
         return delegate.resolveLanguageModel({ modelId, providerId, apiKey, headers: {} });
     }
 
-    serializeForSpan(): { id: string; name: string } {
+    public serializeForSpan(): { id: string; name: string } {
         return { id: this.id, name: this.name };
     }
 }

@@ -101,6 +101,7 @@ const child = spawn(require('electron'), ['.', `--remote-debugging-port=${debugP
         XDG_CONFIG_HOME: configHome,
         COPILOT_HOME: copilotHome,
         HTP_MOCK_MODEL: '1',
+        HTP_TEST_PROVIDER_CATALOG: '1',
         OPENAI_API_KEY: 'fixture-only-for-model-catalog',
         OLLAMA_HOST: 'http://127.0.0.1:1',
         HTP_OFFSCREEN: '1',
@@ -131,12 +132,14 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 const facts = { configHome };
 /** Set once the window can be asked; the page text belongs in the report of a failure. */
 let pageText = () => Promise.resolve('');
-const finish = (error) => {
-    child.kill('SIGTERM');
+const finish = async (error) => {
     if (error) {
         console.error(error.message);
         console.error(`Facts: ${JSON.stringify(facts)}`);
-        void pageText().then((page) => console.error(`--- page ---\n${page.slice(0, 1500)}`));
+        const page = await Promise.race([pageText().catch(() => ''), delay(1_000, '')]);
+        if (page) {
+            console.error(`--- page ---\n${page.slice(0, 1500)}`);
+        }
         if (shellLog.trim()) {
             console.error(`--- shell log ---\n${shellLog.slice(-2000)}`);
         }
@@ -145,6 +148,7 @@ const finish = (error) => {
             console.error(`--- runtime log ---\n${readFileSync(logFile, 'utf8').slice(-3000)}`);
         }
     }
+    child.kill('SIGTERM');
     console.log(error ? 'DESKTOP STARTUP FAILED' : 'DESKTOP STARTUP PASSED');
     process.exit(error ? 1 : 0);
 };
@@ -169,7 +173,6 @@ try {
     let nextId = 0;
     const waiting = new Map();
     const workspaceLoads = [];
-    let openingStream;
     const messagePosts = [];
     socket.onmessage = (event) => {
         const message = JSON.parse(event.data);
@@ -188,13 +191,11 @@ try {
                 });
             }
         }
-        if (message.method === 'Fetch.requestPaused') {
-            openingStream = message.params.requestId;
-        }
         if (message.method === 'Network.requestWillBeSent') {
             const { url, method } = message.params.request;
-            if (method === 'POST' && /^\/htp\/sessions\/[^/]+\/messages$/.test(new URL(url).pathname)) {
-                messagePosts.push(url);
+            const { pathname } = new URL(url);
+            if (method === 'POST' && /^\/htp\/sessions\/[^/]+\/messages$/.test(pathname)) {
+                messagePosts.push(pathname);
             }
         }
     };
@@ -215,7 +216,7 @@ try {
         }
         return message.result?.result?.value;
     };
-    const text = async () => ((await evaluate('document.body.innerText')) ?? '').toLowerCase();
+    const text = async () => ((await evaluate('document.body?.innerText')) ?? '').toLowerCase();
     pageText = text;
     const shot = async (name) => {
         if (!shots) {
@@ -234,6 +235,35 @@ try {
             await delay(150);
         }
         throw new Error(`Timed out waiting for: ${label}`);
+    };
+    // Delay the renderer's fetch before it reaches the network. Restoring fetch releases held requests
+    // without attaching or detaching DevTools interception from an in-flight response.
+    const holdRequests = async (pathnamePattern) => {
+        await evaluate(`(() => {
+            const pattern = new RegExp(${JSON.stringify(pathnamePattern.source)});
+            const fetch = window.fetch;
+            const gate = Promise.withResolvers();
+            const held = window.htpStartupRequests = {
+                requested: false,
+                release() {
+                    window.fetch = fetch;
+                    delete window.htpStartupRequests;
+                    gate.resolve();
+                },
+            };
+            window.fetch = async (input, options) => {
+                const url = new URL(input instanceof Request ? input.url : input, location.href);
+                if (pattern.test(url.pathname)) {
+                    held.requested = true;
+                    await gate.promise;
+                }
+                return fetch.call(window, input, options);
+            };
+        })()`);
+        return {
+            wait: (label) => waitFor(label, () => evaluate('window.htpStartupRequests.requested')),
+            release: () => evaluate('window.htpStartupRequests.release()'),
+        };
     };
     const centerOf = (selector, label) =>
         evaluate(
@@ -284,6 +314,23 @@ try {
     );
     await delay(800);
     console.log('✓ the app starts with no folder and shows the welcome screen');
+
+    const initialTheme = await evaluate('document.documentElement.dataset.theme');
+    if (initialTheme !== 'cyan') throw new Error(`Expected the default cyan theme, got ${initialTheme}.`);
+    await evaluate("localStorage.setItem('htp.theme', 'amber'); location.reload()");
+    await waitFor('the saved theme to restore before the app starts', async () => {
+        try {
+            return (await evaluate('document.documentElement.dataset.theme')) === 'amber';
+        } catch {
+            // Reload briefly leaves DevTools without a document execution context.
+            return false;
+        }
+    });
+    await waitFor('the welcome screen after restoring the saved theme', async () => {
+        const body = await text();
+        return body.includes("what's the move") && body.includes('runtime online');
+    });
+    console.log('✓ the saved interface theme is restored at startup');
 
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('/');
@@ -369,6 +416,13 @@ try {
         await type(needle);
         await delay(400);
         const rows = await menuRows();
+        facts.modelSearch = {
+            needle,
+            rows,
+            input: await evaluate(
+                "(() => { const input = document.querySelector('.htp-menu--floating input[type=search]'); return { value: input?.value, focused: document.activeElement === input }; })()",
+            ),
+        };
         if (choose) {
             if (typeof choose === 'string') {
                 await waitFor(`the ${choose} model option`, () =>
@@ -400,14 +454,21 @@ try {
     console.log('✓ without a project the prompt box offers models');
 
     const reasoningPicker = '.htp-composer [title="Reasoning effort"]';
-    await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    const waitForReasoningPicker = () =>
+        waitFor('the reasoning picker to become available', () =>
+            evaluate(
+                `(() => { const button = document.querySelector(${JSON.stringify(reasoningPicker)}); return button && !button.disabled; })()`,
+            ),
+        );
+    await searchModels('.htp-composer', 'openai/gpt-5.1', { choose: 'gpt-5.1' });
+    await waitForReasoningPicker();
     await click(reasoningPicker, 'Default');
     const efforts = await menuRows();
-    if (efforts.join() !== 'Default,Minimal,Low,Medium,High') {
-        throw new Error(`The reasoning picker should show the levels GPT-5 accepts: ${JSON.stringify(efforts)}`);
+    if (efforts.join() !== 'Default,None,Low,Medium,High') {
+        throw new Error(`The reasoning picker should show the levels GPT-5.1 accepts: ${JSON.stringify(efforts)}`);
     }
-    await click('.htp-menu--floating [role=menuitem]', 'Minimal');
-    await waitFor('the draft reasoning effort to update', () => centerOf(reasoningPicker, 'Minimal'));
+    await click('.htp-menu--floating [role=menuitem]', 'Low');
+    await waitFor('the draft reasoning effort to update', () => centerOf(reasoningPicker, 'Low'));
     await searchModels('.htp-composer', 'scripted', { choose: true });
     if (await centerOf(reasoningPicker)) {
         throw new Error('The scripted model should not show a reasoning effort picker.');
@@ -481,7 +542,7 @@ try {
             mcpServers: { slowWorkspace: { type: 'stdio', command: 'node', args: [mcpScript, workspaceMarker] } },
         }),
     );
-    await command('Fetch.enable', { patterns: [{ urlPattern: '*/htp/bootstrap' }] });
+    const bootstrapGate = await holdRequests(/^\/htp\/bootstrap$/);
     await click('.htp-composer .cyber-dropdown__trigger', 'No workspace');
     await click('.htp-menu--floating [role=menuitem]', 'close-fixture');
     await waitFor(
@@ -489,9 +550,8 @@ try {
         () => centerOf('.htp-composer .cyber-dropdown__trigger', 'close-fixture'),
         5000,
     );
-    await waitFor('the workspace list refresh to be held while the picker updates', () => openingStream);
-    await command('Fetch.disable');
-    openingStream = undefined;
+    await bootstrapGate.wait('the workspace list refresh to be held while the picker updates');
+    await bootstrapGate.release();
     const workspaceCustomizations = async () => {
         const response = await fetch(
             `${connection.serverUrl}/htp/customizations?workspace=${encodeURIComponent(closeFixture)}`,
@@ -519,21 +579,21 @@ try {
     );
     console.log('✓ selecting a recent workspace does not wait for its MCP server');
 
-    // Hold the stream at the network boundary to exercise a slow connection to a new chat.
+    // Hold the opening stream to exercise a slow connection to a new chat.
     await command('Network.enable');
-    await command('Fetch.enable', { patterns: [{ urlPattern: '*/agent-controller/*/sessions/*/stream*' }] });
+    facts.openingMessagePosts = messagePosts;
+    const streamGate = await holdRequests(/\/agent-controller\/[^/]+\/sessions\/[^/]+\/stream$/);
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('hello without a project');
     await press('Enter', 'Enter', 13);
-    const streamRequestId = await waitFor('the new chat to request its event stream', () => openingStream);
-    if (messagePosts.length !== 0) {
-        throw new Error('The opening prompt was sent before the chat stream connected');
-    }
+    await streamGate.wait('the new chat to request its event stream');
     await waitFor('the first prompt to appear while the event stream is still connecting', () =>
         centerOf('.htp-transcript .htp-msg--user .htp-msg__bubble', 'hello without a project'),
     );
-    await command('Fetch.continueRequest', { requestId: streamRequestId });
-    await command('Fetch.disable');
+    if (messagePosts.length !== 0) {
+        throw new Error('The opening prompt was sent before the chat stream connected');
+    }
+    await streamGate.release();
     await waitFor('the reply', async () => (await text()).includes('you said: hello without a project'));
     if (messagePosts.length !== 1) {
         throw new Error(`Expected exactly one send for the opening prompt, got ${messagePosts.length}`);
@@ -580,13 +640,18 @@ try {
         throw new Error('Expected visible timestamps on the latest question and streaming reply');
     }
     console.log('✓ both questions stay visible exactly once while the second reply streams');
-    await evaluate("document.querySelector('.htp-composer__input').focus()");
-    await type('Desktop queued follow-up');
-    await press('Enter', 'Enter', 13);
+    const submitDuringRun = async (prompt, modifiers = 0) => {
+        await evaluate("document.querySelector('.htp-composer__input').focus()");
+        await type(prompt);
+        // Stop can appear before the previous send is acknowledged. Steer becomes enabled once Enter can submit.
+        await waitFor(`the active composer to accept ${prompt}`, () =>
+            centerOf('.htp-composer .htp-send:enabled', 'Steer'),
+        );
+        await press('Enter', 'Enter', 13, modifiers);
+    };
+    await submitDuringRun('Desktop queued follow-up');
     await waitFor('Enter to show a queued follow-up', () => centerOf('.htp-queued__item', 'Desktop queued follow-up'));
-    await type('Desktop steering direction');
-    await waitFor('the Steer button while a turn is active', () => centerOf('.htp-composer .htp-send', 'Steer'));
-    await press('Enter', 'Enter', 13, process.platform === 'darwin' ? 4 : 2);
+    await submitDuringRun('Desktop steering direction', primaryModifier);
     await waitFor('the steering reply to replace the slow run', async () =>
         (await text()).includes('you said: desktop steering direction'),
     );
@@ -610,13 +675,13 @@ try {
     const nextPrompt = 'Keep this queued until the next turn';
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type(stoppedPrompt);
+    await waitFor('the idle composer to accept the original prompt', () =>
+        centerOf('.htp-composer .htp-send:enabled', 'Send'),
+    );
     await press('Enter', 'Enter', 13);
-    await waitFor('the original run to start', () => centerOf('.htp-composer button', 'Stop'));
-    await type(queuedPrompt);
-    await press('Enter', 'Enter', 13);
+    await submitDuringRun(queuedPrompt);
     await waitFor('the follow-up to be queued before stopping', () => centerOf('.htp-queued__item', queuedPrompt));
-    await type(nextPrompt);
-    await press('Enter', 'Enter', 13);
+    await submitDuringRun(nextPrompt);
     await waitFor('both follow-ups to be queued', () => centerOf('.htp-queued__item', nextPrompt));
     await click('.htp-composer button', 'Stop');
     await waitFor('the queued message to reach the transcript', () => centerOf('.htp-msg--user', queuedPrompt));
@@ -706,10 +771,12 @@ try {
     await setTracing(false);
     console.log('✓ /export jsonl includes recorded system messages and one record per text message');
 
-    await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    await searchModels('.htp-composer', 'openai/gpt-5.1', { choose: 'gpt-5.1' });
+    await waitForReasoningPicker();
     await click(reasoningPicker, 'Default');
     await click('.htp-menu--floating [role=menuitem]', 'Medium');
     await waitFor('the live reasoning effort to update', () => centerOf(reasoningPicker, 'Medium'));
+    await waitForReasoningPicker();
     await click(reasoningPicker, 'Medium');
     await click('.htp-menu--floating [role=menuitem]', 'Default');
     await waitFor('the live reasoning effort to reset', () => centerOf(reasoningPicker, 'Default'));
@@ -745,7 +812,7 @@ try {
         centerOf('.htp-composer span.htp-chip', 'Reasoning · Default'),
     );
     await waitFor('the routed turn to finish', () => centerOf('.htp-composer .htp-send', 'Send'));
-    await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    await searchModels('.htp-composer', 'openai/gpt-5.1', { choose: 'gpt-5.1' });
     await waitFor('a concrete model to restore the editable reasoning picker', () =>
         centerOf(reasoningPicker, 'Default'),
     );
@@ -799,11 +866,7 @@ try {
     await type(followUp);
     await press('Enter', 'Enter', 13);
     await waitFor('the full history plus the completed follow-up turn', historyIncludesTurn);
-    const scrollTo = (end) =>
-        evaluate(`(() => {
-            const transcript = document.querySelector('.htp-transcript');
-            transcript.scrollTop = ${end ? 'transcript.scrollHeight' : '0'};
-        })()`);
+    const scrollToTop = () => evaluate("document.querySelector('.htp-transcript').scrollTop = 0");
     const atTranscriptEnd = async () => {
         const scroll = await evaluate(`(() => {
             const transcript = document.querySelector('.htp-transcript');
@@ -818,7 +881,7 @@ try {
         return scroll.content > scroll.height && Math.abs(scroll.top + scroll.height - scroll.content) <= 1;
     };
     const transcriptTop = () => evaluate("document.querySelector('.htp-transcript').scrollTop");
-    await scrollTo(false);
+    await scrollToTop();
     await click('.htp-new-session', 'New session');
     await click('.htp-session', chatTitle);
     await waitFor('the full history plus the saved follow-up turn after reopening', historyIncludesTurn);
@@ -845,12 +908,19 @@ try {
                 ?.textContent.toLowerCase().includes('still working, line ${line} of 60')`),
         );
     await waitForSlowLine('01');
-    await scrollTo(false);
+    await scrollToTop();
     await waitForSlowLine('12');
     if ((await transcriptTop()) > 1) {
         throw new Error('Streaming moved the transcript while the reader was at the top.');
     }
-    await scrollTo(true);
+    // Grow the content in the same browser task as the scroll, before its scroll event can fire.
+    await evaluate(`(() => {
+        const transcript = document.querySelector('.htp-transcript');
+        transcript.scrollTop = transcript.scrollHeight;
+        transcript.querySelector('.htp-transcript__inner').style.paddingBottom = '200px';
+    })()`);
+    await waitFor('follow mode to resume after the transcript grows before the scroll event', atTranscriptEnd);
+    await evaluate("document.querySelector('.htp-transcript__inner').style.removeProperty('padding-bottom')");
     await waitForSlowLine('30');
     await waitFor('the transcript to follow the stream after scrolling back down', atTranscriptEnd);
     await click('.htp-composer .htp-send', 'Stop');
@@ -891,6 +961,11 @@ try {
         evaluate("document.querySelectorAll('.htp-automations__item').length > 0"),
     );
     await click('.htp-automations__item .cyber-btn', 'Run now');
+    await waitFor('the automation to acknowledge its manual run', () =>
+        evaluate(
+            "document.querySelector('.htp-automations__item .htp-automations__meta')?.innerText.includes('Last run')",
+        ),
+    );
     await click('.htp-automations__item .cyber-btn', 'Open session');
     await waitFor(
         'the reply of the automation',
@@ -911,8 +986,18 @@ try {
     try {
         await click('.htp-destination', 'Customizations');
         await click('.htp-sections [role=tab]', 'Model Routers');
-        await waitFor('the valid model router and concrete route to appear in Customizations', () =>
-            centerOf('.htp-view__body tr', 'scripted-route · mock/scripted'),
+        await click('.htp-router-link', 'Startup Routing Fixture');
+        await waitFor('the model router editor to show its concrete route and model', () =>
+            evaluate(
+                `document.querySelector('[name="route-0-name"]')?.value === 'scripted-route' &&
+                 document.querySelector('[name="route-0-models"]')?.value === 'mock/scripted'`,
+            ),
+        );
+        await evaluate(`Array.from(document.querySelectorAll('.htp-router-editor button'))
+            .find((button) => button.textContent.trim() === 'Cancel').scrollIntoView({ block: 'center' })`);
+        await click('.htp-router-editor button', 'Cancel');
+        await waitFor('the router editor to close after cancelling', () =>
+            evaluate("document.querySelector('.htp-router-editor') === null"),
         );
         await waitFor('the unsupported router version to be reported beside its source file', () =>
             evaluate(
@@ -1091,6 +1176,12 @@ try {
     console.log('✓ the global agent is created, discovered, and editable without a workspace');
 
     const enabledAgent = 'input[aria-label="Enable save-shortcut"]';
+    const agentDescription = await evaluate(
+        `document.querySelector('tr:has(${enabledAgent}) .htp-cell__detail')?.textContent`,
+    );
+    if (agentDescription !== 'Describe what this agent does and when to use it.') {
+        throw new Error(`Unexpected agent description: ${agentDescription}`);
+    }
     const agentCheckbox = `label:has(${enabledAgent}) .cyber-checkbox__box`;
     await evaluate(
         `document.querySelector('${agentCheckbox}').scrollIntoView({ block: 'nearest', inline: 'nearest' })`,
@@ -1104,6 +1195,29 @@ try {
         evaluate(`Boolean(document.querySelector('${enabledAgent}:checked:enabled'))`),
     );
     console.log('✓ the Customizations checkbox disables and restores an individual agent');
+
+    await click('.htp-sections [role=tab]', 'Personalities');
+    await click('.htp-view .cyber-dropdown__trigger', 'New');
+    await click('.htp-menu--floating [role=menuitem]', 'Personality');
+    await waitFor('the new personality name field', () => centerOf('.htp-dialog input'));
+    await type('concise-style');
+    await press('Enter', 'Enter', 13);
+    const personalityFile = join(runtime.dataDir, 'personalities', 'concise-style.personality.md');
+    await waitFor('the new personality to open in the editor', () =>
+        centerOf('.htp-file .monaco-editor .view-line', 'communicate.'),
+    );
+    const personalityTemplate = readFileSync(personalityFile, 'utf8');
+    await click('.htp-tabs > .htp-tab', 'Customizations');
+    await click('.htp-view__body tr button', 'concise-style.personality.md');
+    await click('.htp-file .monaco-editor .view-line', 'communicate.');
+    await press('End', 'End', 35, primaryModifier);
+    await type('Lead with the answer.');
+    await press('s', 'KeyS', 83, primaryModifier);
+    await waitFor(
+        'the edited personality to be saved',
+        () => readFileSync(personalityFile, 'utf8') === personalityTemplate + 'Lead with the answer.',
+    );
+    console.log('✓ a personal personality can be created, opened from Customizations, and edited');
 
     await click('.htp-destination', 'Settings');
     const settingsTabs = '.htp-settings__tabs [role="tab"]';
@@ -1223,7 +1337,7 @@ try {
         ),
     );
     console.log('✓ Telegram settings save the Scratch workspace and a comma-separated allowlist');
-    await click(settingsTabs, 'Agent');
+    await click(settingsTabs, 'Compaction');
     const fallbackInput = '[aria-label="Fallback context window"]';
     const thresholdInput = '[aria-label="Compaction threshold percentage"]';
     const enterSetting = async (selector, value) => {
@@ -1273,7 +1387,7 @@ try {
         'automatic working context to be restored',
         async () => (await persistedSettings()).workingContextTokens === null,
     );
-    const compaction = `.htp-settings__section:has(${thresholdInput})`;
+    const compaction = '.htp-settings__section:has([aria-label="Compaction strategy"])';
     await searchModels(compaction, 'alternate', { choose: true });
     await waitFor(
         'the summarizing model to be saved',
@@ -1285,6 +1399,7 @@ try {
         async () => (await persistedSettings()).compactionModelId === null,
     );
     console.log('✓ Settings saves all compaction controls and can reset the summarizing model');
+    await click(settingsTabs, 'Agent');
     const coAuthorInput = '[aria-label="Commit co-author"]';
     const coAuthor = 'Desktop Fixture <desktop@example.test>';
     await enterSetting(coAuthorInput, coAuthor);
@@ -1293,18 +1408,36 @@ try {
     await waitFor('the co-author to be cleared', async () => (await persistedSettings()).gitCoAuthor === '');
     console.log('✓ Settings saves and clears the Git commit co-author');
 
+    await click(settingsTabs, 'System Prompt');
+    await waitFor('the edited personality to be available in System Prompt settings', () =>
+        evaluate(`Array.from(document.querySelector('[aria-label="Personality"]').options)
+            .some((option) => option.textContent.includes('concise-style'))`),
+    );
     const promptInput = 'textarea[aria-label="Base system prompt"]';
     const systemPrompt = 'Desktop system prompt fixture.';
+    const promptActions = '.htp-system-prompt > .htp-row > button';
+    const clickPromptAction = async (label) => {
+        await waitFor(`the ${label} button to be enabled`, () =>
+            evaluate(`(() => {
+                const button = [...document.querySelectorAll(${JSON.stringify(promptActions)})]
+                    .find((candidate) => candidate.textContent.trim() === ${JSON.stringify(label)});
+                if (!button || button.disabled) return false;
+                button.scrollIntoView({ block: 'center' });
+                return true;
+            })()`),
+        );
+        await click(promptActions, label);
+    };
     await evaluate(`document.querySelector(${JSON.stringify(promptInput)}).scrollIntoView({ block: 'center' })`);
     await click(promptInput);
     await press('a', 'KeyA', 65, primaryModifier);
     await type(systemPrompt);
-    await click('.htp-system-prompt button', 'Save prompt');
+    await clickPromptAction('Save prompt');
     await waitFor(
         'the base system prompt to save',
         async () => (await persistedSettings()).systemPrompt === systemPrompt,
     );
-    await click('.htp-system-prompt button', 'Restore default');
+    await clickPromptAction('Restore default');
     await waitFor(
         'the default system prompt to be restored',
         async () => (await persistedSettings()).systemPrompt === null,
@@ -1425,7 +1558,7 @@ try {
     console.log('✓ new desktop sessions inherit the current default and respect a one-chat override');
 
     socket.close();
-    finish();
+    await finish();
 } catch (error) {
-    finish(error instanceof Error ? error : new Error(String(error)));
+    await finish(error instanceof Error ? error : new Error(String(error)));
 }

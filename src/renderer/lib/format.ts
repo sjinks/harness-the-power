@@ -1,10 +1,14 @@
-export function relativeTime(iso: string, now: number = Date.now()): string {
+export function relativeTime(
+    iso: string,
+    now: number = Date.now(),
+    style: Intl.RelativeTimeFormatOptions['style'] = 'long',
+): string {
     const then = new Date(iso).getTime();
     const seconds = Math.round((now - then) / 1000);
     if (!Number.isFinite(then)) {
         return '';
     }
-    const formatter = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+    const formatter = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style });
     if (Math.abs(seconds) < 45) {
         return formatter.format(-seconds, 'second');
     }
@@ -73,12 +77,12 @@ export function baseName(path: string): string {
 }
 
 export function truncate(text: string, length: number): string {
-    const single = text.replace(/\s+/g, ' ');
+    const single = text.replace(/\s+/gu, ' ');
     return single.length > length ? `${single.slice(0, length - 1)}…` : single;
 }
 
 export function initials(name: string): string {
-    const words = name.trim().split(/\s+/).filter(Boolean);
+    const words = name.trim().split(/\s+/u).filter(Boolean);
     return (words.length > 1 ? `${words[0][0]}${words[1][0]}` : name.slice(0, 2)).toUpperCase();
 }
 

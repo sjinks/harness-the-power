@@ -19,7 +19,7 @@ description: Everyday requests
 guidance: Prefer the route suited to the actual task.
 routes:
   - name: implementation
-    model: [openai/gpt-5.2, openai/gpt-5]
+    model: [openai/gpt-5.2, openai/gpt-5.1]
     effort: high
     when: Multi-step implementations.
     examples: [Refactor a module.]
@@ -60,7 +60,7 @@ test('discovery reads actual YAML, derives ID from filename, normalizes models a
         routes: [
             {
                 name: 'implementation',
-                models: ['openai/gpt-5.2', 'openai/gpt-5'],
+                models: ['openai/gpt-5.2', 'openai/gpt-5.1'],
                 effort: 'high',
                 when: 'Multi-step implementations.',
                 examples: ['Refactor a module.'],
@@ -73,22 +73,22 @@ test('discovery reads actual YAML, derives ID from filename, normalizes models a
 
 test('invalid files are excluded and diagnosed individually, while valid unavailable IDs remain selectable', async (context) => {
     const sources = await fixture(context);
+    const excessiveRoutes = Array.from(
+        { length: 11 },
+        (_, i) => `  - name: route-${i}\n    model: openai/gpt-5.1\n    when: Example ${i}`,
+    ).join('\n');
     const malformed = [
         ['bad-yaml', 'routes: [', /Cannot read model router/],
         ['version', validYaml.replace('version: 1', 'version: 2'), /version:/],
         ['switching', validYaml.replace('version: 1', 'version: 1\nswitching: automatic'), /switching:/],
-        ['empty-models', validYaml.replace('[openai/gpt-5.2, openai/gpt-5]', '[]'), /routes\.0\.model/],
+        ['empty-models', validYaml.replace('[openai/gpt-5.2, openai/gpt-5.1]', '[]'), /routes\.0\.model/],
         ['duplicate-names', validYaml.replace('name: quick', 'name: implementation'), /Duplicate route name/],
         ['missing-when', validYaml.replace('    when: Simple questions.\n', ''), /Required for multiple routes/],
         ['blank-when', validYaml.replace('when: Simple questions.', 'when: " "'), /Required for multiple routes/],
         ['nested', validYaml.replace('openai/gpt-4o', 'router:daily'), /routes\.1\.model/],
         ['empty-name', validYaml.replace('display-name: Daily Driver', 'display-name: " "'), /display-name:/],
         ['empty-routes', 'version: 1\ndisplay-name: Empty\nroutes: []', /routes:/],
-        [
-            'too-many',
-            `version: 1\ndisplay-name: Big\nroutes:\n${Array.from({ length: 11 }, (_, i) => `  - name: route-${i}\n    model: openai/gpt-5\n    when: Example ${i}`).join('\n')}`,
-            /routes:/,
-        ],
+        ['too-many', `version: 1\ndisplay-name: Big\nroutes:\n${excessiveRoutes}`, /routes:/],
     ];
     for (const [name, contents] of malformed) {
         await writeFile(join(sources.agentsDir, `${name}.model-router.yaml`), contents);
@@ -119,7 +119,7 @@ test('discovery accepts exactly ten routes and empty optional text in a single-r
     const sources = await fixture(context);
     const tenRoutes = Array.from(
         { length: 10 },
-        (_, i) => `  - name: route-${i}\n    model: openai/gpt-5\n    when: Example ${i}`,
+        (_, i) => `  - name: route-${i}\n    model: openai/gpt-5.1\n    when: Example ${i}`,
     ).join('\n');
     await writeFile(
         join(sources.agentsDir, 'ten.model-router.yaml'),
@@ -127,7 +127,7 @@ test('discovery accepts exactly ten routes and empty optional text in a single-r
     );
     await writeFile(
         join(sources.agentsDir, 'single.model-router.yaml'),
-        'version: 1\ndisplay-name: Single\ndescription: ""\nroutes:\n  - name: only\n    model: openai/gpt-5\n    when: ""\n    guidance: ""\n',
+        'version: 1\ndisplay-name: Single\ndescription: ""\nroutes:\n  - name: only\n    model: openai/gpt-5.1\n    when: ""\n    guidance: ""\n',
     );
     const result = discoverModelRouters(sources);
     assert.deepEqual(result.diagnostics, []);
@@ -172,7 +172,7 @@ const router = {
     routes: [
         {
             name: 'implementation',
-            models: ['openai/gpt-5.2', 'openai/gpt-5'],
+            models: ['openai/gpt-5.2', 'openai/gpt-5.1'],
             effort: 'high',
             when: 'Multi-step tasks.',
             examples: ['Refactor.'],
@@ -181,13 +181,13 @@ const router = {
         { name: 'quick', models: ['openai/gpt-4o'], when: 'Small tasks.', guidance: 'Be brief.' },
     ],
 };
-const allModels = ['openai/gpt-5.2', 'openai/gpt-5', 'openai/gpt-4o'].map((id) => ({ id, hasApiKey: true }));
+const allModels = ['openai/gpt-5.2', 'openai/gpt-5.1', 'openai/gpt-4o'].map((id) => ({ id, hasApiKey: true }));
 
 test('catalog eligibility respects model preference order and skips unavailable, uncredentialed and incompatible candidates', () => {
     const varied = {
         ...router,
         routes: [
-            { ...router.routes[0], models: ['ollama/missing', 'openai/gpt-4o', 'openai/gpt-5.2', 'openai/gpt-5'] },
+            { ...router.routes[0], models: ['ollama/missing', 'openai/gpt-4o', 'openai/gpt-5.2', 'openai/gpt-5.1'] },
         ],
     };
     const catalog = [...allModels].map((model) =>
@@ -196,7 +196,7 @@ test('catalog eligibility respects model preference order and skips unavailable,
     const { eligible, diagnostics } = eligibleModelRoutes(varied, catalog);
     assert.deepEqual(
         eligible.map(({ modelId, availableModelIds }) => [modelId, availableModelIds]),
-        [['openai/gpt-5', ['openai/gpt-5']]],
+        [['openai/gpt-5.1', ['openai/gpt-5.1']]],
     );
     assert.deepEqual(
         diagnostics.map(({ modelId, message }) => [modelId, message]),
@@ -306,6 +306,8 @@ for (const [description, decide, reason] of [
     ['refusal', async () => ({ answer: { type: 'refusal' } }), 'refusal'],
     ['unknown choice', async () => ({ answer: { type: 'choice', choice: 'other' } }), 'invalid-response'],
     ['malformed response', async () => ({ answer: { type: 'unexpected' } }), 'invalid-response'],
+    ['missing response', async () => undefined, 'invalid-response'],
+    ['null answer', async () => ({ answer: null }), 'invalid-response'],
     [
         'provider failure',
         async () => {
@@ -353,9 +355,9 @@ test('cancellation rejects a classification in progress rather than resolving a 
 
 test('a fixed route keeps its previous model when eligible, switches only within the route on outage, and refuses cross-route fallback', async () => {
     const initial = await resolveModelRouter({ router, models: [allModels[1]], message: 'Task' });
-    assert.equal(initial.modelId, 'openai/gpt-5');
+    assert.equal(initial.modelId, 'openai/gpt-5.1');
     const retained = resolveFixedModelRouter({ router, models: allModels, decision: initial });
-    assert.equal(retained.modelId, 'openai/gpt-5');
+    assert.equal(retained.modelId, 'openai/gpt-5.1');
     const switched = resolveFixedModelRouter({ router, models: [allModels[0], allModels[2]], decision: retained });
     assert.equal(switched.routeName, 'implementation');
     assert.equal(switched.modelId, 'openai/gpt-5.2');
@@ -366,17 +368,162 @@ test('a fixed route keeps its previous model when eligible, switches only within
     );
 });
 
-test('decision factory checks supported IDs and credentials without contacting any provider', (context) => {
-    const original = process.env.OPENAI_API_KEY;
-    delete process.env.OPENAI_API_KEY;
+test('decision factory validates each supported provider and required credentials without contacting them', (context) => {
+    const envKeys = [
+        'TYPESAFE_AI_API_KEY',
+        'OPENAI_API_KEY',
+        'ANTHROPIC_API_KEY',
+        'GOOGLE_API_KEY',
+        'GOOGLE_GENERATIVE_AI_API_KEY',
+    ];
+    const original = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+    for (const key of envKeys) delete process.env[key];
     context.after(() => {
-        if (original !== undefined) process.env.OPENAI_API_KEY = original;
+        for (const key of envKeys) {
+            if (original[key] === undefined) delete process.env[key];
+            else process.env[key] = original[key];
+        }
     });
     context.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected provider request'));
     assert.equal(createRouterClassifier(undefined), undefined);
     assert.throws(() => createRouterClassifier('chatgpt/gpt-6-luna'), /supported model router decision model/);
-    assert.throws(() => createRouterClassifier('openai/gpt-6-luna'), /Configure an OpenAI API key/);
+    for (const [id, provider] of [
+        ['typesafe-ai/jev-latest', 'typesafe-ai'],
+        ['openai/gpt-6-luna', 'openai'],
+        ['anthropic/claude-haiku-4-5-20251001', 'anthropic'],
+        ['google/gemini-decision-1', 'google'],
+    ]) {
+        assert.throws(
+            () => createRouterClassifier(id),
+            new RegExp(
+                provider === 'typesafe-ai' ? 'Configure a TypeSafe AI API key' : `Configure a ${provider} API key`,
+            ),
+        );
+    }
 });
+
+for (const { provider, model, endpoint, header, envKeys, response } of [
+    {
+        provider: 'typesafe-ai',
+        model: 'jev-latest',
+        endpoint: 'https://api.typesafe.ai/v1/systemone',
+        header: 'authorization',
+        envKeys: ['TYPESAFE_AI_API_KEY'],
+        response: (choice) => ({
+            model: 'jev-latest',
+            answers: {
+                route: { type: 'choice', choice, probabilities: { quick: 1, implementation: 0, __no_match__: 0 } },
+            },
+            usage: { input_tokens: 20, output_tokens: 3 },
+        }),
+    },
+    {
+        provider: 'anthropic',
+        model: 'claude-haiku-4-5-20251001',
+        endpoint: 'https://api.anthropic.com/v1/messages',
+        header: 'x-api-key',
+        envKeys: ['ANTHROPIC_API_KEY'],
+        response: (choice) => ({
+            id: 'fixture-message',
+            type: 'message',
+            role: 'assistant',
+            model: 'claude-haiku-4-5-20251001',
+            content: [{ type: 'text', text: JSON.stringify({ q0: choice === 'quick' ? 'c1' : 'unknown' }) }],
+            stop_reason: 'end_turn',
+            stop_sequence: null,
+            usage: { input_tokens: 20, output_tokens: 3 },
+        }),
+    },
+    {
+        provider: 'google',
+        model: 'gemini-decision-1',
+        endpoint: 'https://generativelanguage.googleapis.com/v1beta/decisions',
+        header: 'x-goog-api-key',
+        envKeys: ['GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
+        response: (choice) => ({
+            answers: {
+                route: { type: 'choice', choice, probabilities: { quick: 1, implementation: 0, __no_match__: 0 } },
+            },
+            usage: { total_input_tokens: 20, total_output_tokens: 3 },
+        }),
+    },
+]) {
+    test(`${provider} classifier uses provider-specific saved and environment credentials at its published endpoint`, async (context) => {
+        const keys = [
+            'TYPESAFE_AI_API_KEY',
+            'OPENAI_API_KEY',
+            'ANTHROPIC_API_KEY',
+            'GOOGLE_API_KEY',
+            'GOOGLE_GENERATIVE_AI_API_KEY',
+        ];
+        const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+        for (const key of keys) delete process.env[key];
+        context.after(() => {
+            for (const key of keys) {
+                if (original[key] === undefined) delete process.env[key];
+                else process.env[key] = original[key];
+            }
+        });
+        const requests = [];
+        let choice = 'quick';
+        let failed = false;
+        // Mock only HTTP; the installed provider adapter and Mastra validation run unchanged.
+        context.mock.method(globalThis, 'fetch', async (url, init) => {
+            requests.push({ url: String(url), headers: new Headers(init.headers), body: JSON.parse(init.body) });
+            return failed
+                ? Response.json(
+                      { error: { type: 'authentication_error', message: 'Invalid fixture key' } },
+                      { status: 401 },
+                  )
+                : Response.json(response(choice));
+        });
+        const resolve = (savedKey) =>
+            resolveModelRouter({
+                router,
+                models: allModels,
+                message: 'Explain a word',
+                classifier: () => createRouterClassifier(`${provider}/${model}`, savedKey),
+            });
+        const assertRequest = (key) => {
+            const request = requests.at(-1);
+            assert.equal(request.url, endpoint);
+            assert.equal(request.headers.get(header), header === 'authorization' ? `Bearer ${key}` : key);
+            assert.equal(request.body.model, model);
+        };
+        const assertSelection = (result) => {
+            assert.equal(result.routeName, 'quick');
+            assert.equal(result.modelId, 'openai/gpt-4o');
+            assert.equal(result.fallbackReason, undefined);
+            assert.equal(result.classification.usage.totalTokens, 23);
+        };
+        // Distinct environment values prove saved credentials take precedence.
+        for (const key of envKeys) process.env[key] = 'fixture-env-shadowed';
+        assertSelection(
+            await resolve((requested) => {
+                assert.equal(requested, provider);
+                return requested === provider ? 'fixture-saved-key' : undefined;
+            }),
+        );
+        assertRequest('fixture-saved-key');
+        for (const key of envKeys) delete process.env[key];
+        // Exercise each documented alias independently, including Google's fallback variable.
+        for (const key of envKeys) {
+            process.env[key] = `fixture-${key}`;
+            assertSelection(await resolve(() => undefined));
+            assertRequest(`fixture-${key}`);
+            delete process.env[key];
+        }
+        const savedKey = (requested) => (requested === provider ? 'fixture-saved-key' : undefined);
+        choice = 'unknown';
+        const invalid = await resolve(savedKey);
+        assert.equal(invalid.routeName, 'implementation');
+        assert.equal(invalid.fallbackReason, 'invalid-response');
+        failed = true;
+        const failure = await resolve(savedKey);
+        assert.equal(failure.routeName, 'implementation');
+        assert.equal(failure.fallbackReason, 'provider-error');
+    });
+}
 
 test('native Mastra classifier uses OpenAI Decisions with saved credentials, validates responses and handles refusals', async (context) => {
     const requests = [];

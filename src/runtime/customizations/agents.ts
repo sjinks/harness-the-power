@@ -54,7 +54,14 @@ function nameList(value: unknown): string[] | undefined {
     if (value === undefined || value === null) {
         return undefined;
     }
-    const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [];
+    let items;
+    if (Array.isArray(value)) {
+        items = value;
+    } else if (typeof value === 'string') {
+        items = value.split(',');
+    } else {
+        items = [];
+    }
     return items.map((item) => (typeof item === 'string' ? item.trim() : '')).filter((item) => item.length > 0);
 }
 
@@ -70,7 +77,7 @@ interface ToolReference {
 }
 
 function parseToolRef(raw: string): ToolReference {
-    const listed = /^([\w-]+)\s*\((.*)\)$/is.exec(raw.trim());
+    const listed = /^([a-zA-Z0-9_-]+)\s*\((.*)\)$/su.exec(raw.trim());
     const written = (listed ? listed[1] : raw).trim().toLowerCase();
     const alias = TOOL_ALIASES[written] ?? written;
     if (AGENT_TOOL_ALIASES.has(alias) && listed) {
@@ -143,7 +150,7 @@ export function agentRoots(
 }
 
 export function agentId(name: string): string {
-    return `agent:${name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}`;
+    return `agent:${name.toLowerCase().replace(/[^a-z0-9_-]+/gu, '-')}`;
 }
 
 /** An agent file as it was read: what the Customizations view lists, and the hooks its front matter declares. */
@@ -155,8 +162,8 @@ interface LoadedAgent {
 
 function loadAgent(root: CustomizationRoot, file: string): LoadedAgent {
     const name = basename(file)
-        .replace(/\.agent\.md$/i, '')
-        .replace(/\.md$/i, '');
+        .replace(/\.agent\.md$/iu, '')
+        .replace(/\.md$/iu, '');
     const info: AgentInfo = {
         id: agentId(name),
         name,
@@ -226,8 +233,8 @@ export function discoverAgentsWithHooks(roots: CustomizationRoot[]): DiscoveredA
         if (!isDirectory(root.dir)) {
             continue;
         }
-        for (const file of readdirSync(root.dir).sort()) {
-            if (!/\.(agent\.md|md)$/i.test(file)) {
+        for (const file of readdirSync(root.dir).sort((a, b) => Number(a > b) - Number(a < b))) {
+            if (!/\.(agent\.md|md)$/iu.test(file)) {
                 continue;
             }
             const loaded = loadAgent(root, join(root.dir, file));

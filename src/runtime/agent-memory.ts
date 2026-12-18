@@ -9,13 +9,13 @@ import { scopeOf } from './hook-events.js';
 import { FORKED_SUBAGENT } from './subagent-depth.js';
 import { TOOL } from './tools.js';
 
-const noteKey = z.string().regex(new RegExp(MEMORY_KEY_PATTERN));
+const noteKey = z.string().regex(new RegExp(MEMORY_KEY_PATTERN, 'u'));
 const noteValue = z.string().trim().min(1).max(MEMORY_VALUE_LIMIT);
 const notesSchema = z.record(noteKey, noteValue);
 export const memoryUpdateSchema = z.object({ key: noteKey, value: noteValue.nullable() });
 const ownerSchema = z.union([
     z.tuple([z.literal('local')]),
-    z.tuple([z.literal('telegram'), z.string().regex(/^\d+$/), z.string().regex(/^\d+$/)]),
+    z.tuple([z.literal('telegram'), z.string().regex(/^\d+$/u), z.string().regex(/^\d+$/u)]),
 ]);
 const MEMORY_PREFIX = 'htp:agent-memory:';
 const LOCAL_OWNER = JSON.stringify(['local']);
@@ -54,7 +54,7 @@ async function memoryScope(context?: ToolExecuteContext<unknown>): Promise<Memor
     const conversation = await link.getThreadSetting('telegramConversation');
     // Existing Telegram threads use bot:user:mode. Keep memory across modes, and keep
     // the conversation resource unchanged so old threads still resume normally.
-    const telegram = typeof conversation === 'string' && /^(\d+):(\d+):.+$/.exec(conversation);
+    const telegram = typeof conversation === 'string' && /^(\d+):(\d+):.+$/u.exec(conversation);
     if (conversation !== undefined && !telegram) {
         throw new Error('Could not determine the Telegram memory owner.');
     }
@@ -81,12 +81,12 @@ export class AgentMemory {
         return this.#ready;
     }
 
-    constructor(
-        readonly storage: MastraCompositeStore,
-        readonly databasePath?: string,
+    public constructor(
+        public readonly storage: MastraCompositeStore,
+        public readonly databasePath?: string,
     ) {}
 
-    async owners(resourceId: string): Promise<MemoryOwner[]> {
+    public async owners(resourceId: string): Promise<MemoryOwner[]> {
         const owners = new Map<string, string>([[LOCAL_OWNER, 'Desktop']]);
         if (this.databasePath) {
             await this.#store();
@@ -119,11 +119,11 @@ export class AgentMemory {
         return Array.from(owners, ([id, label]) => ({ id, label }));
     }
 
-    async read(resourceId: string, ownerId: string): Promise<Record<string, string>> {
+    public async read(resourceId: string, ownerId: string): Promise<Record<string, string>> {
         return this.#read({ resourceId: resourceFor(resourceId, ownerId), threadId: '' });
     }
 
-    async update(
+    public async update(
         resourceId: string,
         ownerId: string,
         key: string,
@@ -145,7 +145,7 @@ export class AgentMemory {
         });
     }
 
-    async clear(resourceId: string, ownerId: string): Promise<Record<string, string>> {
+    public async clear(resourceId: string, ownerId: string): Promise<Record<string, string>> {
         return this.#change(resourceFor(resourceId, ownerId), (notes) => notes.clear());
     }
 
@@ -177,7 +177,7 @@ export class AgentMemory {
         return write;
     }
 
-    tools() {
+    public tools() {
         return {
             [TOOL.readMemory]: createTool({
                 id: TOOL.readMemory,

@@ -18,18 +18,46 @@ import {AppController} from '/src/renderer/state/controller.ts';
 import '/src/renderer/app.css';
 
 const root = createRoot(document.getElementById('root'));
-const fixture = window.fixture = {requests:[],saved:{workingContextTokens:null},generation:0};
-// Fake only the settings transport and its persisted response. Keep the real
+const fixture = window.fixture = {requests:[],approvedPaths:[],saved:{workingContextTokens:null,compactionStrategy:'observational',temporaryDirectoryAvailable:true,temporaryDirectoryPath:'/fixture/temp'},generation:0,hold:false,pending:[],failNext:false,loseNextResponse:false,failRead:false,stallNextRead:false,stalledReads:0,abortedReads:0};
+// Fake the API reads and persisted settings response. Keep the real
 // SettingsView, AppController, store, input validation and React event handling.
+fixture.render = () => root.render(React.createElement('div',{'data-generation':++fixture.generation},React.createElement(SettingsView,{app:fixture.app,key:fixture.generation})));
 fixture.mount = () => {
     const app = fixture.app = new AppController();
-    Object.defineProperty(app,'api',{value:{async updateSettings(patch) {
-        fixture.requests.push(structuredClone(patch));
-        fixture.saved = {...fixture.saved,...structuredClone(patch)};
+    Object.defineProperty(app,'api',{value:{
+    async customizations() {
+        return {personalities: [{id: 'fixture-personality', name: 'Fixture personality', description: 'Fixture description', relativePath: 'personalities/fixture.personality.md', scope: 'user'}]};
+    },
+    async getSettings(signal) {
+        if (fixture.failRead) throw new Error('fixture read failure');
+        if (fixture.stallNextRead) {
+            fixture.stallNextRead = false;
+            ++fixture.stalledReads;
+            return new Promise((_, reject) => {
+                signal.addEventListener('abort', () => {
+                    ++fixture.abortedReads;
+                    reject(signal.reason);
+                }, {once:true});
+            });
+        }
         return structuredClone(fixture.saved);
+    },
+    async updateSettings(patch, expectedTemporaryDirectory, signal) {
+        fixture.requests.push(structuredClone(patch));
+        if (patch.allowTemporaryDirectoryAccess) fixture.approvedPaths.push(expectedTemporaryDirectory);
+        if (fixture.failNext) { fixture.failNext = false; throw new Error('fixture save failure'); }
+        fixture.saved = {...fixture.saved,...structuredClone(patch)};
+        if (fixture.stallNextWrite) {
+            fixture.stallNextWrite = false;
+            return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once:true}));
+        }
+        if (fixture.loseNextResponse) { fixture.loseNextResponse = false; throw new Error('fixture lost response'); }
+        const snapshot = structuredClone(fixture.saved);
+        if (fixture.hold) return new Promise((resolve) => fixture.pending.push(() => resolve(snapshot)));
+        return snapshot;
     }}});
     app.set({settings:structuredClone(fixture.saved)});
-    root.render(React.createElement('div',{'data-generation':++fixture.generation},React.createElement(SettingsView,{app,key:fixture.generation})));
+    fixture.render();
 };
 fixture.mount();
 `;
@@ -91,16 +119,42 @@ async function run() {
             input.dispatchEvent(new Event('input',{bubbles:true}));
             input.blur();
         }`);
+    const openCompaction = () =>
+        evaluate(
+            `Array.from(document.querySelectorAll('[role="tab"]')).find((tab) => tab.textContent.trim() === 'Compaction').click()`,
+        );
+    const selectSetting = (label, value) =>
+        evaluate(
+            '(()=>{const select=document.querySelector(' +
+                JSON.stringify('[aria-label="' + label + '"]') +
+                ');select.value=' +
+                JSON.stringify(value) +
+                ';select.dispatchEvent(new Event("change",{bubbles:true}));})()',
+        );
+    const editNumber = (label, value) =>
+        evaluate(
+            '(()=>{const input=document.querySelector(' +
+                JSON.stringify('input[aria-label="' + label + '"]') +
+                ');input.focus();input.value=' +
+                JSON.stringify(value) +
+                ';input.dispatchEvent(new Event("input",{bubbles:true}));input.blur();})()',
+        );
 
     try {
         await server.listen();
         await window.loadURL(server.resolvedUrls.local[0]);
         window.webContents.debugger.attach('1.3');
         await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+        await openCompaction();
         await wait(`Boolean(${mode})`, 'initial settings');
         assert.equal(await evaluate(`${mode}.value`), 'auto');
         assert.equal(await evaluate(`Boolean(${budget})`), false);
         assert.deepEqual(await evaluate('fixture.requests'), []);
+        assert.equal(
+            await evaluate(`Boolean(document.querySelector('[aria-label="Compaction threshold percentage"]'))`),
+            true,
+        );
+        assert.equal(await evaluate('document.body.innerText.includes("Observer model")'), true);
 
         await selectMode('custom');
         await wait(`${mode}.value === 'custom' && ${budget}?.value === '60000'`, 'custom budget');
@@ -127,7 +181,8 @@ async function run() {
         }
 
         await evaluate('fixture.mount()');
-        await wait('Boolean(document.querySelector("[data-generation=\\"2\\"]"))', 'reopened settings');
+        await wait(`Boolean(document.querySelector('[data-generation="2"]'))`, 'reopened settings');
+        await openCompaction();
         assert.equal(await evaluate(`${mode}.value`), 'custom');
         assert.equal(await evaluate(`${budget}.value`), '45000');
         assert.equal(
@@ -145,6 +200,322 @@ async function run() {
             { workingContextTokens: 45000 },
             { workingContextTokens: null },
         ]);
+        await selectSetting('Compaction strategy', 'pi');
+        await wait('fixture.app.state.settings.compactionStrategy === "pi"', 'Pi strategy');
+        assert.equal(
+            await evaluate(`document.querySelector('[aria-label="Compaction reserve tokens"]').value`),
+            '16384',
+        );
+        assert.equal(await evaluate(`document.querySelector('[aria-label="Keep recent tokens"]').value`), '20000');
+        await editNumber('Compaction reserve tokens', '0');
+        await wait('fixture.app.state.settings.compactionReserveTokens === 0', 'zero reserve boundary');
+        await selectSetting('Compaction strategy', 'codex');
+        await wait('fixture.app.state.settings.compactionStrategy === "codex"', 'Codex strategy');
+        assert.equal(
+            await evaluate(`document.querySelector('[aria-label="Compaction reserve tokens"]') === null`),
+            true,
+        );
+        await selectSetting('Codex compaction trigger mode', 'custom');
+        await wait('fixture.app.state.settings.compactionCodexMaxTokens === 32768', 'custom Codex trigger');
+        await editNumber('Codex compaction max tokens', '25000');
+        await wait('fixture.app.state.settings.compactionCodexMaxTokens === 25000', 'saved Codex trigger');
+        await editNumber('Keep recent user tokens', '0');
+        await wait('fixture.app.state.settings.compactionCodexKeepUserTokens === 0', 'Codex user-token boundary');
+        await selectSetting('Codex compaction trigger mode', 'auto');
+        await wait('fixture.app.state.settings.compactionCodexMaxTokens === null', 'automatic Codex trigger');
+        await selectSetting('Compaction strategy', 'observational');
+        await wait(
+            'fixture.app.state.settings.compactionStrategy === "observational"',
+            'Observational Memory strategy',
+        );
+        assert.equal(
+            await evaluate(`document.querySelector('[aria-label="Observe attachments"]').value`),
+            'sdk-default',
+        );
+        await selectSetting('Observe attachments', 'true');
+        await wait('fixture.app.state.settings.compactionObserveAttachments === true', 'forced attachment observation');
+        await selectSetting('Observe attachments', 'false');
+        await wait(
+            'fixture.app.state.settings.compactionObserveAttachments === false',
+            'disabled attachment observation',
+        );
+        await selectSetting('Observe attachments', 'auto');
+        await wait(
+            'fixture.app.state.settings.compactionObserveAttachments === "auto"',
+            'automatic attachment observation',
+        );
+        await selectSetting('Observe attachments', 'sdk-default');
+        await wait(
+            'fixture.app.state.settings.compactionObserveAttachments === "sdk-default"',
+            'native attachment default',
+        );
+        await selectSetting('Messages before observation tokens mode', 'custom');
+        await wait('fixture.app.state.settings.compactionMessageTokens === 30000', 'custom observation threshold');
+        assert.equal(
+            await evaluate(`document.querySelector('[aria-label="Compaction threshold percentage"]') === null`),
+            true,
+        );
+        await editNumber('Messages before observation tokens', '31000');
+        await wait('fixture.app.state.settings.compactionMessageTokens === 31000', 'saved observation threshold');
+        await selectSetting('Messages before observation tokens mode', 'auto');
+        await wait('fixture.app.state.settings.compactionMessageTokens === null', 'automatic observation threshold');
+        assert.equal(
+            await evaluate(`document.querySelector('[aria-label="Compaction threshold percentage"]') !== null`),
+            true,
+        );
+        assert.equal(
+            await evaluate('fixture.app.state.settings.compactionReserveTokens'),
+            0,
+            'Inactive Pi values must be preserved',
+        );
+        assert.equal(
+            await evaluate('fixture.app.state.settings.compactionCodexKeepUserTokens'),
+            0,
+            'Inactive Codex values must be preserved',
+        );
+        await selectSetting('Compaction strategy', 'pi');
+        await wait('fixture.app.state.settings.compactionStrategy === "pi"', 'restored Pi strategy');
+        assert.equal(await evaluate(`document.querySelector('[aria-label="Compaction reserve tokens"]').value`), '0');
+
+        assert.equal(
+            await evaluate('fixture.app.state.toasts.some((toast) => toast.kind === "error")'),
+            false,
+            'Settings saves must not surface errors',
+        );
+        await selectSetting('Working context mode', 'custom');
+        await wait(
+            'fixture.app.state.settings.workingContextTokens === 60000',
+            'custom budget before concurrent writes',
+        );
+        await evaluate('fixture.hold = true');
+        await editNumber('Fallback context window', '18000');
+        await editNumber('Working context budget', '47000');
+        await wait('fixture.pending.length === 2', 'two delayed settings responses');
+        await evaluate('fixture.pending.splice(1,1)[0]()');
+        await evaluate('fixture.pending.splice(0,1)[0]()');
+        await wait(
+            'fixture.app.state.settings.compactionContextTokens === 18000 && fixture.app.state.settings.workingContextTokens === 47000',
+            'merged concurrent settings',
+        );
+        assert.equal(await evaluate('fixture.app.state.settings.compactionStrategy'), 'pi');
+        assert.equal(await evaluate('fixture.app.state.settings.compactionReserveTokens'), 0);
+        assert.equal(await evaluate('fixture.app.state.toasts.some((toast) => toast.kind === "error")'), false);
+        await evaluate('fixture.hold = true');
+        await editNumber('Fallback context window', '19000');
+        await wait('fixture.pending.length === 1', 'earlier pending save');
+        await evaluate('fixture.hold = false; fixture.failNext = true');
+        await editNumber('Fallback context window', '20000');
+        await wait('fixture.app.state.toasts.some((toast) => toast.kind === "error")', 'latest save failure');
+        assert.equal(
+            await evaluate('fixture.app.state.settings.compactionContextTokens'),
+            18000,
+            'A failed latest save must not appear persisted',
+        );
+        await evaluate('fixture.pending.splice(0,1)[0]()');
+        await wait(
+            'fixture.app.state.settings.compactionContextTokens === 19000',
+            'earlier acknowledged save reconciliation',
+        );
+        assert.equal(await evaluate('fixture.saved.compactionContextTokens'), 19000);
+
+        await evaluate(`{
+            fixture.app.set({workspaces:[{path:'/fixture/workspace',name:'Fixture'}]});
+            Array.from(document.querySelectorAll('[role="tab"]'))
+                .find((tab) => tab.textContent.trim() === 'Workspace & data').click();
+            fixture.hold = true;
+        }`);
+        const tempSwitch = `document.querySelector('[aria-label="Allow access to the system temporary directory"]')`;
+        await wait(`${tempSwitch}?.disabled === false`, 'temporary directory switch confirmed by the runtime');
+        assert.equal(
+            await evaluate(`document.querySelector('[aria-label="System temporary directory path"]').textContent`),
+            '/fixture/temp',
+        );
+        await evaluate(`{
+            const path = document.querySelector('[aria-label="External folder path"]');
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(path,'/fixture/external');
+            path.dispatchEvent(new Event('input',{bubbles:true}));
+        }`);
+        await wait(
+            `Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Add folder')?.disabled === false`,
+            'external folder form ready',
+        );
+        await evaluate(
+            `Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Add folder').click()`,
+        );
+        await wait('fixture.pending.length === 1', 'pending folder grant');
+        await evaluate(`${tempSwitch}.click()`);
+        await wait('fixture.pending.length === 2', 'pending temporary directory toggle');
+        assert.equal(await evaluate('fixture.approvedPaths.at(-1)'), '/fixture/temp');
+        await evaluate('fixture.pending.splice(1,1)[0]()');
+        await wait(`${tempSwitch}.checked`, 'temporary directory enabled');
+        await evaluate('fixture.pending.splice(0,1)[0]()');
+        await wait(
+            `fixture.app.state.settings.externalFolderGrants?.[0]?.path === '/fixture/external'`,
+            'external folder grant saved',
+        );
+        assert.equal(await evaluate('fixture.app.state.settings.allowTemporaryDirectoryAccess'), true);
+        assert.equal(
+            await evaluate(`${tempSwitch}.checked`),
+            true,
+            'A delayed folder response must preserve the switch',
+        );
+
+        const openTab = (label) =>
+            evaluate(
+                `Array.from(document.querySelectorAll('[role="tab"]')).find((tab) => tab.textContent.trim() === ${JSON.stringify(label)}).click()`,
+            );
+        await evaluate(`fixture.hold = false; ${tempSwitch}.click()`);
+        await wait(`!${tempSwitch}.checked && !${tempSwitch}.disabled`, 'temporary access disabled');
+        await openTab('System Prompt');
+        await wait(
+            'Boolean(document.querySelector(\'[aria-label="Personality"] option[value="fixture-personality"]\'))',
+            'discovered personality option',
+        );
+        const promptLayout = await evaluate(`(() => {
+            const base = document.querySelector('[aria-label="Base system prompt"]');
+            const title = base.nextElementSibling;
+            const text = document.querySelector('[aria-label="Always-on instructions text"]');
+            const details = text.closest('details');
+            details.open = true;
+            const label = details.previousElementSibling.querySelector('.htp-settings__label');
+            const summary = details.querySelector('summary');
+            const code = details.querySelector('code');
+            const restore = details.querySelector('button');
+            const result = {
+                separatesSections: title.getBoundingClientRect().top - base.getBoundingClientRect().bottom > 12,
+                emphasizesLabel: parseFloat(getComputedStyle(label).fontSize) > parseFloat(getComputedStyle(summary).fontSize),
+                clearsHint: text.getBoundingClientRect().top - code.getBoundingClientRect().bottom > 4,
+                clearsRestore: restore.getBoundingClientRect().top - text.getBoundingClientRect().bottom > 4,
+            };
+            details.open = false;
+            return result;
+        })()`);
+        assert.deepEqual(promptLayout, {
+            separatesSections: true,
+            emphasizesLabel: true,
+            clearsHint: true,
+            clearsRestore: true,
+        });
+        await selectSetting('Personality', 'fixture-personality');
+        await evaluate('document.querySelector(\'[aria-label="Tool efficiency"]\').click()');
+        const grouped = await evaluate(`(() => {
+            const delegation = document.querySelector('[aria-label="Delegation guidance text"]');
+            const explorer = document.querySelector('[aria-label="Explorer guidance"]');
+            const tools = document.querySelector('[aria-label="Tool guidance text"]').closest('details');
+            if (!tools.contains(delegation) || !tools.contains(explorer)) return false;
+            tools.open = true;
+            delegation.closest('details').open = true;
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(delegation, 'Delegate independent checks.');
+            delegation.dispatchEvent(new Event('input', {bubbles: true}));
+            explorer.click();
+            return true;
+        })()`);
+        assert.equal(grouped, true);
+        await evaluate(`{
+            const progress = document.querySelector('[aria-label="Progress guidance text"]');
+            progress.closest('details').open = true;
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(progress,'Report milestones.');
+            progress.dispatchEvent(new Event('input',{bubbles:true}));
+        }`);
+        await evaluate(`{
+            fixture.hold = true;
+            const prompt = document.querySelector('[aria-label="Base system prompt"]');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,'Updated fixture prompt');
+            prompt.dispatchEvent(new Event('input',{bubbles:true}));
+        }`);
+        const savePrompt = `Array.from(document.querySelectorAll('button')).find((button) => button.textContent.trim() === 'Save prompt')`;
+        await wait(`${savePrompt}.disabled === false`, 'system prompt ready to save');
+        await evaluate(`${savePrompt}.click()`);
+        await wait('fixture.pending.length === 1', 'pending system-prompt save');
+        await openTab('Workspace & data');
+        await evaluate(`${tempSwitch}.click()`);
+        await wait('fixture.pending.length === 2', 'pending temporary access save');
+        await evaluate('fixture.pending.splice(1,1)[0]()');
+        await wait(
+            `${tempSwitch}.checked && !${tempSwitch}.disabled`,
+            'temporary access enabled before prompt response',
+        );
+        await evaluate('fixture.pending.splice(0,1)[0]()');
+        await wait('fixture.app.state.settings.systemPrompt === "Updated fixture prompt"', 'system prompt saved');
+        assert.equal(await evaluate('fixture.app.state.settings.personalityId'), 'fixture-personality');
+        assert.deepEqual(await evaluate('fixture.app.state.settings.disabledSystemPromptSections'), [
+            'toolEfficiency',
+            'explorer',
+        ]);
+        assert.deepEqual(await evaluate('fixture.app.state.settings.systemPromptSectionText'), {
+            delegation: 'Delegate independent checks.',
+            progress: 'Report milestones.',
+        });
+        assert.equal(await evaluate('fixture.app.state.settings.allowTemporaryDirectoryAccess'), true);
+
+        await evaluate(`fixture.hold = false; ${tempSwitch}.click()`);
+        await wait(
+            `!${tempSwitch}.checked && !${tempSwitch}.disabled`,
+            'temporary access disabled before lost response',
+        );
+        await evaluate(`fixture.loseNextResponse = true; ${tempSwitch}.click()`);
+        await wait(`${tempSwitch}.checked && !${tempSwitch}.disabled`, 'read reconciles the lost enable response');
+        await evaluate(`fixture.loseNextResponse = true; fixture.failRead = true; ${tempSwitch}.click()`);
+        const tempLabel = `${tempSwitch}.closest('label').textContent.trim()`;
+        await wait(`${tempSwitch}.disabled && ${tempLabel} === 'Access unknown'`, 'failed read leaves access unknown');
+        assert.equal(await evaluate('fixture.saved.allowTemporaryDirectoryAccess'), false);
+        await evaluate('fixture.failRead = false');
+        await wait(
+            `!${tempSwitch}.checked && !${tempSwitch}.disabled`,
+            'poll reconciles access after the read recovers',
+        );
+        await evaluate(`fixture.loseNextResponse = true; fixture.failRead = true; ${tempSwitch}.click()`);
+        await wait(`${tempSwitch}.disabled && ${tempLabel} === 'Access unknown'`, 'lost enable leaves access unknown');
+        assert.equal(await evaluate('fixture.saved.allowTemporaryDirectoryAccess'), true);
+        const generation = await evaluate('fixture.generation');
+        await evaluate('fixture.render()');
+        await wait(
+            `Number(document.querySelector('[data-generation]').dataset.generation) > ${generation}`,
+            'settings remounted',
+        );
+        await openTab('Workspace & data');
+        await wait(
+            `${tempSwitch}.disabled && ${tempLabel} === 'Access unknown'`,
+            'reopened settings require a fresh read',
+        );
+        await evaluate('fixture.failRead = false');
+        await wait(`${tempSwitch}.checked && !${tempSwitch}.disabled`, 'reopened settings reconcile saved access');
+
+        await evaluate('fixture.stallNextRead = true');
+        await wait('fixture.stalledReads === 1', 'stalled availability read');
+        await openTab('Agent');
+        await wait('fixture.abortedReads === 1', 'leaving workspace settings cancels its request');
+        await openTab('Workspace & data');
+        await evaluate('fixture.stallNextRead = true');
+        await wait('fixture.stalledReads === 2', 'second stalled availability read');
+        await evaluate('fixture.saved.temporaryDirectoryAvailable = false');
+        await wait('fixture.abortedReads === 2', 'stalled availability request timed out');
+        await wait(`${tempLabel} === 'Access suspended'`, 'poll resumed after the timeout');
+        await evaluate('fixture.saved.temporaryDirectoryAvailable = true');
+        await wait(`${tempLabel} === 'On'`, 'poll reports recovered directory');
+        await evaluate(`${tempSwitch}.click()`);
+        await wait(
+            `!${tempSwitch}.checked && !${tempSwitch}.disabled`,
+            'temporary access disabled after polling checks',
+        );
+
+        await evaluate(`${tempSwitch}.click()`);
+        await wait(
+            `${tempSwitch}.checked && !${tempSwitch}.disabled`,
+            'temporary access enabled for availability check',
+        );
+        await evaluate('fixture.saved.temporaryDirectoryAvailable = false');
+        await wait(`${tempLabel} === 'Access suspended'`, 'poll reports unavailable directory');
+        await evaluate('fixture.saved.temporaryDirectoryAvailable = true');
+        await wait(`${tempLabel} === 'On'`, 'poll reports recovered directory');
+
+        await evaluate(`fixture.stallNextWrite = true; ${tempSwitch}.click()`);
+        await wait(`fixture.saved.allowTemporaryDirectoryAccess === false`, 'stalled save reached the runtime');
+        await wait(
+            `!${tempSwitch}.checked && !${tempSwitch}.disabled`,
+            'timed-out save reconciled the committed setting',
+        );
+
         console.log(
             'Working context settings: Auto, custom default and saved value, invalid edits, reopening and restoring Auto passed.',
         );

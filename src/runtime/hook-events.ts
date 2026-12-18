@@ -24,6 +24,7 @@ import { runtimeEvents } from './events.js';
 import { type HookRun, hookInput, runHook, textOf } from './hooks.js';
 import type { Logger } from './log.js';
 import { EXPLORER_SUBAGENT_ID, GENERIC_SUBAGENT_ID, TOOL } from './tools.js';
+import { subagentHookContinuation } from './prompts/guidance.js';
 
 /** A tool as the agent loop hands it to a processor. */
 interface StepTool {
@@ -139,11 +140,13 @@ function errorText(error: unknown): string {
 }
 
 function errorName(error: unknown): string {
-    return error instanceof Error
-        ? error.name
-        : isRecord(error) && typeof error.name === 'string'
-          ? error.name
-          : 'Error';
+    if (error instanceof Error) {
+        return error.name;
+    }
+    if (isRecord(error) && typeof error.name === 'string') {
+        return error.name;
+    }
+    return 'Error';
 }
 
 /** The text a tool result gives the model, whichever shape the tool used. */
@@ -227,7 +230,7 @@ export function isUserMessage(message: {
 }
 
 /** The user text of a message: its text parts joined, or `undefined` when it has none or is a reminder. */
-function userTextOf(message: DbMessage): string | undefined {
+function userTextOf(message: { role?: string; content?: DbMessage['content'] }): string | undefined {
     if (!isUserMessage(message) || !Array.isArray(message.content?.parts)) {
         return undefined;
     }
@@ -260,12 +263,12 @@ export interface SessionHookState {
 export class HookSessions {
     readonly #states = new Map<string, SessionHookState>();
 
-    get(sessionId: string): SessionHookState | undefined {
+    public get(sessionId: string): SessionHookState | undefined {
         return this.#states.get(sessionId);
     }
 
     /** The state of a session, created on first use. */
-    ensure(sessionId: string): SessionHookState {
+    public ensure(sessionId: string): SessionHookState {
         let state = this.#states.get(sessionId);
         if (!state) {
             state = { prompts: [], rewrites: new Map(), forced: 0, stopHookActive: false };
@@ -274,12 +277,12 @@ export class HookSessions {
         return state;
     }
 
-    forget(sessionId: string): void {
+    public forget(sessionId: string): void {
         this.#states.delete(sessionId);
     }
 
     /** The sessions this process has seen. */
-    ids(): string[] {
+    public ids(): string[] {
         return [...this.#states.keys()];
     }
 }
@@ -340,6 +343,9 @@ interface SubagentStop {
     response?: string;
 }
 
+/** Kind of the reminder that carries a `sessionStart` context. */
+const REMINDER_TYPE = 'htp-hook-session-context';
+
 /**
  * Runs Copilot hooks for one workspace's controller: the hooks of tool calls, of prompts and of the session's life.
  * The main agent's tools are wrapped by {@link HookToolsProcessor}; a subagent's tools, which Mastra builds on its
@@ -359,7 +365,7 @@ export class HookRuntime {
     /** Finds a workspace tool without the hooks; set once the workspace exists. */
     #rawTool: ((toolName: string) => Promise<Execute | undefined>) | undefined;
 
-    constructor(options: HookRuntimeOptions) {
+    public constructor(options: HookRuntimeOptions) {
         this.#options = options;
         this.#sessionHooks = effectiveHooks(options.set, { trusted: options.trusted });
         for (const [id, agent] of options.agents) {
@@ -373,27 +379,27 @@ export class HookRuntime {
     }
 
     /** True when there is no hook to run: nothing is wrapped and every event returns at once. */
-    get empty(): boolean {
+    public get empty(): boolean {
         return this.#sessionHooks.length === 0 && this.#options.agentHooks.size === 0;
     }
 
-    setRawTool(rawTool: (toolName: string) => Promise<Execute | undefined>): void {
+    public setRawTool(rawTool: (toolName: string) => Promise<Execute | undefined>): void {
         this.#rawTool = rawTool;
     }
 
     /** Stops the hooks that are running. Later events find none. */
-    destroy(): void {
+    public destroy(): void {
         this.#lifetime.abort();
         this.#pending.clear();
     }
 
     /** Forgets the decisions of a session's calls, once none of them will execute. */
-    forgetCalls(sessionId: string): void {
+    public forgetCalls(sessionId: string): void {
         this.#pending.delete(sessionId);
     }
 
     /** The hooks of an event: the session's own, and those of the agent the run belongs to. */
-    hooks(event: HookEvent, agent?: AgentScope, value?: string): HookConfig[] {
+    public hooks(event: HookEvent, agent?: AgentScope, value?: string): HookConfig[] {
         if (this.#lifetime.signal.aborted) {
             return [];
         }
@@ -404,12 +410,12 @@ export class HookRuntime {
         );
     }
 
-    has(event: HookEvent, agent?: AgentScope): boolean {
+    public has(event: HookEvent, agent?: AgentScope): boolean {
         return this.hooks(event, agent).length > 0;
     }
 
     /** The hooks that touch a tool, by event; `undefined` when no hook touches it. */
-    plan(toolName: string, agent?: AgentScope): ToolPlan | undefined {
+    public plan(toolName: string, agent?: AgentScope): ToolPlan | undefined {
         const key = `${agent?.id ?? ''}\u0000${toolName}`;
         if (!this.#plans.has(key)) {
             const of = (event: HookEvent): HookConfig[] =>
@@ -443,7 +449,7 @@ export class HookRuntime {
     }
 
     /** Runs one hook with the input of an event. A hook that could not run counts as no answer. */
-    async run(hook: HookConfig, scope: CallScope, fields: Record<string, unknown>): Promise<HookRun> {
+    public async run(hook: HookConfig, scope: CallScope, fields: Record<string, unknown>): Promise<HookRun> {
         if (scope.signal?.aborted) {
             // The run was stopped while the hook was about to start: it does not start.
             return { status: 'aborted' };
@@ -688,13 +694,13 @@ export class HookRuntime {
                 error,
             });
             // Exit code 2 means the command's own output is the guidance.
-            guidance.push(
-                run.status === 'exit-2'
-                    ? (run.stdout ?? '')
-                    : run.status === 'ok'
-                      ? (textOf(run.output, 'additionalContext') ?? '')
-                      : '',
-            );
+            if (run.status === 'exit-2') {
+                guidance.push(run.stdout ?? '');
+            } else if (run.status === 'ok') {
+                guidance.push(textOf(run.output, 'additionalContext') ?? '');
+            } else {
+                guidance.push('');
+            }
         }
         const joined = guidance.filter((text) => text.trim().length > 0).join('\n\n');
         return joined.length > 0 ? joined : undefined;
@@ -821,7 +827,7 @@ export class HookRuntime {
     }
 
     /** The tools of one step with the hooks attached, or `undefined` when no tool has a hook. */
-    wrapStepTools(
+    public wrapStepTools(
         tools: Record<string, unknown> | undefined,
         requestContext: unknown,
     ): Record<string, unknown> | undefined {
@@ -873,7 +879,7 @@ export class HookRuntime {
      * A tool call made inside a subagent, which Mastra's subagent agent runs without the processor. No one can be
      * asked there, so the call runs on the hooks' answer alone.
      */
-    async subagentToolCall(
+    public async subagentToolCall(
         toolName: string,
         args: unknown,
         context: Record<string, unknown>,
@@ -893,12 +899,12 @@ export class HookRuntime {
     }
 
     /** The part of the workspace's tool configuration that carries the hooks: none when there is no hook. */
-    workspaceToolConfig(): { hooks?: WorkspaceToolHooks } {
+    public workspaceToolConfig(): { hooks?: WorkspaceToolHooks } {
         return this.empty ? {} : { hooks: this.workspaceHooks() };
     }
 
     /** The hooks of Mastra's workspace tools, which run for a subagent's calls. The main agent's are wrapped already. */
-    workspaceHooks(): WorkspaceToolHooks {
+    public workspaceHooks(): WorkspaceToolHooks {
         return {
             beforeToolCall: async ({ toolName, input, context }) => {
                 const execution = (context ?? {}) as Record<string, unknown>;
@@ -917,7 +923,7 @@ export class HookRuntime {
     }
 
     /** The tools the controller shares with subagents, each with the hooks of that path attached in place. */
-    patchTools(tools: Record<string, unknown>): [string, unknown][] {
+    public patchTools(tools: Record<string, unknown>): [string, unknown][] {
         return Object.entries(tools).map(([name, tool]) => [
             name,
             this.empty ? tool : this.patchTool(name, tool as StepTool),
@@ -925,7 +931,7 @@ export class HookRuntime {
     }
 
     /** The tools a program may call from inside another tool, each a copy with the hooks of such a call attached. */
-    nestedTools(tools: ToolsInput): ToolsInput {
+    public nestedTools(tools: ToolsInput): ToolsInput {
         if (this.empty) {
             return tools;
         }
@@ -939,7 +945,7 @@ export class HookRuntime {
         if (typeof execute !== 'function') {
             return tool;
         }
-        const wrapped = (args: unknown, context: Record<string, unknown>): Promise<unknown> =>
+        const wrapped = (args: unknown, context: Record<string, unknown> | null | undefined): Promise<unknown> =>
             this.nestedToolCall(name, args, context ?? {}, (callArgs, callContext) =>
                 execute.call(tool, callArgs, callContext),
             );
@@ -952,7 +958,7 @@ export class HookRuntime {
      * sees. The tools it is given carry no hooks of their own, so the hooks of the session run here, those of the
      * subagent when it runs in one. No one can be asked there, so the call runs on their answer alone.
      */
-    async nestedToolCall(
+    public async nestedToolCall(
         toolName: string,
         args: unknown,
         context: Record<string, unknown>,
@@ -976,12 +982,12 @@ export class HookRuntime {
      * Wraps one tool in place, so that it keeps everything Mastra and MCP put on it, among others its own approval
      * rule. The wrapper does nothing outside a subagent: the main agent's calls go through the processor.
      */
-    patchTool<T extends StepTool>(name: string, tool: T): T {
+    public patchTool<T extends StepTool>(name: string, tool: T): T {
         const execute = tool.execute;
         if (typeof execute !== 'function' || this.#wrapped.has(execute)) {
             return tool;
         }
-        const wrapped = (args: unknown, context: Record<string, unknown>): Promise<unknown> =>
+        const wrapped = (args: unknown, context: Record<string, unknown> | null | undefined): Promise<unknown> =>
             this.subagentToolCall(name, args, context ?? {}, (callArgs, callContext) =>
                 execute.call(tool, callArgs, callContext),
             );
@@ -994,7 +1000,7 @@ export class HookRuntime {
      * The `subagent` tool with its hooks: `subagentStart` adds context in front of the task, and `subagentStop` can
      * make the subagent continue or rewrite its answer.
      */
-    async subagentCall(
+    public async subagentCall(
         scope: CallScope,
         args: unknown,
         context: Record<string, unknown>,
@@ -1037,9 +1043,7 @@ export class HookRuntime {
         for (let continuations = 0; ; continuations += 1) {
             const stop = await this.#subagentStopped(scope, agent, output);
             if (stop.block && continuations < STOP_HOOK_LIMIT) {
-                output = await runOnce(
-                    `${task}\n\nYour previous answer, which a subagentStop hook asked you to continue from:\n\n${resultText(output)}\n\nContinue the task and address this feedback:\n\n${stop.block}`,
-                );
+                output = await runOnce(subagentHookContinuation(task, resultText(output), stop.block));
                 continue;
             }
             return stop.response === undefined ? output : withText(output, stop.response);
@@ -1079,7 +1083,7 @@ export class HookRuntime {
     }
 
     /** `errorOccurred`. */
-    async errorOccurred(
+    public async errorOccurred(
         sessionId: string,
         agentId: string | undefined,
         error: unknown,
@@ -1103,7 +1107,7 @@ export class HookRuntime {
     }
 
     /** `sessionStart`. Its context goes to the model as a reminder; a prompt hook's text is sent as if the user typed it. */
-    async sessionStarted(sessionId: string, source: 'startup' | 'resume'): Promise<void> {
+    public async sessionStarted(sessionId: string, source: 'startup' | 'resume'): Promise<void> {
         const state = this.#options.sessions.ensure(sessionId);
         const scope: CallScope = { sessionId, modeId: '' };
         const added: string[] = [];
@@ -1130,7 +1134,7 @@ export class HookRuntime {
     }
 
     /** `userPromptSubmitted`. Command and HTTP hooks cannot change the prompt, so it is for information only. */
-    async promptSubmitted(sessionId: string, prompt: string): Promise<void> {
+    public async promptSubmitted(sessionId: string, prompt: string): Promise<void> {
         const scope: CallScope = { sessionId, modeId: '' };
         for (const hook of this.hooks('userPromptSubmitted')) {
             await this.run(hook, scope, { prompt });
@@ -1138,7 +1142,7 @@ export class HookRuntime {
     }
 
     /** A turn the user started itself ends any series of turns that stop hooks forced. */
-    noteUserTurn(sessionId: string): void {
+    public noteUserTurn(sessionId: string): void {
         const state = this.#options.sessions.get(sessionId);
         if (state) {
             state.forced = 0;
@@ -1150,7 +1154,7 @@ export class HookRuntime {
      * `agentStop`, once a turn ended. When a hook blocks the end, its reason starts another turn; after
      * {@link STOP_HOOK_LIMIT} forced turns in a row the turn ends regardless.
      */
-    async agentStopped(sessionId: string, agentId?: string): Promise<void> {
+    public async agentStopped(sessionId: string, agentId?: string): Promise<void> {
         const state = this.#options.sessions.ensure(sessionId);
         const agent = agentId ? this.#agents.get(agentId) : undefined;
         const scope: CallScope = { sessionId, modeId: agentId ?? '', agent };
@@ -1187,7 +1191,7 @@ export class HookRuntime {
      * `sessionEnd`. Resolves when its hooks have run, and never fails: a caller that does not want the session to
      * wait for them leaves the promise alone.
      */
-    sessionEnded(sessionId: string, reason: string): Promise<void> {
+    public sessionEnded(sessionId: string, reason: string): Promise<void> {
         const hooks = this.hooks('sessionEnd');
         this.#options.sessions.forget(sessionId);
         this.#pending.delete(sessionId);
@@ -1199,7 +1203,7 @@ export class HookRuntime {
     }
 
     /** `notification`: sent while the hooks run. They never hold up the session. */
-    notify(scope: CallScope, type: string, message: string, title?: string): void {
+    public notify(scope: CallScope, type: string, message: string, title?: string): void {
         const hooks = this.hooks('notification', scope.agent, type);
         if (hooks.length === 0) {
             return;
@@ -1225,7 +1229,7 @@ export class HookRuntime {
      * Before a model step: gives the step's tools their hooks, sends the context of `sessionStart` hooks as a
      * reminder, and asks `userPromptTransformed` hooks about user messages they have not seen.
      */
-    async prepareStep(args: ProcessInputStepArgs): Promise<ProcessInputStepResult | undefined> {
+    public async prepareStep(args: ProcessInputStepArgs): Promise<ProcessInputStepResult | undefined> {
         if (this.empty || this.#lifetime.signal.aborted) {
             return undefined;
         }
@@ -1288,7 +1292,11 @@ export class HookRuntime {
      * Right before the model is called: swaps the text of the user messages that `userPromptTransformed` hooks
      * rewrote. Only what the model receives changes; the conversation keeps what the user wrote.
      */
-    rewritePrompt({ prompt, messageList, requestContext }: ProcessLLMRequestArgs): ProcessLLMRequestResult | undefined {
+    public rewritePrompt({
+        prompt,
+        messageList,
+        requestContext,
+    }: ProcessLLMRequestArgs): ProcessLLMRequestResult | undefined {
         const scope = this.#scope(requestContext);
         const state = scope.sessionId ? this.#options.sessions.get(scope.sessionId) : undefined;
         if (!messageList || !state || state.rewrites.size === 0) {
@@ -1301,7 +1309,6 @@ export class HookRuntime {
             )
             .filter((entry): entry is { id: string; text: string } => entry?.text !== undefined);
         let next = 0;
-        let changed = false;
         const messages = prompt.map((message) => {
             if (message.role !== 'user' || !Array.isArray(message.content)) {
                 return message;
@@ -1320,16 +1327,12 @@ export class HookRuntime {
             if (rewrite.to === rewrite.from) {
                 return message;
             }
-            changed = true;
             const kept = message.content.filter((part) => part.type !== 'text');
             return { ...message, content: [{ type: 'text' as const, text: rewrite.to }, ...kept] };
         });
-        return changed ? { prompt: messages } : undefined;
+        return messages.some((message, index) => message !== prompt[index]) ? { prompt: messages } : undefined;
     }
 }
-
-/** Kind of the reminder that carries a `sessionStart` context. */
-const REMINDER_TYPE = 'htp-hook-session-context';
 
 type DbMessage = NonNullable<ProcessInputStepResult['messages']>[number];
 
@@ -1338,16 +1341,16 @@ type DbMessage = NonNullable<ProcessInputStepResult['messages']>[number];
  * and the text its model receives.
  */
 export class HookToolsProcessor {
-    readonly id = 'htp-hooks';
-    readonly name = 'Harness hooks';
+    public readonly id = 'htp-hooks';
+    public readonly name = 'Harness hooks';
 
-    constructor(private readonly runtime: HookRuntime) {}
+    public constructor(private readonly runtime: HookRuntime) {}
 
-    async processInputStep(args: ProcessInputStepArgs): Promise<ProcessInputStepResult | undefined> {
+    public async processInputStep(args: ProcessInputStepArgs): Promise<ProcessInputStepResult | undefined> {
         return this.runtime.prepareStep(args);
     }
 
-    processLLMRequest(args: ProcessLLMRequestArgs): ProcessLLMRequestResult | undefined {
+    public processLLMRequest(args: ProcessLLMRequestArgs): ProcessLLMRequestResult | undefined {
         return this.runtime.rewritePrompt(args);
     }
 }

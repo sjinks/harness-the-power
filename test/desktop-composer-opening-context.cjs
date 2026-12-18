@@ -17,6 +17,7 @@ import { createRoot } from 'react-dom/client';
 import { ChatView } from '/src/renderer/components/ChatView.tsx';
 import { AppController } from '/src/renderer/state/controller.ts';
 import { contextScope, setContextDraft } from '/src/renderer/lib/file-context.ts';
+import 'cybercore-css/dist/cybercore.min.css';
 import '/src/renderer/app.css';
 
 const app = new AppController();
@@ -73,7 +74,7 @@ app.loadSessionEdits = async () => undefined;
 app.loadCustomizations = async () => undefined;
 app.set((state) => ({
     draft: { ...state.draft, workspacePath: '/repo', modelId: 'mock/scripted' },
-    workspaces: [{ path: '/repo', controllerId: 'controller', name: 'Repo' }],
+    workspaces: [{ path: '/repo', controllerId: 'controller', name: 'Repo', branch: 'feature/a-long-branch-name-for-the-chat-header' }],
     sessions: [{id: 'existing', workspacePath: '/repo', title: 'Existing session', status: 'idle'}],
 }));
 setContextDraft(app, contextScope('/repo'), snapshot);
@@ -162,6 +163,20 @@ async function run() {
             check(code, 'captured context must render as a literal JSON code block');
             check(JSON.stringify(JSON.parse(code.textContent)) === JSON.stringify(fixture.snapshot), 'transcript changed captured source bytes');
             check(!document.querySelector('.htp-md img'), 'captured Markdown image became an image element');
+            const copyQuestion = code.closest('.htp-msg--user').querySelector('[aria-label="Copy question as Markdown"]');
+            check(copyQuestion, 'the user question must have a copy action');
+            let copied;
+            const bridge = window.htp;
+            window.htp = { ...bridge, async copyText(value) { copied = value; } };
+            try {
+                copyQuestion.click();
+                await wait(() => fixture.app.state.toasts.some((toast) => toast.message === 'Question copied as Markdown'));
+                const fence = String.fromCharCode(96).repeat(3);
+                check(copied.startsWith('Explain this source\\n\\n## Selected file context\\n\\n'), 'copy changed the prompt Markdown');
+                check(copied.endsWith(fence + 'json\\n' + JSON.stringify(fixture.snapshot, null, 2) + '\\n' + fence), 'copy changed the captured source Markdown');
+            } finally {
+                window.htp = bridge;
+            }
             check(fixture.app.state.activeSessionId === 'created', 'new session was not selected');
             check(document.querySelector('textarea').value === 'Explain this source', 'pending opening delivery lost editable prompt');
             check(document.querySelector('.htp-context-chip'), 'pending opening delivery lost snapshot chips');
@@ -241,6 +256,33 @@ async function run() {
             check(fixture.attempts === 5, 'opening requests were duplicated');
             fixture.event({type: 'agent_start'});
             await wait(() => [...document.querySelectorAll('button')].some((button) => button.title?.includes('Stop')));
+            const title = 'Review the retry behavior before releasing the new webhook delivery pipeline';
+            fixture.app.set((state) => ({ sessions: state.sessions.map((session) =>
+                session.id === state.activeSessionId ? { ...session, title } : session
+            ) }));
+            await wait(() => document.querySelector('.htp-title')?.textContent === title);
+            const root = document.querySelector('#root');
+            root.style.display = 'flex';
+            root.style.flexDirection = 'column';
+            const header = document.querySelector('.htp-chat__header');
+            const titleBounds = () => header.querySelector('.htp-title').getBoundingClientRect();
+            const metadata = header.querySelector('.htp-chat__workspace');
+            const copyId = header.querySelector('[aria-label="Copy session ID"]');
+            const composer = document.querySelector('.htp-composer');
+            const stop = composer.querySelector('[title="Stop the agent (Esc)"]');
+            const hits = (button) => {
+                const { x, y, width, height } = button.getBoundingClientRect();
+                return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+            };
+            for (const width of [820, 360]) {
+                root.style.width = width + 'px';
+                check(metadata.getBoundingClientRect().top >= titleBounds().bottom, 'workspace metadata must sit below the title');
+                check(titleBounds().right <= copyId.getBoundingClientRect().left, 'title overlaps the session ID action');
+                check(composer.scrollWidth <= composer.clientWidth, 'composer overflows at ' + width + 'px');
+                check(hits(copyId) && hits(stop), 'chat actions are out of reach at ' + width + 'px');
+                check(copyId.querySelector('svg').getBoundingClientRect().width > 0, 'copy icon is hidden at ' + width + 'px');
+            }
+            root.removeAttribute('style');
             const add = [...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Add');
             add.click();
             await wait(() => document.querySelector('[role="menuitem"]'));
@@ -271,7 +313,7 @@ async function run() {
         const source = '<span>hello</span> ![image](https://example.invalid/image.png) \n```';
         assert.deepEqual(snapshot.files, [{ path: 'source.ts', content: source, bytes: Buffer.byteLength(source) }]);
         console.log(
-            'Opening draft: failure/retry, connecting and in-flight draft ownership, literal Markdown rendering, no-follow picker and Escape isolation passed.',
+            'Opening draft: failure/retry, draft ownership, literal Markdown, narrow chat controls, no-follow picker and Escape isolation passed.',
         );
     } finally {
         window.destroy();

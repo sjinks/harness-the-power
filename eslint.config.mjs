@@ -25,16 +25,7 @@ const NODE_SCRIPT_GLOBALS = {
 export default [
     {
         // Generated output, the app's own data folder, and the project-local skill, which is reference material.
-        ignores: [
-            '.agents/**',
-            '.mastra/**',
-            '.htp/**',
-            '.sandbox/**',
-            'dist/**',
-            'node_modules/**',
-            'release/**',
-            'ui/**',
-        ],
+        ignores: ['.*/**', 'dist/**', 'node_modules/**', 'release/**', 'ui/**'],
     },
     ...MyrotvoretsConfig,
     // There is no tsconfig.json at the root, so each kind of source names the project it belongs to.
@@ -82,25 +73,10 @@ export default [
     },
     {
         rules: {
-            // Handlers start work and return at once. `void` says so on purpose, and `@typescript-eslint/no-misused-promises`
-            // relies on it to tell a forgotten promise from a deliberate one.
-            'no-void': 'off',
             // Prefer inferred return types and keep sequential I/O and callback lifecycles readable.
             '@typescript-eslint/explicit-function-return-type': 'off',
-            '@typescript-eslint/explicit-member-accessibility': 'off',
-            '@typescript-eslint/no-use-before-define': 'off',
             'no-await-in-loop': 'off',
             'sonarjs/cognitive-complexity': 'off',
-            'sonarjs/no-nested-conditional': 'off',
-            'sonarjs/no-nested-template-literals': 'off',
-            'require-unicode-regexp': 'off',
-            'require-atomic-updates': 'off',
-            '@typescript-eslint/no-empty-function': 'off',
-            '@typescript-eslint/no-unnecessary-condition': 'off',
-            'sonarjs/no-nested-assignment': 'off',
-            'sonarjs/no-alphabetical-sort': 'off',
-            'sonarjs/no-misleading-array-reverse': 'off',
-            'no-unmodified-loop-condition': 'off',
             'no-constant-condition': 'off', // We use @typescript-eslint/no-unnecessary-condition
             '@typescript-eslint/require-await': 'off',
             'import-x/no-named-as-default': 'off',

@@ -1,6 +1,6 @@
 // End-to-end tests of an agent starting another agent: which agents get the agent tool, which agents their front
 // matter lets them start, and how deep the nesting may go. The scripted model reports the tools a run is offered.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -19,8 +19,20 @@ describe('an agent starting other agents', () => {
     before(async () => {
         userHome = mkdtempSync(join(tmpdir(), 'htp-test-home-'));
         workspace = createWorkspace();
+        for (const name of ['user-test-skill', 'disabled-test-skill', 'audit']) {
+            const skillDir = join(userHome, '.agents', 'skills', name);
+            mkdirSync(skillDir, { recursive: true });
+            writeFileSync(
+                join(skillDir, 'SKILL.md'),
+                `---\nname: ${name}\ndescription: User fixture skill\n---\n\nUse personal fixture instructions.\n`,
+            );
+        }
         runtime = await startRuntime({ env: { HOME: userHome, COPILOT_HOME: join(userHome, '.copilot') } });
         await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root, trusted: true });
+        const query = new URLSearchParams({ workspace: workspace.root });
+        const { skills } = await runtime.call('GET', `/htp/customizations?${query}`);
+        const { toggleId } = skills.find(({ name }) => name === 'disabled-test-skill');
+        await runtime.call('PUT', `/htp/customizations/enabled?${query}`, { id: toggleId, enabled: false });
         controllerId = (await runtime.call('GET', '/htp/bootstrap')).workspaces.find(
             (candidate) => candidate.path === workspace.root,
         ).controllerId;
@@ -73,12 +85,15 @@ describe('an agent starting other agents', () => {
             .map((line) => line.trim())
             .filter((line) => /^[\w-]+$/.test(line));
 
-    it('tells the main agent it may delegate a single useful task', async () => {
+    it('gives the main agent guidance for single delegation, parallel calls, and Explorer routing', async () => {
         const guidance = await answerOf(
             await newSession(),
-            '[mock:prompt] "One subagent is enough for one useful task." "Only use subagents when you will spawn"',
+            '[mock:prompt] "One subagent is enough for one useful task." "same model step" ' +
+                '"Handle symbol lookups and reads of a few known files directly." "Only use subagents when you will spawn"',
         );
         assert.match(guidance, /"One subagent is enough for one useful task\.": present/);
+        assert.match(guidance, /"same model step": present/);
+        assert.match(guidance, /"Handle symbol lookups and reads of a few known files directly\.": present/);
         assert.match(guidance, /"Only use subagents when you will spawn": absent/);
     });
 
@@ -142,14 +157,40 @@ describe('an agent starting other agents', () => {
             lifecycle.map(({ type }) => type),
             ['subagent_start', 'subagent_start', 'subagent_end', 'subagent_end'],
         );
+        assert.equal(new Set(lifecycle.slice(0, 2).map(({ toolCallId }) => toolCallId)).size, 2);
         assert.ok(lifecycle.slice(2).every(({ isError }) => isError === false));
         assert.match(readFileSync(join(workspace.root, 'mock-note.md'), 'utf8'), /^# Mock note\n/);
     });
 
-    it('rejects unsupported reasoning effort before starting the child model', async () => {
+    it('lets Generic load a user skill through the skill tool in a workspace', async () => {
+        const answer = await answerOf(await newSession(), '[mock:generic-skill] user-test-skill');
+        assert.match(answer, /Use personal fixture instructions\./);
+    });
+
+    it('lets Generic load a user skill through the skill tool in Quick Chat', async () => {
+        const answer = await answerOf(
+            await newSession({ workspacePath: undefined }),
+            '[mock:generic-skill] user-test-skill',
+        );
+        assert.match(answer, /Use personal fixture instructions\./);
+    });
+
+    it('prefers a workspace skill over a user skill of the same name in Generic', async () => {
+        const answer = await answerOf(await newSession(), '[mock:generic-skill] audit');
+        assert.match(answer, /Check the diff\./);
+        assert.doesNotMatch(answer, /Use personal fixture instructions\./);
+    });
+
+    it('keeps disabled user skills unavailable in Generic', async () => {
+        const answer = await answerOf(await newSession(), '[mock:generic-skill] disabled-test-skill');
+        assert.match(answer, /Skill "disabled-test-skill" not found\./);
+        assert.doesNotMatch(answer, /Use personal fixture instructions\./);
+    });
+
+    it('rejects an effort when the child model has no known reasoning settings', async () => {
         const events = [];
         const answer = await answerOf(await newSession(), '[mock:unsupported-effort]', events);
-        assert.match(answer, /does not support that reasoning effort/);
+        assert.match(answer, /Reasoning settings are unknown for model mock\/scripted/);
         assert.ok(!events.some(({ type }) => type === 'subagent_start'));
     });
 
@@ -187,7 +228,8 @@ describe('an agent starting other agents', () => {
 
     it('lets a subagent start an agent on its list, two layers below the main agent', async () => {
         const session = await newSession();
-        const text = await answerOf(session, '[mock:nesting-run]');
+        const events = [];
+        const text = await answerOf(session, '[mock:nesting-run]', events);
         // The reviewer repeated the task it was given; the delegator passed the answer on.
         assert.equal(
             text.trim(),
@@ -200,7 +242,11 @@ describe('an agent starting other agents', () => {
         const delegation = messages
             .flatMap(({ content }) => content.parts)
             .find(({ type, toolInvocation }) => type === 'tool-invocation' && toolInvocation.toolName === 'subagent');
+        const start = events.find((event) => event.type === 'subagent_start' && event.agentType === 'agent:delegator');
+        assert.equal(start?.toolCallId, delegation.toolInvocation.toolCallId);
         const stats = delegation.toolInvocation.result.subagentUsage;
+        assert.equal(stats.modelId, 'mock/scripted');
+        assert.equal(stats.children[0].modelId, 'mock/alternate');
         assert.deepEqual(stats.usage, {
             promptTokens: 26,
             completionTokens: 40,
@@ -211,6 +257,84 @@ describe('an agent starting other agents', () => {
             stats.children.map(({ usage }) => usage),
             [{ promptTokens: 26, completionTokens: 40, cachedInputTokens: 0, totalTokens: 66 }],
         );
+    });
+
+    it('reports step exhaustion when either caller requests a one-step review', async () => {
+        for (const prompt of ['[mock:subagent-one-step]', '[mock:subagent-nested-one-step]']) {
+            const events = [];
+            await answerOf(await newSession(), prompt, events);
+            const review = events.find(
+                ({ type, agentType }) => type === 'subagent_end' && agentType === 'agent:reviewer',
+            );
+            assert.equal(review?.isError, true, prompt);
+            assert.match(review.result, /reached its 1-step limit \(observed steps: 1\)/);
+        }
+    });
+
+    it('uses the current session step limit as the default for custom agents', async () => {
+        const { executionMaxSteps } = await runtime.call('GET', '/htp/settings');
+        try {
+            await runtime.call('PUT', '/htp/settings', { executionMaxSteps: 5 });
+            const events = [];
+            await answerOf(await newSession(), '[mock:subagent-long-review]', events);
+            const review = events.find(
+                ({ type, agentType }) => type === 'subagent_end' && agentType === 'agent:reviewer',
+            );
+            assert.equal(review?.isError, true);
+            assert.match(review.result, /reached its 5-step limit \(observed steps: 5\)/);
+        } finally {
+            await runtime.call('PUT', '/htp/settings', { executionMaxSteps });
+        }
+    });
+
+    it('preserves partial review text in the end event and tool result when the step limit is reached', async () => {
+        const session = await newSession();
+        const events = [];
+        await answerOf(session, '[mock:subagent-partial-review]', events);
+        const review = events.find(({ type, agentType }) => type === 'subagent_end' && agentType === 'agent:reviewer');
+        const expected =
+            'The subagent reached its 1-step limit (observed steps: 1).\n\nPartial output:\nI found a missing validation check.';
+        assert.equal(review?.result, expected);
+
+        const messages = await runtime.client
+            .getAgentController(controllerId)
+            .session(session.id)
+            .listMessages(session.id);
+        const invocation = messages
+            .flatMap(({ content }) => content.parts)
+            .find(({ toolInvocation }) => toolInvocation?.toolCallId === review.toolCallId)?.toolInvocation;
+        assert.equal(invocation?.result?.content, expected);
+    });
+
+    it('lets a custom review finish beyond 40 steps within the session budget', async () => {
+        const answer = await answerOf(await newSession(), '[mock:subagent-long-review]');
+        assert.match(answer, /The long review finished\./);
+    });
+
+    it('keeps a nested call distinct from a historical call with the same model tool ID', async () => {
+        const session = await newSession();
+        await answerOf(session, '[mock:nested]');
+        const messages = await runtime.client
+            .getAgentController(controllerId)
+            .session(session.id)
+            .listMessages(session.id);
+        const previousCall = messages
+            .flatMap(({ content }) => content.parts)
+            .find(({ type, toolInvocation }) => type === 'tool-invocation' && toolInvocation.toolName === 'subagent');
+        assert.equal(previousCall.toolInvocation.toolCallId, 'call-nested');
+
+        const events = [];
+        await answerOf(session, '[mock:nesting-run]', events);
+        const lifecycle = events.filter(
+            ({ type, agentType }) =>
+                agentType === 'agent:reviewer' && ['subagent_start', 'subagent_end'].includes(type),
+        );
+        assert.deepEqual(
+            lifecycle.map(({ type }) => type),
+            ['subagent_start', 'subagent_end'],
+        );
+        assert.notEqual(lifecycle[0].toolCallId, previousCall.toolInvocation.toolCallId);
+        assert.equal(lifecycle[1].toolCallId, lifecycle[0].toolCallId);
     });
 
     it('refuses a subagent an agent that is not on its list', async () => {

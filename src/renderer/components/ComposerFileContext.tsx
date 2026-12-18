@@ -209,7 +209,13 @@ function FileContextPicker({
                 <button type="button" onClick={onClose}>
                     Cancel
                 </button>
-                <button type="button" disabled={collecting || !paths.size} onClick={() => void collect()}>
+                <button
+                    type="button"
+                    disabled={collecting || !paths.size}
+                    onClick={() => {
+                        void collect();
+                    }}
+                >
                     {collecting ? 'Collecting context…' : 'Add context'}
                 </button>
             </footer>
@@ -233,7 +239,7 @@ export function ComposerFileContext({
 }): React.ReactNode {
     const [open, setOpen] = useState(false);
     return (
-        <div className="htp-composer-files">
+        <div className={`htp-composer-files${snapshot ? ' htp-composer-files--attached' : ''}`}>
             <Dropdown
                 label={
                     <>
@@ -241,7 +247,7 @@ export function ComposerFileContext({
                     </>
                 }
                 triggerTitle="Add context"
-                triggerClass="htp-button htp-button--ghost"
+                triggerClass="htp-chip"
             >
                 {(close) => (
                     <DropdownItem
