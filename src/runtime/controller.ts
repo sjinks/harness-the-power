@@ -33,8 +33,8 @@ import {
     EXTERNAL_FILE_GUIDANCE,
     EXTERNAL_FOLDERS_GUIDANCE,
     GOAL_JUDGE_GUIDANCE,
+    LSP_DIAGNOSTICS_GUIDANCE,
     READ_MEMORY_GUIDANCE,
-    TOOL_GUIDANCE,
     UPDATE_MEMORY_GUIDANCE,
 } from './prompts/controller.js';
 import { BUILTIN_AGENTS } from './prompts/builtin-agents.js';
@@ -135,6 +135,10 @@ export interface ControllerInputs {
     workspaceName: string;
     gitCoAuthor: () => string;
     systemPrompt: () => string | null;
+    systemPromptSettings?: () => Pick<
+        import('../shared/protocol.js').AppSettings,
+        'disabledSystemPromptSections' | 'personalityId' | 'systemPromptSectionText'
+    >;
     executionSettings?: () => ExecutionSettings;
     externalFolders: () => readonly ExternalFolderGrant[];
     customizations: CustomizationSnapshot;
@@ -904,8 +908,27 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                     : undefined;
             const modeId = session?.modeId ?? 'build';
             const mode = modes.find((candidate) => candidate.id === modeId);
-            const canDelegate = mode && (mode.availableTools?.includes(TOOL.subagent) ?? true);
-            const guidance = [TOOL_GUIDANCE];
+            const modeAllowsDelegation = mode && (mode.availableTools?.includes(TOOL.subagent) ?? true);
+            const modeAllowsDiagnostics =
+                Object.hasOwn(controllerTools, TOOL.lspDiagnostics) &&
+                (mode?.availableTools?.includes(TOOL.lspDiagnostics) ?? true);
+            const { sessionId } = scopeOf(requestContext);
+            const liveSession =
+                sessionId && (modeAllowsDelegation || modeAllowsDiagnostics)
+                    ? await bindings.controller?.getSession(sessionId, requestContext)
+                    : undefined;
+            const canDelegate =
+                modeAllowsDelegation && liveSession?.resolveToolApproval(TOOL.subagent, requestContext) !== 'deny';
+            const promptSettings = inputs.systemPromptSettings?.();
+            const disabledSections = promptSettings?.disabledSystemPromptSections;
+            const sectionText = promptSettings?.systemPromptSectionText;
+            const guidance: string[] = [];
+            if (
+                modeAllowsDiagnostics &&
+                liveSession?.resolveToolApproval(TOOL.lspDiagnostics, requestContext) !== 'deny'
+            ) {
+                guidance.push(LSP_DIAGNOSTICS_GUIDANCE);
+            }
             const folders = inputs.externalFolders();
             if (workspacePath && !requestContext?.get(FORKED_SUBAGENT)) {
                 guidance.push(EXTERNAL_FILE_GUIDANCE);
@@ -919,8 +942,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                     ),
                 );
             }
-            if (canDelegate) {
-                guidance.push(DELEGATION_GUIDANCE);
+            if (canDelegate && !disabledSections?.includes('delegation')) {
+                guidance.push(sectionText?.delegation ?? DELEGATION_GUIDANCE);
             }
             if (mode?.availableTools?.includes(TOOL.readMemory) ?? true) {
                 guidance.push(READ_MEMORY_GUIDANCE);
@@ -928,15 +951,21 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             if (mode?.availableTools?.includes(TOOL.updateMemory) ?? true) {
                 guidance.push(UPDATE_MEMORY_GUIDANCE);
             }
-            if (modeId === 'build') {
-                guidance.push(EXPLORE_GUIDANCE);
+            if (canDelegate && modeId === 'build' && !disabledSections?.includes('explorer')) {
+                guidance.push(sectionText?.explorer ?? EXPLORE_GUIDANCE);
             }
+            const personality = promptSettings?.personalityId
+                ? customizations.personalities.find(({ info }) => info.id === promptSettings.personalityId)
+                : undefined;
             return buildAgentPrompt({
                 instructions: renderInstructionContext(customizations.instructions),
                 toolGuidance: guidance,
                 gitCoAuthor: inputs.gitCoAuthor(),
                 routeGuidance,
                 systemPrompt: inputs.systemPrompt(),
+                personality: personality?.content,
+                disabledSections,
+                sectionText,
             });
         },
         workspace: undefined,

@@ -139,6 +139,7 @@ function customizationView(
         instructions: workspace.customizations.instructions.files.map(({ content: _content, ...info }) => info),
         skills: workspace.customizations.skills,
         agents: workspace.customizations.agents,
+        personalities: workspace.customizations.personalities.map(({ info }) => info),
         modelRouters: workspace.customizations.modelRouters,
         modelRouterIssues: workspace.customizations.modelRouterIssues,
         mcpServers: workspace.mcpServers.map((server) => {

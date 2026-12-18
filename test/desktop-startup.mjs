@@ -1196,6 +1196,29 @@ try {
     );
     console.log('✓ the Customizations checkbox disables and restores an individual agent');
 
+    await click('.htp-sections [role=tab]', 'Personalities');
+    await click('.htp-view .cyber-dropdown__trigger', 'New');
+    await click('.htp-menu--floating [role=menuitem]', 'Personality');
+    await waitFor('the new personality name field', () => centerOf('.htp-dialog input'));
+    await type('concise-style');
+    await press('Enter', 'Enter', 13);
+    const personalityFile = join(runtime.dataDir, 'personalities', 'concise-style.personality.md');
+    await waitFor('the new personality to open in the editor', () =>
+        centerOf('.htp-file .monaco-editor .view-line', 'communicate.'),
+    );
+    const personalityTemplate = readFileSync(personalityFile, 'utf8');
+    await click('.htp-tabs > .htp-tab', 'Customizations');
+    await click('.htp-view__body tr button', 'concise-style.personality.md');
+    await click('.htp-file .monaco-editor .view-line', 'communicate.');
+    await press('End', 'End', 35, primaryModifier);
+    await type('Lead with the answer.');
+    await press('s', 'KeyS', 83, primaryModifier);
+    await waitFor(
+        'the edited personality to be saved',
+        () => readFileSync(personalityFile, 'utf8') === personalityTemplate + 'Lead with the answer.',
+    );
+    console.log('✓ a personal personality can be created, opened from Customizations, and edited');
+
     await click('.htp-destination', 'Settings');
     const settingsTabs = '.htp-settings__tabs [role="tab"]';
     await click(settingsTabs, 'Agent');
@@ -1385,6 +1408,11 @@ try {
     await waitFor('the co-author to be cleared', async () => (await persistedSettings()).gitCoAuthor === '');
     console.log('✓ Settings saves and clears the Git commit co-author');
 
+    await click(settingsTabs, 'System Prompt');
+    await waitFor('the edited personality to be available in System Prompt settings', () =>
+        evaluate(`Array.from(document.querySelector('[aria-label="Personality"]').options)
+            .some((option) => option.textContent.includes('concise-style'))`),
+    );
     const promptInput = 'textarea[aria-label="Base system prompt"]';
     const systemPrompt = 'Desktop system prompt fixture.';
     await evaluate(`document.querySelector(${JSON.stringify(promptInput)}).scrollIntoView({ block: 'center' })`);

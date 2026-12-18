@@ -19,7 +19,7 @@ import type { ModelRouterDefinition } from '../../shared/model-router';
 import { ModelRouterEditor } from './ModelRouterEditor';
 import { Dropdown, DropdownItem, Icon, IconButton } from './ui';
 
-type Section = 'instructions' | 'skills' | 'agents' | 'routers' | 'mcp' | 'lsp' | 'hooks' | 'tools';
+type Section = 'instructions' | 'skills' | 'agents' | 'personalities' | 'routers' | 'mcp' | 'lsp' | 'hooks' | 'tools';
 type Scope = 'user' | 'workspace' | 'builtin';
 interface ScopedName {
     scope: Scope;
@@ -52,6 +52,7 @@ const SECTIONS: { id: Section; label: string; count: (view: Customizations) => n
     { id: 'instructions', label: 'Instructions', count: (view) => view.instructions.length },
     { id: 'skills', label: 'Skills', count: (view) => view.skills.length },
     { id: 'agents', label: 'Agents', count: (view) => view.agents.length },
+    { id: 'personalities', label: 'Personalities', count: (view) => view.personalities.length },
     { id: 'routers', label: 'Model Routers', count: (view) => view.modelRouters.length },
     { id: 'mcp', label: 'MCP servers', count: (view) => view.mcpServers.length },
     { id: 'lsp', label: 'Language servers', count: (view) => view.lspServers.length },
@@ -468,6 +469,29 @@ function AgentsTable({ app, view, home, open }: ViewProps): React.ReactNode {
     );
 }
 
+function PersonalitiesTable({ view, home, open }: ViewProps): React.ReactNode {
+    if (view.personalities.length === 0) {
+        return <p className="htp-text-muted">Use New → Personality to create a personality.</p>;
+    }
+    return (
+        <Table head={['Personality', 'Scope', 'Path']}>
+            {sortByScopeAndName(view.personalities, ['workspace', 'user']).map((personality) => (
+                <tr key={personality.id}>
+                    <td>
+                        <NameCell name={personality.name} detail={personality.description} />
+                    </td>
+                    <td>
+                        <ScopeBadge scope={personality.scope} />
+                    </td>
+                    <td>
+                        <FileLink path={personality.path} home={home} onOpen={open} />
+                    </td>
+                </tr>
+            ))}
+        </Table>
+    );
+}
+
 function McpActions({
     app,
     workspacePath,
@@ -814,6 +838,14 @@ const TEMPLATES: FileTemplate[] = [
             `---\nname: ${name}\ndescription: Describe what this agent does and when to use it.\ntools: ['read', 'search']\n---\n\nDescribe the agent's role and the instructions it must follow.\n`,
     },
     {
+        title: 'Personality',
+        icon: 'file-text',
+        name: { label: 'Personality name', title: 'New personality', placeholder: 'concise' },
+        paths: { global: 'personalities/NAME.personality.md', workspace: '.htp/personalities/NAME.personality.md' },
+        content: (name) =>
+            `---\nname: "${name}"\ndescription: Describe the agent's communication style.\n---\n\nDescribe how the agent should communicate.\n`,
+    },
+    {
         title: 'Hooks config',
         icon: 'signal',
         name: { label: 'File name', title: 'New hooks file', placeholder: 'my-hooks' },
@@ -911,6 +943,7 @@ function emptyView(): Customizations {
         instructions: [],
         skills: [],
         agents: [],
+        personalities: [],
         modelRouters: [],
         modelRouterIssues: [],
         mcpServers: [],
@@ -996,6 +1029,8 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                 return <SkillsTable {...props} />;
             case 'agents':
                 return <AgentsTable {...props} />;
+            case 'personalities':
+                return <PersonalitiesTable {...props} />;
             case 'routers':
                 return null;
             case 'mcp':
