@@ -698,15 +698,25 @@ export class SessionConnection {
         await this.#session.approveTool(toolCallId, false);
     }
 
-    public async respond(toolCallId: string, resumeData: SuspensionResume): Promise<void> {
+    public async respond(toolCallId: string, resumeData: SuspensionResume): Promise<'sent' | 'unavailable'> {
         const ack = await this.#session.respondToToolSuspension(toolCallId, resumeData);
         if (!ack.ok) {
+            if (ack.reason === 'no_pending_suspension' || ack.reason === 'not_pending') {
+                void this.#refreshSuspensionHistory(toolCallId);
+                return 'unavailable';
+            }
             const detail = ack.reason ? ` (${ack.reason})` : '';
-            throw new Error(`The agent declined the response${detail}.`);
+            throw new Error(`The server could not accept the response${detail}.`);
         }
-        // The answer has already been accepted. A failed refresh must not invite another submission.
+        void this.#refreshSuspensionHistory(toolCallId);
+        return 'sent';
+    }
+
+    async #refreshSuspensionHistory(toolCallId: string): Promise<void> {
+        const opened = this.#openId;
+        const previousMessages = this.view.state.messages;
         const history = await this.history().catch(() => undefined);
-        if (!history) {
+        if (!history || this.#openId !== opened || this.view.state.messages !== previousMessages) {
             return;
         }
         this.view.set((current) => {

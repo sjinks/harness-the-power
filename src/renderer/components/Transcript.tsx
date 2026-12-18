@@ -647,11 +647,11 @@ function QuestionCard({
     onSubmit,
 }: {
     readonly payload: QuestionPayload;
-    readonly onSubmit: (answer: string | string[]) => Promise<void>;
+    readonly onSubmit: (answer: string | string[]) => Promise<'sent' | 'unavailable'>;
 }): React.ReactNode {
     const [text, setText] = useState('');
     const [selected, setSelected] = useState<string[]>([]);
-    const [submission, setSubmission] = useState<'sending' | 'sent'>();
+    const [submission, setSubmission] = useState<'sending' | 'sent' | 'unavailable'>();
     const [submissionError, setSubmissionError] = useState<string>();
     const locked = submission !== undefined;
     const multiple = payload.selectionMode === 'multi_select';
@@ -662,8 +662,7 @@ function QuestionCard({
         setSubmissionError(undefined);
         setSubmission('sending');
         try {
-            await onSubmit(answer);
-            setSubmission('sent');
+            setSubmission(await onSubmit(answer));
         } catch (error) {
             setSubmissionError(errorMessage(error));
             setSubmission(undefined);
@@ -722,6 +721,9 @@ function QuestionCard({
                     <Alert tone="error" title="Could not submit your answer">
                         {submissionError}
                     </Alert>
+                )}
+                {submission === 'unavailable' && (
+                    <Alert tone="warning" title="This question is no longer waiting for an answer" />
                 )}
             </div>
             <form
@@ -901,8 +903,14 @@ interface TranscriptProps {
 
 /** The conversation: stored messages, the run in flight, and the cards that need the user's decision. */
 export function Transcript({ app, connection, view }: TranscriptProps): React.ReactNode {
-    const reportSuspensionError = (error: unknown): void => {
-        app.toast('error', 'Could not submit your response', errorMessage(error));
+    const reportSuspensionResult = async (response: ReturnType<SessionConnection['respond']>): Promise<void> => {
+        try {
+            if ((await response) === 'unavailable') {
+                app.toast('warning', 'This request is no longer waiting for a response');
+            }
+        } catch (error) {
+            app.toast('error', 'Could not submit your response', errorMessage(error));
+        }
     };
     const transcript = useRef<HTMLDivElement>(null);
     const content = useRef<HTMLDivElement>(null);
@@ -1125,9 +1133,9 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                 workspacePath={connection.workspacePath}
                                 path={(suspension.suspendPayload as { path: string }).path}
                                 onDecide={(action, feedback) => {
-                                    void connection
-                                        .respond(suspension.toolCallId, { action, feedback })
-                                        .catch(reportSuspensionError);
+                                    void reportSuspensionResult(
+                                        connection.respond(suspension.toolCallId, { action, feedback }),
+                                    );
                                 }}
                             />
                         );
@@ -1144,9 +1152,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                     type="button"
                                     className="cyber-btn cyber-btn--sm cyber-btn--filled"
                                     onClick={() => {
-                                        void connection
-                                            .respond(suspension.toolCallId, 'Yes')
-                                            .catch(reportSuspensionError);
+                                        void reportSuspensionResult(connection.respond(suspension.toolCallId, 'Yes'));
                                     }}
                                 >
                                     Continue
@@ -1155,9 +1161,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                     type="button"
                                     className="cyber-btn cyber-btn--sm cyber-btn--ghost"
                                     onClick={() => {
-                                        void connection
-                                            .respond(suspension.toolCallId, 'No')
-                                            .catch(reportSuspensionError);
+                                        void reportSuspensionResult(connection.respond(suspension.toolCallId, 'No'));
                                     }}
                                 >
                                     Decline
