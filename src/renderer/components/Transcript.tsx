@@ -1,4 +1,13 @@
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+    type ReactNode,
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    useSyncExternalStore,
+} from 'react';
 import type { MastraDBMessage, MastraMessagePart } from '@mastra/client-js';
 import type { PermissionPolicyView } from '../../shared/protocol';
 import { currentRunStop, orderRunTimeline } from '../../shared/run-status';
@@ -9,7 +18,7 @@ import type { DisplayState, SessionConnection, SessionViewState } from '../hooks
 import { errorMessage, truncate } from '../lib/format';
 import { isUserMessage, userMessageTextParts } from '../lib/messages';
 import type { AppController } from '../state/controller';
-import { RunStopNotice, RunStops } from './RunStops';
+import { RunStopNotice, RunStops, type SessionActionGuard } from './RunStops';
 import { Markdown } from './Markdown';
 import { Alert, Badge, Icon, IconButton, Spinner } from './ui';
 
@@ -562,16 +571,21 @@ function ApprovalCard({
     invocation,
     onApprove,
     onReject,
+    sessionAction,
     policy,
 }: {
     readonly invocation: Approval;
     readonly onApprove: (always: boolean) => void;
     readonly onReject: () => void;
+    readonly sessionAction: SessionActionGuard;
     readonly policy?: PermissionPolicyView;
 }): React.ReactNode {
     const args = (invocation.args ?? {}) as Record<string, unknown>;
     const [busy, setBusy] = useState(false);
     const act = (always: boolean, reject = false): void => {
+        if (busy || sessionAction.isPending()) {
+            return;
+        }
         setBusy(true);
         if (reject) {
             onReject();
@@ -601,7 +615,7 @@ function ApprovalCard({
                 <button
                     type="button"
                     className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                    disabled={busy}
+                    disabled={busy || sessionAction.pending}
                     onClick={() => act(false, true)}
                 >
                     Skip
@@ -610,7 +624,7 @@ function ApprovalCard({
                     <button
                         type="button"
                         className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                        disabled={busy}
+                        disabled={busy || sessionAction.pending}
                         onClick={() => act(true)}
                     >
                         Allow for this session
@@ -619,7 +633,7 @@ function ApprovalCard({
                 <button
                     type="button"
                     className="cyber-btn cyber-btn--sm cyber-btn--filled"
-                    disabled={busy}
+                    disabled={busy || sessionAction.pending}
                     onClick={() => act(false)}
                 >
                     <Icon name="check" size={14} /> Allow once
@@ -645,18 +659,20 @@ interface QuestionPayload {
 function QuestionCard({
     payload,
     onSubmit,
+    sessionAction,
 }: {
     readonly payload: QuestionPayload;
     readonly onSubmit: (answer: string | string[]) => Promise<'sent' | 'unavailable'>;
+    readonly sessionAction: SessionActionGuard;
 }): React.ReactNode {
     const [text, setText] = useState('');
     const [selected, setSelected] = useState<string[]>([]);
     const [submission, setSubmission] = useState<'sending' | 'sent' | 'unavailable'>();
     const [submissionError, setSubmissionError] = useState<string>();
-    const locked = submission !== undefined;
+    const locked = submission !== undefined || sessionAction.pending;
     const multiple = payload.selectionMode === 'multi_select';
     const submit = async (answer: string | string[]): Promise<void> => {
-        if (locked || answer.length === 0) {
+        if (locked || sessionAction.isPending() || answer.length === 0) {
             return;
         }
         setSubmissionError(undefined);
@@ -694,6 +710,9 @@ function QuestionCard({
                                 disabled={locked}
                                 className={`htp-option ${selected.includes(option.label) ? 'htp-option--selected' : ''}`}
                                 onClick={() => {
+                                    if (locked || sessionAction.isPending()) {
+                                        return;
+                                    }
                                     let next;
                                     if (multiple) {
                                         if (selected.includes(option.label)) {
@@ -752,7 +771,7 @@ function QuestionCard({
     );
 }
 
-function useSuspensionDecision(app: AppController) {
+function useSuspensionDecision(app: AppController, sessionAction: SessionActionGuard) {
     const submissionLocked = useRef(false);
     const [locked, setLocked] = useState(false);
     const unlock = (): void => {
@@ -760,7 +779,7 @@ function useSuspensionDecision(app: AppController) {
         setLocked(false);
     };
     const submit = async (respond: () => ReturnType<SessionConnection['respond']>): Promise<void> => {
-        if (submissionLocked.current) {
+        if (submissionLocked.current || sessionAction.isPending()) {
             return;
         }
         submissionLocked.current = true;
@@ -774,19 +793,21 @@ function useSuspensionDecision(app: AppController) {
             app.toast('error', 'Could not submit your response', errorMessage(error));
         }
     };
-    return { locked, submit };
+    return { locked: locked || sessionAction.pending, submit };
 }
 
 function SuspensionDecisionCard({
     app,
     suspension,
     onDecide,
+    sessionAction,
 }: {
     readonly app: AppController;
     readonly suspension: Suspension;
+    readonly sessionAction: SessionActionGuard;
     readonly onDecide: (answer: 'Yes' | 'No') => ReturnType<SessionConnection['respond']>;
 }): React.ReactNode {
-    const { locked, submit } = useSuspensionDecision(app);
+    const { locked, submit } = useSuspensionDecision(app, sessionAction);
     return (
         <Alert tone="warning" title={`${suspension.toolName} is waiting for you`}>
             <pre className="htp-pre">{JSON.stringify(suspension.suspendPayload, null, 2)}</pre>
@@ -822,14 +843,16 @@ function PlanCard({
     workspacePath,
     path,
     onDecide,
+    sessionAction,
 }: {
     readonly app: AppController;
     readonly threadId: string;
     readonly workspacePath: string | undefined;
     readonly path: string;
+    readonly sessionAction: SessionActionGuard;
     readonly onDecide: (action: 'approved' | 'rejected', feedback: string) => ReturnType<SessionConnection['respond']>;
 }): React.ReactNode {
-    const { locked, submit } = useSuspensionDecision(app);
+    const { locked, submit } = useSuspensionDecision(app, sessionAction);
     const [plan, setPlan] = useState<string>();
     const [feedback, setFeedback] = useState('');
     useEffect(() => {
@@ -973,6 +996,11 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
     const transcript = useRef<HTMLDivElement>(null);
     const content = useRef<HTMLDivElement>(null);
     const lastScrollEnd = useRef(0);
+    const isSessionActionPending = (): boolean => app.state.sessionActions.has(connection.threadId);
+    const sessionAction: SessionActionGuard = {
+        pending: useSyncExternalStore(app.store.subscribe, isSessionActionPending, isSessionActionPending),
+        isPending: isSessionActionPending,
+    };
     const display: DisplayState | null = view.display;
     const liveIds = useMemo(() => new Set(view.liveMessages.map((message) => message.id)), [view.liveMessages]);
     const routedMessages = useMemo(
@@ -1105,6 +1133,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                 connection={connection}
                                 view={view}
                                 blocked={approvals.length > 0 || suspensions.length > 0}
+                                sessionAction={sessionAction}
                             />
                         );
                     }
@@ -1157,12 +1186,14 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                     connection={connection}
                     view={view}
                     blocked={approvals.length > 0 || suspensions.length > 0}
+                    sessionAction={sessionAction}
                     showStops={false}
                 />
                 {approvals.map((approval) => (
                     <ApprovalCard
                         key={approval.toolCallId}
                         invocation={approval}
+                        sessionAction={sessionAction}
                         policy={view.permissions.categories?.mcp}
                         onReject={() => {
                             void connection.reject(approval.toolCallId);
@@ -1178,6 +1209,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                             <QuestionCard
                                 key={suspension.toolCallId}
                                 payload={suspension.suspendPayload as QuestionPayload}
+                                sessionAction={sessionAction}
                                 onSubmit={(answer) => connection.respond(suspension.toolCallId, answer)}
                             />
                         );
@@ -1190,6 +1222,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                 threadId={connection.threadId}
                                 workspacePath={connection.workspacePath}
                                 path={(suspension.suspendPayload as { path: string }).path}
+                                sessionAction={sessionAction}
                                 onDecide={(action, feedback) =>
                                     connection.respond(suspension.toolCallId, { action, feedback })
                                 }
@@ -1201,6 +1234,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                             key={suspension.toolCallId}
                             app={app}
                             suspension={suspension}
+                            sessionAction={sessionAction}
                             onDecide={(answer) => connection.respond(suspension.toolCallId, answer)}
                         />
                     );
@@ -1208,8 +1242,11 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                 <TaskList tasks={view.tasks} />
                 <FollowUps
                     items={view.queuedMessages}
-                    disabled={view.status !== 'live' || view.submitting}
+                    disabled={view.status !== 'live' || view.submitting || sessionAction.pending}
                     onAction={(id, action) => {
+                        if (sessionAction.isPending()) {
+                            return;
+                        }
                         void connection.actOnQueuedMessage(id, action).catch((error: unknown) => {
                             app.fail(
                                 error,

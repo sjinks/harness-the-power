@@ -90,6 +90,8 @@ export interface SessionDraft {
     permissions?: PermissionPreset;
 }
 
+export type SessionAction = 'archive' | 'restore' | 'delete';
+
 export interface AppState {
     phase: 'waiting-runtime' | 'connecting' | 'ready' | 'error';
     runtimeError?: string;
@@ -97,6 +99,7 @@ export interface AppState {
     settings: AppSettings | null;
     workspaces: WorkspaceInfo[];
     sessions: SessionSummary[];
+    sessionActions: ReadonlyMap<string, SessionAction>;
     activeSessionId?: string;
     draft: SessionDraft;
     models: ModelInfo[];
@@ -205,6 +208,7 @@ export function initialState(): AppState {
         settings: null,
         workspaces: [],
         sessions: [],
+        sessionActions: new Map(),
         draft: { workspacePath, modeId, modelId, selection, reasoning },
         models: [],
         modelRouters: [],

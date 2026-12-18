@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { withFileContext } from '../../shared/file-context';
 import {
     beginComposerSubmission,
@@ -43,17 +43,26 @@ const PRESET_POLICIES: Record<PermissionPreset, Record<string, 'allow' | 'ask'>>
     'allow-all': { read: 'allow', edit: 'allow', other: 'allow', execute: 'allow', mcp: 'allow' },
 };
 
-async function applyPreset(
-    connection: SessionConnection,
-    preset: PermissionPreset,
-    onError: (error: unknown, what: string) => void,
-): Promise<void> {
-    for (const [category, policy] of Object.entries(PRESET_POLICIES[preset])) {
-        try {
-            await connection.setPermissionPolicy({ category }, policy);
-        } catch (error) {
-            onError(error, 'Changing permissions');
+async function applyPreset(app: AppController, connection: SessionConnection, preset: PermissionPreset): Promise<void> {
+    const { threadId } = connection;
+    let interrupted = app.state.sessionActions.has(threadId);
+    // Latch even a session action that starts and finishes while a policy write is in flight.
+    const unsubscribe = app.store.subscribe(() => {
+        interrupted ||= app.state.sessionActions.has(threadId);
+    });
+    try {
+        for (const [category, policy] of Object.entries(PRESET_POLICIES[preset])) {
+            if (interrupted) {
+                return;
+            }
+            try {
+                await connection.setPermissionPolicy({ category }, policy);
+            } catch (error) {
+                app.fail(error, 'Changing permissions');
+            }
         }
+    } finally {
+        unsubscribe();
     }
 }
 
@@ -62,7 +71,11 @@ function presetOf(view: SessionViewState): PermissionPreset {
     return categories.execute === 'allow' && categories.mcp === 'allow' ? 'allow-all' : 'manual';
 }
 
-function buildCommands(state: AppState, skills: SkillInfo[], selectMode: (modeId: string) => void): SlashCommand[] {
+function buildCommands(
+    modes: AppState['modes'],
+    skills: SkillInfo[],
+    selectMode: (modeId: string) => void,
+): SlashCommand[] {
     return [
         ...skills.map((skill) => ({
             id: `/${skill.name}`,
@@ -71,7 +84,7 @@ function buildCommands(state: AppState, skills: SkillInfo[], selectMode: (modeId
             icon: 'zap',
             apply: () => `/${skill.name} `,
         })),
-        ...state.modes
+        ...modes
             .filter((mode) => mode.id !== 'build')
             .map((mode) => ({
                 id: `/${mode.id}`,
@@ -131,6 +144,25 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const [savingSelection, setSavingSelection] = useState(false);
     const textarea = useRef<HTMLTextAreaElement>(null);
     const running = session?.view.running === true || session?.view.submitting === true;
+    const threadId = session?.connection.threadId;
+    const sessionActionPending = threadId !== undefined && state.sessionActions.has(threadId);
+    const isSessionActionPending = useCallback(
+        () => threadId !== undefined && app.state.sessionActions.has(threadId),
+        [app, threadId],
+    );
+    const pickerDisabled =
+        sessionActionPending || savingReasoning || savingSelection || running || session?.view.status === 'connecting';
+    const commandProgress = threadId && state.commandProgress.get(threadId);
+    const submitDisabled =
+        sessionActionPending ||
+        !!commandProgress ||
+        submitting ||
+        !text.trim() ||
+        collectingContext ||
+        savingReasoning ||
+        savingSelection ||
+        (session?.view.submitting ?? false) ||
+        session?.view.status === 'connecting';
 
     useEffect(() => {
         const element = textarea.current;
@@ -151,25 +183,23 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const slash = dismissed ? null : /^\/([a-zA-Z0-9:_-]*)$/u.exec(text);
     const query = slash?.[1].toLowerCase() ?? '';
 
-    const selectMode = (modeId: string): void => {
-        if (running || savingSelection || savingReasoning) {
-            return;
-        }
-        if (session) {
-            const modelId = state.modes.find((mode) => mode.id === modeId)?.modelId;
-            session.connection
-                .switchMode(modeId, modelId)
-                .catch((error: unknown) => app.fail(error, 'Switching the agent'));
-        } else {
-            app.updateDraft({ modeId });
-        }
-    };
-    const commands = useMemo(
-        () => buildCommands(state, skills, selectMode),
-        // `selectMode` closes over the session; the command list is rebuilt when it changes.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-        [state.modes, skills, session, running, savingSelection, savingReasoning],
+    const selectMode = useCallback(
+        (modeId: string): void => {
+            if (pickerDisabled || isSessionActionPending()) {
+                return;
+            }
+            if (session) {
+                const modelId = state.modes.find((mode) => mode.id === modeId)?.modelId;
+                session.connection
+                    .switchMode(modeId, modelId)
+                    .catch((error: unknown) => app.fail(error, 'Switching the agent'));
+            } else {
+                app.updateDraft({ modeId });
+            }
+        },
+        [app, isSessionActionPending, pickerDisabled, session, state.modes],
     );
+    const commands = useMemo(() => buildCommands(state.modes, skills, selectMode), [state.modes, skills, selectMode]);
     const actionCommands = SESSION_COMMANDS.filter(
         ({ id }) => id !== '/daybreak' || (!routerId && supportsDaybreakBlue(modelId)),
     ).map((command) => ({
@@ -178,19 +208,22 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         detail: session || command.id === '/goal' ? command.detail : 'Open a conversation first',
         apply: () => command.id,
     }));
-    const matches = slash
-        ? [...actionCommands, ...commands.filter(({ id }) => !SESSION_COMMANDS.some((command) => command.id === id))]
-              .filter((command) => command.id.toLowerCase().includes(query))
-              .slice(0, 12)
-        : [];
-    const threadId = session?.connection.threadId;
-    const commandProgress = threadId && state.commandProgress.get(threadId);
+    const matches =
+        slash && !sessionActionPending
+            ? [
+                  ...actionCommands,
+                  ...commands.filter(({ id }) => !SESSION_COMMANDS.some((command) => command.id === id)),
+              ]
+                  .filter((command) => command.id.toLowerCase().includes(query))
+                  .slice(0, 12)
+            : [];
 
     const submit = async (steer = false, input = text): Promise<void> => {
         const raw = input.trim();
         if (
             !raw ||
-            collectingContext ||
+            isSessionActionPending() ||
+            app.state.contextCollections.has(scope) ||
             app.state.composerSubmissions.has(scope) ||
             savingReasoning ||
             savingSelection ||
@@ -286,6 +319,9 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     };
 
     const selectCommand = (command: SlashCommand): void => {
+        if (isSessionActionPending()) {
+            return;
+        }
         const action = SESSION_COMMANDS.some(({ id }) => id === command.id);
         if (action) {
             void submit(false, command.id);
@@ -309,7 +345,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             }
             return;
         }
-        if (slash && matches.length > 0) {
+        if (slash && matches.length > 0 && !isSessionActionPending()) {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                 event.preventDefault();
                 setHighlight(
@@ -349,7 +385,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const effort =
         reasoning && reasoning.modelId === modelId && efforts?.includes(reasoning.effort) ? reasoning.effort : null;
     const selectReasoning = async (selected: string | null): Promise<void> => {
-        if (!modelId) {
+        if (!modelId || pickerDisabled || isSessionActionPending()) {
             return;
         }
         if (!session) {
@@ -366,6 +402,9 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         }
     };
     const selectModel = async (next: ModelSelection): Promise<void> => {
+        if (pickerDisabled || isSessionActionPending()) {
+            return;
+        }
         setSavingSelection(true);
         try {
             if (!session) {
@@ -511,12 +550,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         <div className={`htp-composer ${session ? '' : 'htp-composer--welcome'}`}>
             <div className="htp-composer__context">
                 {workspaceMenu}
-                <ModePicker
-                    modes={state.modes}
-                    value={modeId}
-                    onSelect={selectMode}
-                    disabled={savingReasoning || savingSelection || running}
-                />
+                <ModePicker modes={state.modes} value={modeId} onSelect={selectMode} disabled={pickerDisabled} />
                 <ModelPicker
                     models={state.models}
                     value={modelId}
@@ -524,7 +558,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     routers={state.modelRouters}
                     routerId={routerId}
                     routerName={routingDecision?.routerName}
-                    disabled={savingReasoning || savingSelection || running || session?.view.status === 'connecting'}
+                    disabled={pickerDisabled}
                     onSelect={(id) => selectModel({ kind: 'model', modelId: id })}
                     onSelectRouter={(id) => selectModel({ kind: 'router', routerId: id })}
                 />
@@ -548,17 +582,19 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                             onSelect={(selected) => {
                                 void selectReasoning(selected);
                             }}
-                            disabled={
-                                savingReasoning || savingSelection || running || session?.view.status === 'connecting'
-                            }
+                            disabled={pickerDisabled}
                         />
                     )
                 )}
                 <PermissionPicker
                     value={permissions}
+                    disabled={sessionActionPending}
                     onSelect={(preset) => {
+                        if (isSessionActionPending()) {
+                            return;
+                        }
                         if (session) {
-                            void applyPreset(session.connection, preset, app.fail.bind(app));
+                            void applyPreset(app, session.connection, preset);
                         } else {
                             app.updateDraft({ permissions: preset === defaultPermissions ? undefined : preset });
                         }
@@ -570,7 +606,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     scope={scope}
                     workspacePath={workspacePath}
                     snapshot={contextSnapshot}
-                    pending={collectingContext}
+                    pending={collectingContext || sessionActionPending}
                 />
             </div>
             {collectingContext && (
@@ -583,7 +619,11 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     className="htp-goal"
                     type="button"
                     title={goal.objective}
+                    disabled={sessionActionPending}
                     onClick={() => {
+                        if (isSessionActionPending()) {
+                            return;
+                        }
                         runGoalCommand(app, session.connection, 'status').catch((error: unknown) =>
                             app.fail(error, 'Viewing the goal'),
                         );
@@ -624,7 +664,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     value={text}
                     placeholder={running ? 'Steer the agent or queue a follow-up…' : placeholder}
                     autoFocus={autoFocus}
-                    disabled={session?.view.status === 'connecting'}
+                    disabled={sessionActionPending || session?.view.status === 'connecting'}
                     onChange={(event) => {
                         setText(event.target.value);
                         setDismissed(false);
@@ -657,15 +697,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                     type="button"
                                     className="cyber-btn cyber-btn--sm cyber-btn--filled htp-send"
                                     title="Interrupt the current turn and send this direction (Ctrl/⌘+Enter)"
-                                    disabled={
-                                        !text.trim() ||
-                                        collectingContext ||
-                                        savingReasoning ||
-                                        savingSelection ||
-                                        submitting ||
-                                        session.view.submitting ||
-                                        session.view.status !== 'live'
-                                    }
+                                    disabled={submitDisabled || session.view.status !== 'live'}
                                     onClick={() => {
                                         void submit(true);
                                     }}
@@ -676,7 +708,12 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                     type="button"
                                     className="cyber-btn cyber-btn--sm cyber-btn--magenta htp-send"
                                     title="Stop the agent (Esc)"
+                                    disabled={sessionActionPending}
                                     onClick={() => {
+                                        const current = session.connection.view.state;
+                                        if (isSessionActionPending() || !(current.running || current.submitting)) {
+                                            return;
+                                        }
                                         session.connection
                                             .abort()
                                             .catch((error: unknown) => app.fail(error, 'Stopping the agent'));
@@ -690,15 +727,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                 type="button"
                                 className="cyber-btn cyber-btn--sm cyber-btn--filled htp-send"
                                 title="Send (Enter)"
-                                disabled={
-                                    !!commandProgress ||
-                                    submitting ||
-                                    !text.trim() ||
-                                    collectingContext ||
-                                    savingReasoning ||
-                                    savingSelection ||
-                                    session?.view.status === 'connecting'
-                                }
+                                disabled={submitDisabled}
                                 onClick={() => {
                                     void submit();
                                 }}

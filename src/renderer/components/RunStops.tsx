@@ -2,6 +2,12 @@ import { type RunStop, TOKEN_BUDGET_EXPLANATION, currentRunStop } from '../../sh
 import type { SessionConnection, SessionViewState } from '../hooks/useSession';
 import { Alert, Spinner } from './ui';
 
+/** Render from the snapshot, but check again before a user action changes the session. */
+export interface SessionActionGuard {
+    readonly pending: boolean;
+    readonly isPending: () => boolean;
+}
+
 function stopTitle(stop: RunStop, current: boolean): string {
     if (!current) {
         return `Earlier run ${stop.kind}`;
@@ -15,12 +21,14 @@ export function RunStopNotice({
     connection,
     view,
     blocked,
+    sessionAction,
 }: {
     readonly stop: RunStop;
     readonly current: boolean;
     readonly connection: SessionConnection;
     readonly view: SessionViewState;
     readonly blocked: boolean;
+    readonly sessionAction?: SessionActionGuard;
 }): React.ReactNode {
     const active = current && !view.running;
     const tone = stop.kind === 'failed' ? 'error' : 'warning';
@@ -41,8 +49,17 @@ export function RunStopNotice({
                         className="cyber-btn cyber-btn--sm"
                         aria-label="Continue stopped session"
                         aria-busy={view.continuing === true}
-                        disabled={view.continuing === true || view.submitting || view.status !== 'live' || blocked}
+                        disabled={
+                            view.continuing === true ||
+                            view.submitting ||
+                            view.status !== 'live' ||
+                            blocked ||
+                            sessionAction?.pending
+                        }
                         onClick={() => {
+                            if (sessionAction?.isPending()) {
+                                return;
+                            }
                             // The connection retains failures inline for retry; do not also throw an unhandled event promise.
                             void connection.continueRun(stop.id).catch(() => undefined);
                         }}
@@ -71,11 +88,13 @@ export function RunStops({
     connection,
     view,
     blocked,
+    sessionAction,
     showStops = true,
 }: {
     readonly connection: SessionConnection;
     readonly view: SessionViewState;
     readonly blocked: boolean;
+    readonly sessionAction?: SessionActionGuard;
     readonly showStops?: boolean;
 }): React.ReactNode {
     const current = currentRunStop(view.runStatus);
@@ -99,6 +118,7 @@ export function RunStops({
                     connection={connection}
                     view={view}
                     blocked={blocked}
+                    sessionAction={sessionAction}
                 />
             ))}
             {showTransientError && (

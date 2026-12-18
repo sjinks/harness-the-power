@@ -15,6 +15,7 @@ import {
     type ConfirmRequest,
     type DialogRequest,
     type EditorTab,
+    type SessionAction,
     type SessionDraft,
     type TabKind,
     type TextRequest,
@@ -61,6 +62,7 @@ export class AppController {
     #modelRouterLoad = 0;
     #classifierLoad = 0;
     #sessionLoad = 0;
+    #latestSessionRefresh: { load: number; applied: Promise<boolean> } | undefined;
     #customizationLoad = 0;
     readonly #openingPrompts = new Map<string, { content: string; draft?: ComposerDraft }>();
     #lastTerminalTabId: string | undefined;
@@ -388,10 +390,30 @@ export class AppController {
     }
 
     public async refreshSessions(): Promise<void> {
+        await this.#startSessionRefresh().applied;
+    }
+
+    #startSessionRefresh(): { load: number; applied: Promise<boolean> } {
         const load = ++this.#sessionLoad;
+        const refresh = { load, applied: this.#loadSessions(load) };
+        this.#latestSessionRefresh = refresh;
+        return refresh;
+    }
+
+    async #refreshSessionsAfterAction(): Promise<void> {
+        let refresh = this.#startSessionRefresh();
+        while (!(await refresh.applied)) {
+            const latest = this.#latestSessionRefresh;
+            // Follow a newer read rather than superseding it with another request.
+            // A local reasoning update can invalidate a read without starting one.
+            refresh = latest?.load === this.#sessionLoad ? latest : this.#startSessionRefresh();
+        }
+    }
+
+    async #loadSessions(load: number): Promise<boolean> {
         const sessions = await this.api.sessions();
         if (load !== this.#sessionLoad) {
-            return;
+            return false;
         }
         const activeSessionId = this.state.activeSessionId;
         this.set((state) => {
@@ -405,6 +427,7 @@ export class AppController {
         if (active?.workspacePath) {
             void this.loadSessionEdits(active.id, active.workspacePath);
         }
+        return true;
     }
 
     #catalogWorkspacePath(): string | undefined {
@@ -753,6 +776,9 @@ export class AppController {
         modelId: string,
         effort: string | null,
     ): Promise<void> {
+        if (this.state.sessionActions.has(threadId)) {
+            return;
+        }
         await this.api.setReasoning(threadId, workspacePath, modelId, effort);
         this.#sessionLoad += 1;
         this.set((state) => ({
@@ -777,9 +803,15 @@ export class AppController {
     }
 
     public async renameSession(id: string, title: string): Promise<void> {
+        if (this.state.sessionActions.has(id)) {
+            return;
+        }
         const session = this.state.sessions.find((candidate) => candidate.id === id);
         try {
             await this.#ensureSessionWorkspace(session);
+            if (this.state.sessionActions.has(id)) {
+                return;
+            }
             const controllerId = controllerIdOf(this.state, session?.workspacePath);
             await this.api.renameSession(controllerId, id, title);
             await this.refreshSessions();
@@ -789,28 +821,46 @@ export class AppController {
     }
 
     public async setSessionDone(id: string, done: boolean): Promise<void> {
-        const session = this.state.sessions.find((candidate) => candidate.id === id);
-        try {
-            await this.#ensureSessionWorkspace(session);
-            await this.api.markDone(id, session?.workspacePath, done);
-            await this.refreshSessions();
-        } catch (error) {
-            this.fail(error, done ? 'Archiving the session' : 'Restoring the session');
-        }
+        await this.#runSessionAction(id, done ? 'archive' : 'restore', async (session) => {
+            await this.api.markDone(id, session.workspacePath, done);
+        });
     }
 
     public async deleteSession(id: string): Promise<void> {
+        await this.#runSessionAction(id, 'delete', async (session) => {
+            await this.api.deleteSession(id, session.workspacePath);
+            this.#openingPrompts.delete(id);
+        });
+    }
+
+    async #runSessionAction(
+        id: string,
+        action: SessionAction,
+        run: (session: SessionSummary) => Promise<void>,
+    ): Promise<void> {
         const session = this.state.sessions.find((candidate) => candidate.id === id);
+        if (!session || this.state.sessionActions.has(id)) {
+            return;
+        }
+        this.set((state) => ({ sessionActions: new Map(state.sessionActions).set(id, action) }));
         try {
             await this.#ensureSessionWorkspace(session);
-            await this.api.deleteSession(id, session?.workspacePath);
-            this.#openingPrompts.delete(id);
-            await this.refreshSessions();
-            if (this.state.activeSessionId === id) {
+            await run(session);
+            await this.#refreshSessionsAfterAction();
+            if (action === 'delete' && this.state.activeSessionId === id) {
                 this.selectSession();
             }
         } catch (error) {
-            this.fail(error, 'Deleting the session');
+            const operation = {
+                archive: 'Archiving the session',
+                restore: 'Restoring the session',
+                delete: 'Deleting the session',
+            }[action];
+            this.fail(error, operation);
+        } finally {
+            const sessionActions = new Map(this.state.sessionActions);
+            sessionActions.delete(id);
+            this.set({ sessionActions });
         }
     }
 

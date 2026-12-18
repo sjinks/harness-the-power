@@ -47,6 +47,9 @@ export async function runGoalCommand(
         app.toast('info', `/goal ${action} takes no arguments.`);
         return;
     }
+    if (session && args && action !== 'status' && app.state.sessionActions.has(session.threadId)) {
+        return;
+    }
     const current = session && (await app.api.goal(session.threadId, session.workspacePath));
     if (action === 'status' || (!args && current)) {
         if (current) {
@@ -72,6 +75,10 @@ export async function runGoalCommand(
         } else {
             app.toast('info', 'This conversation has no goal.');
         }
+        return;
+    }
+    // The initial read can outlive the start of an archive, restore, or delete action.
+    if (session && app.state.sessionActions.has(session.threadId)) {
         return;
     }
     if (action !== 'set' && !current) {
@@ -113,7 +120,7 @@ export async function runGoalCommand(
     }
     const created = session ? undefined : await app.newSession();
     const threadId = session?.threadId ?? created?.id;
-    if (threadId) {
+    if (threadId && !app.state.sessionActions.has(threadId)) {
         const goal = await app.api.goal(threadId, session?.workspacePath ?? created?.workspacePath, {
             action: action === 'edit' ? 'edit' : 'set',
             objective,
@@ -236,7 +243,9 @@ async function executeSessionCommand(
         }
         const snapshot = await app.api.contextSnapshot(threadId, workspacePath);
         clearCommandProgress(app, threadId);
-        void session.refreshContextWindow();
+        if (!app.state.sessionActions.has(threadId)) {
+            void session.refreshContextWindow();
+        }
         const json = `${JSON.stringify(snapshot, null, 2)}\n`;
         if (action === 'save') {
             if (await saveTranscript(`context-${threadId}.json`, json, 'json')) {
@@ -277,7 +286,9 @@ async function executeSessionCommand(
     }
     if (name === '/compact') {
         const { compacted } = await app.api.compactConversation(threadId, workspacePath);
-        await session.refreshContextWindow();
+        if (!app.state.sessionActions.has(threadId)) {
+            await session.refreshContextWindow();
+        }
         app.toast('success', compacted ? 'Conversation compacted' : 'No new context to compact');
         return;
     }
@@ -378,6 +389,13 @@ export async function runSessionCommand(
     name: (typeof SESSION_COMMANDS)[number]['id'],
     args: string,
 ): Promise<void> {
+    // Recap also reserves the conversation for model work. Snapshot and export reads do not.
+    if (
+        app.state.sessionActions.has(session.threadId) &&
+        (name === '/compact' || name === '/recap' || name === '/daybreak')
+    ) {
+        return;
+    }
     let pending = pendingCommands.get(app);
     if (!pending) {
         pending = new Set();

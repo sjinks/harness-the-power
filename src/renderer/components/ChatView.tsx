@@ -17,6 +17,7 @@ import { useStore } from '../state/store';
 import { Composer } from './Composer';
 import { ContextStatus } from './ContextStatus';
 import { Transcript } from './Transcript';
+import { sessionActionLabel } from './session-action-label';
 import { Icon, Spinner } from './ui';
 
 /** Session title that renames in place on double click. */
@@ -24,10 +25,12 @@ function SessionTitle({
     app,
     id,
     title,
+    disabled,
 }: {
     readonly app: AppController;
     readonly id: string;
     readonly title: string;
+    readonly disabled: boolean;
 }): React.ReactNode {
     const [editing, setEditing] = useState(false);
     const [value, setValue] = useState(title);
@@ -50,7 +53,7 @@ function SessionTitle({
                 onSubmit={(event) => {
                     event.preventDefault();
                     setEditing(false);
-                    if (value.trim() && value.trim() !== title) {
+                    if (!app.state.sessionActions.has(id) && value.trim() && value.trim() !== title) {
                         void app.renameSession(id, value.trim());
                     }
                 }}
@@ -60,6 +63,7 @@ function SessionTitle({
                     className="cyber-input cyber-input--sm"
                     value={value}
                     aria-label="Session title"
+                    disabled={disabled}
                     onChange={(event) => setValue(event.target.value)}
                     onBlur={() => setEditing(false)}
                     onKeyDown={(event) => {
@@ -76,8 +80,13 @@ function SessionTitle({
         <button
             type="button"
             className="htp-title"
-            title={`${title} · double-click to rename`}
-            onDoubleClick={() => setEditing(true)}
+            title={disabled ? title : `${title} · double-click to rename`}
+            disabled={disabled}
+            onDoubleClick={() => {
+                if (!app.state.sessionActions.has(id)) {
+                    setEditing(true);
+                }
+            }}
         >
             {title}
         </button>
@@ -161,6 +170,7 @@ function SessionPane({
             }),
     );
     const view = useStore(connection.view);
+    const action = state.sessionActions.get(session.id);
     const [openingMessage] = useState(() => {
         const content = app.openingPrompt(session.id);
         return content ? pendingUserMessage('pending-opening', content) : undefined;
@@ -178,7 +188,12 @@ function SessionPane({
 
     useEffect(() => {
         const scope = contextScope(session.workspacePath, session.id);
-        if (view.status === 'live' && !app.state.composerSubmissions.has(scope)) {
+        if (
+            view.status === 'live' &&
+            !action &&
+            !app.state.sessionActions.has(session.id) &&
+            !app.state.composerSubmissions.has(scope)
+        ) {
             const opening = app.takeOpeningPrompt(session.id);
             if (opening) {
                 const request = beginComposerSubmission(app, scope);
@@ -200,7 +215,7 @@ function SessionPane({
                     .finally(() => finishComposerSubmission(app, scope, request));
             }
         }
-    }, [app, connection, openingMessage, session.id, session.workspacePath, view.status]);
+    }, [action, app, connection, openingMessage, session.id, session.workspacePath, view.status]);
 
     // Escape stops a running agent, as in the VS Code Agents window. The conversation has to be the one on screen,
     // and nothing nearer may have taken the key: a menu or the `/` commands that closed on it closed on that key.
@@ -209,6 +224,7 @@ function SessionPane({
             if (
                 event.key !== 'Escape' ||
                 event.defaultPrevented ||
+                app.state.sessionActions.has(session.id) ||
                 !(connection.view.state.running || connection.view.state.submitting) ||
                 !pane.current?.checkVisibility() ||
                 document.activeElement instanceof HTMLInputElement
@@ -219,7 +235,7 @@ function SessionPane({
         };
         window.addEventListener('keydown', onKeyDown);
         return (): void => window.removeEventListener('keydown', onKeyDown);
-    }, [connection, app]);
+    }, [connection, app, session.id]);
 
     const workspace = state.workspaces.find((candidate) => candidate.path === session.workspacePath);
     const stop = currentRunStop(view.runStatus);
@@ -236,7 +252,7 @@ function SessionPane({
     return (
         <div className="htp-chat" ref={pane}>
             <header className="htp-chat__header">
-                {running ? (
+                {running || action ? (
                     <Spinner />
                 ) : (
                     <Icon
@@ -246,7 +262,7 @@ function SessionPane({
                     />
                 )}
                 <div className="htp-chat__identity">
-                    <SessionTitle app={app} id={session.id} title={session.title} />
+                    <SessionTitle app={app} id={session.id} title={session.title} disabled={action !== undefined} />
                     {workspace && (
                         <span className="htp-chat__workspace" title={workspace.path}>
                             <Icon name="folder" size={13} />
@@ -259,7 +275,10 @@ function SessionPane({
                         </span>
                     )}
                 </div>
-                {!running && stop && (
+                <span role="status" className="htp-text-muted">
+                    {action && sessionActionLabel[action]}
+                </span>
+                {!action && !running && stop && (
                     <span className="cyber-badge cyber-badge--sm" role="status" title={stop.reason}>
                         {stop.kind}
                     </span>

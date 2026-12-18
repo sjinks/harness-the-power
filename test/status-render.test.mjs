@@ -20,7 +20,7 @@ for (const [phase, expected] of [
     ['failed', 'Compaction failed'],
 ]) {
     test(`context status renders ${phase}`, () => {
-        const store = { state: { commandProgress: new Map() }, subscribe: () => () => {} };
+        const store = { state: { commandProgress: new Map(), sessionActions: new Map() }, subscribe: () => () => {} };
         const html = renderToStaticMarkup(
             createElement(ContextStatus, {
                 app: { store },

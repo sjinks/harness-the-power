@@ -12,13 +12,179 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const profile = mkdtempSync(join(tmpdir(), 'htp-sidebar-layout-'));
 app.setPath('userData', profile);
 
+const focusFixture = `
+import { act, createElement, Fragment } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Dialog } from '/src/renderer/components/Dialog.tsx';
+import { Sidebar } from '/src/renderer/components/Sidebar.tsx';
+import { AppController } from '/src/renderer/state/controller.ts';
+import { useStore } from '/src/renderer/state/store.ts';
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+const root = createRoot(document.querySelector('main'));
+const session = { id: 'session', title: 'Focus test', status: 'idle', updatedAt: '2026-01-01T00:00:00.000Z' };
+let response;
+function waitForResponse() {
+    response = Promise.withResolvers();
+    return response.promise;
+}
+
+// Delay only the runtime response. The controller and dialog still drive the real pending and confirmation states.
+class TestController extends AppController {
+    sessions = [session];
+    get api() {
+        return {
+            sessions: async () => this.sessions,
+            markDone: async (_id, _path, done) => {
+                await waitForResponse();
+                this.sessions = [{ ...session, done }];
+            },
+            deleteSession: async () => {
+                await waitForResponse();
+                this.sessions = [];
+            },
+        };
+    }
+}
+
+function Fixture({ controller }) {
+    const { dialogs } = useStore(controller.store);
+    return createElement(Fragment, null,
+        createElement(Sidebar, { app: controller }),
+        createElement('button', { id: 'elsewhere' }, 'Elsewhere'),
+        dialogs[0] && createElement(Dialog, {
+            request: dialogs[0],
+            onAnswer: (answer) => controller.answerDialog(answer),
+        }),
+    );
+}
+
+let scenario = 0;
+const trigger = '[title="Session actions"]';
+export const mount = (done = false) => act(() => {
+    const controller = new TestController();
+    controller.sessions = [{ ...session, done }];
+    controller.set({ phase: 'ready', sessions: controller.sessions });
+    root.render(createElement(Fixture, { key: ++scenario, controller }));
+});
+export const click = (selector) => act(() => {
+    const button = document.querySelector(selector);
+    button.focus();
+    button.click();
+});
+export const choose = (label) => act(() => {
+    const item = [...document.querySelectorAll('[role="menuitem"]')]
+        .find((button) => button.textContent.trim() === label);
+    item.focus();
+    item.click();
+});
+export const escape = () => act(() => {
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+});
+export const settle = (success = true) => act(() => {
+    if (success) {
+        response.resolve();
+    } else {
+        response.reject(new Error('Test runtime rejected the action'));
+    }
+});
+export const read = () => {
+    const row = document.querySelector('[role="treeitem"]');
+    const focused = document.activeElement;
+    return {
+        focus: focused.getAttribute('aria-label') || focused.title || focused.textContent.trim(),
+        bodyFocused: focused === document.body,
+        pending: row?.querySelector('[role="status"]')?.textContent ?? null,
+        triggerVisible: Boolean(row?.querySelector(trigger)),
+        rowVisible: Boolean(row),
+        rowFocused: Boolean(row && focused === row),
+    };
+};
+`;
+
+async function verifySessionActionFocus(window, server) {
+    await server.listen();
+    await window.loadURL(server.resolvedUrls.local[0]);
+    const execute = (source) => window.webContents.executeJavaScript(source);
+    const read = () => execute('fixture.read()');
+    const openMenu = () => execute(`fixture.click('[title="Session actions"]')`);
+    await execute(`import('/__sidebar-focus.js').then((fixture) => { window.fixture = fixture; })`);
+
+    await execute('fixture.mount()');
+    await openMenu();
+    await execute(`fixture.choose('Mark as done')`);
+    let view = await read();
+    assert.equal(view.pending, 'Marking as done…');
+    assert.equal(view.triggerVisible, false);
+    assert.equal(view.bodyFocused, false, 'the open menu hands off focus when its trigger disappears');
+    assert.equal(view.focus, 'Filter sessions');
+    await execute('fixture.settle()');
+    view = await read();
+    assert.equal(view.rowVisible, false, 'archiving moves the row out of Chats');
+    assert.equal(view.focus, 'Filter sessions', 'the fallback survives reparenting into collapsed Done');
+
+    await execute('fixture.mount()');
+    await openMenu();
+    await execute(`fixture.choose('Mark as done')`);
+    await execute('fixture.settle(false)');
+    view = await read();
+    assert.equal(view.triggerVisible, true, 'a failed action restores the row menu');
+    assert.equal(view.focus, 'Filter sessions', 'a failed action leaves a usable focus target');
+
+    await execute('fixture.mount(true)');
+    await execute(`fixture.click('[aria-expanded="false"]')`);
+    await openMenu();
+    await execute(`fixture.choose('Move back to chats')`);
+    assert.equal((await read()).focus, 'Filter sessions', 'restoring from Done uses the same durable fallback');
+    await execute('fixture.settle()');
+    assert.equal((await read()).focus, 'Filter sessions', 'the fallback survives reparenting into Chats');
+
+    await execute('fixture.mount()');
+    await openMenu();
+    await execute(`fixture.choose('Delete')`);
+    assert.equal(await execute(`document.activeElement.textContent.trim()`), 'Delete', 'confirmation owns focus');
+    await execute('fixture.escape()');
+    view = await read();
+    assert.equal(view.rowFocused, true, 'canceling returns focus to the session');
+    assert.equal(view.triggerVisible, true);
+
+    await openMenu();
+    await execute(`fixture.choose('Delete')`);
+    await execute(`fixture.click('[role="alertdialog"] button:last-child')`);
+    view = await read();
+    assert.equal(view.pending, 'Deleting…');
+    assert.equal(view.focus, 'Filter sessions', 'confirmed deletion hands off dialog focus');
+    await execute(`document.querySelector('#elsewhere').focus()`);
+    await execute('fixture.settle()');
+    view = await read();
+    assert.equal(view.rowVisible, false);
+    assert.equal(view.focus, 'Elsewhere', 'deletion completion does not reclaim focus');
+    console.log('PASS: Sidebar session actions preserve focus without reclaiming it on completion');
+}
+
 async function run() {
     await app.whenReady();
     const { createServer } = await import('vite');
     const server = await createServer({
         configFile: false,
-        server: { middlewareMode: true, hmr: false },
         appType: 'custom',
+        server: { host: '127.0.0.1', port: 0, hmr: false },
+        plugins: [
+            {
+                name: 'sidebar-focus-fixture',
+                resolveId: (id) => (id === '/__sidebar-focus.js' ? '\0sidebar-focus.js' : undefined),
+                load: (id) => (id === '\0sidebar-focus.js' ? focusFixture : undefined),
+                configureServer(server) {
+                    server.middlewares.use('/', (request, response, next) => {
+                        if (request.url !== '/') {
+                            return next();
+                        }
+                        response.setHeader('Content-Type', 'text/html');
+                        response.end('<!doctype html><main></main>');
+                    });
+                },
+            },
+        ],
     });
     const window = new BrowserWindow({ show: false, width: 800, height: 600 });
     try {
@@ -147,6 +313,7 @@ async function run() {
             assert.ok(time.iconInset >= 8, `the session icon clears the accent border at ${time.width}px`);
         }
         console.log('PASS: workspace headers and session timestamps fit at 220, 260, and 400 pixels');
+        await verifySessionActionFocus(window, server);
     } finally {
         window.destroy();
         await server.close();

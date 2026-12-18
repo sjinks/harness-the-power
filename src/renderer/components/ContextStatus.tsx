@@ -22,9 +22,16 @@ export function ContextStatus({
     readonly view: SessionViewState;
     readonly settings: AppSettings | null;
 }): React.ReactNode {
+    const state = useStore(app.store);
+    const actionPending = state.sessionActions.has(connection.threadId);
+
     useEffect(() => {
-        void connection.refreshContextWindow();
+        if (!actionPending && !app.state.sessionActions.has(connection.threadId)) {
+            void connection.refreshContextWindow();
+        }
     }, [
+        actionPending,
+        app,
         connection,
         settings?.compactionContextTokens,
         settings?.workingContextTokens,
@@ -41,7 +48,6 @@ export function ContextStatus({
         settings?.compactionCodexMaxTokens,
         settings?.compactionCodexKeepUserTokens,
     ]);
-    const state = useStore(app.store);
     const contextProgress = SESSION_COMMANDS.find((command) => command.id === '/context')!.progress;
     const loading = state.commandProgress.get(connection.threadId) === contextProgress;
     const usage = view.contextWindow;
@@ -108,8 +114,11 @@ export function ContextStatus({
                 title={title}
                 aria-label={loading ? 'Reading retained context' : 'Inspect context window usage'}
                 aria-busy={loading}
-                disabled={state.commandProgress.has(connection.threadId)}
+                disabled={actionPending || state.commandProgress.has(connection.threadId)}
                 onClick={() => {
+                    if (app.state.sessionActions.has(connection.threadId)) {
+                        return;
+                    }
                     runSessionCommand(app, connection, '/context', '').catch((error: unknown) =>
                         app.fail(error, 'Reading context'),
                     );
