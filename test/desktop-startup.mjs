@@ -1415,16 +1415,29 @@ try {
     );
     const promptInput = 'textarea[aria-label="Base system prompt"]';
     const systemPrompt = 'Desktop system prompt fixture.';
+    const promptActions = '.htp-system-prompt > .htp-row > button';
+    const clickPromptAction = async (label) => {
+        await waitFor(`the ${label} button to be enabled`, () =>
+            evaluate(`(() => {
+                const button = [...document.querySelectorAll(${JSON.stringify(promptActions)})]
+                    .find((candidate) => candidate.textContent.trim() === ${JSON.stringify(label)});
+                if (!button || button.disabled) return false;
+                button.scrollIntoView({ block: 'center' });
+                return true;
+            })()`),
+        );
+        await click(promptActions, label);
+    };
     await evaluate(`document.querySelector(${JSON.stringify(promptInput)}).scrollIntoView({ block: 'center' })`);
     await click(promptInput);
     await press('a', 'KeyA', 65, primaryModifier);
     await type(systemPrompt);
-    await click('.htp-system-prompt button', 'Save prompt');
+    await clickPromptAction('Save prompt');
     await waitFor(
         'the base system prompt to save',
         async () => (await persistedSettings()).systemPrompt === systemPrompt,
     );
-    await click('.htp-system-prompt button', 'Restore default');
+    await clickPromptAction('Restore default');
     await waitFor(
         'the default system prompt to be restored',
         async () => (await persistedSettings()).systemPrompt === null,
