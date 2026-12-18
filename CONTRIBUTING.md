@@ -37,7 +37,7 @@ running local services. Test helpers configure mock runtimes explicitly; avoid g
 would change tests for unavailable/real-provider behavior.
 
 `build:node`, `dev:node`, and the development launcher apply a compatibility patch to the locked
-`@mastra/memory` 1.44.0 before compiling or starting the runtime: native observation commits must
+`@mastra/memory` 1.45.0 before compiling or starting the runtime: native observation commits must
 carry forward omitted continuation hints, including when a snapshot-only cycle skips the Observer. The patch
 validates both shipped module formats before writing, is idempotent, and stops on an unknown version or layout.
 When updating that dependency, verify `test/observation-skills-native.test.mjs` against the unpatched SDK before
