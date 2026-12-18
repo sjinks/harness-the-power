@@ -271,7 +271,7 @@ export class GoalProgress {
         return createTool({
             id: TOOL.taskCheckpoint,
             description:
-                'Attach progress metadata to an existing native task in the current goal. Task statuses and notes are claims, not proof of completion. Use evidence IDs from the runtime checkpoint; never invent them. This does not change task status, complete the goal, grant permissions, or resume work.',
+                'Available only while the main conversation has an active goal. Attach progress metadata to an existing native task in that goal. Task statuses and notes are claims, not proof of completion. Use evidence IDs from the runtime checkpoint; never invent them. This does not change task status, complete the goal, grant permissions, or resume work.',
             inputSchema: z.object({
                 taskId: z.string().min(1).max(256),
                 required: z
@@ -409,8 +409,10 @@ export class GoalProgressProcessor implements Processor {
         args.requestContext?.delete(GOAL_RECOVERY_CONTEXT);
         const threadId = mainThread(args.requestContext);
         args.state.goalKey = undefined;
+        let activeGoal = false;
         if (threadId) {
             const checkpoint = await this.#progress.read(threadId);
+            activeGoal = checkpoint?.goalStatus === 'active';
             if (checkpoint && checkpoint.goalStatus !== 'done') {
                 const state = args.state;
                 state.goalKey = checkpoint.goalKey;
@@ -421,6 +423,14 @@ export class GoalProgressProcessor implements Processor {
                     args.requestContext?.set(TASKS_REQUEST_CONTEXT_KEY, []);
                 }
             }
+        }
+        if (!activeGoal && args.tools && Object.hasOwn(args.tools, TOOL.taskCheckpoint)) {
+            return {
+                messageList: args.messageList,
+                activeTools: (args.activeTools ?? Object.keys(args.tools)).filter(
+                    (tool) => tool !== TOOL.taskCheckpoint,
+                ),
+            };
         }
         return args.messageList;
     }

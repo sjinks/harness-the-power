@@ -1,5 +1,4 @@
-// End-to-end tests of the Tools tab's data: the listing of what each mode and custom agent is given must be what a
-// real run in that mode is offered, which the scripted model reports through the `[mock:tools]` scenario.
+// Compare the Tools tab's mode inventory with the tools a real run receives, as reported by `[mock:tools]`.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -82,7 +81,7 @@ describe('the tools of the modes', () => {
         assert.ok(!offered.includes('update_memory'));
     });
 
-    it('is what a run in each mode is offered', async () => {
+    it('lists mode tools and matches what runs without a goal are offered', async () => {
         const result = await listing();
         assert.equal(result.ok, true, JSON.stringify(result));
         const modes = result.modes.map((mode) => mode.modeId);
@@ -105,6 +104,14 @@ describe('the tools of the modes', () => {
             result.modes.filter((mode) => mode.isDefault).map((mode) => mode.modeId),
             ['build'],
         );
+        assert.deepEqual(
+            result.modes
+                .filter((mode) => mode.tools.some((tool) => tool.name === 'task_checkpoint'))
+                .map((mode) => mode.modeId)
+                .sort(),
+            ['agent:picky', 'build', 'plan'],
+            'only modes that allow task_checkpoint list it in their inventory',
+        );
 
         for (const mode of result.modes) {
             const session = await runtime.call('POST', '/htp/sessions', {
@@ -114,9 +121,12 @@ describe('the tools of the modes', () => {
             });
             const offered = (await answerOf(session, '[mock:tools]')).split('\n').filter(Boolean);
             assert.deepEqual(
-                [...mode.tools.map((tool) => tool.name)].sort(),
                 offered,
-                `the tools listed for ${mode.modeId} are those a run in it is offered`,
+                mode.tools
+                    .map((tool) => tool.name)
+                    .filter((name) => name !== 'task_checkpoint')
+                    .sort(),
+                `a run without a goal in ${mode.modeId} is offered its mode tools except task_checkpoint`,
             );
         }
     });
@@ -198,6 +208,7 @@ describe('the tools of the modes', () => {
             });
         }
         assert.match(tool('build', 'view').description, /^Read a file/);
+        assert.match(tool('build', 'task_checkpoint').description, /Available only while .* has an active goal/);
     });
 
     it('names the tools a mode leaves out, and why', async () => {
