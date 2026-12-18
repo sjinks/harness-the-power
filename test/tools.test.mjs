@@ -82,7 +82,7 @@ describe('the tools of the modes', () => {
         assert.ok(!offered.includes('update_memory'));
     });
 
-    it('is what a run in each mode is offered', async () => {
+    it('lists mode tools and matches what runs without a goal are offered', async () => {
         const result = await listing();
         assert.equal(result.ok, true, JSON.stringify(result));
         const modes = result.modes.map((mode) => mode.modeId);
@@ -105,6 +105,10 @@ describe('the tools of the modes', () => {
             result.modes.filter((mode) => mode.isDefault).map((mode) => mode.modeId),
             ['build'],
         );
+        assert.ok(
+            result.modes.find((mode) => mode.modeId === 'build').tools.some((tool) => tool.name === 'task_checkpoint'),
+            'the mode inventory includes the checkpoint tool for runs with an active goal',
+        );
 
         for (const mode of result.modes) {
             const session = await runtime.call('POST', '/htp/sessions', {
@@ -114,9 +118,12 @@ describe('the tools of the modes', () => {
             });
             const offered = (await answerOf(session, '[mock:tools]')).split('\n').filter(Boolean);
             assert.deepEqual(
-                [...mode.tools.map((tool) => tool.name)].sort(),
                 offered,
-                `the tools listed for ${mode.modeId} are those a run in it is offered`,
+                mode.tools
+                    .map((tool) => tool.name)
+                    .filter((name) => name !== 'task_checkpoint')
+                    .sort(),
+                `a run without a goal in ${mode.modeId} is offered its mode tools except task_checkpoint`,
             );
         }
     });
