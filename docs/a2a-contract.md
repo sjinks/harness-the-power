@@ -54,6 +54,13 @@
 - Idempotency: not-idempotent — repeated issuance creates a distinct revocable caller; configuration and revocation themselves are idempotent.
 - Side effects: persisted configuration and hashed caller credentials. Revocation blocks later requests, but does not silently cancel previously accepted tasks.
 
+### Unavailable storage and explicit reset
+
+- If A2A storage cannot initialize, local conversation deletion remains blocked even when A2A is disabled: copied remote output cannot be safely redacted without the ledger. Repair storage and retry configuration, or explicitly confirm a storage reset in local A2A settings.
+- Reset requires local runtime authentication and the exact confirmation `RESET A2A STORAGE`. It archives `a2a.db-wal`, `a2a.db-shm`, then `a2a.db` under a new `a2a-reset-*` directory in the runtime data directory, and initializes fresh, disabled A2A storage. Local conversations are not removed; old A2A publications, credentials, tasks, and deduplication records are not imported.
+- Archives are retained, including empty directories from failed attempts. A partial archival failure may leave some files in one archive and the remaining files in the runtime data directory; an explicitly confirmed retry creates another archive, so files from one original database may span multiple directories. Retention preserves recovery evidence rather than automatically deleting it. Preserve all related archives together for manual inspection; no automatic archive cleanup or restoration is performed.
+- If fresh service initialization fails after archival, reset returns HTTP 503 and A2A storage remains unavailable, with conversation deletion still blocked. Already archived files remain archived. Repair the initialization failure and retry configuration or explicitly confirm another reset; neither path automatically restores the old database.
+
 ### Publication binding behavior
 
 - Legacy persisted publications without `internalAgentId` keep workspace-default behavior; no migration or implicit binding is applied.

@@ -506,6 +506,53 @@ test('configuration after partial archival cannot initialize a fresh database be
     assert.equal(reset.enabled, false);
 });
 
+test('initialization failure after reset archival preserves archived files and allows recovery', async (t) => {
+    const f = await fixture(t);
+    const database = join(f.options.dataDir, 'a2a.db');
+    await writeFile(database, 'not a sqlite database');
+    const listener = await f.recoverable();
+    await writeFile(`${database}-wal`, 'old wal');
+    await writeFile(`${database}-shm`, 'old shm');
+
+    // Fail only fresh service initialization, leaving archival and later SQLite recovery real.
+    const fault = t.mock.method(A2aService, 'create', async () => {
+        throw new Error('Fresh storage initialization unavailable');
+    });
+    try {
+        await assert.rejects(listener.resetStorage({ confirmation: 'RESET A2A STORAGE' }), { status: 503 });
+        const failed = await listener.status();
+        assert.equal(failed.storageUnavailable, true);
+        assert.equal(failed.status, 'error');
+        assert.equal(failed.enabled, false);
+        assert.equal(failed.url, null);
+        await assert.rejects(readFile(database), { code: 'ENOENT' });
+
+        const archives = (await readdir(f.options.dataDir)).filter((name) => name.startsWith('a2a-reset-'));
+        assert.equal(archives.length, 1);
+        const archive = join(f.options.dataDir, archives[0]);
+        for (const [filename, expected] of [
+            ['a2a.db', 'not a sqlite database'],
+            ['a2a.db-wal', 'old wal'],
+            ['a2a.db-shm', 'old shm'],
+        ]) {
+            assert.equal(await readFile(join(archive, filename), 'utf8'), expected);
+            await assert.rejects(readFile(join(f.options.dataDir, filename)), { code: 'ENOENT' });
+        }
+    } finally {
+        fault.mock.restore();
+    }
+
+    const recovered = await listener.configure({ enabled: false, requireAuthentication: true });
+    assert.equal(recovered.status, 'off');
+    assert.equal(recovered.enabled, false);
+    assert.notEqual(recovered.storageUnavailable, true);
+    assert.deepEqual(recovered.publications, []);
+    assert.deepEqual(recovered.callers, []);
+    const archives = (await readdir(f.options.dataDir)).filter((name) => name.startsWith('a2a-reset-'));
+    assert.equal(archives.length, 1);
+    assert.equal(await readFile(join(f.options.dataDir, archives[0], 'a2a.db'), 'utf8'), 'not a sqlite database');
+});
+
 // A failed factory still returns an owner whose close is safe without successful recovery.
 test('unavailable listener closes once and rejects late recovery', async (t) => {
     const f = await fixture(t);
