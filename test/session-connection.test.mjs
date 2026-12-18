@@ -227,41 +227,42 @@ async function openQuestion(t) {
     return { connection, messages, session };
 }
 
-test('answering a question refreshes its saved invocation state', async (t) => {
-    const { connection, messages, session } = await openQuestion(t);
-    session.respondToToolSuspension = async () => {
-        messages[0] = invocationMessage('assistant-question', 'result', 'User answered: Amber');
-        return { ok: true };
-    };
+for (const [ack, expected] of [
+    [{ ok: true }, 'sent'],
+    [{ ok: false, reason: 'no_pending_suspension' }, 'unavailable'],
+    [{ ok: false, reason: 'not_pending' }, 'unavailable'],
+]) {
+    test(
+        `a question response reports ${ack.reason ?? 'acceptance'} before history loads`,
+        { timeout: 3000 },
+        async (t) => {
+            const { connection, session } = await openQuestion(t);
+            const history = Promise.withResolvers();
+            session.respondToToolSuspension = async () => ack;
+            session.listMessages = () => history.promise;
+            const updated = Promise.withResolvers();
+            t.after(connection.view.subscribe(() => updated.resolve()));
 
-    await connection.respond('question-1', 'Amber');
-
-    assert.equal(
-        connection.view.state.messages[0].content.parts[0].toolInvocation.state,
-        'result',
-        'the saved invocation reaches its terminal result after the answer is accepted',
+            assert.equal(await connection.respond('question-1', 'Amber'), expected);
+            assert.equal(connection.view.state.liveMessages[0].content.parts[0].toolInvocation.state, 'call');
+            history.resolve({
+                messages: [invocationMessage('assistant-question', 'result', 'User answered: Amber')],
+            });
+            await updated.promise;
+            for (const messages of [connection.view.state.messages, connection.view.state.liveMessages]) {
+                assert.equal(messages[0].content.parts[0].toolInvocation.state, 'result');
+            }
+        },
     );
-    assert.equal(
-        connection.view.state.liveMessages[0].content.parts[0].toolInvocation.state,
-        'result',
-        'the matching live copy no longer renders as running',
-    );
-});
-
-for (const reason of ['no_pending_suspension', 'not_pending']) {
-    test(`a rejected question response reports ${reason} without refreshing history`, async (t) => {
-        const { connection, session } = await openQuestion(t);
-        session.respondToToolSuspension = async () => ({ ok: false, reason });
-        let refreshed = false;
-        session.listMessages = async () => {
-            refreshed = true;
-            return { messages: [] };
-        };
-
-        await assert.rejects(connection.respond('question-1', 'Amber'), { message: new RegExp(reason) });
-        assert.equal(refreshed, false);
-    });
 }
+
+test('a rejection without a reason reports a submission error', async (t) => {
+    const { connection, session } = await openQuestion(t);
+    session.respondToToolSuspension = async () => ({ ok: false });
+    await assert.rejects(connection.respond('question-1', 'Amber'), {
+        message: 'The server could not accept the response.',
+    });
+});
 
 test('an accepted question response stays successful when refreshing history fails', async (t) => {
     const { connection, session } = await openQuestion(t);
@@ -271,7 +272,7 @@ test('an accepted question response stays successful when refreshing history fai
     };
     const before = connection.view.state;
 
-    await connection.respond('question-1', 'Amber');
+    assert.equal(await connection.respond('question-1', 'Amber'), 'sent');
 
     assert.equal(connection.view.state, before);
 });
