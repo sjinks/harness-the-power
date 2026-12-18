@@ -36,7 +36,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             }
         }
     });
-    const reasoningModel = 'chatgpt/gpt-5';
+    const reasoningModel = 'chatgpt/gpt-5.1';
     const otherModel = 'chatgpt/gpt-4o';
     const requests = [];
     const sessionIds = [];
@@ -64,7 +64,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         if (target.href === 'https://api.openai.com/v1/models') {
             return Response.json({
                 models: [
-                    { slug: 'gpt-5', display_name: 'GPT-5', visibility: 'list' },
+                    { slug: 'gpt-5.1', display_name: 'GPT-5.1', visibility: 'list' },
                     { slug: 'gpt-4o', display_name: 'GPT-4o', visibility: 'list' },
                     { slug: 'gpt-6-sol', display_name: 'GPT-6 Sol', visibility: 'list' },
                 ],
@@ -82,7 +82,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                     id: 'fc_models',
                     call_id: 'call_models',
                     name: 'list_subagent_models',
-                    arguments: JSON.stringify({ query: 'chatgpt/gpt-5' }),
+                    arguments: JSON.stringify({ query: 'chatgpt/gpt-5.1' }),
                 };
                 return streamed([
                     { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
@@ -205,7 +205,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                     env: ['OPENAI_API_KEY'],
                     npm: '@ai-sdk/openai',
                     api: 'https://api.openai.com/v1',
-                    models: { 'gpt-5': {}, 'gpt-6-sol': {} },
+                    models: { 'gpt-5.1': {}, 'gpt-6-sol': {} },
                 },
                 anthropic: {
                     env: ['ANTHROPIC_API_KEY'],
@@ -221,7 +221,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 'zai-coding-plan': {
                     env: ['ZHIPU_API_KEY'],
                     api: 'https://api.z.ai/api/coding/paas/v4',
-                    models: { 'glm-5.2': {} },
+                    models: { 'glm-5.3': {} },
                 },
                 google: {
                     env: ['GOOGLE_API_KEY'],
@@ -261,7 +261,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
 
     const { models } = await (await call('models')).json();
     assert.deepEqual(models.find(({ id }) => id === reasoningModel)?.reasoningEfforts, [
-        'minimal',
+        'none',
         'low',
         'medium',
         'high',
@@ -278,7 +278,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
 
     const response = await call('sessions', 'POST', {
         modelId: reasoningModel,
-        reasoning: { modelId: reasoningModel, effort: 'minimal' },
+        reasoning: { modelId: reasoningModel, effort: 'low' },
     });
     assert.equal(response.status, 200);
     const created = await response.json();
@@ -314,7 +314,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         .find(({ toolInvocation }) => toolInvocation?.toolCallId === 'call_models')?.toolInvocation.result;
     assert.equal(discovery.currentModelId, reasoningModel);
     assert.deepEqual(discovery.models.find(({ id }) => id === reasoningModel)?.reasoningEfforts, [
-        'minimal',
+        'none',
         'low',
         'medium',
         'high',
@@ -331,7 +331,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     assert.equal(invalidModel.isError, true);
     assert.match(invalidModel.content, /provider-qualified ID/);
 
-    await send('First fixture prompt', 'gpt-5', 'minimal');
+    await send('First fixture prompt', 'gpt-5.1', 'low');
     const change = (modelId, effort) => call(`sessions/${created.id}/reasoning`, 'PUT', { modelId, effort });
     assert.equal((await change(reasoningModel, 'high')).status, 200);
     assert.equal((await change(reasoningModel, 'xhigh')).status, 400);
@@ -341,7 +341,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         modelId: reasoningModel,
         effort: 'high',
     });
-    await send('Resumed fixture prompt', 'gpt-5', 'high');
+    await send('Resumed fixture prompt', 'gpt-5.1', 'high');
 
     for (const kind of ['fresh', 'forked', 'allowlisted']) {
         await context.test(`${kind} subagent uses the requested effort and stores its own token usage`, async () => {
@@ -376,7 +376,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                         role === 'user' && JSON.stringify(content).includes(`Reasoning fixture assignment for ${kind}`),
                 ),
             );
-            assert.equal(delegated?.model, 'gpt-5');
+            assert.equal(delegated?.model, 'gpt-5.1');
             assert.equal(delegated?.reasoning?.effort, 'low');
             assert.equal(sent[0].reasoning?.effort, 'high');
             assert.equal(sent.at(-1).reasoning?.effort, 'high');
@@ -430,7 +430,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             );
         const result = await delegationResult('forked-fallback');
         assert.equal(result?.isError, false, result?.content);
-        assert.equal(delegated?.model, 'gpt-5');
+        assert.equal(delegated?.model, 'gpt-5.1');
         assert.equal(result.subagentUsage?.modelId, reasoningModel);
     });
 
@@ -440,9 +440,9 @@ test('saved reasoning effort governs the actual provider requests', async (conte
 
     await session.model.switch(reasoningModel);
     assert.equal((await change(reasoningModel, null)).status, 200);
-    await send('Default effort fixture prompt', 'gpt-5', undefined);
+    await send('Default effort fixture prompt', 'gpt-5.1', undefined);
 
-    for (const modelId of ['openai/gpt-5', 'anthropic/claude-sonnet-4-6']) {
+    for (const modelId of ['openai/gpt-5.1', 'anthropic/claude-sonnet-4-6']) {
         await context.test(`${modelId} receives the saved effort in its native request`, async () => {
             await session.model.switch(modelId);
             assert.equal((await change(modelId, 'medium')).status, 200);
@@ -462,7 +462,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     for (const [modelId, effort, expected] of [
         ['zai/glm-4.7', 'disabled', { thinking: { type: 'disabled' } }],
         ['zai/glm-5.3', 'max', { reasoning_effort: 'max' }],
-        ['zai-coding-plan/glm-5.2', 'disabled', { thinking: { type: 'disabled' } }],
+        ['zai-coding-plan/glm-5.3', 'high', { reasoning_effort: 'high' }],
         ['deepseek/deepseek-v4-pro', 'low', { reasoning_effort: 'low' }],
         ['deepseek/deepseek-v4-pro', 'disabled', { thinking: { type: 'disabled' } }],
         ['openrouter/z-ai/glm-5.3', 'high', { reasoning: { effort: 'high' } }],

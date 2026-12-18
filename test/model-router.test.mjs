@@ -19,7 +19,7 @@ description: Everyday requests
 guidance: Prefer the route suited to the actual task.
 routes:
   - name: implementation
-    model: [openai/gpt-5.2, openai/gpt-5]
+    model: [openai/gpt-5.2, openai/gpt-5.1]
     effort: high
     when: Multi-step implementations.
     examples: [Refactor a module.]
@@ -60,7 +60,7 @@ test('discovery reads actual YAML, derives ID from filename, normalizes models a
         routes: [
             {
                 name: 'implementation',
-                models: ['openai/gpt-5.2', 'openai/gpt-5'],
+                models: ['openai/gpt-5.2', 'openai/gpt-5.1'],
                 effort: 'high',
                 when: 'Multi-step implementations.',
                 examples: ['Refactor a module.'],
@@ -75,13 +75,13 @@ test('invalid files are excluded and diagnosed individually, while valid unavail
     const sources = await fixture(context);
     const excessiveRoutes = Array.from(
         { length: 11 },
-        (_, i) => `  - name: route-${i}\n    model: openai/gpt-5\n    when: Example ${i}`,
+        (_, i) => `  - name: route-${i}\n    model: openai/gpt-5.1\n    when: Example ${i}`,
     ).join('\n');
     const malformed = [
         ['bad-yaml', 'routes: [', /Cannot read model router/],
         ['version', validYaml.replace('version: 1', 'version: 2'), /version:/],
         ['switching', validYaml.replace('version: 1', 'version: 1\nswitching: automatic'), /switching:/],
-        ['empty-models', validYaml.replace('[openai/gpt-5.2, openai/gpt-5]', '[]'), /routes\.0\.model/],
+        ['empty-models', validYaml.replace('[openai/gpt-5.2, openai/gpt-5.1]', '[]'), /routes\.0\.model/],
         ['duplicate-names', validYaml.replace('name: quick', 'name: implementation'), /Duplicate route name/],
         ['missing-when', validYaml.replace('    when: Simple questions.\n', ''), /Required for multiple routes/],
         ['blank-when', validYaml.replace('when: Simple questions.', 'when: " "'), /Required for multiple routes/],
@@ -119,7 +119,7 @@ test('discovery accepts exactly ten routes and empty optional text in a single-r
     const sources = await fixture(context);
     const tenRoutes = Array.from(
         { length: 10 },
-        (_, i) => `  - name: route-${i}\n    model: openai/gpt-5\n    when: Example ${i}`,
+        (_, i) => `  - name: route-${i}\n    model: openai/gpt-5.1\n    when: Example ${i}`,
     ).join('\n');
     await writeFile(
         join(sources.agentsDir, 'ten.model-router.yaml'),
@@ -127,7 +127,7 @@ test('discovery accepts exactly ten routes and empty optional text in a single-r
     );
     await writeFile(
         join(sources.agentsDir, 'single.model-router.yaml'),
-        'version: 1\ndisplay-name: Single\ndescription: ""\nroutes:\n  - name: only\n    model: openai/gpt-5\n    when: ""\n    guidance: ""\n',
+        'version: 1\ndisplay-name: Single\ndescription: ""\nroutes:\n  - name: only\n    model: openai/gpt-5.1\n    when: ""\n    guidance: ""\n',
     );
     const result = discoverModelRouters(sources);
     assert.deepEqual(result.diagnostics, []);
@@ -172,7 +172,7 @@ const router = {
     routes: [
         {
             name: 'implementation',
-            models: ['openai/gpt-5.2', 'openai/gpt-5'],
+            models: ['openai/gpt-5.2', 'openai/gpt-5.1'],
             effort: 'high',
             when: 'Multi-step tasks.',
             examples: ['Refactor.'],
@@ -181,13 +181,13 @@ const router = {
         { name: 'quick', models: ['openai/gpt-4o'], when: 'Small tasks.', guidance: 'Be brief.' },
     ],
 };
-const allModels = ['openai/gpt-5.2', 'openai/gpt-5', 'openai/gpt-4o'].map((id) => ({ id, hasApiKey: true }));
+const allModels = ['openai/gpt-5.2', 'openai/gpt-5.1', 'openai/gpt-4o'].map((id) => ({ id, hasApiKey: true }));
 
 test('catalog eligibility respects model preference order and skips unavailable, uncredentialed and incompatible candidates', () => {
     const varied = {
         ...router,
         routes: [
-            { ...router.routes[0], models: ['ollama/missing', 'openai/gpt-4o', 'openai/gpt-5.2', 'openai/gpt-5'] },
+            { ...router.routes[0], models: ['ollama/missing', 'openai/gpt-4o', 'openai/gpt-5.2', 'openai/gpt-5.1'] },
         ],
     };
     const catalog = [...allModels].map((model) =>
@@ -196,7 +196,7 @@ test('catalog eligibility respects model preference order and skips unavailable,
     const { eligible, diagnostics } = eligibleModelRoutes(varied, catalog);
     assert.deepEqual(
         eligible.map(({ modelId, availableModelIds }) => [modelId, availableModelIds]),
-        [['openai/gpt-5', ['openai/gpt-5']]],
+        [['openai/gpt-5.1', ['openai/gpt-5.1']]],
     );
     assert.deepEqual(
         diagnostics.map(({ modelId, message }) => [modelId, message]),
@@ -355,9 +355,9 @@ test('cancellation rejects a classification in progress rather than resolving a 
 
 test('a fixed route keeps its previous model when eligible, switches only within the route on outage, and refuses cross-route fallback', async () => {
     const initial = await resolveModelRouter({ router, models: [allModels[1]], message: 'Task' });
-    assert.equal(initial.modelId, 'openai/gpt-5');
+    assert.equal(initial.modelId, 'openai/gpt-5.1');
     const retained = resolveFixedModelRouter({ router, models: allModels, decision: initial });
-    assert.equal(retained.modelId, 'openai/gpt-5');
+    assert.equal(retained.modelId, 'openai/gpt-5.1');
     const switched = resolveFixedModelRouter({ router, models: [allModels[0], allModels[2]], decision: retained });
     assert.equal(switched.routeName, 'implementation');
     assert.equal(switched.modelId, 'openai/gpt-5.2');

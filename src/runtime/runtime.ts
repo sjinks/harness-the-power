@@ -98,7 +98,7 @@ async function startInitializedRuntime(
                       url: 'https://api.openai.com/v1',
                       apiKeyEnvVar: 'OPENAI_API_KEY',
                       apiKeyHeader: 'Authorization',
-                      models: ['gpt-5'],
+                      models: ['gpt-5.1'],
                       gateway: 'models.dev',
                   },
               }
