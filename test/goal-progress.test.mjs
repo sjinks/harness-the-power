@@ -204,6 +204,61 @@ test('native tasks remain authoritative and edited task content invalidates old 
     assert.deepEqual(criterion.evidence, []);
 });
 
+test('model steps offer task_checkpoint only while the goal is active', async (t) => {
+    const f = await fixture(t);
+    const address = { threadId: THREAD, type: GOAL_STATE_TYPE };
+    await f.store.deleteState(address);
+    const statuses = ['active', 'paused', 'active', 'done', undefined];
+    const offered = [];
+    const model = new MastraLanguageModelV2Mock({
+        doGenerate: async ({ tools }) => {
+            offered.push((tools ?? []).map(({ name }) => name).sort());
+            const index = offered.length;
+            return {
+                content:
+                    index <= statuses.length
+                        ? [{ type: 'tool-call', toolCallId: `step-${index}`, toolName: 'advance', input: '{}' }]
+                        : [{ type: 'text', text: 'Finished' }],
+                finishReason: index <= statuses.length ? 'tool-calls' : 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                warnings: [],
+            };
+        },
+    });
+    const agent = new Agent({
+        id: 'checkpoint-availability',
+        name: 'Checkpoint availability',
+        model,
+        instructions: 'Advance the fixture.',
+        tools: {
+            task_checkpoint: f.progress.tool(),
+            advance: {
+                description: 'Advance to the next fixture goal state',
+                inputSchema: { jsonSchema: { type: 'object', properties: {} } },
+                execute: async () => {
+                    const status = statuses[offered.length - 1];
+                    if (status) {
+                        await f.store.setState({ ...address, value: { ...goal, status } });
+                    } else {
+                        await f.store.deleteState(address);
+                    }
+                    return 'Advanced';
+                },
+            },
+        },
+        inputProcessors: [new GoalProgressProcessor(f.progress)],
+    });
+    await agent.generate('Check tool availability', { maxSteps: 6, requestContext: request() });
+    assert.deepEqual(offered, [
+        ['advance'],
+        ['advance', 'task_checkpoint'],
+        ['advance'],
+        ['advance', 'task_checkpoint'],
+        ['advance'],
+        ['advance'],
+    ]);
+});
+
 test('required, optional, and blocker claims choose the next actionable native task without completing the goal', async (t) => {
     const f = await fixture(t);
     await annotate(f.progress, { taskId: 'compare', blocker: 'The measurement fixture is unavailable.' });

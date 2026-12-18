@@ -409,8 +409,10 @@ export class GoalProgressProcessor implements Processor {
         args.requestContext?.delete(GOAL_RECOVERY_CONTEXT);
         const threadId = mainThread(args.requestContext);
         args.state.goalKey = undefined;
+        let activeGoal = false;
         if (threadId) {
             const checkpoint = await this.#progress.read(threadId);
+            activeGoal = checkpoint?.goalStatus === 'active';
             if (checkpoint && checkpoint.goalStatus !== 'done') {
                 const state = args.state;
                 state.goalKey = checkpoint.goalKey;
@@ -421,6 +423,14 @@ export class GoalProgressProcessor implements Processor {
                     args.requestContext?.set(TASKS_REQUEST_CONTEXT_KEY, []);
                 }
             }
+        }
+        if (!activeGoal && args.tools && Object.hasOwn(args.tools, TOOL.taskCheckpoint)) {
+            return {
+                messageList: args.messageList,
+                activeTools: (args.activeTools ?? Object.keys(args.tools)).filter(
+                    (tool) => tool !== TOOL.taskCheckpoint,
+                ),
+            };
         }
         return args.messageList;
     }
