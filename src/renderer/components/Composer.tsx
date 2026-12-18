@@ -53,6 +53,10 @@ async function applyPreset(app: AppController, connection: SessionConnection, pr
     try {
         for (const [category, policy] of Object.entries(PRESET_POLICIES[preset])) {
             if (interrupted) {
+                app.fail(
+                    new Error('A session action interrupted the preset. Some permissions were not updated.'),
+                    'Changing permissions',
+                );
                 return;
             }
             try {

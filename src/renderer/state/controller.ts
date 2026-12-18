@@ -416,12 +416,12 @@ export class AppController {
             return false;
         }
         const activeSessionId = this.state.activeSessionId;
-        this.set((state) => {
-            const active = sessions.some((session) => session.id === state.activeSessionId);
-            return { sessions, activeSessionId: active ? state.activeSessionId : undefined };
-        });
-        if (activeSessionId !== undefined && this.state.activeSessionId === undefined) {
-            this.selectSession();
+        const activeRemoved =
+            activeSessionId !== undefined && !sessions.some((session) => session.id === activeSessionId);
+        const focusWelcomeComposer = !activeSessionId || this.state.sessionActions.get(activeSessionId) !== 'delete';
+        this.set(activeRemoved ? { sessions, activeSessionId: undefined, focusWelcomeComposer } : { sessions });
+        if (activeRemoved && this.state.activeSessionId === undefined) {
+            this.selectSession(undefined, { focusWelcomeComposer });
         }
         const active = sessions.find((session) => session.id === this.state.activeSessionId);
         if (active?.workspacePath) {
@@ -848,7 +848,7 @@ export class AppController {
             await run(session);
             await this.#refreshSessionsAfterAction();
             if (action === 'delete' && this.state.activeSessionId === id) {
-                this.selectSession();
+                this.selectSession(undefined, { focusWelcomeComposer: false });
             }
         } catch (error) {
             const operation = {
@@ -865,9 +865,10 @@ export class AppController {
     }
 
     /** Shows a session, or the welcome screen when `id` is omitted. */
-    public selectSession(id?: string): void {
+    public selectSession(id?: string, { focusWelcomeComposer = true } = {}): void {
         this.set({
             activeSessionId: id,
+            focusWelcomeComposer,
             activeTabId: undefined,
             sessionEdits: [],
             models: [],

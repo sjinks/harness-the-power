@@ -102,7 +102,7 @@ function Welcome({ app, state }: { readonly app: AppController; readonly state: 
                     <Icon name="circuit" size={44} />
                 </div>
                 <h1 className="htp-welcome__title">What&apos;s the move, {state.runtime?.userName ?? 'there'}?</h1>
-                <Composer app={app} placeholder="Pitch your idea" autoFocus />
+                <Composer app={app} placeholder="Pitch your idea" autoFocus={state.focusWelcomeComposer !== false} />
                 {recent.length > 0 && (
                     <div className="htp-welcome__recent">
                         <div className="htp-welcome__label">Recent sessions</div>

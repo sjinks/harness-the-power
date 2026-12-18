@@ -101,6 +101,8 @@ export interface AppState {
     sessions: SessionSummary[];
     sessionActions: ReadonlyMap<string, SessionAction>;
     activeSessionId?: string;
+    /** Use the welcome composer’s autofocus unless a session deletion should preserve the current focus. */
+    focusWelcomeComposer?: boolean;
     draft: SessionDraft;
     models: ModelInfo[];
     modelRouters: ModelRouterDefinition[];

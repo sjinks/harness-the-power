@@ -15,8 +15,10 @@ app.setPath('userData', profile);
 const focusFixture = `
 import { act, createElement, Fragment } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ChatView } from '/src/renderer/components/ChatView.tsx';
 import { Dialog } from '/src/renderer/components/Dialog.tsx';
 import { Sidebar } from '/src/renderer/components/Sidebar.tsx';
+import { Toasts } from '/src/renderer/components/Toasts.tsx';
 import { AppController } from '/src/renderer/state/controller.ts';
 import { useStore } from '/src/renderer/state/store.ts';
 
@@ -24,6 +26,8 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const root = createRoot(document.querySelector('main'));
 const session = { id: 'session', title: 'Focus test', status: 'idle', updatedAt: '2026-01-01T00:00:00.000Z' };
 let response;
+let policyResponse;
+let controller;
 function waitForResponse() {
     response = Promise.withResolvers();
     return response.promise;
@@ -32,8 +36,30 @@ function waitForResponse() {
 // Delay only the runtime response. The controller and dialog still drive the real pending and confirmation states.
 class TestController extends AppController {
     sessions = [session];
+    policyWrites = [];
     get api() {
+        const sessionClient = {
+            state: async () => ({}),
+            listMessages: async () => ({ messages: [] }),
+            getPermissions: async () => ({}),
+            subscribe: async () => ({ unsubscribe() {} }),
+            setPermissionForCategory: async (category, policy) => {
+                this.policyWrites.push([category, policy]);
+                if (this.policyWrites.length === 1) {
+                    policyResponse = Promise.withResolvers();
+                    await policyResponse.promise;
+                }
+            },
+        };
         return {
+            mastra: { getAgentController: () => ({ session: () => sessionClient }) },
+            resumeSession: async () => undefined,
+            goal: async () => null,
+            sessionRouting: async () => ({ turns: [] }),
+            contextWindow: async () => null,
+            runStatus: async () => ({ version: 1, current: null, stops: [] }),
+            queuedMessages: async () => [],
+            models: async () => ({ models: [], modes: [] }),
             sessions: async () => this.sessions,
             markDone: async (_id, _path, done) => {
                 await waitForResponse();
@@ -48,9 +74,11 @@ class TestController extends AppController {
 }
 
 function Fixture({ controller }) {
-    const { dialogs } = useStore(controller.store);
+    const { dialogs, toasts } = useStore(controller.store);
     return createElement(Fragment, null,
         createElement(Sidebar, { app: controller }),
+        createElement(ChatView, { app: controller }),
+        createElement(Toasts, { toasts, onDismiss: (id) => controller.dismissToast(id) }),
         createElement('button', { id: 'elsewhere' }, 'Elsewhere'),
         dialogs[0] && createElement(Dialog, {
             request: dialogs[0],
@@ -61,10 +89,10 @@ function Fixture({ controller }) {
 
 let scenario = 0;
 const trigger = '[title="Session actions"]';
-export const mount = (done = false) => act(() => {
-    const controller = new TestController();
+export const mount = (done = false, active = false) => act(() => {
+    controller = new TestController();
     controller.sessions = [{ ...session, done }];
-    controller.set({ phase: 'ready', sessions: controller.sessions });
+    controller.set({ phase: 'ready', sessions: controller.sessions, activeSessionId: active ? session.id : undefined });
     root.render(createElement(Fixture, { key: ++scenario, controller }));
 });
 export const click = (selector) => act(() => {
@@ -74,7 +102,7 @@ export const click = (selector) => act(() => {
 });
 export const choose = (label) => act(() => {
     const item = [...document.querySelectorAll('[role="menuitem"]')]
-        .find((button) => button.textContent.trim() === label);
+        .find((button) => button.querySelector('.htp-menu__label .htp-truncate')?.textContent.trim() === label);
     item.focus();
     item.click();
 });
@@ -88,6 +116,11 @@ export const settle = (success = true) => act(() => {
         response.reject(new Error('Test runtime rejected the action'));
     }
 });
+export const settlePolicy = () => act(() => policyResponse.resolve());
+export const readPreset = () => ({
+    writes: controller.policyWrites,
+    alerts: [...document.querySelectorAll('.htp-toasts [role=alert]')].map((alert) => alert.textContent),
+});
 export const read = () => {
     const row = document.querySelector('[role="treeitem"]');
     const focused = document.activeElement;
@@ -97,6 +130,8 @@ export const read = () => {
         pending: row?.querySelector('[role="status"]')?.textContent ?? null,
         triggerVisible: Boolean(row?.querySelector(trigger)),
         rowVisible: Boolean(row),
+        welcomeVisible: Boolean(document.querySelector('.htp-welcome textarea')),
+        composerFocused: focused.matches('.htp-composer__input'),
         rowFocused: Boolean(row && focused === row),
     };
 };
@@ -148,18 +183,39 @@ async function verifySessionActionFocus(window, server) {
     assert.equal(view.rowFocused, true, 'canceling returns focus to the session');
     assert.equal(view.triggerVisible, true);
 
-    await openMenu();
-    await execute(`fixture.choose('Delete')`);
-    await execute(`fixture.click('[role="alertdialog"] button:last-child')`);
-    view = await read();
-    assert.equal(view.pending, 'Deleting…');
-    assert.equal(view.focus, 'Filter sessions', 'confirmed deletion hands off dialog focus');
-    await execute(`document.querySelector('#elsewhere').focus()`);
-    await execute('fixture.settle()');
-    view = await read();
-    assert.equal(view.rowVisible, false);
-    assert.equal(view.focus, 'Elsewhere', 'deletion completion does not reclaim focus');
+    for (const keepFocus of ['Filter sessions', 'Elsewhere']) {
+        await execute('fixture.mount(false, true)');
+        assert.equal((await read()).welcomeVisible, false, 'deletion starts in the selected chat');
+        await openMenu();
+        await execute(`fixture.choose('Delete')`);
+        await execute(`fixture.click('[role="alertdialog"] button:last-child')`);
+        view = await read();
+        assert.equal(view.pending, 'Deleting…');
+        assert.equal(view.focus, 'Filter sessions', 'confirmed deletion hands off dialog focus');
+        if (keepFocus === 'Elsewhere') {
+            await execute(`document.querySelector('#elsewhere').focus()`);
+        }
+        await execute('fixture.settle()');
+        view = await read();
+        assert.equal(view.rowVisible, false);
+        assert.equal(view.welcomeVisible, true, 'deleting the selected session opens the welcome composer');
+        assert.equal(view.focus, keepFocus, 'deletion completion does not reclaim focus');
+    }
+    await execute('fixture.mount()');
+    assert.equal((await read()).composerFocused, true, 'ordinary welcome still focuses the composer');
     console.log('PASS: Sidebar session actions preserve focus without reclaiming it on completion');
+
+    await execute('fixture.mount(false, true)');
+    await execute(`fixture.click('.htp-composer [title^="Commands and MCP tools ask"]')`);
+    await execute(`fixture.choose('Allow all')`);
+    await openMenu();
+    await execute(`fixture.choose('Mark as done')`);
+    await execute('fixture.settle()');
+    await execute('fixture.settlePolicy()');
+    const preset = await execute('fixture.readPreset()');
+    assert.deepEqual(preset.writes, [['read', 'allow']], 'the completed session action still interrupts later writes');
+    assert.match(preset.alerts.join(' '), /Changing permissions failed.*Some permissions were not updated/);
+    console.log('PASS: An interrupted permission preset reports that it did not finish');
 }
 
 async function run() {
