@@ -30,8 +30,22 @@ const connection = {
         return response.promise;
     },
 };
-export const mount = (key) => act(() => root.render(createElement(Transcript, { key, view, app: {}, connection })));
+const toasts = [];
+const app = { toast: (...args) => toasts.push(args), api: { plan: async () => ({ plan: 'A plan' }) } };
+export const mount = (key, tool) => act(() => {
+    const display = tool
+        ? { pendingSuspensions: { decision: { toolCallId: 'decision', toolName: tool, suspendPayload: { path: 'plan.md' } } } }
+        : view.display;
+    root.render(createElement(Transcript, { key, view: { ...view, display }, app, connection }));
+});
 export const click = (index) => act(() => document.querySelectorAll('.htp-option')[index].click());
+const decisionButtons = () => [...document.querySelectorAll('main button')]
+    .filter((button) => ['Continue', 'Decline', 'Approve and build'].includes(button.textContent.trim()));
+export const decide = (...indexes) => act(() => {
+    for (const index of indexes) decisionButtons()[index].click();
+});
+export const decision = () => ({ disabled: decisionButtons().map((button) => button.disabled),
+    answers: [...answers], toasts: [...toasts] });
 export const settle = (result) => act(() => {
     if (result === 'network error') response.reject(new Error('Connection dropped'));
     else response.resolve(result);
@@ -108,6 +122,29 @@ async function run() {
         assert.match(card.text, /This question is no longer waiting for an answer/);
         assert.equal(card.status, '');
         assert.deepEqual(card.disabled, locked);
+
+        await execute('fixture.mount("access", "request_access")');
+        await execute('fixture.decide(0, 1)');
+        let decision = await execute('fixture.decision()');
+        assert.deepEqual(decision.answers, ['Amber', 'Cyan', 'Amber', 'Yes']);
+        assert.deepEqual(decision.disabled, [true, true]);
+        await execute('fixture.settle("network error")');
+        decision = await execute('fixture.decision()');
+        assert.deepEqual(decision.disabled, [false, false]);
+        assert.deepEqual(decision.toasts, [['error', 'Could not submit your response', 'Connection dropped']]);
+        await execute('fixture.decide(1)');
+        await execute('fixture.settle("sent")');
+        decision = await execute('fixture.decision()');
+        assert.deepEqual(decision.disabled, [true, true]);
+        assert.deepEqual(decision.answers, ['Amber', 'Cyan', 'Amber', 'Yes', 'No']);
+        assert.equal(decision.toasts.length, 1);
+
+        await execute('fixture.mount("plan", "submit_plan")');
+        await execute('fixture.decide(0, 0)');
+        decision = await execute('fixture.decision()');
+        assert.deepEqual(decision.disabled, [true]);
+        assert.deepEqual(decision.answers.slice(5), [{ action: 'approved', feedback: '' }]);
+        await execute('fixture.settle("sent")');
     } finally {
         window.destroy();
         await server.close();

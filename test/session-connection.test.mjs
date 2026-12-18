@@ -256,13 +256,17 @@ for (const [ack, expected] of [
     );
 }
 
-test('a rejection without a reason reports a submission error', async (t) => {
-    const { connection, session } = await openQuestion(t);
-    session.respondToToolSuspension = async () => ({ ok: false });
-    await assert.rejects(connection.respond('question-1', 'Amber'), {
-        message: 'The server could not accept the response.',
+for (const [reason, message] of [
+    [undefined, 'The server could not accept the response.'],
+    ['stale_tool_call', 'The server could not accept the response (stale_tool_call).'],
+    ['aborting', 'The server could not accept the response (aborting).'],
+]) {
+    test(`a rejection with ${reason ?? 'no reason'} reports a submission error`, async (t) => {
+        const { connection, session } = await openQuestion(t);
+        session.respondToToolSuspension = async () => (reason ? { ok: false, reason } : { ok: false });
+        await assert.rejects(connection.respond('question-1', 'Amber'), { message });
     });
-});
+}
 
 test('an accepted question response stays successful when refreshing history fails', async (t) => {
     const { connection, session } = await openQuestion(t);

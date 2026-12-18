@@ -752,6 +752,70 @@ function QuestionCard({
     );
 }
 
+function useSuspensionDecision(app: AppController) {
+    const submissionLocked = useRef(false);
+    const [locked, setLocked] = useState(false);
+    const unlock = (): void => {
+        submissionLocked.current = false;
+        setLocked(false);
+    };
+    const submit = async (respond: () => ReturnType<SessionConnection['respond']>): Promise<void> => {
+        if (submissionLocked.current) {
+            return;
+        }
+        submissionLocked.current = true;
+        setLocked(true);
+        try {
+            if ((await respond()) === 'unavailable') {
+                app.toast('warning', 'This request is no longer waiting for a response');
+            }
+        } catch (error) {
+            unlock();
+            app.toast('error', 'Could not submit your response', errorMessage(error));
+        }
+    };
+    return { locked, submit };
+}
+
+function SuspensionDecisionCard({
+    app,
+    suspension,
+    onDecide,
+}: {
+    readonly app: AppController;
+    readonly suspension: Suspension;
+    readonly onDecide: (answer: 'Yes' | 'No') => ReturnType<SessionConnection['respond']>;
+}): React.ReactNode {
+    const { locked, submit } = useSuspensionDecision(app);
+    return (
+        <Alert tone="warning" title={`${suspension.toolName} is waiting for you`}>
+            <pre className="htp-pre">{JSON.stringify(suspension.suspendPayload, null, 2)}</pre>
+            <div className="htp-row">
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--sm cyber-btn--filled"
+                    disabled={locked}
+                    onClick={() => {
+                        void submit(() => onDecide('Yes'));
+                    }}
+                >
+                    Continue
+                </button>
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                    disabled={locked}
+                    onClick={() => {
+                        void submit(() => onDecide('No'));
+                    }}
+                >
+                    Decline
+                </button>
+            </div>
+        </Alert>
+    );
+}
+
 function PlanCard({
     app,
     threadId,
@@ -763,8 +827,9 @@ function PlanCard({
     readonly threadId: string;
     readonly workspacePath: string | undefined;
     readonly path: string;
-    readonly onDecide: (action: 'approved' | 'rejected', feedback: string) => void;
+    readonly onDecide: (action: 'approved' | 'rejected', feedback: string) => ReturnType<SessionConnection['respond']>;
 }): React.ReactNode {
+    const { locked, submit } = useSuspensionDecision(app);
     const [plan, setPlan] = useState<string>();
     const [feedback, setFeedback] = useState('');
     useEffect(() => {
@@ -796,19 +861,21 @@ function PlanCard({
                 className="cyber-card__footer htp-row"
                 onSubmit={(event) => {
                     event.preventDefault();
-                    onDecide(feedback.trim() ? 'rejected' : 'approved', feedback.trim());
+                    const revision = feedback.trim();
+                    void submit(() => onDecide(revision ? 'rejected' : 'approved', revision));
                 }}
             >
                 <input
                     className="cyber-input cyber-input--sm htp-grow"
                     value={feedback}
+                    disabled={locked}
                     placeholder="Feedback for a revision (optional)"
                     onChange={(event) => setFeedback(event.target.value)}
                 />
                 <button
                     type="submit"
                     className="cyber-btn cyber-btn--sm cyber-btn--filled"
-                    disabled={plan === undefined}
+                    disabled={locked || plan === undefined}
                 >
                     <Icon name="check" size={14} /> Approve and build
                 </button>
@@ -903,15 +970,6 @@ interface TranscriptProps {
 
 /** The conversation: stored messages, the run in flight, and the cards that need the user's decision. */
 export function Transcript({ app, connection, view }: TranscriptProps): React.ReactNode {
-    const reportSuspensionResult = async (response: ReturnType<SessionConnection['respond']>): Promise<void> => {
-        try {
-            if ((await response) === 'unavailable') {
-                app.toast('warning', 'This request is no longer waiting for a response');
-            }
-        } catch (error) {
-            app.toast('error', 'Could not submit your response', errorMessage(error));
-        }
-    };
     const transcript = useRef<HTMLDivElement>(null);
     const content = useRef<HTMLDivElement>(null);
     const lastScrollEnd = useRef(0);
@@ -1132,42 +1190,19 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                 threadId={connection.threadId}
                                 workspacePath={connection.workspacePath}
                                 path={(suspension.suspendPayload as { path: string }).path}
-                                onDecide={(action, feedback) => {
-                                    void reportSuspensionResult(
-                                        connection.respond(suspension.toolCallId, { action, feedback }),
-                                    );
-                                }}
+                                onDecide={(action, feedback) =>
+                                    connection.respond(suspension.toolCallId, { action, feedback })
+                                }
                             />
                         );
                     }
                     return (
-                        <Alert
+                        <SuspensionDecisionCard
                             key={suspension.toolCallId}
-                            tone="warning"
-                            title={`${suspension.toolName} is waiting for you`}
-                        >
-                            <pre className="htp-pre">{JSON.stringify(suspension.suspendPayload, null, 2)}</pre>
-                            <div className="htp-row">
-                                <button
-                                    type="button"
-                                    className="cyber-btn cyber-btn--sm cyber-btn--filled"
-                                    onClick={() => {
-                                        void reportSuspensionResult(connection.respond(suspension.toolCallId, 'Yes'));
-                                    }}
-                                >
-                                    Continue
-                                </button>
-                                <button
-                                    type="button"
-                                    className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                                    onClick={() => {
-                                        void reportSuspensionResult(connection.respond(suspension.toolCallId, 'No'));
-                                    }}
-                                >
-                                    Decline
-                                </button>
-                            </div>
-                        </Alert>
+                            app={app}
+                            suspension={suspension}
+                            onDecide={(answer) => connection.respond(suspension.toolCallId, answer)}
+                        />
                     );
                 })}
                 <TaskList tasks={view.tasks} />
