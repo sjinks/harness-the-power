@@ -22,6 +22,7 @@ import {
 import { DEFAULT_EXECUTION_SETTINGS, EXECUTION_SETTING_RANGES } from '../shared/execution-limits.js';
 import { RouteError } from './util.js';
 import { ROUTER_CLASSIFIER_MODELS } from '../shared/model-router.js';
+import { SYSTEM_PROMPT_SECTIONS, type SystemPromptSection } from '../shared/system-prompt.js';
 
 const classifierModelId = z
     .string()
@@ -35,6 +36,24 @@ const systemPrompt = z
     .string()
     .nullable()
     .transform((value) => (value?.trim() ? value : null));
+const promptSection = z.enum(Object.keys(SYSTEM_PROMPT_SECTIONS) as SystemPromptSection[]);
+const promptOptions = z.object({
+    disabledSystemPromptSections: z
+        .array(promptSection)
+        .transform((sections) => [...new Set(sections)])
+        .optional(),
+    systemPromptSectionText: z
+        .partialRecord(
+            promptSection,
+            z.string().refine((text) => Boolean(text.trim())),
+        )
+        .optional(),
+    personalityId: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/u)
+        .nullable()
+        .optional(),
+});
 const gitCoAuthor = z
     .string()
     .trim()
@@ -209,6 +228,13 @@ export class SettingsStore {
             goalMaxRuns: executionLimit('goalMaxRuns').catch(DEFAULTS.goalMaxRuns).parse(saved.goalMaxRuns),
             gitCoAuthor: gitCoAuthor.catch(DEFAULT_GIT_CO_AUTHOR).parse(saved.gitCoAuthor),
             systemPrompt: systemPrompt.catch(null).parse(saved.systemPrompt),
+            disabledSystemPromptSections: promptOptions.shape.disabledSystemPromptSections
+                .catch([])
+                .parse(saved.disabledSystemPromptSections),
+            personalityId: promptOptions.shape.personalityId.catch(null).parse(saved.personalityId),
+            systemPromptSectionText: promptOptions.shape.systemPromptSectionText
+                .catch({})
+                .parse(saved.systemPromptSectionText),
             compactionContextTokens: contextTokens
                 .catch(DEFAULTS.compactionContextTokens)
                 .parse(saved.compactionContextTokens),
@@ -365,6 +391,10 @@ export class SettingsStore {
         if (!prompt.success) {
             throw new RouteError('The system prompt must be text or null.', 400);
         }
+        const promptPreferences = promptOptions.safeParse(patch);
+        if (!promptPreferences.success) {
+            throw new RouteError('Invalid system prompt options.', 400);
+        }
         const disabled = disabledCustomizations.optional().safeParse(patch.disabledCustomizations);
         if (!disabled.success) {
             throw new RouteError('Invalid disabled customizations', 400);
@@ -375,6 +405,7 @@ export class SettingsStore {
             ...validated.data,
             ...execution.data,
             ...terminal.data,
+            ...promptPreferences.data,
         };
         delete next.approvedTemporaryDirectory;
         delete next.temporaryDirectoryAvailable;

@@ -1,4 +1,4 @@
-export const TOOL_GUIDANCE = '- When `lsp_diagnostics` is available, use it to check edited code.';
+export const LSP_DIAGNOSTICS_GUIDANCE = '- Use `lsp_diagnostics` to check edited code.';
 
 export const DELEGATION_GUIDANCE = `- Use \`subagent\` when specialization, independent review, context isolation, or parallel work would justify the coordination cost. Handle straightforward work directly. One subagent is enough for one useful task.
 - Prefer a suitable specialist subagent when its expertise or independence would materially improve the result. For example, delegate a substantive code review to an available reviewer that can inspect the change and run the relevant checks.

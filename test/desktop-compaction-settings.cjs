@@ -19,12 +19,15 @@ import '/src/renderer/app.css';
 
 const root = createRoot(document.getElementById('root'));
 const fixture = window.fixture = {requests:[],approvedPaths:[],saved:{workingContextTokens:null,compactionStrategy:'observational',temporaryDirectoryAvailable:true,temporaryDirectoryPath:'/fixture/temp'},generation:0,hold:false,pending:[],failNext:false,loseNextResponse:false,failRead:false,stallNextRead:false,stalledReads:0,abortedReads:0};
-// Fake only the settings transport and its persisted response. Keep the real
+// Fake the API reads and persisted settings response. Keep the real
 // SettingsView, AppController, store, input validation and React event handling.
 fixture.render = () => root.render(React.createElement('div',{'data-generation':++fixture.generation},React.createElement(SettingsView,{app:fixture.app,key:fixture.generation})));
 fixture.mount = () => {
     const app = fixture.app = new AppController();
     Object.defineProperty(app,'api',{value:{
+    async customizations() {
+        return {personalities: [{id: 'fixture-personality', name: 'Fixture personality', description: 'Fixture description', relativePath: 'personalities/fixture.personality.md', scope: 'user'}]};
+    },
     async getSettings(signal) {
         if (fixture.failRead) throw new Error('fixture read failure');
         if (fixture.stallNextRead) {
@@ -363,7 +366,57 @@ async function run() {
             );
         await evaluate(`fixture.hold = false; ${tempSwitch}.click()`);
         await wait(`!${tempSwitch}.checked && !${tempSwitch}.disabled`, 'temporary access disabled');
-        await openTab('Agent');
+        await openTab('System Prompt');
+        await wait(
+            'Boolean(document.querySelector(\'[aria-label="Personality"] option[value="fixture-personality"]\'))',
+            'discovered personality option',
+        );
+        const promptLayout = await evaluate(`(() => {
+            const base = document.querySelector('[aria-label="Base system prompt"]');
+            const title = base.nextElementSibling;
+            const text = document.querySelector('[aria-label="Always-on instructions text"]');
+            const details = text.closest('details');
+            details.open = true;
+            const label = details.previousElementSibling.querySelector('.htp-settings__label');
+            const summary = details.querySelector('summary');
+            const code = details.querySelector('code');
+            const restore = details.querySelector('button');
+            const result = {
+                separatesSections: title.getBoundingClientRect().top - base.getBoundingClientRect().bottom > 12,
+                emphasizesLabel: parseFloat(getComputedStyle(label).fontSize) > parseFloat(getComputedStyle(summary).fontSize),
+                clearsHint: text.getBoundingClientRect().top - code.getBoundingClientRect().bottom > 4,
+                clearsRestore: restore.getBoundingClientRect().top - text.getBoundingClientRect().bottom > 4,
+            };
+            details.open = false;
+            return result;
+        })()`);
+        assert.deepEqual(promptLayout, {
+            separatesSections: true,
+            emphasizesLabel: true,
+            clearsHint: true,
+            clearsRestore: true,
+        });
+        await selectSetting('Personality', 'fixture-personality');
+        await evaluate('document.querySelector(\'[aria-label="Tool efficiency"]\').click()');
+        const grouped = await evaluate(`(() => {
+            const delegation = document.querySelector('[aria-label="Delegation guidance text"]');
+            const explorer = document.querySelector('[aria-label="Explorer guidance"]');
+            const tools = document.querySelector('[aria-label="Tool guidance text"]').closest('details');
+            if (!tools.contains(delegation) || !tools.contains(explorer)) return false;
+            tools.open = true;
+            delegation.closest('details').open = true;
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(delegation, 'Delegate independent checks.');
+            delegation.dispatchEvent(new Event('input', {bubbles: true}));
+            explorer.click();
+            return true;
+        })()`);
+        assert.equal(grouped, true);
+        await evaluate(`{
+            const progress = document.querySelector('[aria-label="Progress guidance text"]');
+            progress.closest('details').open = true;
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(progress,'Report milestones.');
+            progress.dispatchEvent(new Event('input',{bubbles:true}));
+        }`);
         await evaluate(`{
             fixture.hold = true;
             const prompt = document.querySelector('[aria-label="Base system prompt"]');
@@ -384,6 +437,15 @@ async function run() {
         );
         await evaluate('fixture.pending.splice(0,1)[0]()');
         await wait('fixture.app.state.settings.systemPrompt === "Updated fixture prompt"', 'system prompt saved');
+        assert.equal(await evaluate('fixture.app.state.settings.personalityId'), 'fixture-personality');
+        assert.deepEqual(await evaluate('fixture.app.state.settings.disabledSystemPromptSections'), [
+            'toolEfficiency',
+            'explorer',
+        ]);
+        assert.deepEqual(await evaluate('fixture.app.state.settings.systemPromptSectionText'), {
+            delegation: 'Delegate independent checks.',
+            progress: 'Report milestones.',
+        });
         assert.equal(await evaluate('fixture.app.state.settings.allowTemporaryDirectoryAccess'), true);
 
         await evaluate(`fixture.hold = false; ${tempSwitch}.click()`);

@@ -210,6 +210,7 @@ export interface Customizations {
     instructions: InstructionFileInfo[];
     skills: SkillInfo[];
     agents: AgentInfo[];
+    personalities: import('./system-prompt.js').PersonalityInfo[];
     modelRouters: ModelRouterDefinition[];
     modelRouterIssues: ModelRouterDiagnostic[];
     mcpServers: McpServerInfo[];
@@ -512,6 +513,9 @@ export interface AppSettings extends ExecutionSettings {
     gitCoAuthor: string;
     /** Text that replaces the built-in base prompt. Null uses the built-in prompt. */
     systemPrompt: string | null;
+    disabledSystemPromptSections?: import('./system-prompt.js').SystemPromptSection[];
+    systemPromptSectionText?: import('./system-prompt.js').SystemPromptSectionText;
+    personalityId?: string | null;
     compactionContextTokens: number;
     /** Null follows model capacities automatically; a number opts into an earlier working budget. */
     workingContextTokens: number | null;

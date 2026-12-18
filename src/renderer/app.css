@@ -2835,6 +2835,40 @@ button {
     gap: var(--space-sm);
 }
 
+.htp-system-prompt > .htp-settings__title {
+    margin-block-start: var(--space-lg);
+}
+
+.htp-system-prompt__section .htp-settings__label {
+    font-size: var(--text-base);
+    font-weight: 600;
+}
+
+.htp-system-prompt__section summary {
+    padding-block: var(--space-xs);
+    font-size: var(--text-sm);
+    cursor: pointer;
+}
+
+.htp-system-prompt__editor {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-sm);
+    padding-block: var(--space-xs) var(--space-sm);
+}
+
+.htp-system-prompt__editor p {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: 1.6;
+}
+
+.htp-system-prompt__subsections {
+    margin-block-start: var(--space-md);
+    padding-inline-start: var(--space-md);
+    border-inline-start: 1px solid var(--htp-line);
+}
+
 .htp-system-prompt textarea {
     width: 100%;
     resize: vertical;

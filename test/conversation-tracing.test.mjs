@@ -86,7 +86,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
     await mkdir(join(dataDir, 'agents'));
     await writeFile(
         join(dataDir, 'agents', 'trace-fixture.agent.md'),
-        '---\nname: trace-fixture\ndescription: Trace fixture\n---\nTrace fixture custom instructions.',
+        '---\nname: trace-fixture\ndescription: Trace fixture\ndisallowed-tools: [lsp_diagnostics]\n---\nTrace fixture custom instructions.',
     );
     const workspacePath = join(dataDir, 'workspace');
     await mkdir(join(workspacePath, 'src/feature'), { recursive: true });
@@ -102,6 +102,12 @@ test('conversation tracing saves model inputs locally only while enabled', async
     await writeFile(join(workspacePath, 'src/feature/feature.ts'), 'export const value = 42;');
     await writeFile(join(dataDir, 'AGENTS.md'), 'Trace fixture user instructions.\n');
     await writeFile(join(workspacePath, 'AGENTS.md'), 'Trace fixture workspace instructions.\n');
+    const personalityDir = join(workspacePath, '.htp', 'personalities');
+    await mkdir(personalityDir, { recursive: true });
+    await writeFile(
+        join(personalityDir, 'concise.personality.md'),
+        '---\nname: Concise\ndescription: Short direct answers\n---\nUse concise sentences in the trace fixture.',
+    );
     await writeFile(
         join(workspacePath, '.github/instructions/trace.instructions.md'),
         "---\napplyTo: '**/*.ts'\n---\nTrace fixture path reminder.",
@@ -124,17 +130,20 @@ test('conversation tracing saves model inputs locally only while enabled', async
         assert.equal(response.status, status);
         return response.json();
     };
-    const send = async (content, modeId = 'agent:trace-fixture') => {
+    const send = async (content, modeId = 'agent:trace-fixture', target = workspace, deniedTool) => {
         const created = await runtime.services.workspaces.createSession({
             modelId: 'mock/scripted',
             modeId,
-            workspacePath: workspace.path,
+            workspacePath: target.path,
         });
-        const session = await WorkspaceManager.resume(workspace, created.id);
+        const session = await WorkspaceManager.resume(target, created.id);
         try {
+            if (deniedTool) {
+                await session.permissions.setForTool({ toolName: deniedTool, policy: 'deny' });
+            }
             await session.sendMessage({ content, untilIdle: true });
         } finally {
-            await workspace.built.controller.deleteSession({ sessionId: created.id });
+            await target.built.controller.deleteSession({ sessionId: created.id });
         }
         await runtime.mastra.observability.flush();
         return created.id;
@@ -226,6 +235,25 @@ test('conversation tracing saves model inputs locally only while enabled', async
     assert.ok(Date.parse(latest.capturedAt) >= Date.parse(context.capturedAt));
     await call(`sessions/${recorded}/system-prompt`, undefined, 404);
     const buildPrompt = systemPrompt(await traceSpans(build));
+    assert.doesNotMatch(customPrompt, /use `lsp_diagnostics` to check edited code/i);
+    assert.match(buildPrompt, /Use `lsp_diagnostics` to check edited code/);
+    assert.ok(!context.tools?.some((tool) => tool.name === 'lsp_diagnostics'));
+    assert.ok((await recordedContext(build))?.tools?.some((tool) => tool.name === 'lsp_diagnostics'));
+    const denied = await send('Trace fixture with diagnostics denied', 'build', workspace, 'lsp_diagnostics');
+    assert.doesNotMatch(systemPrompt(await traceSpans(denied)), /use `lsp_diagnostics` to check edited code/i);
+    const deniedContext = await recordedContext(denied);
+    assert.ok(deniedContext?.tools);
+    assert.ok(!deniedContext.tools.some((tool) => tool.name === 'lsp_diagnostics'));
+    assert.match(buildPrompt, /Use `subagent` when specialization/);
+    assert.match(buildPrompt, /Use the built-in `explore` subagent/);
+    const noDelegation = await send('Trace fixture with delegation denied', 'build', workspace, 'subagent');
+    assert.doesNotMatch(
+        systemPrompt(await traceSpans(noDelegation)),
+        /Use `subagent` when specialization|Use the built-in `explore` subagent/,
+    );
+    const quick = await runtime.services.workspaces.open();
+    const quickRun = await send('Trace fixture without a workspace', 'build', quick);
+    assert.doesNotMatch(systemPrompt(await traceSpans(quickRun)), /use `lsp_diagnostics` to check edited code/i);
     const sharedPrefix = customPrompt.split('## Tool guidance')[0];
     assert.match(sharedPrefix, /^## Working on a task$/m);
     assert.match(sharedPrefix, /Trace fixture user instructions\./);
@@ -267,6 +295,53 @@ test('conversation tracing saves model inputs locally only while enabled', async
     const restored = systemPrompt(await traceSpans(await send('Trace fixture with the restored prompt')));
     assert.match(restored, /^## Working on a task$/m);
     assert.doesNotMatch(restored, /Trace fixture replacement prompt/);
+
+    const { personalities } = await call(`customizations?workspace=${encodeURIComponent(workspacePath)}`);
+    assert.equal(personalities.length, 1);
+    const [personality] = personalities;
+    assert.equal(personality.name, 'Concise');
+    assert.equal(personality.description, 'Short direct answers');
+    assert.equal(personality.scope, 'workspace');
+    assert.equal('content' in personality, false);
+    await call('settings', {
+        personalityId: personality.id,
+        disabledSystemPromptSections: ['toolEfficiency', 'instructions', 'explorer'],
+        systemPromptSectionText: {
+            progress: 'Report progress only at milestones.',
+            toolEfficiency: 'Disabled section override.',
+            sessionContext: 'This session runs on {{content}}.',
+            delegation: 'Delegate only independent investigations.',
+            explorer: 'Use Explorer for call-path investigations.',
+        },
+    });
+    await call('settings', { personalityId: 'unknown', disabledSystemPromptSections: ['unknown'] }, 400);
+    await call('settings', { systemPromptSectionText: { progress: 42 } }, 400);
+    const personalized = systemPrompt(await traceSpans(await send('Trace fixture with personality and sections')));
+    assert.match(personalized, /^## Personality\nUse concise sentences in the trace fixture\.$/m);
+    assert.doesNotMatch(personalized, /^## Tool efficiency$|Trace fixture workspace instructions\./m);
+    assert.match(personalized, /Trace fixture custom instructions\./);
+    assert.match(personalized, /^Report progress only at milestones\.$/m);
+    assert.ok(personalized.includes(`This session runs on ${process.platform}.`));
+    assert.doesNotMatch(personalized, /^## Goals, progress, and termination$|Disabled section override/m);
+    const customDelegation = systemPrompt(
+        await traceSpans(await send('Trace fixture with custom delegation', 'build')),
+    );
+    assert.match(customDelegation, /Delegate only independent investigations\./);
+    assert.doesNotMatch(
+        customDelegation,
+        /Use `subagent` when specialization|Use Explorer for call-path investigations|Use the built-in `explore` subagent/,
+    );
+    await call('settings', { disabledSystemPromptSections: ['delegation'] });
+    const customExplorer = systemPrompt(await traceSpans(await send('Trace fixture with custom Explorer', 'build')));
+    assert.match(customExplorer, /Use Explorer for call-path investigations\./);
+    assert.doesNotMatch(customExplorer, /Delegate only independent investigations|Use the built-in `explore` subagent/);
+    await call('settings', { personalityId: null, disabledSystemPromptSections: [], systemPromptSectionText: {} });
+    const reset = systemPrompt(await traceSpans(await send('Trace fixture after resetting prompt options')));
+    assert.doesNotMatch(reset, /^## Personality$/m);
+    assert.match(reset, /^## Tool efficiency$/m);
+    assert.match(reset, /^## Goals, progress, and termination$/m);
+    assert.doesNotMatch(reset, /Report progress only at milestones/);
+    assert.match(reset, /Trace fixture workspace instructions\./);
 
     assert.equal((await call('settings', { conversationTracing: false })).conversationTracing, false);
     const after = await send('Untraced after opt-out');
