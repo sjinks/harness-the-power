@@ -15,6 +15,7 @@ import { EXTERNAL_FILE_TOOLS } from '../../shared/external-file-tools';
 import { fileLinkLocation, parseFileLink, resolveFileLinkPath } from '../../shared/file-links';
 import type { SubagentUsage, TokenBreakdown } from '../../shared/token-usage';
 import type { DisplayState, SessionConnection, SessionViewState } from '../hooks/useSession';
+import { installChatCopy } from '../lib/chat-copy';
 import { errorMessage, truncate } from '../lib/format';
 import { isUserMessage, userMessageTextParts } from '../lib/messages';
 import type { AppController } from '../state/controller';
@@ -1065,6 +1066,11 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
 
     // Apply after React commits, including when the opening indicator gives way to loaded history.
     useLayoutEffect(syncScroll, [syncScroll, timeline, view.status]);
+
+    useEffect(() => {
+        const inner = content.current;
+        return inner ? installChatCopy(inner) : undefined;
+    }, []);
 
     useLayoutEffect(() => {
         const viewport = transcript.current;

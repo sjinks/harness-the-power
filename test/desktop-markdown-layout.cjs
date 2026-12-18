@@ -18,6 +18,12 @@ async function run() {
     const prose = 'First paragraph.\n\n> A short quote.\n\nSecond paragraph.\n\nThird paragraph.';
     const nested = '> Outer quote.\n>\n> > Nested quote.\n>\n> - First item\n> - Second item';
     const code = '```markdown\n  # first\n    second & <tag>\n```\n\n    indented\n    code\n\nLine one  \nLine two';
+    const copySample = [
+        '## Copy sample',
+        'Before **bold words** and [a link](https://example.test/).',
+        '| Name | Value |\n| --- | --- |\n| Alpha | Beta |',
+        '```typescript\n  const copyValue = 42;\n```',
+    ].join('\n\n');
     const fixture = `<!doctype html><html><head>
         <link rel="stylesheet" href="/node_modules/cybercore-css/dist/cybercore.min.css">
         <link rel="stylesheet" href="/src/renderer/app.css">
@@ -54,7 +60,7 @@ async function run() {
                 'delegate-2': { agentType: 'generic', task: tasks[2], status: 'error', result: 'Earlier failure.' },
                 'delegate-3': { agentType: 'generic', task: tasks[3], status: 'error', result: 'Recorded failure.' },
             } },
-            messages: tasks.map((task, index) => ({
+            messages: [...tasks.map((task, index) => ({
                 id: 'message-' + index, role: 'assistant', createdAt: new Date(0),
                 content: { format: 2, parts: [{
                     type: 'tool-invocation',
@@ -66,7 +72,10 @@ async function run() {
                         errorText: index === 2 ? 'Tool connection closed.' : undefined,
                     },
                 }] },
-            })),
+            })), {
+                id: 'copy-message', role: 'assistant', createdAt: new Date(1000),
+                content: { format: 2, parts: [{ type: 'text', text: ${JSON.stringify(copySample)} }] },
+            }],
             liveMessages: [], routing: { turns: [] }, permissions: {}, tasks: [], queuedMessages: [],
         };
         const root = createRoot(transcript);
@@ -188,6 +197,65 @@ async function run() {
         })()`);
         assert.equal(failureLabel, 'Copy failed');
         console.log('PASS: Markdown code-block buttons copy the selected code and report clipboard failures');
+
+        const selectionCopy = await window.webContents.executeJavaScript(`(() => {
+            const heading = [...document.querySelectorAll('.htp-transcript h2')]
+                .find((element) => element.textContent === 'Copy sample');
+            const sample = heading.closest('.htp-md');
+            const selection = window.getSelection();
+            const range = document.createRange();
+            const copy = (target = document) => {
+                const clipboardData = new DataTransfer();
+                const event = new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true });
+                target.dispatchEvent(event);
+                return {
+                    handled: event.defaultPrevented,
+                    html: clipboardData.getData('text/html'),
+                    text: clipboardData.getData('text/plain'),
+                };
+            };
+
+            range.selectNodeContents(sample);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            const formatted = copy();
+
+            const bold = sample.querySelector('strong').firstChild;
+            range.setStart(bold, 5);
+            range.setEnd(bold, 10);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            const partial = copy();
+            const composer = document.body.appendChild(document.createElement('textarea'));
+            const editorCopy = copy(composer);
+            composer.remove();
+
+            const outside = document.querySelector('[data-sample="prose"] .htp-md');
+            range.selectNodeContents(outside);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            const ordinary = copy();
+            selection.removeAllRanges();
+            return { formatted, partial, ordinary, editorCopy };
+        })()`);
+        assert.equal(selectionCopy.formatted.handled, true);
+        assert.match(selectionCopy.formatted.html, /<strong>bold words<\/strong>/);
+        assert.match(selectionCopy.formatted.html, /<a href="https:\/\/example\.test\//);
+        assert.match(selectionCopy.formatted.html, /<table>/);
+        assert.doesNotMatch(selectionCopy.formatted.html, /<button|md-code__bar/);
+        assert.match(selectionCopy.formatted.text, /## Copy sample/);
+        assert.match(selectionCopy.formatted.text, /\*\*bold words\*\*/);
+        assert.match(selectionCopy.formatted.text, /\[a link\]\(https:\/\/example\.test\/\)/);
+        assert.match(selectionCopy.formatted.text, /\| Alpha \| Beta \|/);
+        assert.match(selectionCopy.formatted.text, /```typescript\n {2}const copyValue = 42;\n```/);
+        assert.deepEqual(selectionCopy.partial, {
+            handled: true,
+            html: '<p><strong>words</strong></p>',
+            text: '**words**',
+        });
+        assert.deepEqual(selectionCopy.ordinary, { handled: false, html: '', text: '' });
+        assert.deepEqual(selectionCopy.editorCopy, { handled: false, html: '', text: '' });
+        console.log('PASS: chat selections copy as styled HTML and Markdown');
 
         const taskLayout = await window.webContents.executeJavaScript(`(() => {
             const [short, long] = document.querySelectorAll('.htp-subagent pre');
