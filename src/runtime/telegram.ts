@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { DeliveryTelegramAdapter, TelegramDeliveryError } from './telegram-delivery.js';
 import type { TelegramSettingsView } from '../shared/telegram.js';
 import type { Logger } from './log.js';
+import { isSteeringInterruption } from './steering.js';
 import { TelegramProgress, type TelegramReply } from './telegram-progress.js';
 import { RouteError, stringifyJson } from './util.js';
 import type { OpenWorkspace, WorkspaceManager } from './workspaces.js';
@@ -72,6 +73,8 @@ function watchTask(
     let answer = '';
     let assistantMessageId: string | undefined;
     let waiting = false;
+    let ended = false;
+    const approvals = new Set<string>();
     const tools = new Map<string, string>();
     const reportActivity = (otherwise: string): void => {
         const state = session.displayState.get();
@@ -87,13 +90,30 @@ function watchTask(
         progress.working(currentTool ? `Running ${currentTool.replaceAll('_', ' ')}.` : otherwise);
     };
     return session.subscribe((event) => {
+        if (ended) {
+            return;
+        }
+        if (isSteeringInterruption(event)) {
+            for (const toolCallId of approvals) {
+                closeApproval(toolCallId);
+            }
+            approvals.clear();
+            tools.clear();
+            answer = '';
+            assistantMessageId = undefined;
+            waiting = false;
+            progress.working('Applying the steering message.');
+            return;
+        }
         if (event.type === 'agent_start' || event.type === 'tool_start') {
             if (event.type === 'tool_start') {
+                approvals.delete(event.toolCallId);
                 closeApproval(event.toolCallId);
                 tools.set(event.toolCallId, event.toolName);
             }
             reportActivity('Waiting for the model to respond.');
         } else if (event.type === 'tool_end') {
+            approvals.delete(event.toolCallId);
             closeApproval(event.toolCallId);
             tools.delete(event.toolCallId);
             reportActivity('Waiting for the model to respond.');
@@ -108,6 +128,7 @@ function watchTask(
             answer += event.event.delta;
             reportActivity('Writing a response.');
         } else if (event.type === 'tool_approval_required') {
+            approvals.add(event.toolCallId);
             waiting = true;
             progress.pause();
             progress.reply(approvalCard(event));
@@ -120,6 +141,7 @@ function watchTask(
                 );
             }
         } else if (event.type === 'agent_end' || event.type === 'error') {
+            ended = true;
             finish();
             if (event.type === 'agent_end' && event.reason === 'complete') {
                 const markdown = answer.trim();

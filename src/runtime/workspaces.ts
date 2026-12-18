@@ -19,6 +19,7 @@ import type { ContextWindowSnapshot, ContextWindowUsage } from '../shared/contex
 import { CONTINUATION_PROMPT, type RunStatusSnapshot, type RunStopKind, currentRunStop } from '../shared/run-status.js';
 import { GOAL_CONTINUATION_PROMPT } from './prompts/guidance.js';
 import { RunStatusJournal } from './run-status.js';
+import { guardSessionStartup, steerSession } from './steering.js';
 import { goalMaxRunsFromNative, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../shared/model-router.js';
 import type {
@@ -2289,16 +2290,20 @@ export class WorkspaceManager {
                     this.#dispatchedTurns.set(threadId, { count, workspace });
                     let turn;
                     if (steer) {
-                        turn = session.steer({ content });
-                    } else if (queue) {
-                        turn = queuedMessageId
-                            ? this.#queueMessage(workspace, session, threadId, queuedMessageId, content, abort.signal)
-                            : session.followUp({ content });
+                        turn = steerSession(session, () => session.steer({ content }));
+                    } else if (queue && queuedMessageId) {
+                        turn = this.#queueMessage(workspace, session, threadId, queuedMessageId, content, abort.signal);
                     } else {
-                        turn = session.sendMessage({
-                            content,
-                            ...(decision ? { tracingOptions: { metadata: { routerDecision: decision } } } : {}),
-                        });
+                        turn = guardSessionStartup(session, () =>
+                            queue
+                                ? session.followUp({ content })
+                                : session.sendMessage({
+                                      content,
+                                      ...(decision
+                                          ? { tracingOptions: { metadata: { routerDecision: decision } } }
+                                          : {}),
+                                  }),
+                        );
                     }
                     // The turn runs on the session event stream, without delaying the HTTP acknowledgement.
                     const dispatched = turn.finally(() => {
@@ -2419,27 +2424,39 @@ export class WorkspaceManager {
         try {
             signal.throwIfAborted();
             const activeRun = session.stream.activeRunId() ?? session.run.getRunId();
-            let decision;
+            const deliver = async (decision?: ModelRouterDecision): Promise<void> => {
+                signal.throwIfAborted();
+                const { action } = await session.sendSignal(
+                    { content: message.text },
+                    {
+                        requireDelivery: true,
+                        ifActive: { behavior: 'discard' },
+                        ...(decision ? { tracingOptions: { metadata: { routerDecision: decision } } } : {}),
+                    },
+                ).accepted;
+                if (action !== 'wake' && action !== 'deliver') {
+                    throw new Error('The runtime did not accept the steering message.');
+                }
+            };
             if (activeRun || session.run.isRunning()) {
                 if (!interruptedRun || activeRun !== interruptedRun) {
                     throw new Error('Another run started while claiming the queued message.');
                 }
-                // Request the abort before waiting on anything. The native terminal event records the stop.
-                await session.abort();
+                await steerSession(
+                    session,
+                    async () => {
+                        await session.abort();
+                        await deliver();
+                    },
+                    (error) =>
+                        session.emit({
+                            type: 'error',
+                            error: error instanceof Error ? error : new Error(String(error)),
+                        }),
+                );
             } else {
-                decision = await this.#resolveRouterForTurn(workspace, session, threadId, message.text, signal);
-            }
-            signal.throwIfAborted();
-            const { action } = await session.sendSignal(
-                { content: message.text },
-                {
-                    requireDelivery: true,
-                    ifActive: { behavior: 'discard' },
-                    ...(decision ? { tracingOptions: { metadata: { routerDecision: decision } } } : {}),
-                },
-            ).accepted;
-            if (action !== 'wake' && action !== 'deliver') {
-                throw new Error('The runtime did not accept the steering message.');
+                const decision = await this.#resolveRouterForTurn(workspace, session, threadId, message.text, signal);
+                await deliver(decision);
             }
         } catch (error) {
             this.#options.log.warn('Could not deliver queued steering message', { error: String(error) });
