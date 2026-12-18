@@ -942,7 +942,7 @@ try {
 
     // While the agent works, Escape closes a menu or the `/` commands and does nothing more: what it closed took the
     // key. It stops the agent only when nothing nearer took it, and only for the conversation that is on screen. The
-    // slow scripted reply keeps the agent busy for all of that.
+    // scripted reply stays active until it is aborted.
     const agentWorks = () =>
         evaluate(
             // While the agent works the composer shows a Steer button first and a Stop button second.
@@ -972,11 +972,10 @@ try {
     await click('.htp-new-session');
     await waitFor('the welcome screen before a slow reply', async () => (await text()).includes("what's the move"));
     await evaluate("document.querySelector('.htp-composer__input').focus()");
-    await type('Keep going [mock:slow]');
+    await type('Keep going [mock:until-abort]');
     await press('Enter', 'Enter', 13);
     await waitFor('the agent to work on a slow reply', agentWorks, 20000);
     slowStartedAt = Date.now();
-    // Avoid screenshot latency while exercising this deliberately bounded slow turn.
     // A running turn locks the current model and mode. Permissions remain available, so their menu exercises the
     // same dropdown Escape handling and must not stop the run.
     await waitFor('the active conversation model and mode selectors to be locked', async () => {

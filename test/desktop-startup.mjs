@@ -460,15 +460,15 @@ try {
                 `(() => { const button = document.querySelector(${JSON.stringify(reasoningPicker)}); return button && !button.disabled; })()`,
             ),
         );
-    await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    await searchModels('.htp-composer', 'openai/gpt-5.1', { choose: 'gpt-5.1' });
     await waitForReasoningPicker();
     await click(reasoningPicker, 'Default');
     const efforts = await menuRows();
-    if (efforts.join() !== 'Default,Minimal,Low,Medium,High') {
-        throw new Error(`The reasoning picker should show the levels GPT-5 accepts: ${JSON.stringify(efforts)}`);
+    if (efforts.join() !== 'Default,None,Low,Medium,High') {
+        throw new Error(`The reasoning picker should show the levels GPT-5.1 accepts: ${JSON.stringify(efforts)}`);
     }
-    await click('.htp-menu--floating [role=menuitem]', 'Minimal');
-    await waitFor('the draft reasoning effort to update', () => centerOf(reasoningPicker, 'Minimal'));
+    await click('.htp-menu--floating [role=menuitem]', 'Low');
+    await waitFor('the draft reasoning effort to update', () => centerOf(reasoningPicker, 'Low'));
     await searchModels('.htp-composer', 'scripted', { choose: true });
     if (await centerOf(reasoningPicker)) {
         throw new Error('The scripted model should not show a reasoning effort picker.');
@@ -771,7 +771,7 @@ try {
     await setTracing(false);
     console.log('✓ /export jsonl includes recorded system messages and one record per text message');
 
-    await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    await searchModels('.htp-composer', 'openai/gpt-5.1', { choose: 'gpt-5.1' });
     await waitForReasoningPicker();
     await click(reasoningPicker, 'Default');
     await click('.htp-menu--floating [role=menuitem]', 'Medium');
@@ -812,7 +812,7 @@ try {
         centerOf('.htp-composer span.htp-chip', 'Reasoning · Default'),
     );
     await waitFor('the routed turn to finish', () => centerOf('.htp-composer .htp-send', 'Send'));
-    await searchModels('.htp-composer', 'openai/gpt-5', { choose: 'gpt-5' });
+    await searchModels('.htp-composer', 'openai/gpt-5.1', { choose: 'gpt-5.1' });
     await waitFor('a concrete model to restore the editable reasoning picker', () =>
         centerOf(reasoningPicker, 'Default'),
     );
@@ -961,6 +961,11 @@ try {
         evaluate("document.querySelectorAll('.htp-automations__item').length > 0"),
     );
     await click('.htp-automations__item .cyber-btn', 'Run now');
+    await waitFor('the automation to acknowledge its manual run', () =>
+        evaluate(
+            "document.querySelector('.htp-automations__item .htp-automations__meta')?.innerText.includes('Last run')",
+        ),
+    );
     await click('.htp-automations__item .cyber-btn', 'Open session');
     await waitFor(
         'the reply of the automation',

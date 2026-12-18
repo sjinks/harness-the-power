@@ -627,6 +627,7 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
     public constructor() {
         const stream = async (options: {
             prompt: PromptMessage[];
+            abortSignal?: AbortSignal;
             /** The tools the model may call, as the request names them. */
             tools?: { name?: string }[];
         }): Promise<{ stream: ReadableStream }> => {
@@ -667,6 +668,24 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                 };
             }
             const scenarioName = DIRECTIVE.exec(userText)?.[1];
+            if (scenarioName === 'until-abort') {
+                // Let Escape tests control when the turn ends, regardless of runner speed.
+                const signal = options.abortSignal;
+                signal?.throwIfAborted();
+                let onAbort: () => void;
+                return {
+                    stream: new ReadableStream({
+                        start(controller) {
+                            controller.enqueue({ type: 'stream-start', warnings: [] });
+                            onAbort = () => controller.error(signal?.reason);
+                            signal?.addEventListener('abort', onAbort, { once: true });
+                        },
+                        cancel() {
+                            signal?.removeEventListener('abort', onAbort);
+                        },
+                    }),
+                };
+            }
             const scenario = scenarioName ? SCENARIOS[scenarioName] : undefined;
             if (!scenario) {
                 return {
