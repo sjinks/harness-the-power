@@ -1,10 +1,5 @@
 import DOMPurify from 'dompurify';
-import TurndownService from 'turndown';
-import { gfm } from 'turndown-plugin-gfm';
-import { fileLinkLocation } from '../../shared/file-links';
-
-const markdown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-' });
-markdown.use(gfm);
+import { fileLinkLocation, parseFileLink } from '../../shared/file-links';
 
 function selectedHtml(range: Range, transcript: HTMLElement): string {
     const container = transcript.ownerDocument.createElement('div');
@@ -24,21 +19,30 @@ function selectedHtml(range: Range, transcript: HTMLElement): string {
     container
         .querySelectorAll('button, .md-code__bar, .htp-msg__avatar, .htp-msg__time, .htp-msg__meta, [hidden]')
         .forEach((element) => element.remove());
-    for (const link of container.querySelectorAll('a[href]')) {
-        const location = fileLinkLocation(link.getAttribute('href') ?? '');
-        if (location !== undefined) {
-            link.setAttribute('href', location);
-        }
-    }
-    return DOMPurify.sanitize(container.innerHTML, {
+    const sanitized = DOMPurify.sanitize(container.innerHTML, {
+        RETURN_DOM_FRAGMENT: true,
         USE_PROFILES: { html: true },
         FORBID_ATTR: ['style', 'id'],
         FORBID_TAGS: ['style'],
         ALLOW_DATA_ATTR: false,
     });
+    if (!sanitized) {
+        return '';
+    }
+    container.replaceChildren(sanitized);
+    // Restore only validated transcript file links. Keep the default URI policy for all other attributes.
+    for (const link of container.querySelectorAll('a[href^="#htp-file="]')) {
+        const location = fileLinkLocation(link.getAttribute('href') ?? '');
+        if (location && parseFileLink(location)) {
+            link.setAttribute('href', location);
+        } else {
+            link.removeAttribute('href');
+        }
+    }
+    return container.innerHTML;
 }
 
-/** Rich paste targets use HTML. Plain-text targets receive the equivalent Markdown. */
+/** Preserve the browser’s selected text for plain-text paste targets. */
 export function installChatCopy(transcript: HTMLElement): () => void {
     const document = transcript.ownerDocument;
     const copy = (event: ClipboardEvent): void => {
@@ -49,20 +53,22 @@ export function installChatCopy(transcript: HTMLElement): () => void {
             return;
         }
         const selection = document.getSelection();
-        if (!selection?.toString().trim() || selection.rangeCount !== 1) {
+        if (selection?.rangeCount !== 1) {
             return;
         }
         const range = selection.getRangeAt(0);
         if (!transcript.contains(range.startContainer) || !transcript.contains(range.endContainer)) {
             return;
         }
-        const html = selectedHtml(range, transcript);
-        const text = markdown.turndown(html);
+        const text = selection.toString();
         if (!text.trim()) {
             return;
         }
+        const html = selectedHtml(range, transcript);
         event.clipboardData.setData('text/plain', text);
-        event.clipboardData.setData('text/html', html);
+        if (html) {
+            event.clipboardData.setData('text/html', html);
+        }
         event.preventDefault();
     };
     document.addEventListener('copy', copy);

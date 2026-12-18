@@ -21,7 +21,9 @@ async function run() {
     const copySample = [
         '## Copy sample',
         'Before **bold words** and [a link](https://example.test/).',
-        '| Name | Value |\n| --- | --- |\n| Alpha | Beta |',
+        '[drive link](C:/repo/main.ts#L8) and [file URI](file:///C:/repo/main.ts#L8)',
+        '| Name | Value |\n| --- | --- |\n| Alpha | Beta |\n| Gamma \\| Delta | Epsilon |',
+        '- First copy item\n- Second copy item',
         '```typescript\n  const copyValue = 42;\n```',
     ].join('\n\n');
     const fixture = `<!doctype html><html><head>
@@ -196,6 +198,13 @@ async function run() {
             const heading = [...document.querySelectorAll('.htp-transcript h2')]
                 .find((element) => element.textContent === 'Copy sample');
             const sample = heading.closest('.htp-md');
+            const boldElement = sample.querySelector('strong');
+            boldElement.setAttribute('id', 'copy-test-id');
+            boldElement.setAttribute('style', 'color: red');
+            boldElement.dataset.copyTest = 'internal';
+            const invalid = sample.appendChild(document.createElement('a'));
+            invalid.setAttribute('href', '#htp-file=' + encodeURIComponent('javascript:alert(1)'));
+            invalid.textContent = 'Invalid target';
             const selection = window.getSelection();
             const range = document.createRange();
             const copy = (target = document) => {
@@ -212,6 +221,7 @@ async function run() {
             range.selectNodeContents(sample);
             selection.removeAllRanges();
             selection.addRange(range);
+            const selectedText = selection.toString();
             const formatted = copy();
 
             const bold = sample.querySelector('strong').firstChild;
@@ -220,9 +230,30 @@ async function run() {
             selection.removeAllRanges();
             selection.addRange(range);
             const partial = copy();
-            const composer = document.body.appendChild(document.createElement('textarea'));
-            const editorCopy = copy(composer);
-            composer.remove();
+            const bodyRow = sample.querySelector('tbody tr:last-child');
+            range.selectNodeContents(bodyRow);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            const row = copy();
+            range.selectNodeContents(bodyRow.cells[0]);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            const cell = copy();
+            range.selectNodeContents(sample.querySelector('li:last-child'));
+            selection.removeAllRanges();
+            selection.addRange(range);
+            const listItem = copy();
+
+            const editor = document.body.appendChild(document.createElement('div'));
+            editor.contentEditable = 'true';
+            editor.textContent = 'Editor selection';
+            editor.focus();
+            range.selectNodeContents(editor);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            const editorText = selection.toString();
+            const editorCopy = copy(editor);
+            editor.remove();
 
             const outside = document.querySelector('[data-sample="prose"] .htp-md');
             range.selectNodeContents(outside);
@@ -230,26 +261,34 @@ async function run() {
             selection.addRange(range);
             const ordinary = copy();
             selection.removeAllRanges();
-            return { formatted, partial, ordinary, editorCopy };
+            return { formatted, selectedText, partial, row, cell, listItem, ordinary, editorCopy, editorText };
         })()`);
         assert.equal(selectionCopy.formatted.handled, true);
         assert.match(selectionCopy.formatted.html, /<strong>bold words<\/strong>/);
         assert.match(selectionCopy.formatted.html, /<a href="https:\/\/example\.test\//);
         assert.match(selectionCopy.formatted.html, /<table>/);
-        assert.doesNotMatch(selectionCopy.formatted.html, /<button|md-code__bar/);
-        assert.match(selectionCopy.formatted.text, /## Copy sample/);
-        assert.match(selectionCopy.formatted.text, /\*\*bold words\*\*/);
-        assert.match(selectionCopy.formatted.text, /\[a link\]\(https:\/\/example\.test\/\)/);
-        assert.match(selectionCopy.formatted.text, /\| Alpha \| Beta \|/);
-        assert.match(selectionCopy.formatted.text, /```typescript\n {2}const copyValue = 42;\n```/);
+        assert.doesNotMatch(selectionCopy.formatted.html, /<button|md-code__bar|copy-test-id|style=|data-copy-test/);
+        assert.doesNotMatch(selectionCopy.formatted.html, /#htp-file=|javascript:/);
+        assert.match(selectionCopy.formatted.html, /href="C:\/repo\/main\.ts#L8"/);
+        assert.match(selectionCopy.formatted.html, /href="file:\/\/\/C:\/repo\/main\.ts#L8"/);
+        assert.equal(selectionCopy.formatted.text, selectionCopy.selectedText);
+        assert.match(selectionCopy.formatted.text, /Before bold words and a link\./);
+        assert.match(selectionCopy.formatted.text, /const copyValue = 42;/);
+        assert.match(selectionCopy.row.html, /<tr>\s*<td>Gamma \| Delta<\/td>\s*<td>Epsilon<\/td>\s*<\/tr>/);
+        assert.match(selectionCopy.row.text.trim(), /^Gamma \| Delta\s+Epsilon$/);
+        assert.equal(selectionCopy.cell.text, 'Gamma | Delta');
+        assert.match(selectionCopy.cell.html, /<td>Gamma \| Delta<\/td>/);
+        assert.equal(selectionCopy.listItem.text.trim(), 'Second copy item');
+        assert.match(selectionCopy.listItem.html, /<ul>\s*<li>Second copy item<\/li>\s*<\/ul>/);
         assert.deepEqual(selectionCopy.partial, {
             handled: true,
             html: '<p><strong>words</strong></p>',
-            text: '**words**',
+            text: 'words',
         });
         assert.deepEqual(selectionCopy.ordinary, { handled: false, html: '', text: '' });
+        assert.equal(selectionCopy.editorText, 'Editor selection');
         assert.deepEqual(selectionCopy.editorCopy, { handled: false, html: '', text: '' });
-        console.log('PASS: chat selections copy as styled HTML and Markdown');
+        console.log('PASS: chat selections copy as formatted HTML and plain text');
 
         const taskLayout = await window.webContents.executeJavaScript(`(() => {
             const [short, long] = document.querySelectorAll('.htp-subagent pre');
