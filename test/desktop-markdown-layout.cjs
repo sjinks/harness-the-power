@@ -76,7 +76,10 @@ async function run() {
                 }] },
             })), {
                 id: 'copy-message', role: 'assistant', createdAt: new Date(1000),
-                content: { format: 2, parts: [{ type: 'text', text: ${JSON.stringify(copySample)} }] },
+                content: { format: 2, parts: [
+                    { type: 'text', text: ${JSON.stringify(copySample)} },
+                    { type: 'text', text: '*Next block* continues here.' },
+                ] },
             }],
             liveMessages: [], routing: { turns: [] }, permissions: {}, tasks: [], queuedMessages: [],
         };
@@ -250,7 +253,14 @@ async function run() {
             selection.addRange(range);
             const listItem = copy();
 
-            const editor = document.body.appendChild(document.createElement('div'));
+            const nextBlock = sample.nextElementSibling.querySelector('em').firstChild;
+            range.setStart(bold, 5);
+            range.setEnd(nextBlock, 4);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            const acrossBlocks = copy();
+
+            const editor = sample.appendChild(document.createElement('div'));
             editor.contentEditable = 'true';
             editor.textContent = 'Editor selection';
             editor.focus();
@@ -267,7 +277,7 @@ async function run() {
             selection.addRange(range);
             const ordinary = copy();
             selection.removeAllRanges();
-            return { formatted, selectedText, partial, row, cell, listItem, ordinary, editorCopy, editorText };
+            return { formatted, selectedText, partial, row, cell, listItem, acrossBlocks, ordinary, editorCopy, editorText };
         })()`);
         assert.equal(selectionCopy.formatted.handled, true);
         assert.match(selectionCopy.formatted.html, /<strong>bold words<\/strong>/);
@@ -275,15 +285,19 @@ async function run() {
         assert.match(selectionCopy.formatted.html, /<table>/);
         assert.doesNotMatch(selectionCopy.formatted.html, /<button|md-code__bar|copy-test-id|style=|data-copy-test/);
         assert.doesNotMatch(selectionCopy.formatted.html, /#htp-file=|javascript:/);
+        assert.match(selectionCopy.formatted.html, /<a>Invalid target<\/a>/);
         assert.match(selectionCopy.formatted.html, /href="C:\/repo\/main\.ts#L8"/);
         assert.match(selectionCopy.formatted.html, /href="file:\/\/\/C:\/repo\/main\.ts#L8"/);
         assert.equal(selectionCopy.formatted.text, selectionCopy.selectedText);
         assert.match(selectionCopy.formatted.text, /Before bold words and a link\./);
         assert.match(selectionCopy.formatted.text, /const copyValue = 42;/);
-        assert.match(selectionCopy.row.html, /<tr>\s*<td>Gamma \| Delta<\/td>\s*<td>Epsilon<\/td>\s*<\/tr>/);
+        assert.match(
+            selectionCopy.row.html,
+            /<table><tbody><tr>\s*<td>Gamma \| Delta<\/td>\s*<td>Epsilon<\/td>\s*<\/tr><\/tbody><\/table>/,
+        );
         assert.match(selectionCopy.row.text.trim(), /^Gamma \| Delta\s+Epsilon$/);
         assert.equal(selectionCopy.cell.text, 'Gamma | Delta');
-        assert.match(selectionCopy.cell.html, /<td>Gamma \| Delta<\/td>/);
+        assert.match(selectionCopy.cell.html, /<table><tbody><tr><td>Gamma \| Delta<\/td><\/tr><\/tbody><\/table>/);
         assert.equal(selectionCopy.listItem.text.trim(), 'Second copy item');
         assert.match(selectionCopy.listItem.html, /<ul>\s*<li>Second copy item<\/li>\s*<\/ul>/);
         assert.deepEqual(selectionCopy.partial, {
@@ -291,6 +305,8 @@ async function run() {
             html: '<p><strong>words</strong></p>',
             text: 'words',
         });
+        assert.match(selectionCopy.acrossBlocks.html, /<strong>words<\/strong>[\s\S]*<em>Next<\/em>/);
+        assert.match(selectionCopy.acrossBlocks.text.trim(), /^words[\s\S]*Next$/);
         assert.deepEqual(selectionCopy.ordinary, { handled: false, html: '', text: '' });
         assert.equal(selectionCopy.editorText, 'Editor selection');
         assert.deepEqual(selectionCopy.editorCopy, { handled: false, html: '', text: '' });
