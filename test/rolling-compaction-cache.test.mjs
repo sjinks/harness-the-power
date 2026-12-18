@@ -105,7 +105,13 @@ for (const strategy of ['pi', 'codex']) {
                 if (switched) {
                     const oldRows = await f.recall();
                     f.memory.countMessages(oldRows, 'fixture/previous-worker');
-                    assert.match(JSON.stringify(oldRows), /v8:tokenx/, 'the real SDK creates a model-specific cache');
+                    const attachment = oldRows.find((row) => row.id === 'old-result').content.parts[0];
+                    const estimate = attachment.providerMetadata?.mastra?.tokenEstimate;
+                    assert.match(
+                        estimate?.source ?? '',
+                        /^v[89]:tokenx$/u,
+                        'the SDK caches an estimate for the attachment',
+                    );
                     await f.memory.saveMessages({ messages: oldRows });
                 }
                 assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);

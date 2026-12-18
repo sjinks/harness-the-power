@@ -14,7 +14,7 @@ const metadata = {
     threadTitle: metadataUpdate.threadTitle ?? processed.threadTitle,
 };
 `;
-async function fixture(t, version = '1.44.0') {
+async function fixture(t, version = '1.45.0') {
     const root = await mkdtemp(join(tmpdir(), 'htp-observer-compat-'));
     t.after(() => rm(root, { recursive: true, force: true }));
     const sdk = join(root, 'node_modules/@mastra/memory');
@@ -30,7 +30,7 @@ async function fixture(t, version = '1.44.0') {
 
 for (const mode of ['dev', 'dev-shell', 'dev:node']) {
     test(`${mode} patches fresh SDK modules before startup and rejects an unsupported SDK`, async (t) => {
-        for (const version of ['1.44.0', '1.45.0']) {
+        for (const version of ['1.45.0', '1.46.0']) {
             const { root } = await fixture(t, version);
             const scripts = join(root, 'scripts');
             await mkdir(scripts);
@@ -79,7 +79,7 @@ process.exit(0);
             // eslint-disable-next-line sonarjs/no-os-command-from-path
             const outcome = spawnSync('npm', args, { cwd: root, encoding: 'utf8', timeout: 30_000 });
             assert.equal(outcome.error, undefined);
-            if (version === '1.44.0') {
+            if (version === '1.45.0') {
                 assert.equal(outcome.status, 0, outcome.stderr);
                 assert.match(outcome.stdout, /PATCHED_STARTUP_BOUNDARY/);
                 for (const name of ['agent', 'ask', 'plan', 'explorer', 'generic']) {
@@ -112,7 +112,7 @@ test('the compatibility patch updates both module formats and is idempotent', as
 });
 
 test('an unknown SDK version fails without changing either module', async (t) => {
-    const { files, run } = await fixture(t, '1.45.0');
+    const { files, run } = await fixture(t, '1.46.0');
     const result = run();
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /Revalidate the Observer continuation compatibility patch/);

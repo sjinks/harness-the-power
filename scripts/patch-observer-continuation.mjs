@@ -1,13 +1,13 @@
-// @mastra/memory 1.44.0 clears continuation fields when beforeObservation skips
+// @mastra/memory 1.45.0 clears continuation fields when beforeObservation skips
 // the model with an empty message list. Preserve omitted values at the native
 // commit, rather than restoring stale metadata after the commit. Remove this
-// compatibility patch when the native snapshot-only regression passes upstream.
+// compatibility patch when the synchronous snapshot-only regression passes upstream.
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 
 const packageUrl = new URL('../package.json', import.meta.resolve('@mastra/memory'));
 const { version } = JSON.parse(await readFile(packageUrl, 'utf8'));
-if (version !== '1.44.0') {
+if (version !== '1.45.0') {
     throw new Error(`Revalidate the Observer continuation compatibility patch for @mastra/memory ${version}.`);
 }
 const directory = new URL('./dist/', packageUrl);
@@ -45,4 +45,4 @@ for (const { file, source, patched } of patches) {
         await rm(temporary, { force: true });
     }
 }
-console.log('Verified @mastra/memory 1.44.0 Observer continuation compatibility patch.');
+console.log('Verified @mastra/memory 1.45.0 Observer continuation compatibility patch.');
