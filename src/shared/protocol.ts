@@ -519,6 +519,8 @@ export interface AppSettings extends ExecutionSettings {
     /** Canonical host path shown before approval. Omitted when unavailable. */
     temporaryDirectoryPath?: string;
     defaultModelId?: string;
+    /** Model for automatic conversation titles. Null uses the conversation model. */
+    titleModelId?: string | null;
     /** Verified provider-qualified choice decision model; absent disables classification. */
     classifierModelId?: string | null;
     /** Decision model used when a session selects Agent Router. */

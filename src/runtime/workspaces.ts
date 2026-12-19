@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, unwatchFile, watchFile } from 'node:fs';
 import { mkdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import type { ToolsInput } from '@mastra/core/agent';
+import { MessageList, type ToolsInput } from '@mastra/core/agent';
 import type {
     AgentController,
     AgentControllerThinkingLevel,
@@ -310,6 +310,7 @@ export class WorkspaceManager {
     readonly #dispatchGenerations = new WeakMap<Session, number>();
     readonly #routingAborts = new Map<string, Set<AbortController>>();
     readonly #historyWrites = new Map<string, Promise<void>>();
+    readonly #titleGenerations = new Set<string>();
     readonly #options: WorkspaceManagerOptions;
     readonly #open = new Map<string, OpenWorkspace>();
     readonly #opening = new Map<string, Promise<OpenWorkspace>>();
@@ -750,27 +751,70 @@ export class WorkspaceManager {
     /** After a session's first turn, replaces its placeholder title with one Mastra generates from the conversation. */
     async #generateTitle(workspace: OpenWorkspace, session: Session): Promise<void> {
         const threadId = session.thread.getId();
-        if (!threadId) {
+        if (!threadId || this.#titleGenerations.has(threadId)) {
             return;
         }
+        this.#titleGenerations.add(threadId);
         try {
-            if ((await session.thread.getSetting({ key: 'htpTitled' })) === true) {
+            const controller = workspace.built.controller;
+            const thread = await controller.queryThreadById({ threadId });
+            if (!thread || thread.metadata?.htpTitled === true || thread.metadata?.titlePinned === true) {
                 return;
             }
-            // The scripted test model cannot write titles; the first-message snippet set on send stays.
-            const title = session.model.get().startsWith('mock/')
-                ? undefined
-                : await workspace.built.controller.generateThreadTitle({
-                      threadId,
-                      sessionId: session.identity.getId(),
-                  });
-            await session.thread.setSetting({ key: 'htpTitled', value: true });
-            if (title) {
-                this.#scheduleSessionNotification(workspace.path);
+            const override = this.#options.settings.get().titleModelId;
+            const model = override ?? session.model.get();
+            // Preserve first-message snippets for scripted chats unless a title model was explicitly selected.
+            if (!model || (!override && model.startsWith('mock/'))) {
+                return;
             }
+            const recent = await controller.queryThreadMessages({
+                threadId,
+                perPage: 20,
+                page: 0,
+                orderBy: { field: 'createdAt', direction: 'DESC' },
+            });
+            const messages = new MessageList().add(recent.messages.toReversed(), 'memory').get.all.ui();
+            if (!messages.some(({ role }) => role === 'user')) {
+                return;
+            }
+            const requestContext = await session.machinery.buildRequestContext();
+            const generated = await controller.getCurrentAgent(session).generateTitleFromUserMessage({
+                messages,
+                model,
+                requestContext,
+            });
+            const title = generated && trimToSnippet(generated, TITLE_SNIPPET_LENGTH);
+            if (!title) {
+                return;
+            }
+            await this.#serializeSession(threadId, async () => {
+                if (builtIfReady(workspace)?.controller !== controller || session.thread.getId() !== threadId) {
+                    return;
+                }
+                const latest = await controller.queryThreadById({ threadId });
+                if (!latest || latest.metadata?.titlePinned === true || latest.metadata?.htpTitled === true) {
+                    return;
+                }
+                await session.thread.rename({ title, pin: false });
+                await session.thread.setSetting({ key: 'htpTitled', value: true });
+            });
         } catch (error) {
             this.#options.log.debug('Could not generate a session title', { error: String(error) });
+        } finally {
+            this.#titleGenerations.delete(threadId);
         }
+    }
+
+    public async renameSession(workspace: OpenWorkspace, threadId: string, title: string): Promise<void> {
+        await this.#serializeSession(threadId, async () => {
+            await this.#withWorkspaceMutation(workspace, async () => {
+                const session = await WorkspaceManager.resume(workspace, threadId);
+                if (!session) {
+                    throw new RouteError('Session not found', 404);
+                }
+                await session.thread.rename({ title });
+            });
+        });
     }
 
     #rescan(workspace: OpenWorkspace, variables: Variables): void {
@@ -2367,9 +2411,12 @@ export class WorkspaceManager {
                     }
                     // Name the session after its first message right away; Mastra refines the title once it completes.
                     if ((await session.thread.getSetting({ key: 'htpSnippet' })) !== true) {
-                        await session.thread.rename({
-                            title: trimToSnippet(content, TITLE_SNIPPET_LENGTH) || 'New session',
-                        });
+                        if ((await session.thread.getSetting({ key: 'titlePinned' })) !== true) {
+                            await session.thread.rename({
+                                title: trimToSnippet(content, TITLE_SNIPPET_LENGTH) || 'New session',
+                                pin: false,
+                            });
+                        }
                         await session.thread.setSetting({ key: 'htpSnippet', value: true });
                     }
                     if (typeof beforeSend === 'function') {

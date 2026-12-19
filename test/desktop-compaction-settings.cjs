@@ -516,6 +516,27 @@ async function run() {
             'timed-out save reconciled the committed setting',
         );
 
+        await evaluate(`fixture.app.set({models: [
+            {id: 'mock/alternate', provider: 'mock', modelName: 'alternate',
+                displayName: 'Fixture title model', hasApiKey: true, useCount: 0},
+        ]})`);
+        await openTab('Models');
+        const titleSection = `[...document.querySelectorAll('.htp-settings__section')]
+            .find((section) => section.querySelector('h3')?.textContent === 'Chat titles')`;
+        const titlePicker = `${titleSection}?.querySelector('.htp-model-picker button')`;
+        await wait(`${titlePicker}?.textContent.includes('Use conversation model')`, 'default title model');
+        await evaluate(`${titlePicker}.click()`);
+        const titleChoice = `[...document.querySelectorAll('[role="menuitem"]')]
+            .find((item) => item.textContent.includes('Fixture title model'))`;
+        await wait(`!!(${titleChoice})`, 'title model option');
+        await evaluate(`${titleChoice}.click()`);
+        await wait(`${titlePicker}?.textContent.includes('Fixture title model')`, 'selected title model');
+        assert.equal(await evaluate('fixture.saved.titleModelId'), 'mock/alternate');
+        await evaluate(`[...${titleSection}.querySelectorAll('button')]
+            .find((button) => button.textContent.trim() === 'Use conversation model').click()`);
+        await wait(`${titlePicker}?.textContent.includes('Use conversation model')`, 'cleared title model');
+        assert.equal(await evaluate('fixture.saved.titleModelId'), null);
+
         console.log(
             'Working context settings: Auto, custom default and saved value, invalid edits, reopening and restoring Auto passed.',
         );

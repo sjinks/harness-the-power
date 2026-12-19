@@ -705,6 +705,14 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 ),
             ),
         ),
+        route('/htp/sessions/:threadId/title', 'PUT', async (c) => {
+            const { title } = await body<{ title: string }>(c);
+            if (typeof title !== 'string' || !title.trim()) {
+                throw new RouteError('The title is empty.', 400);
+            }
+            await services.workspaces.renameSession(workspaceOf(services, c), c.req.param('threadId'), title.trim());
+            return c.json({ ok: true });
+        }),
         route('/htp/sessions/:threadId/done', 'POST', async (c) => {
             const { workspacePath, done } = await body<{ workspacePath?: string; done: boolean }>(c);
             await services.workspaces.markDone(workspacePath, c.req.param('threadId'), done);

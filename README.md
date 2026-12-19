@@ -90,6 +90,10 @@ It needs one of these:
 A new session starts on the model you picked last, else the one you used most, else a local Ollama model. A custom
 agent whose file names a model runs on that model unless you explicitly select a model or router.
 
+Under **Settings → Models → Chat titles**, choose a model to generate titles after the first completed turn.
+By default, titles use the conversation model. The first-message snippet stays visible until a title is generated.
+Renaming a chat preserves your title.
+
 Chat also supports user-defined **Model Routers**: YAML profiles that select a concrete model and optional reasoning
 effort for a session. See [Model routers](docs/model-routers.md) for configuration, classifier setup and fixed-route behavior.
 

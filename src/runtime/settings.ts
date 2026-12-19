@@ -262,6 +262,7 @@ export class SettingsStore {
                 .catch(DEFAULT_CODEX_KEEP_USER_TOKENS)
                 .parse(saved.compactionCodexKeepUserTokens),
             classifierModelId: classifierModelId.optional().catch(undefined).parse(saved.classifierModelId),
+            titleModelId: modelId.optional().catch(undefined).parse(saved.titleModelId),
             agentRouterClassifierModelId: classifierModelId
                 .optional()
                 .catch(undefined)
@@ -360,6 +361,10 @@ export class SettingsStore {
             throw new RouteError('Invalid terminal settings. Choose a shell executable and boolean options.', 400);
         }
         const classifier = classifierModelId.optional().safeParse(patch.classifierModelId);
+        const titleModel = modelId.optional().safeParse(patch.titleModelId);
+        if (!titleModel.success) {
+            throw new RouteError('Choose a valid model ID for conversation titles.', 400);
+        }
         if (!classifier.success) {
             throw new RouteError('Choose a supported decision model from the classifier settings.', 400);
         }
@@ -419,6 +424,9 @@ export class SettingsStore {
         delete next.temporaryDirectoryPath;
         if (coAuthor.data !== undefined) {
             next.gitCoAuthor = coAuthor.data;
+        }
+        if (titleModel.data !== undefined) {
+            next.titleModelId = titleModel.data;
         }
         if (prompt.data !== undefined) {
             next.systemPrompt = prompt.data;
