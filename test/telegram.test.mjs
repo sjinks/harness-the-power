@@ -602,6 +602,64 @@ test(
     },
 );
 
+test('Telegram retains the routed conversation until /new', { timeout: 30_000 }, async (t) => {
+    const bot = await botApi(t);
+    const { api } = await harness(t, bot);
+    process.env.OPENAI_API_KEY = 'fixture-key';
+    let classifications = 0;
+    const originalFetch = fetch;
+    t.mock.method(globalThis, 'fetch', (input, init) => {
+        const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+        if (url !== 'https://api.openai.com/v1/decisions') {
+            return originalFetch(input, init);
+        }
+        ++classifications;
+        const question = JSON.parse(init.body).questions[0];
+        return Promise.resolve(
+            globalThis.Response.json({
+                model: 'gpt-6-luna',
+                answers: [
+                    {
+                        name: question.name,
+                        type: 'choice',
+                        choice: 'ask',
+                        probabilities: question.choices.map(({ value }) => ({
+                            value,
+                            probability: Number(value === 'ask'),
+                        })),
+                    },
+                ],
+                usage: { input_tokens: 4, output_tokens: 2 },
+            }),
+        );
+    });
+    assert.equal((await api('/htp/settings', { agentRouterClassifierModelId: 'openai/gpt-6-luna' })).status, 200);
+    assert.equal((await api('/htp/settings/telegram', { ...settings, modeId: 'agent-router' })).body.status, 'polling');
+    const send = async (id, text, reply) => {
+        push(bot, id, text);
+        await waitFor(() => bot.sent.some((message) => message.text.includes(reply)), reply);
+    };
+    const sessions = async () => (await api('/htp/sessions?all=1')).body;
+    await send(1, 'First routed Telegram question', 'First routed Telegram question');
+    const [first] = await sessions();
+    assert.equal(first.modeId, 'ask');
+    await send(
+        2,
+        'Follow up [mock:prompt] "First routed Telegram question"',
+        '"First routed Telegram question": present',
+    );
+    assert.deepEqual(
+        (await sessions()).map(({ id }) => id),
+        [first.id],
+    );
+    assert.equal(classifications, 1);
+
+    await send(3, '/new', 'New conversation started');
+    await send(4, 'Question after Telegram reset', 'Question after Telegram reset');
+    assert.equal((await sessions()).length, 2);
+    assert.equal(classifications, 2);
+});
+
 test('Telegram /review requires content in a fresh authorized private message', { timeout: 20_000 }, async (t) => {
     const bot = await botApi(t);
     const { api } = await harness(t, bot);
