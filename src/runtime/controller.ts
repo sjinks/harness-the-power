@@ -624,6 +624,13 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             metadata: { kind: 'builtin' },
         },
         ...customModes,
+        {
+            id: 'agent-router',
+            name: 'Agent Router',
+            description: 'Choose a session agent by matching the next message against available agent descriptions.',
+            availableTools: [],
+            metadata: { kind: 'builtin' },
+        },
     ];
 
     // A subagent's call of a workspace tool runs on the tool without the hooks, with the hooks around it, as a call

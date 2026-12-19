@@ -312,6 +312,7 @@ describe('agent runtime', () => {
             modes.map((mode) => mode.id).sort(),
             [
                 ...custom.agents.map((agent) => `agent:${agent.name.toLowerCase()}`),
+                'agent-router',
                 'ask',
                 'build',
                 'plan',

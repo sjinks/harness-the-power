@@ -28,34 +28,51 @@ routes:
     when: Second kind of request
 `;
 
-async function fixture(context, source = yaml(), decisionMock = false) {
+async function fixture(context, source = yaml(), decisionMock = false, agentChoice) {
     const home = mkdtempSync(join(tmpdir(), 'htp-router-home-'));
     const data = mkdtempSync(join(tmpdir(), 'htp-router-data-'));
     const dir = join(home, '.agents', 'model-routers');
     mkdirSync(dir, { recursive: true });
     const file = join(dir, 'fixture.model-router.yaml');
     writeFileSync(file, source);
+    if (agentChoice !== undefined) {
+        const agents = join(data, 'agents');
+        mkdirSync(agents, { recursive: true });
+        writeFileSync(
+            join(agents, 'fixture.agent.md'),
+            '---\nname: fixture\ndescription: Review changes to queue handling\n---\nFixture specialist instructions.',
+        );
+        writeFileSync(
+            join(agents, 'manual.agent.md'),
+            '---\nname: manual\ndescription: Manual selection only\ndisable-model-invocation: true\n---\nManual instructions.',
+        );
+    }
     const decisionCalls = join(data, 'decision-calls');
     const decisionReady = join(data, 'decision-ready');
+    const decisionRequest = join(data, 'decision-request');
     const preload = join(data, 'decision-fixture.mjs');
     if (decisionMock) {
         // Stub only OpenAI's external decision transport; the installed OpenAI SDK, Mastra Classifier and runtime
         // dispatch/persistence code still run unchanged. A file acts as a latch across the isolated child process.
         writeFileSync(
             preload,
-            `import { appendFileSync, existsSync } from 'node:fs';
+            `import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 const original = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
     if (url !== 'https://api.openai.com/v1/decisions') return original(input, init);
     appendFileSync(${JSON.stringify(decisionCalls)}, 'call\\n');
+    writeFileSync(${JSON.stringify(decisionRequest)}, init.body);
     if (!existsSync(${JSON.stringify(decisionReady)})) {
         return new Promise((resolve, reject) => {
             if (init.signal.aborted) reject(init.signal.reason);
             else init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
         });
     }
-    return Response.json({ model: 'gpt-6-luna', answers: [{ name: 'route', type: 'choice', choice: 'second', probabilities: [{ value: 'first', probability: 0.1 }, { value: 'second', probability: 0.8 }, { value: '__no_match__', probability: 0.1 }] }], usage: { input_tokens: 4, output_tokens: 2 } });
+    const question = JSON.parse(init.body).questions[0];
+    const choice = ${JSON.stringify(agentChoice ?? 'second')};
+    const probabilities = question.choices.map(({ value }) => ({ value, probability: Number(value === choice) }));
+    return Response.json({ model: 'gpt-6-luna', answers: [{ name: question.name, type: 'choice', choice, probabilities }], usage: { input_tokens: 4, output_tokens: 2 } });
 };
 `,
         );
@@ -90,6 +107,7 @@ globalThis.fetch = async (input, init) => {
         data,
         decisionCalls,
         decisionReady,
+        decisionRequest,
         async restart() {
             await runtime.stop();
             runtime = undefined;
@@ -270,6 +288,39 @@ test('a multi-route session without a classifier fails before dispatch and remai
     assert.deepEqual(routing.turns, []);
     const page = await sessionOf(runtime, created.id).listMessages(created.id);
     assert.deepEqual(Array.isArray(page) ? page : page.messages, []);
+});
+
+test('Agent Router selects an eligible custom mode once and keeps the selected model', async (context) => {
+    const env = await fixture(context, yaml(), true, 'agent:fixture');
+    const { runtime } = env;
+    const { id } = await runtime.call('POST', '/htp/sessions', { modeId: 'agent-router', modelId: concrete });
+    const unconfigured = await send(runtime, id, 'Review a queue change');
+    assert.equal(unconfigured.status, 400);
+    assert.match(JSON.stringify(unconfigured.body), /Agent Router classifier model/);
+    assert.equal((await getSummary(runtime, id)).modeId, 'agent-router');
+
+    await runtime.call('PUT', '/htp/settings', { agentRouterClassifierModelId: 'openai/gpt-6-luna' });
+    const pending = send(runtime, id, 'Cancelled request to review a queue change');
+    await eventually(() => existsSync(env.decisionCalls), Boolean, 'agent classifier request');
+    assert.equal((await runtime.call('POST', `/htp/sessions/${id}/abort`, undefined, { raw: true })).status, 200);
+    assert.equal((await pending).status, 409);
+    assert.equal((await getSummary(runtime, id)).modeId, 'agent-router');
+
+    writeFileSync(env.decisionReady, 'ready');
+    const request = 'Review a queue change. [mock:prompt-count] "Fixture specialist instructions."';
+    assert.match((await turn(runtime, id, request)).text, /"Fixture specialist instructions\.": 1/);
+    const choices = JSON.parse(readFileSync(env.decisionRequest, 'utf8')).questions[0].choices;
+    assert.ok(
+        choices.some(
+            ({ value, description }) =>
+                value === 'agent:fixture' && description.includes('Review changes to queue handling'),
+        ),
+    );
+    assert.ok(!choices.some(({ value }) => value === 'agent-router' || value === 'agent:manual'));
+    assert.equal((await getSummary(runtime, id)).modeId, 'agent:fixture');
+    assert.equal((await getSummary(runtime, id)).modelId, concrete);
+    await turn(runtime, id, 'Follow-up');
+    assert.equal(readFileSync(env.decisionCalls, 'utf8'), 'call\ncall\n');
 });
 
 test('implicit custom-agent defaults remain implicit and cannot replace an explicit router or model choice', async (context) => {

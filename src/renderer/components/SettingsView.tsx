@@ -1238,33 +1238,47 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                 </Section>
             </SettingsPanel>
             <SettingsPanel id={`${tabsId}-models`} active={activeTab === 'models'}>
-                <Section title="Model router classification">
-                    <Row
-                        label="Classifier model"
-                        hint="Used on the first request when multiple routes are eligible. Only verified choice-capable decision models are listed; classification sends the current request to the selected provider and may add cost and latency."
-                    >
-                        <select
-                            className="cyber-select cyber-select--sm"
-                            aria-label="Classifier model"
-                            disabled={!settings}
-                            value={settings?.classifierModelId ?? ''}
-                            onChange={(event) => save({ classifierModelId: event.currentTarget.value || null })}
-                        >
-                            <option value="">Not configured</option>
-                            {settings?.classifierModelId &&
-                                !state.classifierModels.some((model) => model.id === settings.classifierModelId) && (
-                                    <option value={settings.classifierModelId} disabled>
-                                        {settings.classifierModelId} (unavailable)
+                {(
+                    [
+                        {
+                            key: 'classifierModelId',
+                            title: 'Model router classification',
+                            label: 'Classifier model',
+                            hint: 'Used on the first request when multiple routes are eligible. Only verified choice-capable decision models are listed. Classification sends the current request to the selected provider and may add cost and latency.',
+                        },
+                        {
+                            key: 'agentRouterClassifierModelId',
+                            title: 'Agent router classification',
+                            label: 'Agent router classifier model',
+                            hint: 'Used by Agent Router to match the next message against agent descriptions. The message and descriptions are sent to the selected provider.',
+                        },
+                    ] as const
+                ).map(({ key, title, label, hint }) => (
+                    <Section key={key} title={title}>
+                        <Row label={label} hint={hint}>
+                            <select
+                                className="cyber-select cyber-select--sm"
+                                aria-label={label}
+                                disabled={!settings}
+                                value={settings?.[key] ?? ''}
+                                onChange={(event) => save({ [key]: event.currentTarget.value || null })}
+                            >
+                                <option value="">Not configured</option>
+                                {settings?.[key] &&
+                                    !state.classifierModels.some((model) => model.id === settings[key]) && (
+                                        <option value={settings[key]} disabled>
+                                            {settings[key]} (unavailable)
+                                        </option>
+                                    )}
+                                {state.classifierModels.map((model) => (
+                                    <option key={model.id} value={model.id} disabled={!model.configured}>
+                                        {model.displayName} ({model.id}){model.configured ? '' : ' — API key required'}
                                     </option>
-                                )}
-                            {state.classifierModels.map((model) => (
-                                <option key={model.id} value={model.id} disabled={!model.configured}>
-                                    {model.displayName} ({model.id}){model.configured ? '' : ' — API key required'}
-                                </option>
-                            ))}
-                        </select>
-                    </Row>
-                </Section>
+                                ))}
+                            </select>
+                        </Row>
+                    </Section>
+                ))}
                 <Section title="Providers">
                     <Row label="ChatGPT" hint="Use your ChatGPT plan for eligible AI requests.">
                         <ChatGptSettings app={app} />

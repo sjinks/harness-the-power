@@ -262,6 +262,10 @@ export class SettingsStore {
                 .catch(DEFAULT_CODEX_KEEP_USER_TOKENS)
                 .parse(saved.compactionCodexKeepUserTokens),
             classifierModelId: classifierModelId.optional().catch(undefined).parse(saved.classifierModelId),
+            agentRouterClassifierModelId: classifierModelId
+                .optional()
+                .catch(undefined)
+                .parse(saved.agentRouterClassifierModelId),
             codeMode: z.boolean().catch(false).parse(saved.codeMode),
             conversationTracing: z.boolean().catch(false).parse(saved.conversationTracing),
             traceRetentionDays: traceRetentionDays.catch(DEFAULT_TRACE_RETENTION_DAYS).parse(saved.traceRetentionDays),
@@ -358,6 +362,9 @@ export class SettingsStore {
         const classifier = classifierModelId.optional().safeParse(patch.classifierModelId);
         if (!classifier.success) {
             throw new RouteError('Choose a supported decision model from the classifier settings.', 400);
+        }
+        if (!classifierModelId.optional().safeParse(patch.agentRouterClassifierModelId).success) {
+            throw new RouteError('Choose a supported decision model from Agent router classification settings.', 400);
         }
         const execution = executionPatch.safeParse(patch);
         if (!execution.success) {

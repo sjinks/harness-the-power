@@ -57,6 +57,7 @@ import type { McpManager } from './mcp.js';
 import { type McpServerConfig, loadMcpServers } from './mcp-config.js';
 import type { ModelUsageStore } from './model-usage.js';
 import {
+    classifyAgentMode,
     createRouterClassifier,
     eligibleModelRoutes,
     resolveFixedModelRouter,
@@ -1702,6 +1703,38 @@ export class WorkspaceManager {
         return this.#routingAborts.has(threadId) || this.#sessionMutations.has(threadId);
     }
 
+    async #classifyAgentMode(
+        workspace: OpenWorkspace,
+        session: Session,
+        threadId: string,
+        content: string,
+        signal: AbortSignal,
+    ): Promise<string | undefined> {
+        if (session.mode.get() !== 'agent-router') {
+            return undefined;
+        }
+        if (this.#hasActiveTurn(session, threadId)) {
+            throw new RouteError('Wait for the current action to finish before selecting an agent.', 409);
+        }
+        const classifier = createRouterClassifier(
+            this.#options.settings.get().agentRouterClassifierModelId,
+            this.#options.providerApiKey,
+            'agent-router',
+        );
+        if (!classifier) {
+            throw new RouteError('Choose an Agent Router classifier model in Settings → Models.', 400);
+        }
+        const excluded = new Set(
+            workspace.customizations.agents.filter((agent) => agent.disableModelInvocation).map((agent) => agent.id),
+        );
+        const criteria = Object.fromEntries(
+            workspace.built.modes
+                .filter((mode) => mode.id !== 'agent-router' && !excluded.has(mode.id))
+                .map((mode) => [mode.id, `${mode.name ?? mode.id}: ${mode.description ?? ''}`]),
+        );
+        return classifyAgentMode(classifier, content, criteria, signal);
+    }
+
     async #resolveRouterForTurn(
         workspace: OpenWorkspace,
         session: Session,
@@ -2230,6 +2263,12 @@ export class WorkspaceManager {
                         throw new RouteError('Session not found', 404);
                     }
                     if (steer && queuedMessageId) {
+                        if (session.mode.get() === 'agent-router') {
+                            throw new RouteError(
+                                'Send a new message to use Agent Router, or choose an agent directly.',
+                                409,
+                            );
+                        }
                         await this.#steerQueuedMessage(
                             workspace,
                             session,
@@ -2240,10 +2279,23 @@ export class WorkspaceManager {
                         );
                         return;
                     }
+                    const routedMode = await this.#classifyAgentMode(
+                        workspace,
+                        session,
+                        threadId,
+                        content,
+                        abort.signal,
+                    );
                     const decision = routeUserTurn
                         ? await this.#resolveRouterForTurn(workspace, session, threadId, content, abort.signal)
                         : routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
                     abort.signal.throwIfAborted();
+                    if (routedMode !== undefined) {
+                        if (session.mode.get() !== 'agent-router' || this.#hasActiveTurn(session, threadId)) {
+                            throw new RouteError('The session changed while Agent Router was selecting an agent.', 409);
+                        }
+                        await session.mode.switch({ modeId: routedMode });
+                    }
                     // Name the session after its first message right away; Mastra refines the title once it completes.
                     if ((await session.thread.getSetting({ key: 'htpSnippet' })) !== true) {
                         await session.thread.rename({
