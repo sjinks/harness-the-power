@@ -623,8 +623,11 @@ export class TelegramService {
                 return;
             }
             connection.lifetime.signal.throwIfAborted();
+            // The configured conversation tag survives Agent Router switching to the selected mode.
+            const routedConversation =
+                modeId === 'agent-router' && latest?.metadata?.telegramConversation === configuredConversation;
             const sessionId =
-                latest?.metadata?.currentModeId === modeId
+                latest && (latest.metadata?.currentModeId === modeId || routedConversation)
                     ? latest.id
                     : (
                           await this.#workspaces.createSession(
