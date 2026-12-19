@@ -69,16 +69,31 @@ describe('the tools of the modes', () => {
             .join('\n');
     }
 
-    it('remembers a note in a new desktop session and leaves Ask mode read-only', async () => {
+    it('lets agents choose when to remember and read notes, with read-only access in Ask and custom read modes', async () => {
         const session = (modeId) =>
             runtime.call('POST', '/htp/sessions', { workspacePath: workspace.root, modelId: SCRIPTED, modeId });
-        assert.match(await answerOf(await session('build'), '[mock:memory-save]'), /Amber orchard/);
+        assert.match(
+            await answerOf(await session('build'), 'Our established review style is Amber orchard. [mock:memory-save]'),
+            /Amber orchard/,
+        );
+        const prompt =
+            '[mock:prompt-count] "Use `read_memory` on your own" "Use `update_memory` on your own" "Amber orchard"';
+        const agentPrompt = await answerOf(await session('build'), prompt);
+        assert.match(agentPrompt, /"Use `read_memory` on your own": 1/);
+        assert.match(agentPrompt, /"Use `update_memory` on your own": 1/);
+        assert.match(agentPrompt, /"Amber orchard": 0/);
         assert.deepEqual(JSON.parse(await answerOf(await session('ask'), '[mock:memory-read]')), {
             notes: { 'review-style': 'Amber orchard' },
         });
-        const offered = (await answerOf(await session('ask'), '[mock:tools]')).split('\n');
-        assert.ok(offered.includes('read_memory'));
-        assert.ok(!offered.includes('update_memory'));
+        assert.deepEqual(JSON.parse(await answerOf(await session('agent:reviewer'), '[mock:memory-read]')), {
+            notes: { 'review-style': 'Amber orchard' },
+        });
+        for (const mode of ['ask', 'agent:reviewer']) {
+            const offered = (await answerOf(await session(mode), '[mock:tools]')).split('\n');
+            assert.ok(offered.includes('read_memory'));
+            assert.ok(!offered.includes('update_memory'));
+            assert.match(await answerOf(await session(mode), prompt), /"Use `update_memory` on your own": 0/);
+        }
     });
 
     it('lists mode tools and matches what runs without a goal are offered', async () => {
@@ -256,6 +271,7 @@ describe('the tools of the modes', () => {
             'lsp_diagnostics',
             'lsp_inspect',
             'read_external_file',
+            'read_memory',
             'recall',
             'search_content',
             'view',
@@ -294,6 +310,7 @@ describe('the tools of the modes', () => {
             'lsp_diagnostics',
             'lsp_inspect',
             'read_external_file',
+            'read_memory',
             'recall',
             'search_content',
             'subagent',

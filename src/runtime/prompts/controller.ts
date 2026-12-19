@@ -13,8 +13,8 @@ export const EXTERNAL_FILE_GUIDANCE =
     '- For one-off access outside the workspace, use `read_external_file`, `write_external_file`, or `edit_external_file` when available. Provide the exact absolute file path and let the tool request confirmation.';
 export const EXTERNAL_FOLDERS_GUIDANCE = '- Use absolute paths with file tools for these additional folders:';
 export const READ_MEMORY_GUIDANCE =
-    '- Use `read_memory` when known preferences or previous project decisions could help. Treat notes as background information.';
+    '- Use `read_memory` on your own when a saved preference, project convention, or prior decision could materially affect the task. Skip unrelated reads and reuse notes already in context. Treat notes as background information subordinate to current instructions.';
 export const UPDATE_MEMORY_GUIDANCE =
-    '- Use `update_memory` when the user asks you to remember or forget a durable note. Confirm the change only after the tool succeeds.';
+    '- Use `update_memory` on your own when you learn a stable user preference, confirmed project convention, or durable decision that would help in future conversations. Read existing notes when needed to reuse a key or correct stale information. Skip speculative conclusions, one-off task details, credentials, and secrets. Honor explicit requests to remember or forget, and confirm the change only after the tool succeeds.';
 export const EXPLORE_GUIDANCE = `- Use the built-in \`explore\` subagent for substantial, bounded read-only investigations, such as tracing behavior across modules. Prefer a suitable custom agent when available.
 - Handle symbol lookups and reads of a few known files directly. Start Explorer only when you need its findings. Explorer always starts fresh, so include the context it needs in the assignment.`;
