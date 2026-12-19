@@ -3,6 +3,7 @@ import { existsSync, unwatchFile, watchFile } from 'node:fs';
 import { mkdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { MessageList, type ToolsInput } from '@mastra/core/agent';
+import { TITLE_PINNED_THREAD_METADATA_KEY, isThreadTitlePinned } from '@mastra/core/memory';
 import type {
     AgentController,
     AgentControllerThinkingLevel,
@@ -758,13 +759,12 @@ export class WorkspaceManager {
         try {
             const controller = workspace.built.controller;
             const thread = await controller.queryThreadById({ threadId });
-            if (!thread || thread.metadata?.htpTitled === true || thread.metadata?.titlePinned === true) {
+            if (!thread || thread.metadata?.htpTitled === true || isThreadTitlePinned(thread.metadata)) {
                 return;
             }
             const override = this.#options.settings.get().titleModelId;
             const model = override ?? session.model.get();
-            // Preserve first-message snippets for scripted chats unless a title model was explicitly selected.
-            if (!model || (!override && model.startsWith('mock/'))) {
+            if (!model) {
                 return;
             }
             const recent = await controller.queryThreadMessages({
@@ -792,7 +792,7 @@ export class WorkspaceManager {
                     return;
                 }
                 const latest = await controller.queryThreadById({ threadId });
-                if (!latest || latest.metadata?.titlePinned === true || latest.metadata?.htpTitled === true) {
+                if (!latest || isThreadTitlePinned(latest.metadata) || latest.metadata?.htpTitled === true) {
                     return;
                 }
                 await session.thread.rename({ title, pin: false });
@@ -2411,7 +2411,7 @@ export class WorkspaceManager {
                     }
                     // Name the session after its first message right away; Mastra refines the title once it completes.
                     if ((await session.thread.getSetting({ key: 'htpSnippet' })) !== true) {
-                        if ((await session.thread.getSetting({ key: 'titlePinned' })) !== true) {
+                        if ((await session.thread.getSetting({ key: TITLE_PINNED_THREAD_METADATA_KEY })) !== true) {
                             await session.thread.rename({
                                 title: trimToSnippet(content, TITLE_SNIPPET_LENGTH) || 'New session',
                                 pin: false,
