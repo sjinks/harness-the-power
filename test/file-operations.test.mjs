@@ -117,7 +117,7 @@ test('case-only staging succeeds and leaves no temporary entry', (t) => {
     createEntry(source, 'file', 'KEEP_FILE');
     const lstatSync = fs.lstatSync;
     // Force the existing-alias lookup used by a case-insensitive volume. Every
-    // move still uses the real native backend and real isolated files.
+    // move still uses Node's filesystem APIs on real isolated files.
     const mocked = t.mock.method(fs, 'lstatSync', (path, options) => {
         if (path === target) {
             return lstatSync(source, options);

@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { FileContent, FileEntryInfo } from '../shared/protocol.js';
-import { renameNoReplace } from './rename-no-replace.js';
 import { RouteError } from './util.js';
 
 const MAX_TEXT_BYTES = 3 * 1024 * 1024;
@@ -100,16 +99,29 @@ export function deleteEntry(file: string): void {
     rmSync(file, { recursive: true, force: true });
 }
 
+function moveToVacantPath(from: string, to: string): void {
+    requireAbsent(to);
+    try {
+        renameSync(from, to);
+    } catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+        if (code === 'EEXIST' || code === 'ENOTEMPTY') {
+            throw new RouteError('An entry already exists at this path. Choose another name.', 409);
+        }
+        throw error;
+    }
+}
+
 function renameCapitalization(from: string, to: string): void {
     // Moving aside first makes the old spelling disappear on case-insensitive
-    // volumes. Both moves still reject a distinct destination atomically.
+    // volumes. Check the destination again after staging.
     const temporary = join(dirname(from), `.htp-rename-${randomUUID()}`);
-    renameNoReplace(from, temporary);
+    moveToVacantPath(from, temporary);
     try {
-        renameNoReplace(temporary, to);
+        moveToVacantPath(temporary, to);
     } catch (error) {
         try {
-            renameNoReplace(temporary, from);
+            moveToVacantPath(temporary, from);
         } catch (restoreError) {
             throw new AggregateError(
                 [error, restoreError],
@@ -125,6 +137,9 @@ export function renameEntry(from: string, to: string): void {
     if (from === to) {
         return;
     }
+    if (from.includes('\0') || to.includes('\0')) {
+        throw new RouteError('File paths cannot contain null bytes.', 400);
+    }
     const capitalizationOnly =
         dirname(from) === dirname(to) && basename(from).toLowerCase() === basename(to).toLowerCase();
     if (capitalizationOnly && lstatSync(to, { throwIfNoEntry: false })) {
@@ -133,5 +148,5 @@ export function renameEntry(from: string, to: string): void {
     }
     requireAbsent(to);
     mkdirSync(dirname(to), { recursive: true });
-    renameNoReplace(from, to);
+    moveToVacantPath(from, to);
 }
