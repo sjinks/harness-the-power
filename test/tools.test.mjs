@@ -105,6 +105,7 @@ describe('the tools of the modes', () => {
         // The built-in modes come first, in the controller's order; then every custom agent there is a file for.
         assert.deepEqual(modes.slice(0, 4), ['build', 'ask', 'plan', 'review']);
         assert.deepEqual([...modes.slice(4)].sort(), [
+            'agent-router',
             'agent:bare',
             'agent:chain-a',
             'agent:chain-b',
@@ -131,6 +132,10 @@ describe('the tools of the modes', () => {
         );
 
         for (const mode of result.modes) {
+            if (mode.modeId === 'agent-router') {
+                assert.deepEqual(mode.tools, []);
+                continue;
+            }
             const session = await runtime.call('POST', '/htp/sessions', {
                 workspacePath: workspace.root,
                 modelId: SCRIPTED,

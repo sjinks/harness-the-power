@@ -93,6 +93,11 @@ agent whose file names a model runs on that model unless you explicitly select a
 Chat also supports user-defined **Model Routers**: YAML profiles that select a concrete model and optional reasoning
 effort for a session. See [Model routers](docs/model-routers.md) for configuration, classifier setup and fixed-route behavior.
 
+**Agent Router** is a mode that chooses an agent for the next message using the built-in mode and custom agent
+descriptions. Set its decision model under **Settings → Models → Agent router classification**. The classifier
+receives that message and the eligible names and descriptions. The conversation switches to the chosen agent
+and keeps its selected model. Choose Agent Router again to route another message.
+
 The **Reasoning** picker next to the model shows published effort levels for supported OpenAI, ChatGPT, Anthropic,
 Gemini, GLM, DeepSeek, and OpenRouter models. For GLM, DeepSeek, and OpenRouter models with a published toggle,
 the picker also offers **On** and **Off**. The setting is saved with the conversation for the selected model.

@@ -1257,28 +1257,42 @@ try {
             `Boolean(document.querySelector('${classifierSetting} option[value="${configuredClassifier}"]:enabled'))`,
         ),
     );
-    const setClassifier = (id) =>
+    const agentRouterClassifier = 'select[aria-label="Agent router classifier model"]';
+    const setClassifier = (id, selector = classifierSetting) =>
         evaluate(`(() => {
-        const select = document.querySelector('${classifierSetting}');
+        const select = document.querySelector('${selector}');
         select.value = ${JSON.stringify(id)};
         select.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
-    const readClassifier = async () =>
+    const readClassifier = async (key = 'classifierModelId') =>
         (
             await (
                 await fetch(`${connection.serverUrl}/htp/settings`, {
                     headers: { Authorization: `Bearer ${connection.token}` },
                 })
             ).json()
-        ).classifierModelId;
+        )[key];
     await setClassifier(configuredClassifier);
     await waitFor(
         'the selected classifier model to be saved',
         async () => (await readClassifier()) === configuredClassifier,
     );
+    await setClassifier(configuredClassifier, agentRouterClassifier);
+    await waitFor(
+        'the Agent Router classifier to be saved',
+        async () => (await readClassifier('agentRouterClassifierModelId')) === configuredClassifier,
+    );
     await setClassifier('');
     await waitFor('the classifier model setting to clear', async () => (await readClassifier()) === null);
-    console.log('✓ Settings selects and clears a verified classifier model without using it');
+    if ((await readClassifier('agentRouterClassifierModelId')) !== configuredClassifier) {
+        throw new Error('Clearing the Model router classifier also changed the Agent Router classifier.');
+    }
+    await setClassifier('', agentRouterClassifier);
+    await waitFor(
+        'the Agent Router classifier to clear',
+        async () => (await readClassifier('agentRouterClassifierModelId')) === null,
+    );
+    console.log('✓ Settings saves and clears the Model and Agent Router classifiers independently');
     const keyStatus = await evaluate("window.htp.providerKeys({ type: 'status' })");
     if (typeof keyStatus.available !== 'boolean' || keyStatus.savedProviders.length !== 0) {
         throw new Error('Expected the isolated profile to report secure API key availability and no saved keys.');

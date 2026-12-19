@@ -508,6 +508,8 @@ export interface AppSettings extends ExecutionSettings {
     defaultModelId?: string;
     /** Verified provider-qualified choice decision model; absent disables classification. */
     classifierModelId?: string | null;
+    /** Decision model used when a session selects Agent Router. */
+    agentRouterClassifierModelId?: string | null;
     permissionPreset: PermissionPreset;
     /** Name and email for the Co-Authored-By trailer. Empty disables the prompt instruction. */
     gitCoAuthor: string;
