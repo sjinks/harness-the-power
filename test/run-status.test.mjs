@@ -29,6 +29,7 @@ function fixture() {
             },
         }),
         run: { isRunning: () => running },
+        mode: { get: () => 'agent:planner' },
         approval: { isArmed: () => pending },
         suspensions: { hasPending: () => pending },
         thread: {
@@ -60,6 +61,7 @@ test('begin reports ownership only for a newly persisted lifecycle', async () =>
     const f = fixture();
     assert.equal(await f.journal.begin(f.session), true);
     const reserved = await f.journal.read(f.session);
+    assert.equal(reserved.current.modeId, 'agent:planner');
     const writes = f.writes();
 
     assert.equal(await f.journal.begin(f.session), false, 'an idle speculative reservation is already owned');

@@ -251,6 +251,27 @@ const SCENARIOS: Record<string, Scenario> = {
     tools: {
         reply: () => offeredTools.join('\n'),
     },
+    handoff: {
+        tool: 'request_agent_handoff',
+        args: {
+            message: 'How should we continue?',
+            handoffs: [
+                { label: 'Review first', agent: 'Reviewer', prompt: 'Review the proposal.', model: 'mock/alternate' },
+                { label: 'Implement', agent: 'agent', prompt: 'Implement the proposal.' },
+            ],
+        },
+        reply: (output) => asText(output),
+    },
+    'handoff-invalid': {
+        tool: 'request_agent_handoff',
+        args: {
+            handoffs: [
+                { label: 'Implement', agent: 'agent', prompt: 'Implement the proposal.' },
+                { label: 'Missing', agent: 'Unknown agent', prompt: 'Continue.' },
+            ],
+        },
+        reply: (output) => asText(output),
+    },
     // A call that fails for the tool: the file lies outside the workspace, which the filesystem refuses.
     crash: {
         tool: 'view',

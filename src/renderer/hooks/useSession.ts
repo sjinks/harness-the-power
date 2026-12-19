@@ -572,6 +572,22 @@ export class SessionConnection {
         }
     }
 
+    public async decideHandoff(runId: string, choice: number | null): Promise<void> {
+        this.view.set({ submitting: true });
+        try {
+            await this.api.decideHandoff(this.threadId, this.workspacePath, runId, choice);
+            this.view.set((current) => {
+                const status = current.runStatus;
+                if (status?.current?.id !== runId) {
+                    return {};
+                }
+                return { runStatus: { ...status, current: { ...status.current, handoff: undefined } } };
+            });
+        } finally {
+            this.view.set({ submitting: false });
+        }
+    }
+
     public async send(
         content: string,
         optimistic = pendingUserMessage(`pending-${++this.#pendingMessageId}`, content),

@@ -14,11 +14,14 @@ import type {
 import type { Mastra } from '@mastra/core/mastra';
 import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import { SpanType } from '@mastra/core/observability';
+import { RequestContext } from '@mastra/core/request-context';
 import type { MastraCompositeStore } from '@mastra/core/storage';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../shared/context-window.js';
 import { CONTINUATION_PROMPT, type RunStatusSnapshot, type RunStopKind, currentRunStop } from '../shared/run-status.js';
 import { GOAL_CONTINUATION_PROMPT } from './prompts/guidance.js';
 import { RunStatusJournal } from './run-status.js';
+import type { HandoffDecision, HandoffOffer } from '../shared/handoff.js';
+import { INTERACTIVE_HANDOFFS } from './handoff.js';
 import { guardSessionStartup, steerSession } from './steering.js';
 import { goalMaxRunsFromNative, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../shared/model-router.js';
@@ -925,6 +928,16 @@ export class WorkspaceManager {
                 : {}),
             resolveAgentModel: (reference) => this.resolveModelReference(reference),
             subagentModels: () => this.models({ timeoutMs: CATALOG_WAIT_MS }),
+            offerHandoff: async (offer, link, signal) => {
+                const session = await workspace.built.controller.getSession(link.sessionId);
+                if (!session) {
+                    return false;
+                }
+                if (session.thread.getId() !== link.threadId || session.identity.getResourceId() !== link.resourceId) {
+                    return false;
+                }
+                return this.#runStatus.offerHandoff(session, link.session.modeId, offer, signal);
+            },
             codeMode: () => this.#options.settings.get().codeMode === true,
             log,
         });
@@ -2230,12 +2243,13 @@ export class WorkspaceManager {
     public async sendMessage(
         workspacePath: string | undefined,
         threadId: string,
-        content: string,
+        input: string | HandoffDecision,
         beforeSend?: ((session: Session) => void | Promise<void>) | SessionDispatchGuard,
         steer = false,
         routeUserTurn = typeof beforeSend !== 'function',
         queue = false,
         queuedMessageId?: string,
+        interactive = false,
     ): Promise<void> {
         if (this.#conversationCommands.has(threadId)) {
             throw new RouteError('Wait for the current conversation command to finish.', 409);
@@ -2262,6 +2276,51 @@ export class WorkspaceManager {
                     if (!session) {
                         throw new RouteError('Session not found', 404);
                     }
+                    const requestContext = interactive
+                        ? new RequestContext<unknown>([[INTERACTIVE_HANDOFFS, true]])
+                        : undefined;
+                    let content: string;
+                    let handoffChoice: HandoffOffer['choices'][number] | undefined;
+                    let handoffSourceMode: string | undefined;
+                    if (typeof input === 'string') {
+                        content = input;
+                    } else {
+                        const { current } = await this.#runStatus.read(session);
+                        if (
+                            current?.state !== 'complete' ||
+                            current.id !== input.runId ||
+                            current.modeId !== session.mode.get() ||
+                            !current.handoff
+                        ) {
+                            throw new RouteError('This handoff is no longer available.', 409);
+                        }
+                        if (input.choice === null) {
+                            await this.#runStatus.dismissHandoff(session, input.runId);
+                            return;
+                        }
+                        if (this.#hasActiveTurn(session, threadId)) {
+                            throw new RouteError('Wait for the current action to finish.', 409);
+                        }
+                        const choice = current.handoff.choices.at(input.choice);
+                        if (!choice) {
+                            throw new RouteError('This handoff choice is no longer available.', 409);
+                        }
+                        const target = workspace.built.modes.find(({ id }) => id === choice.modeId);
+                        if (!target || (target.id !== 'build' && target.metadata?.kind !== 'custom-agent')) {
+                            throw new RouteError('This handoff agent is no longer available.', 409);
+                        }
+                        if (
+                            choice.modelId &&
+                            !(await this.models({ timeoutMs: CATALOG_WAIT_MS })).some(
+                                ({ id, hasApiKey }) => id === choice.modelId && hasApiKey,
+                            )
+                        ) {
+                            throw new RouteError('This handoff model is no longer available.', 409);
+                        }
+                        handoffChoice = choice;
+                        handoffSourceMode = current.modeId;
+                        content = choice.prompt;
+                    }
                     if (steer && queuedMessageId) {
                         if (session.mode.get() === 'agent-router') {
                             throw new RouteError(
@@ -2276,6 +2335,7 @@ export class WorkspaceManager {
                             queuedMessageId,
                             content,
                             abort.signal,
+                            requestContext,
                         );
                         return;
                     }
@@ -2286,9 +2346,18 @@ export class WorkspaceManager {
                         content,
                         abort.signal,
                     );
-                    const decision = routeUserTurn
-                        ? await this.#resolveRouterForTurn(workspace, session, threadId, content, abort.signal)
-                        : routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
+                    let decision: ModelRouterDecision | undefined;
+                    if (routeUserTurn && !handoffChoice) {
+                        decision = await this.#resolveRouterForTurn(
+                            workspace,
+                            session,
+                            threadId,
+                            content,
+                            abort.signal,
+                        );
+                    } else if (!handoffChoice?.modelId) {
+                        decision = routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
+                    }
                     abort.signal.throwIfAborted();
                     if (routedMode !== undefined) {
                         if (session.mode.get() !== 'agent-router' || this.#hasActiveTurn(session, threadId)) {
@@ -2308,6 +2377,32 @@ export class WorkspaceManager {
                     }
                     await announcePrompt(workspace, session, content);
                     abort.signal.throwIfAborted();
+                    if (handoffChoice) {
+                        if (session.mode.get() !== handoffSourceMode) {
+                            throw new RouteError('The active agent changed before the handoff.', 409);
+                        }
+                        if (this.#hasActiveTurn(session, threadId)) {
+                            throw new RouteError('Wait for the current action to finish.', 409);
+                        }
+                        if (handoffChoice.modelId) {
+                            const modelId = handoffChoice.modelId;
+                            const changed = session.model.get() !== modelId;
+                            const previous = selectionValue(await session.thread.getSetting({ key: MODEL_SELECTION }));
+                            if (changed) {
+                                await session.model.switch(modelId);
+                            }
+                            if (changed || previous?.kind === 'router') {
+                                await session.thread.setSetting({ key: REASONING_SETTING, value: null });
+                            }
+                            await session.thread.deleteSetting({ key: ROUTER_DECISION });
+                            await session.thread.deleteSetting({ key: ROUTER_SNAPSHOT });
+                            await session.thread.setSetting({
+                                key: MODEL_SELECTION,
+                                value: { kind: 'model', modelId },
+                            });
+                        }
+                        await session.mode.switch({ modeId: handoffChoice.modeId });
+                    }
                     if (steer && session.run.isRunning()) {
                         await this.#runStatus.requestedStop(
                             session,
@@ -2342,15 +2437,24 @@ export class WorkspaceManager {
                     this.#dispatchedTurns.set(threadId, { count, workspace });
                     let turn;
                     if (steer) {
-                        turn = steerSession(session, () => session.steer({ content }));
+                        turn = steerSession(session, () => session.steer({ content, requestContext }));
                     } else if (queue && queuedMessageId) {
-                        turn = this.#queueMessage(workspace, session, threadId, queuedMessageId, content, abort.signal);
+                        turn = this.#queueMessage(
+                            workspace,
+                            session,
+                            threadId,
+                            queuedMessageId,
+                            content,
+                            abort.signal,
+                            requestContext,
+                        );
                     } else {
                         turn = guardSessionStartup(session, () =>
                             queue
-                                ? session.followUp({ content })
+                                ? session.followUp({ content, requestContext })
                                 : session.sendMessage({
                                       content,
+                                      requestContext,
                                       ...(decision
                                           ? { tracingOptions: { metadata: { routerDecision: decision } } }
                                           : {}),
@@ -2406,6 +2510,7 @@ export class WorkspaceManager {
         id: string,
         content: string,
         abortSignal: AbortSignal,
+        requestContext?: RequestContext,
     ): Promise<void> {
         const { machinery } = session;
         await machinery.authorizeExecute?.();
@@ -2414,7 +2519,7 @@ export class WorkspaceManager {
         // Session.followUp generates its own ID. Use the same native queue with the renderer's ID
         // so actions and transcript events can identify the exact message even when the text repeats.
         session.ensureFollowUpBinding(agent, resourceId, threadId);
-        const streamOptions = await machinery.buildStreamOptions({ abortSignal });
+        const streamOptions = await machinery.buildStreamOptions({ abortSignal, requestContext });
         abortSignal.throwIfAborted();
         const threads = this.#queuedMessages.get(workspace) ?? new Map<string, Map<string, QueuedMessage>>();
         const queue = threads.get(threadId) ?? new Map<string, QueuedMessage>();
@@ -2457,6 +2562,7 @@ export class WorkspaceManager {
         id: string,
         content: string,
         signal: AbortSignal,
+        requestContext?: RequestContext,
     ): Promise<void> {
         const queue = this.#queuedMessages.get(workspace)?.get(threadId);
         const message = queue?.get(id);
@@ -2483,6 +2589,7 @@ export class WorkspaceManager {
                     {
                         requireDelivery: true,
                         ifActive: { behavior: 'discard' },
+                        requestContext,
                         ...(decision ? { tracingOptions: { metadata: { routerDecision: decision } } } : {}),
                     },
                 ).accepted;

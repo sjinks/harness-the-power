@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { AgentControllerEvent, AgentControllerRequestContext, Session } from '@mastra/core/agent-controller';
 import { z } from 'zod';
 import { RUN_STATUS_KEY, type RunLifecycle, type RunStatusSnapshot, type RunStopKind } from '../shared/run-status.js';
+import type { HandoffOffer } from '../shared/handoff.js';
+import { handoffOfferSchema } from './handoff.js';
 
 /** A marker from another process cannot represent a still-running local execution. */
 const RUNTIME_ID = randomUUID();
@@ -13,6 +15,8 @@ const statusSchema: z.ZodType<RunStatusSnapshot> = z.object({
             id: z.string(),
             runtimeId: z.string(),
             startedAt: z.string(),
+            modeId: z.string().optional(),
+            handoff: handoffOfferSchema.optional(),
             state: z.enum(['running', 'complete', 'suspended', 'stopped']),
             lastError: z.object({ message: z.string(), recoverable: z.boolean() }).optional(),
             requestedStop: z.object({ kind: stopKind, reason: z.string() }).optional(),
@@ -147,6 +151,7 @@ export class RunStatusJournal {
     /** Return true only when this call durably reserves a new lifecycle. */
     public begin(session: Session, startEvent = false): Promise<boolean> {
         const threadId = session.thread.getId();
+        const modeId = session.mode.get();
         if (threadId) {
             this.#sessions.set(threadId, session);
         }
@@ -172,11 +177,38 @@ export class RunStatusJournal {
                     id: randomUUID(),
                     runtimeId: RUNTIME_ID,
                     startedAt: new Date().toISOString(),
+                    modeId,
                     state: 'running',
                 };
                 return true;
             },
             startEvent,
+        );
+    }
+
+    public offerHandoff(session: Session, modeId: string, offer: HandoffOffer, signal?: AbortSignal): Promise<boolean> {
+        return this.#update(
+            session,
+            ({ current }) => {
+                if (signal?.aborted || current?.state !== 'running' || current.modeId !== modeId || current.handoff) {
+                    return false;
+                }
+                current.handoff = offer;
+                return true;
+            },
+            false,
+        );
+    }
+
+    public dismissHandoff(session: Session, runId: string): Promise<void> {
+        return this.#update(
+            session,
+            ({ current }) => {
+                if (current?.id === runId && current.state === 'complete') {
+                    delete current.handoff;
+                }
+            },
+            false,
         );
     }
 

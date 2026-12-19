@@ -44,16 +44,28 @@ Object.defineProperty(app, 'api', {value: {
 }});
 function Fixture() {
     const [workspacePath, setWorkspace] = useState(root);
+    const [run, setRun] = useState({});
+    fixture.completeRun = () => setRun({
+        modeId: 'agent:planner',
+        runStatus: {current: {id: 'completed-plan', state: 'complete', modeId: 'agent:planner'}},
+    });
     fixture.setWorkspace = setWorkspace;
+    const view = {status: 'live', modeId: 'build', routing: {turns: []}, permissions: {categories:{}}, running: false, submitting: false, queuedMessages: [], ...run};
     const connection = {
         threadId: 'session-a', workspacePath,
+        view: {state: view},
+        switchMode: async (modeId) => {
+            fixture.mode = modeId;
+            setRun((current) => ({...current, modeId}));
+        },
+        setSelection: async ({modelId}) => { fixture.model = modelId; },
         send: async (content) => {
             fixture.attempts++;
             if (fixture.failSend) throw new Error('Fixture send failed');
             fixture.sent.push(content);
+            fixture.destination = [fixture.mode, fixture.model];
         },
     };
-    const view = {status: 'live', modeId: 'build', routing: {turns: []}, permissions: {categories:{}}, running: false, submitting: false};
     return React.createElement(Composer, {app, session: {connection, view}, placeholder: 'Prompt'});
 }
 createRoot(document.getElementById('root')).render(React.createElement(Fixture));
@@ -213,6 +225,37 @@ async function run() {
             choose('b.txt').click();
             await wait(() => document.querySelector('dialog summary').textContent.includes('0 selected paths'));
             button('Cancel').click();
+            fixture.app.set({
+                modes: [
+                    {id: 'build', name: 'Agent', kind: 'builtin'},
+                    {id: 'agent:planner', name: 'Planner', kind: 'custom-agent', handoffs: [
+                        {label: 'Draft implementation', modeId: 'build', prompt: 'Implement the plan.', send: false},
+                        {label: 'Send implementation', modeId: 'build', prompt: 'Implement now.', send: true, model: 'mock/alternate'},
+                    ]},
+                ],
+                models: [{id: 'mock/alternate', provider: 'mock', modelName: 'Alternate', hasApiKey: true}],
+            });
+            check(!button('Draft implementation'), 'handoff shown before a completed plan');
+            fixture.completeRun();
+            await wait(() => button('Draft implementation'));
+            button('Draft implementation').click();
+            await wait(() => input.value === 'Implement the plan.' && !button('Draft implementation'));
+            check(fixture.mode === 'build' && fixture.sent.length === 1, 'draft handoff sent or failed to switch modes');
+            fixture.completeRun();
+            await wait(() => button('Send implementation'));
+            check(button('Draft implementation').disabled, 'draft handoff can overwrite unsent text');
+            const send = button('Send implementation');
+            send.click(); send.click();
+            await wait(() => fixture.sent.length === 2 && !button('Send implementation'));
+            check(fixture.sent[1] === 'Implement now.' && input.value === 'Implement the plan.', 'send handoff changed prompt or lost draft');
+            check(JSON.stringify(fixture.destination) === '["build","mock/alternate"]', 'handoff sent before selecting the target');
+            fixture.completeRun();
+            fixture.app.set({models: []});
+            await wait(() => button('Send implementation'));
+            const attempts = fixture.attempts;
+            button('Send implementation').click();
+            await wait(() => fixture.app.state.toasts.some((toast) => toast.message?.includes('Handoff model')));
+            check(button('Send implementation') && fixture.attempts === attempts, 'invalid model switched modes or sent a prompt');
             return {sent: fixture.sent[0], prompt: submittedPrompt};
         })()`);
         assert.equal(result.prompt, '');
