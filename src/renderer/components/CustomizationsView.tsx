@@ -753,17 +753,17 @@ function ToolsTable({ view }: { readonly view: Customizations }): React.ReactNod
                     {listing.modes.map((candidate) => (
                         <option key={candidate.modeId} value={candidate.modeId}>
                             {candidate.modeName}{' '}
-                            {candidate.modeId === 'agent-router' ? '(router, no tools)' : `(${candidate.tools.length})`}
+                            {candidate.routingOnly ? '(router, no tools)' : `(${candidate.tools.length})`}
                         </option>
                     ))}
                 </select>
                 <span className="htp-text-muted">
-                    {mode.modeId === 'agent-router'
-                        ? 'Agent Router switches to the selected agent before it uses tools.'
+                    {mode.routingOnly
+                        ? `${mode.modeName} switches to the selected agent before it uses tools.`
                         : `${mode.tools.length} of ${mode.tools.length + mode.excluded.length} tools; the greyed ones are left out by this mode.`}
                 </span>
             </div>
-            {mode.modeId !== 'agent-router' && (
+            {!mode.routingOnly && (
                 <Table head={['Tool', 'What it does', 'Source', 'Permission']} className="htp-table--tools">
                     {mode.tools.toSorted(compareNames).map((tool) => (
                         <ToolRow key={tool.name} tool={tool} />

@@ -133,7 +133,9 @@ describe('the tools of the modes', () => {
 
         for (const mode of result.modes) {
             if (mode.modeId === 'agent-router') {
+                assert.equal(mode.routingOnly, true);
                 assert.deepEqual(mode.tools, []);
+                assert.deepEqual(mode.excluded, []);
                 continue;
             }
             const session = await runtime.call('POST', '/htp/sessions', {

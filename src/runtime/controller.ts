@@ -629,7 +629,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             name: 'Agent Router',
             description: 'Choose a session agent by matching the next message against available agent descriptions.',
             availableTools: [],
-            metadata: { kind: 'builtin' },
+            metadata: { kind: 'builtin', routingOnly: true },
         },
     ];
 
