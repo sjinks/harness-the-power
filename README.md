@@ -372,6 +372,7 @@ handoffs:
 A handoff switches agents in the same conversation. Use `agent` for the default Agent mode or the name or ID of
 another available mode. The prompt goes into the composer by default. Set `send: true` to submit it on click.
 An optional `model` can select an available model by ID or name. Omit it to keep the conversation's model selection.
+If a target is unavailable, the source agent’s entry in **Customizations** identifies the handoff and its target.
 
 For choices generated during a desktop chat, instruct the agent to call `request_agent_handoff` when its work is
 complete. If the agent has a restricted `tools` list, include `request_agent_handoff` in that list.

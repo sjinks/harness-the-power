@@ -455,6 +455,11 @@ function AgentsTable({ app, view, home, open }: ViewProps): React.ReactNode {
                                 .filter(Boolean)
                                 .join(' · ')}
                         />
+                        {agent.handoffWarnings?.map((warning, index) => (
+                            <div key={`${index}:${warning}`} className="htp-text-muted">
+                                {warning}
+                            </div>
+                        ))}
                     </td>
                     <td>
                         <ScopeBadge scope={agent.scope} />

@@ -139,7 +139,14 @@ function customizationView(
         workspacePath: workspace.path ?? '',
         instructions: workspace.customizations.instructions.files.map(({ content: _content, ...info }) => info),
         skills: workspace.customizations.skills,
-        agents: workspace.customizations.agents,
+        agents: workspace.customizations.agents.map((agent) => {
+            const handoffWarnings = agent.handoffs?.flatMap(({ label, agent: target }) =>
+                handoffTarget(workspace.built.modes, target)
+                    ? []
+                    : [`Handoff “${label}” targets unavailable agent “${target}”.`],
+            );
+            return handoffWarnings?.length ? { ...agent, handoffWarnings } : agent;
+        }),
         personalities: workspace.customizations.personalities.map(({ info }) => info),
         modelRouters: workspace.customizations.modelRouters,
         modelRouterIssues: workspace.customizations.modelRouterIssues,
