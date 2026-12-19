@@ -2395,6 +2395,27 @@ button {
     white-space: nowrap;
 }
 
+.htp-filerow:has(.htp-filerow__rename) {
+    height: auto;
+    min-height: 26px;
+}
+
+.htp-filerow__rename {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.htp-filerow__rename input {
+    width: 100%;
+}
+
+.htp-filerow__rename-error {
+    color: var(--color-text-secondary);
+    overflow-wrap: anywhere;
+}
+
 .htp-filerow__spacer {
     flex: 1 1 auto;
 }

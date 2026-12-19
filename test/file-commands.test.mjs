@@ -725,14 +725,13 @@ test('mixed Windows separators remap link-opened tabs on rename and close only t
 });
 
 for (const type of ['file', 'directory', 'symlink']) {
-    test(`a concurrent ${type} destination is never replaced by rename`, async (t) => {
+    test(`rename rejects a ${type} destination that appears during parent creation`, async (t) => {
         const f = await fixture(t);
         const source = type === 'directory' ? f.folder : f.file;
         const destination = join(f.root, 'raced destination');
         const mkdirSync = fs.mkdirSync;
         let raced = false;
-        // Place a real competing entry after the preliminary absence check,
-        // immediately before the production move reaches the native syscall.
+        // Place a competing entry after the preliminary check, before the final destination check.
         const mocked = t.mock.method(fs, 'mkdirSync', (path, ...args) => {
             const result = mkdirSync(path, ...args);
             if (!raced && path === f.root) {
@@ -765,7 +764,7 @@ for (const type of ['file', 'directory', 'symlink']) {
     });
 }
 
-test('native rename rejects null bytes instead of truncating a source path at the FFI boundary', async (t) => {
+test('rename rejects null bytes before mutating paths', async (t) => {
     const f = await fixture(t);
     const destination = join(f.root, 'destination');
     assert.throws(() => renameEntry(f.file + '\0suffix', destination), { status: 400 });
@@ -1147,49 +1146,6 @@ test('path helpers collapse segments without escaping drive or UNC roots or inte
 
 test('failed case-only completion and restoration expose the original entry recovery path without overwriting a new source', async (t) => {
     const f = await fixture(t);
-    const nativeModule = '\0explorer-native-failure';
-    const runtime = await createServer({
-        configFile: false,
-        server: { middlewareMode: true, hmr: false, ws: false },
-        appType: 'custom',
-        plugins: [
-            {
-                name: 'explorer-native-failure',
-                enforce: 'pre',
-                resolveId(id) {
-                    return /\/rename-no-replace\.[jt]s$/.test(id) ? nativeModule : undefined;
-                },
-                load(id) {
-                    if (id !== nativeModule) {
-                        return undefined;
-                    }
-                    // Only the native error boundary is replaced. Stage a real file,
-                    // then simulate a completion failure and a concurrently occupied source.
-                    return `
-                    import { renameSync, writeFileSync } from 'node:fs';
-                    export const calls = [];
-                    export const completion = new Error('Completion failed');
-                    export const restoration = new Error('Source was occupied');
-                    export function renameNoReplace(from, to) {
-                        calls.push({ from, to });
-                        if (calls.length === 1) {
-                            renameSync(from, to);
-                            return;
-                        }
-                        if (calls.length === 2) {
-                            writeFileSync(calls[0].from, 'CONCURRENT_SOURCE', { flag: 'wx' });
-                            throw completion;
-                        }
-                        throw restoration;
-                    }
-                `;
-                },
-            },
-        ],
-    });
-    t.after(() => runtime.close());
-    const { renameEntry: renameWithFailures } = await runtime.ssrLoadModule('/src/runtime/files.ts');
-    const native = await runtime.ssrLoadModule(nativeModule);
     const destination = join(f.folder, 'Source file.ts');
     let distinctDestination = false;
     try {
@@ -1201,17 +1157,34 @@ test('failed case-only completion and restoration expose the original entry reco
         }
     }
 
+    const originalRename = fs.renameSync;
+    let temporary;
+    // Let the staging move run on disk, then recreate the old name before the next destination check.
+    const mocked = t.mock.method(fs, 'renameSync', (from, to) => {
+        originalRename(from, to);
+        if (from === f.file) {
+            temporary = to;
+            fs.writeFileSync(from, 'CONCURRENT_SOURCE', { flag: 'wx' });
+        }
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+        mocked.mock.restore();
+        syncBuiltinESMExports();
+    });
     assert.throws(
-        () => renameWithFailures(f.file, destination),
+        () => renameEntry(f.file, destination),
         (error) => {
             assert.ok(error instanceof AggregateError);
-            assert.deepEqual(error.errors, [native.completion, native.restoration]);
-            assert.strictEqual(error.cause, native.restoration);
-            assert.ok(error.message.includes(native.calls[0].to));
+            assert.deepEqual(
+                error.errors.map((failure) => failure.status),
+                [409, 409],
+            );
+            assert.strictEqual(error.cause, error.errors[1]);
+            assert.ok(temporary && error.message.includes(temporary));
             return true;
         },
     );
-    const temporary = join(native.calls[0].to);
     assert.equal(await readFile(temporary, 'utf8'), 'original');
     assert.equal(await readFile(f.file, 'utf8'), 'CONCURRENT_SOURCE');
     const expectedEntries = [temporary.slice(temporary.lastIndexOf('/') + 1), 'source file.ts'];

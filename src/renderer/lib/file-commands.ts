@@ -112,6 +112,47 @@ function validName(value: string): string {
     return name;
 }
 
+/** Rename from either an inline editor or a text dialog, then reconcile open editors. */
+export async function renameFileEntry(app: AppController, target: FileTarget, name: string): Promise<string> {
+    const windows = windowsPath(target.workspacePath);
+    const path = normalizedPath(target.path, windows);
+    const workspacePath = normalizedPath(target.workspacePath, windows);
+    if (!containsPath(workspacePath, path) || comparisonPath(path) === comparisonPath(workspacePath)) {
+        throw new Error('Select a file or folder inside the workspace to rename.');
+    }
+    const parent = path.slice(0, path.lastIndexOf('/')) || '/';
+    const destination = treePath(parent, validName(name));
+    if (destination === path) {
+        return path;
+    }
+    requireMovableEntry(app, path);
+    await app.runFileMutation(async () => {
+        const result = await app.api.renameEntry(path, destination, mutationTabs(app));
+        const updates = result?.affectedTabs;
+        app.set((state) => ({
+            tabs: state.tabs.map((tab) => {
+                const update = updates?.find((entry) => entry.id === tab.id && entry.previousPath === tab.path);
+                // Older runtimes only acknowledge the mutation; retain lexical reconciliation for them.
+                if (updates && !update?.path) {
+                    return tab;
+                }
+                if (!updates && (!tab.path || !containsPath(path, tab.path))) {
+                    return tab;
+                }
+                const next = update?.path ?? destination + normalizedPath(tab.path!, windows).slice(path.length);
+                return {
+                    ...tab,
+                    path: next,
+                    relativePath: update?.relativePath ?? relativeFilePath(tab.workspacePath ?? workspacePath, next),
+                    title: tab.kind === 'file' ? next.slice(next.lastIndexOf('/') + 1) : tab.title,
+                };
+            }),
+        }));
+        refreshAfterMutation(app, workspacePath);
+    });
+    return destination;
+}
+
 /** File tree actions share prompts and preserve editor identity when paths change. */
 export async function runFileCommand(app: AppController, target: FileTarget, command: FileCommand): Promise<void> {
     const windows = windowsPath(target.workspacePath);
@@ -161,36 +202,7 @@ export async function runFileCommand(app: AppController, target: FileTarget, com
         if (answer === undefined) {
             return;
         }
-        const destination = treePath(parent, validName(answer));
-        if (destination === path) {
-            return;
-        }
-        requireMovableEntry(app, path);
-        await app.runFileMutation(async () => {
-            const result = await app.api.renameEntry(path, destination, mutationTabs(app));
-            const updates = result?.affectedTabs;
-            app.set((state) => ({
-                tabs: state.tabs.map((tab) => {
-                    const update = updates?.find((entry) => entry.id === tab.id && entry.previousPath === tab.path);
-                    // Older runtimes only acknowledge the mutation; retain lexical reconciliation for them.
-                    if (updates && !update?.path) {
-                        return tab;
-                    }
-                    if (!updates && (!tab.path || !containsPath(path, tab.path))) {
-                        return tab;
-                    }
-                    const next = update?.path ?? destination + normalizedPath(tab.path!, windows).slice(path.length);
-                    return {
-                        ...tab,
-                        path: next,
-                        relativePath:
-                            update?.relativePath ?? relativeFilePath(tab.workspacePath ?? workspacePath, next),
-                        title: tab.kind === 'file' ? next.slice(next.lastIndexOf('/') + 1) : tab.title,
-                    };
-                }),
-            }));
-            refreshAfterMutation(app, workspacePath);
-        });
+        await renameFileEntry(app, target, answer);
         return;
     }
     const confirmed = await app.confirm({

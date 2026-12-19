@@ -5,6 +5,9 @@ selected directory or a file's parent, and blank-space actions use the workspace
 ContextMenu and Shift+F10 expose the same actions. This is an interaction reference, not a claim of complete VS Code
 feature parity.
 
+Press **F2** on a focused file or folder, or choose **Rename** from its context menu, to edit its name in the tree.
+For files, the initial selection leaves the extension intact. **Enter** saves the name and **Escape** cancels.
+
 ## Trusted-user filesystem actions
 
 Explorer create, rename and delete are explicit actions by the local user. The user is trusted to choose their
@@ -17,14 +20,16 @@ Do not add symlink-containment restrictions to Explorer mutations on the assumpt
 an authorization bypass. This policy does not extend to agent tools, external-folder grants, or other automated
 filesystem operations; their permission boundaries remain separate.
 
-Deletion identifies the target and asks for confirmation. Creation and rename never overwrite an existing entry.
+Deletion identifies the target and asks for confirmation. Creation uses exclusive operations, and rename rejects
+destinations found to exist during validation.
 Filesystem failures are shown to the user. Create, rename and delete support Linux, Windows and macOS, including
 case-only renames on case-insensitive volumes. Reading and path copying are unaffected.
 
-Ordinary renames use the platform's native no-replace operation. When a case-only destination already resolves to an
-entry, rename first moves the source to a uniquely named temporary sibling, then moves it to the requested spelling.
-If completion fails, it restores the original name without overwriting another entry. If another process prevents
-restoration as well, the error identifies the temporary path containing the original entry for manual recovery.
+Renames use Node's filesystem APIs and check for collisions immediately before each move. If another process creates
+the destination between that check and the move, Node's rename can still replace it. For case-only renames that
+require staging, the source first moves to a uniquely named temporary sibling, then to the requested spelling.
+If completion fails, Explorer tries to restore the original name with the same collision check. If restoration
+also fails, the error identifies the temporary path containing the original entry for manual recovery.
 Case-only staging is not a single atomic rename and can be interrupted by process termination; an `.htp-rename-*`
 sibling left by an interrupted operation contains the original entry, not disposable scratch data.
 

@@ -113,10 +113,8 @@ jobs:
         run: npm ci
       - name: Build runtime imports
         run: npm run build:node
-      - name: Exercise native Explorer operations
-        run: node --test test/file-operations.test.mjs test/file-commands.test.mjs test/native-rename-launcher.test.mjs
-      - name: Exercise the native binding inside Electron
-        run: node test/desktop-native-rename.mjs
+      - name: Exercise Explorer operations
+        run: node --test test/file-operations.test.mjs test/file-commands.test.mjs
 
   desktop:
     name: Desktop tests

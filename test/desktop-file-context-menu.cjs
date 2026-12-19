@@ -112,6 +112,14 @@ async function run() {
             button('Files').click();
             await wait(() => row('Top α.txt'));
             const tree = document.querySelector('[role="tree"]');
+            const renameInput = () => document.querySelector('.htp-filerow__rename input');
+            const editName = (value) => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(renameInput(), value);
+                renameInput().dispatchEvent(new Event('input', {bubbles: true}));
+            };
+            tree.focus();
+            key(tree, 'F2');
+            check(!renameInput(), 'F2 offered to rename the workspace root');
             const backgroundMenu = () => {
                 const body = document.querySelector('.htp-secondary__body').getBoundingClientRect();
                 const x = body.left + body.width / 2;
@@ -166,10 +174,23 @@ async function run() {
             context(selected);
             await wait(() => button('Rename'));
             button('Rename').click();
-            await wait(() => window.fixture.app.state.dialogs.length === 1);
-            check(window.fixture.app.state.dialogs[0].value === 'β notes.md', 'rename targets active editor instead of context entry');
-            window.fixture.app.answerDialog('γ renamed.md');
+            await wait(renameInput);
+            check(renameInput().value === 'β notes.md', 'rename targets the wrong entry');
+            key(renameInput(), 'Escape');
+            await wait(() => !renameInput() && document.activeElement === row('β notes.md'));
+            check(window.fixture.requests.length === 2, 'Escape submitted a rename');
+            key(document.activeElement, 'F2');
+            await wait(renameInput);
+            check(!window.fixture.app.state.dialogs.length, 'F2 opened a dialog');
+            check(document.activeElement === renameInput() && renameInput().selectionStart === 0 && renameInput().selectionEnd === 'β notes'.length, 'F2 did not focus and select the basename');
+            editName('../invalid');
+            key(renameInput(), 'Enter');
+            await wait(() => document.querySelector('.htp-filerow__rename [role="alert"]')?.textContent.includes('single file or folder name'));
+            check(window.fixture.requests.length === 2, 'invalid rename reached the filesystem');
+            editName('γ renamed.md');
+            key(renameInput(), 'Enter');
             await wait(() => row('γ renamed.md'));
+            await wait(() => document.activeElement === row('γ renamed.md'));
             check(window.fixture.app.state.tabs.some((tab) => tab.path === '/workspace with spaces/src folder/γ renamed.md'), 'renamed editor path is stale');
             context(row('γ renamed.md'));
             await wait(() => button('New File'));
