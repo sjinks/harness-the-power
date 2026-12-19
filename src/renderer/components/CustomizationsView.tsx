@@ -752,30 +752,34 @@ function ToolsTable({ view }: { readonly view: Customizations }): React.ReactNod
                 >
                     {listing.modes.map((candidate) => (
                         <option key={candidate.modeId} value={candidate.modeId}>
-                            {candidate.modeName} ({candidate.tools.length})
+                            {candidate.modeName}{' '}
+                            {candidate.modeId === 'agent-router' ? '(router, no tools)' : `(${candidate.tools.length})`}
                         </option>
                     ))}
                 </select>
                 <span className="htp-text-muted">
-                    {mode.tools.length} of {mode.tools.length + mode.excluded.length} tools; the greyed ones are left
-                    out by this mode.
+                    {mode.modeId === 'agent-router'
+                        ? 'Agent Router switches to the selected agent before it uses tools.'
+                        : `${mode.tools.length} of ${mode.tools.length + mode.excluded.length} tools; the greyed ones are left out by this mode.`}
                 </span>
             </div>
-            <Table head={['Tool', 'What it does', 'Source', 'Permission']} className="htp-table--tools">
-                {mode.tools.toSorted(compareNames).map((tool) => (
-                    <ToolRow key={tool.name} tool={tool} />
-                ))}
-                {mode.excluded.length > 0 && (
-                    <tr className="htp-tools__divider">
-                        <td colSpan={4}>
-                            Left out by {mode.modeName}: {mode.excluded.length} tools
-                        </td>
-                    </tr>
-                )}
-                {mode.excluded.toSorted(compareNames).map((tool) => (
-                    <ToolRow key={tool.name} tool={tool} leftOut />
-                ))}
-            </Table>
+            {mode.modeId !== 'agent-router' && (
+                <Table head={['Tool', 'What it does', 'Source', 'Permission']} className="htp-table--tools">
+                    {mode.tools.toSorted(compareNames).map((tool) => (
+                        <ToolRow key={tool.name} tool={tool} />
+                    ))}
+                    {mode.excluded.length > 0 && (
+                        <tr className="htp-tools__divider">
+                            <td colSpan={4}>
+                                Left out by {mode.modeName}: {mode.excluded.length} tools
+                            </td>
+                        </tr>
+                    )}
+                    {mode.excluded.toSorted(compareNames).map((tool) => (
+                        <ToolRow key={tool.name} tool={tool} leftOut />
+                    ))}
+                </Table>
+            )}
         </div>
     );
 }
