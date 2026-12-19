@@ -948,11 +948,46 @@ try {
             // While the agent works the composer shows a Steer button first and a Stop button second.
             "(() => { const send = [...document.querySelectorAll('.htp-send')]; return Boolean(send.some((button) => /stop/i.test(button.innerText))); })()",
         );
-    let slowStartedAt = 0;
+    const slowPrompt = 'Keep going [mock:until-abort]';
+    const visibleWelcome = '.htp-main__pane:not([hidden]) .htp-composer--welcome';
+    await click('.htp-new-session');
+    await waitFor('the visible welcome composer to accept a slow reply', () =>
+        evaluate(`Boolean(document.querySelector('${visibleWelcome} .htp-composer__input:not(:disabled)'))`),
+    );
+    await evaluate(`document.querySelector('${visibleWelcome} .htp-composer__input').focus()`);
+    await type(slowPrompt);
+    await waitFor('the slow prompt to be ready to send', () =>
+        evaluate(`document.querySelector('${visibleWelcome} textarea')?.value === ${JSON.stringify(slowPrompt)}
+            && Boolean(document.querySelector('${visibleWelcome} .htp-send:enabled'))`),
+    );
+    await press('Enter', 'Enter', 13);
+    const runtimeGet = (path) =>
+        evaluate(`(async () => {
+            const { serverUrl, token } = await window.htp.bootstrap();
+            const response = await fetch(serverUrl + ${JSON.stringify(path)}, { headers: { Authorization: 'Bearer ' + token } });
+            if (!response.ok) throw new Error('Runtime request failed: ' + response.status);
+            return response.json();
+        })()`);
+    // Stop can also render while the opening request is still submitting. Wait for the new thread's native run.
+    const slowThread = await waitFor('the slow thread to start running on the runtime', async () =>
+        (await runtimeGet('/htp/sessions?all=1')).find(
+            ({ title, status }) => title === slowPrompt && status === 'running',
+        ),
+    );
+    const conversation = `[...document.querySelectorAll('.htp-chat')].find((pane) =>
+        pane.querySelector('.htp-session-id')?.title.includes(${JSON.stringify(slowThread.id)}))`;
+    const slowAgentWorks = () =>
+        evaluate(`Boolean(${conversation}?.querySelector('button[title="Stop the agent (Esc)"]'))`);
+    const slowWorkspaceQuery = slowThread.workspacePath
+        ? `?workspace=${encodeURIComponent(slowThread.workspacePath)}`
+        : '';
+    const slowRunStatus = () =>
+        runtimeGet(`/htp/sessions/${encodeURIComponent(slowThread.id)}/run-status${slowWorkspaceQuery}`);
+    const slowStartedAt = Date.now();
     /** Presses Escape for something that is open, and checks that the agent is still working afterwards. */
     const escapeKeepsAgent = async (label, open) => {
         await open();
-        if (!(await agentWorks())) {
+        if (!(await slowAgentWorks())) {
             throw new Error(`The agent stopped working before Escape for ${label}`);
         }
         await press('Escape', 'Escape', 27);
@@ -960,52 +995,43 @@ try {
             evaluate("!document.querySelector('.htp-menu--floating') && !document.querySelector('.htp-slash')"),
         );
         await delay(900);
-        if (!(await agentWorks())) {
+        if (!(await slowAgentWorks())) {
             const transcript = await evaluate(
-                "document.querySelector('.htp-transcript__inner')?.innerText.slice(-500) ?? ''",
+                `${conversation}?.querySelector('.htp-transcript__inner')?.innerText.slice(-500) ?? ''`,
             );
             throw new Error(
                 `Escape for ${label} stopped the agent as well after ${Date.now() - slowStartedAt} ms: ${transcript}`,
             );
         }
     };
-    await click('.htp-new-session');
-    await waitFor('the welcome screen before a slow reply', async () => (await text()).includes("what's the move"));
-    await evaluate("document.querySelector('.htp-composer__input').focus()");
-    await type('Keep going [mock:until-abort]');
-    await press('Enter', 'Enter', 13);
-    await waitFor('the agent to work on a slow reply', agentWorks, 20000);
-    slowStartedAt = Date.now();
     // A running turn locks the current model and mode. Permissions remain available, so their menu exercises the
     // same dropdown Escape handling and must not stop the run.
     await waitFor('the active conversation model and mode selectors to be locked', async () => {
-        if (!(await agentWorks())) {
-            throw new Error('The slow fixture ended before its selector locks could be checked');
-        }
         return evaluate(`(() => {
-            const composer = [...document.querySelectorAll('.htp-composer:not(.htp-composer--welcome)')]
-                .find((element) => element.getClientRects().length > 0);
+            const pane = ${conversation};
+            if (!pane?.checkVisibility()) return false;
+            const composer = pane.querySelector('.htp-composer');
             const mode = [...(composer?.querySelectorAll('.htp-composer__context .cyber-dropdown__trigger') ?? [])]
                 .find((button) => button.querySelector('.htp-truncate')?.textContent === 'Agent');
             const model = composer?.querySelector('.htp-model-picker .cyber-dropdown__trigger');
-            return Boolean(mode?.disabled && model?.disabled);
+            return Boolean(mode?.disabled && model?.disabled && composer?.querySelector('button[title="Stop the agent (Esc)"]'));
         })()`);
     });
     await escapeKeepsAgent('the menu of the permission picker', async () => {
-        await click('.htp-composer__context .cyber-dropdown__trigger', 'Manual permissions');
+        await evaluate(`[...(${conversation}?.querySelectorAll('.htp-composer__context .cyber-dropdown__trigger') ?? [])]
+            .find((button) => button.textContent.includes('Manual permissions'))?.click()`);
         await waitFor('the menu of the permission picker', () =>
             evaluate("!!document.querySelector('.htp-menu--floating')"),
         );
     });
     await escapeKeepsAgent('the / commands', async () => {
-        await evaluate("document.querySelector('.htp-composer__input').focus()");
+        await evaluate(`${conversation}.querySelector('.htp-composer__input').focus()`);
         await type('/');
         await waitFor('the / commands', () => evaluate("!!document.querySelector('.htp-slash')"));
     });
     await press('Backspace', 'Backspace', 8);
     await waitFor('the / commands to go away', () => evaluate("!document.querySelector('.htp-slash')"), 5000);
     // A conversation that is not on screen is not stopped from somewhere else.
-    const conversation = "[...document.querySelectorAll('.htp-chat')].find((pane) => pane.querySelector('.htp-send'))";
     await click('.htp-destination', 'Automations');
     await waitFor(
         'the conversation to leave the screen',
@@ -1014,17 +1040,28 @@ try {
     );
     await press('Escape', 'Escape', 27);
     await delay(900);
-    if (!(await agentWorks())) {
+    if (!(await slowAgentWorks())) {
         throw new Error('Escape on another page stopped the agent of a conversation that is not on screen');
     }
     await evaluate("document.querySelector('.htp-tabs > button.htp-tab').click()");
     await waitFor('the conversation back on screen', () => evaluate(`Boolean(${conversation}?.checkVisibility())`));
-    if (!(await agentWorks())) {
+    if (!(await slowAgentWorks())) {
         throw new Error('The agent stopped working before Escape alone was pressed');
     }
-    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await evaluate(`${conversation}.querySelector('.htp-composer__input').focus()`);
     await press('Escape', 'Escape', 27);
-    await waitFor('Escape alone to stop the agent', async () => !(await agentWorks()), 10000);
+    await waitFor(
+        'Escape alone to cancel the slow run',
+        async () => {
+            const { current, stops } = await slowRunStatus();
+            return (
+                current?.state === 'stopped' &&
+                stops.some(({ id, kind }) => id === current.id && kind === 'cancelled') &&
+                !(await slowAgentWorks())
+            );
+        },
+        10000,
+    );
     console.log(
         '✓ while the agent works, Escape closes a menu or the / commands without stopping it, stops nothing from another page, and alone it stops the agent',
     );
