@@ -1219,6 +1219,22 @@ try {
     );
     console.log('✓ a personal personality can be created, opened from Customizations, and edited');
 
+    await click('.htp-tabs > .htp-tab', 'Customizations');
+    await click('.htp-sections [role=tab]', 'Tools');
+    await waitFor('the Agent Router tools option', () =>
+        evaluate(
+            `document.querySelector('#htp-tools-mode option[value="agent-router"]')?.textContent.includes('router, no tools')`,
+        ),
+    );
+    await evaluate(`(() => {
+        const select = document.querySelector('#htp-tools-mode');
+        select.value = 'agent-router';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await waitFor('Agent Router tool information', () =>
+        evaluate(`document.querySelector('.htp-tools')?.textContent.includes('switches to the selected agent') &&
+            !document.querySelector('.htp-tools table')`),
+    );
     await click('.htp-destination', 'Settings');
     const settingsTabs = '.htp-settings__tabs [role="tab"]';
     await click(settingsTabs, 'Agent');
