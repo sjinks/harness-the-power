@@ -69,7 +69,7 @@ describe('the tools of the modes', () => {
             .join('\n');
     }
 
-    it('lets agents choose when to remember and read notes, with read-only access in Ask and custom read modes', async () => {
+    it('offers agent-directed memory and limits Ask, Plan, and custom read modes to reading', async () => {
         const session = (modeId) =>
             runtime.call('POST', '/htp/sessions', { workspacePath: workspace.root, modelId: SCRIPTED, modeId });
         assert.match(
@@ -88,11 +88,13 @@ describe('the tools of the modes', () => {
         assert.deepEqual(JSON.parse(await answerOf(await session('agent:reviewer'), '[mock:memory-read]')), {
             notes: { 'review-style': 'Amber orchard' },
         });
-        for (const mode of ['ask', 'agent:reviewer']) {
+        for (const mode of ['ask', 'plan', 'agent:reviewer']) {
             const offered = (await answerOf(await session(mode), '[mock:tools]')).split('\n');
             assert.ok(offered.includes('read_memory'));
             assert.ok(!offered.includes('update_memory'));
-            assert.match(await answerOf(await session(mode), prompt), /"Use `update_memory` on your own": 0/);
+            const readOnlyPrompt = await answerOf(await session(mode), prompt);
+            assert.match(readOnlyPrompt, /"Use `read_memory` on your own": 1/, mode);
+            assert.match(readOnlyPrompt, /"Use `update_memory` on your own": 0/, mode);
         }
     });
 
