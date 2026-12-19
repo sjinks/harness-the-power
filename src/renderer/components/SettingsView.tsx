@@ -1238,6 +1238,29 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                 </Section>
             </SettingsPanel>
             <SettingsPanel id={`${tabsId}-models`} active={activeTab === 'models'}>
+                <Section title="Chat titles">
+                    <Row
+                        label="Title model"
+                        hint="Generates a title from the conversation after its first completed turn."
+                    >
+                        <ModelPicker
+                            models={state.models}
+                            value={settings?.titleModelId ?? undefined}
+                            emptyLabel={settings?.titleModelId ?? 'Use conversation model'}
+                            disabled={!settings}
+                            onSelect={(titleModelId) => save({ titleModelId })}
+                        />
+                        {settings?.titleModelId && (
+                            <button
+                                type="button"
+                                className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                                onClick={() => save({ titleModelId: null })}
+                            >
+                                Use conversation model
+                            </button>
+                        )}
+                    </Row>
+                </Section>
                 {(
                     [
                         {

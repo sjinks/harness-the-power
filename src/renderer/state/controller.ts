@@ -812,8 +812,7 @@ export class AppController {
             if (this.state.sessionActions.has(id)) {
                 return;
             }
-            const controllerId = controllerIdOf(this.state, session?.workspacePath);
-            await this.api.renameSession(controllerId, id, title);
+            await this.api.renameSession(id, title, session?.workspacePath);
             await this.refreshSessions();
         } catch (error) {
             this.fail(error, 'Renaming the session');
