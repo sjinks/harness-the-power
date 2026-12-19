@@ -623,7 +623,8 @@ export class TelegramService {
                 return;
             }
             connection.lifetime.signal.throwIfAborted();
-            // The configured conversation tag survives Agent Router switching to the selected mode.
+            // The router tag identifies the conversation after routing or a manual mode switch.
+            // Follow-ups stay with that conversation's current agent until the user starts a new chat.
             const routedConversation =
                 modeId === 'agent-router' && latest?.metadata?.telegramConversation === configuredConversation;
             const sessionId =

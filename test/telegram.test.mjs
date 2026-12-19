@@ -604,7 +604,7 @@ test(
 
 test('Telegram retains the routed conversation until /new', { timeout: 30_000 }, async (t) => {
     const bot = await botApi(t);
-    const { api } = await harness(t, bot);
+    const { api, runtime } = await harness(t, bot);
     process.env.OPENAI_API_KEY = 'fixture-key';
     let classifications = 0;
     const originalFetch = fetch;
@@ -654,8 +654,20 @@ test('Telegram retains the routed conversation until /new', { timeout: 30_000 },
     );
     assert.equal(classifications, 1);
 
-    await send(3, '/new', 'New conversation started');
-    await send(4, 'Question after Telegram reset', 'Question after Telegram reset');
+    const workspace = first.workspacePath
+        ? runtime.services.workspaces.find(first.workspacePath)
+        : runtime.services.workspaces.quick();
+    const live = await workspace.built.controller.getSession(first.id);
+    await live.mode.switch({ modeId: 'build' });
+    await send(3, 'Message after the manual mode change', 'Message after the manual mode change');
+    assert.deepEqual(
+        (await sessions()).map(({ id, modeId }) => ({ id, modeId })),
+        [{ id: first.id, modeId: 'build' }],
+    );
+    assert.equal(classifications, 1);
+
+    await send(4, '/new', 'New conversation started');
+    await send(5, 'Question after Telegram reset', 'Question after Telegram reset');
     assert.equal((await sessions()).length, 2);
     assert.equal(classifications, 2);
 });

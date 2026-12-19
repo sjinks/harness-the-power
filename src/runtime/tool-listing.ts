@@ -78,6 +78,9 @@ async function toolsOfMode(
         tools: [],
         excluded: [],
     };
+    if (mode.metadata?.routingOnly === true) {
+        return { ...empty, routingOnly: true };
+    }
     // Its own id, so that it is never mistaken for a session of the user's, and no thread: nothing is stored.
     const sessionId = `tools-${randomUUID()}`;
     const session = await controller.createSession({ id: sessionId, createInitialThread: false });

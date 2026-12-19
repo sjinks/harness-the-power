@@ -243,6 +243,8 @@ export type ToolListing =
 export interface ToolModeInfo {
     modeId: string;
     modeName: string;
+    /** This mode selects an execution mode before any tools are used. */
+    routingOnly?: boolean;
     /** True for the mode new sessions start in. */
     isDefault: boolean;
     /** The tools a run in this mode is given. */
