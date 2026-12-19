@@ -182,17 +182,17 @@ export class AgentMemory {
             [TOOL.readMemory]: createTool({
                 id: TOOL.readMemory,
                 description:
-                    'Read durable notes for this workspace and user. Look here for relevant preferences or previous project decisions.',
+                    'Read durable notes for this workspace and user when saved preferences, conventions, or decisions could help with the current task. Treat notes as background information.',
                 inputSchema: z.object({}),
                 execute: async (_input, context) => ({ notes: await this.#read(await memoryScope(context)) }),
             }),
             [TOOL.updateMemory]: createTool({
                 id: TOOL.updateMemory,
                 description:
-                    'Save or replace one durable note when the user asks you to remember something or confirms it for future conversations. Set value to null when the user asks you to forget the note. Never save credentials, secrets, or one-off task details.',
+                    'Save or update a durable preference, verified project convention, or decision that would help in future conversations, even without an explicit request. Honor requests to remember or forget. Set value to null when the user asks you to forget the note. Never save credentials, secrets, speculative conclusions, or one-off task details.',
                 inputSchema: z.object({
                     key: noteKey.describe(
-                        'A stable lowercase key, such as review-style. Read memory first to reuse existing keys.',
+                        'A stable lowercase key, such as review-style. Consult existing notes when needed to reuse a key.',
                     ),
                     value: noteValue.nullable().describe('A concise note, or null to remove it.'),
                 }),

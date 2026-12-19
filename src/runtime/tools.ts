@@ -88,6 +88,7 @@ export const TOOL_SETS: Partial<Record<string, readonly string[]>> = {
         TOOL.lspInspect,
         TOOL.lspDiagnostics,
         TOOL.readExternalFile,
+        TOOL.readMemory,
         TOOL.recall,
     ],
     search: [TOOL.searchContent, TOOL.findFiles],

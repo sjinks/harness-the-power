@@ -308,8 +308,8 @@ export function MemoriesView({ app }: { readonly app: AppController }): React.Re
         <div className="htp-memories">
             <h2>Memories</h2>
             <p className="htp-text-muted">
-                Durable notes agents can read across conversations. Changes apply to future memory reads, not past
-                messages. Never store credentials or secrets.
+                Agents can save durable preferences and project decisions here and consult them when useful in future
+                conversations. Never store credentials or secrets.
             </p>
             <label>
                 Workspace
