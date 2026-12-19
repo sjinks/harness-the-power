@@ -1,9 +1,11 @@
 // Uses the production recovery markup and Electron layout without opening a workspace.
 const assert = require('node:assert/strict');
 const console = require('node:console');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { copyFileSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const process = require('node:process');
+const { clearTimeout, setTimeout } = require('node:timers');
 const { app, BrowserWindow } = require('electron');
 
 const profile = mkdtempSync(join(tmpdir(), 'htp-workspace-recovery-layout-'));
@@ -29,11 +31,21 @@ flushSync(() => root.render(createElement(ChatView, { app: { store } })));
 
 async function run() {
     await app.whenReady();
-    const { createServer } = await import('vite');
-    const server = await createServer({
+    const { build } = await import('vite');
+    // Bundle the fixture up front so rendering does not depend on Vite's dev dependency optimizer.
+    const outDir = join(profile, 'fixture');
+    await build({
         configFile: false,
-        appType: 'custom',
-        server: { host: '127.0.0.1', port: 0, hmr: false },
+        publicDir: false,
+        logLevel: 'error',
+        build: {
+            outDir,
+            minify: false,
+            rollupOptions: {
+                input: '/__recovery.js',
+                output: { format: 'iife', entryFileNames: 'recovery.js' },
+            },
+        },
         plugins: [
             {
                 name: 'workspace-recovery-fixture',
@@ -43,26 +55,24 @@ async function run() {
                 load(id) {
                     if (id === '\0workspace-recovery.js') return fixture;
                 },
-                configureServer(server) {
-                    server.middlewares.use('/', (request, response, next) => {
-                        if (request.url !== '/') return next();
-                        response.setHeader('Content-Type', 'text/html');
-                        response.end(`<!doctype html>
-                        <link rel="stylesheet" href="/node_modules/cybercore-css/dist/cybercore.min.css">
-                        <link rel="stylesheet" href="/src/renderer/app.css">
-                        <main class="htp-main__pane"></main>`);
-                    });
-                },
             },
         ],
     });
+    copyFileSync(
+        join(process.cwd(), 'node_modules/cybercore-css/dist/cybercore.min.css'),
+        join(outDir, 'cybercore.css'),
+    );
+    copyFileSync(join(process.cwd(), 'src/renderer/app.css'), join(outDir, 'app.css'));
+    const fixturePage = join(outDir, 'index.html');
+    writeFileSync(
+        fixturePage,
+        '<!doctype html><link rel="stylesheet" href="cybercore.css"><link rel="stylesheet" href="app.css">' +
+            '<main class="htp-main__pane"></main><script src="recovery.js"></script>',
+    );
     const window = new BrowserWindow({ show: false, width: 1400, height: 600 });
     try {
-        await server.listen();
-        await window.loadURL(server.resolvedUrls.local[0]);
-        await window.webContents.executeJavaScript(
-            "import('/__recovery.js').then(() => document.fonts.ready).then(() => true)",
-        );
+        await window.loadFile(fixturePage);
+        await window.webContents.executeJavaScript('document.fonts.ready.then(() => true)');
         for (const [width, height] of [
             [1280, 500],
             [320, 180],
@@ -96,13 +106,19 @@ async function run() {
             assert.ok(layout.textFits, `the long title and path wrap within the pane at ${context}`);
             assert.ok(layout.titleReachable && layout.retryReachable, `the whole stack is reachable at ${context}`);
         }
+        console.log('PASS: workspace recovery content wraps and remains reachable');
     } finally {
         window.destroy();
-        await server.close();
     }
 }
 
+const deadline = setTimeout(() => {
+    console.error('Workspace recovery layout fixture timed out');
+    app.exit(1);
+}, 30_000).unref();
+
 run()
+    .finally(() => clearTimeout(deadline))
     .then(() => app.exit(0))
     .catch((error) => {
         console.error(error);
