@@ -115,8 +115,9 @@ global temporary-directory grant covers the file.
 
 ### Agent memory
 
-In Agent mode, ask the agent to remember or forget a preference or project decision. Saved notes are local and
-available in new conversations in the same workspace. Quick Chat has its own notes. Ask and Plan can read notes.
+In Agent mode, the agent can save durable preferences and project decisions on its own. You can also ask it to
+remember or forget a note. Agents consult saved notes when useful in new conversations in the same workspace.
+Quick Chat has its own notes. Ask, Plan, and custom agents with the `read` alias can consult notes as permissions allow.
 Telegram keeps a separate set of notes per user, bot and workspace. `/new` starts a fresh conversation and keeps
 those notes. A Telegram conversation continued from the desktop still uses its original Telegram memory.
 
