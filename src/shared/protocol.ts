@@ -174,6 +174,7 @@ export interface AgentInfo extends CustomizationToggle {
     reasoningEffort?: string;
     skills?: string[];
     handoffs?: AgentHandoff[];
+    handoffWarnings?: string[];
     argumentHint?: string;
     userInvocable: boolean;
     disableModelInvocation: boolean;

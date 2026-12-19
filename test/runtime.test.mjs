@@ -371,7 +371,11 @@ handoffs:
         try {
             const opened = await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root });
             controllerId = opened.controllerId;
-            await customizations();
+            const { agents } = await customizations();
+            assert.deepEqual(agents.find(({ id }) => id === 'agent:reviewer').handoffWarnings, [
+                'Handoff “Missing agent” targets unavailable agent “absent”.',
+                'Handoff “Routing mode” targets unavailable agent “agent-router”.',
+            ]);
             const query = `?workspace=${encode(workspace.root)}`;
             const { modes } = await runtime.call('GET', `/htp/models${query}`);
             assert.deepEqual(modes.find(({ id }) => id === 'agent:reviewer').handoffs, [
@@ -447,6 +451,10 @@ handoffs:
             ({ current }) => current?.state === 'complete' && current.id !== completed.current.id,
             'second handoff offer',
         );
+        assert.ok(next.current.handoff, 'the current run has an actionable handoff');
+        assert.equal((await decide(completed.current.id, 0)).status, 409);
+        assert.deepEqual((await status()).current.handoff, next.current.handoff);
+        assert.equal((await sessionClient(session.id).state()).modeId, 'build');
         const observed = observe(runtime.client, controllerId, session.id);
         try {
             const decisions = await Promise.all([decide(next.current.id, 0), decide(next.current.id, 0)]);
