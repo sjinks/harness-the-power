@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentController, ToolCategory } from '@mastra/core/agent-controller';
+import { RequestContext } from '@mastra/core/request-context';
+import { REQUEST_AGENT_HANDOFF } from '../shared/handoff.js';
+import { INTERACTIVE_HANDOFFS } from './handoff.js';
 import type { ToolInfo, ToolListing, ToolModeInfo, ToolSource } from '../shared/protocol.js';
 import { TOOL } from './tools.js';
 
@@ -21,6 +24,7 @@ const HARNESS_TOOLS: Record<string, ToolSource> = {
     [TOOL.subagent]: 'controller',
     [TOOL.subagentModels]: 'controller',
     [TOOL.askUser]: 'controller',
+    [REQUEST_AGENT_HANDOFF]: 'controller',
     [TOOL.submitPlan]: 'controller',
     [TOOL.taskWrite]: 'controller',
     [TOOL.taskUpdate]: 'controller',
@@ -91,7 +95,10 @@ async function toolsOfMode(
         if (session.mode.get() !== mode.id) {
             return empty;
         }
-        const requestContext = await session.machinery.buildRequestContext(undefined, { execution: true });
+        const requestContext = await session.machinery.buildRequestContext(
+            new RequestContext<unknown>([[INTERACTIVE_HANDOFFS, true]]),
+            { execution: true },
+        );
         const [agentTools, toolsets] = await Promise.all([
             session.machinery.getAgent().getToolsForExecution({ requestContext }),
             session.machinery.buildToolsets(requestContext),

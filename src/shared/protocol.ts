@@ -140,6 +140,14 @@ export interface SkillInfo extends CustomizationToggle {
     error?: string;
 }
 
+export interface AgentHandoff {
+    label: string;
+    agent: string;
+    prompt: string;
+    send: boolean;
+    model?: string;
+}
+
 export interface AgentInfo extends CustomizationToggle {
     /** Stable id used for the controller mode and subagent type. */
     id: string;
@@ -165,6 +173,7 @@ export interface AgentInfo extends CustomizationToggle {
     model?: string[];
     reasoningEffort?: string;
     skills?: string[];
+    handoffs?: AgentHandoff[];
     argumentHint?: string;
     userInvocable: boolean;
     disableModelInvocation: boolean;
@@ -428,6 +437,7 @@ export interface ModeInfo {
     argumentHint?: string;
     /** Model a custom agent names in its file, when it is available. Sessions started without a model use it. */
     modelId?: string;
+    handoffs?: (Omit<AgentHandoff, 'agent'> & { modeId: string })[];
 }
 
 /** Sent on the `/htp/events` SSE stream so panels refresh when the workspace changes underneath them. */

@@ -27,6 +27,8 @@ import { DAYBREAK_SETTING } from './daybreak.js';
 import { createExternalFileTools } from './external-file-tools.js';
 import type { AgentMemory } from './agent-memory.js';
 import { buildAgentPrompt } from './prompts/agent-prompt.js';
+import { type HandoffOffer, REQUEST_AGENT_HANDOFF } from '../shared/handoff.js';
+import { INTERACTIVE_HANDOFFS, createHandoffTool } from './handoff.js';
 import {
     DELEGATION_GUIDANCE,
     EXPLORE_GUIDANCE,
@@ -166,6 +168,11 @@ export interface ControllerInputs {
     /** Finds the model id to use for a model reference written in a custom agent file. */
     resolveAgentModel: (reference: string) => string | undefined;
     subagentModels?: () => Promise<Pick<ModelInfo, 'id' | 'displayName' | 'hasApiKey' | 'reasoningEfforts'>[]>;
+    offerHandoff?: (
+        offer: HandoffOffer,
+        link: import('@mastra/core/agent-controller').AgentControllerRequestContext,
+        signal?: AbortSignal,
+    ) => Promise<boolean>;
     /**
      * Whether Code Mode is on, read for each request because the setting changes while the controller lives. It is
      * what a subagent is built with, so changing it has the controllers rebuilt.
@@ -208,6 +215,7 @@ const BUILTIN_TOOL_NAMES = [
     TOOL.subagent,
     TOOL.subagentModels,
     TOOL.askUser,
+    REQUEST_AGENT_HANDOFF,
     TOOL.submitPlan,
     TOOL.taskWrite,
     TOOL.taskUpdate,
@@ -650,6 +658,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         return tool?.execute;
     });
     const codeMode = createCodeModeTools({ plainTools: plainToolsOf, hooks: inputs.hooks, storage: inputs.storage });
+    const handoffTool =
+        inputs.offerHandoff && createHandoffTool(modes, inputs.subagentModels ?? (async () => []), inputs.offerHandoff);
     if (workspacePath) {
         hookWorkspace = new HookWorkspace({
             id: `ws:${inputs.controllerId}`,
@@ -1078,7 +1088,16 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         // Subagents run the controller's tools without the processor, so those carry the hooks for that path. With
         // Code Mode on, the agent of a session has its tool when the tools of its mode name it.
         tools: async ({ requestContext }: { requestContext?: RequestContext }) => {
-            const shared = Object.fromEntries(inputs.hooks.patchTools(controllerTools)) as ToolsInput;
+            const interactive =
+                handoffTool &&
+                requestContext?.get(INTERACTIVE_HANDOFFS) &&
+                !requestContext.get(FORKED_SUBAGENT) &&
+                !scopeOf(requestContext).agent;
+            const shared = Object.fromEntries(
+                inputs.hooks.patchTools(
+                    interactive ? { ...controllerTools, [REQUEST_AGENT_HANDOFF]: handoffTool } : controllerTools,
+                ),
+            ) as ToolsInput;
             if (!requestContext?.get(FORKED_SUBAGENT)) {
                 Object.assign(shared, externalFileTools);
             }

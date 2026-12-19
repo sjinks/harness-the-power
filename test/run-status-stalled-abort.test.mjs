@@ -46,6 +46,7 @@ for (const action of ['stop', 'pre-dispatch stop', 'pause', 'clear']) {
                             isRunning: () => action !== 'pre-dispatch stop' && !execution.signal.aborted,
                             getRunId: () => undefined,
                         },
+                        mode: { get: () => 'build' },
                         suspensions: { hasPending: () => action === 'pre-dispatch stop' },
                         approval: { isArmed: () => false },
                         thread: { getId: () => 'thread' },

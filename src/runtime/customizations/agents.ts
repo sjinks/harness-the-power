@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import type { AgentInfo, HookIssue } from '../../shared/protocol.js';
+import type { AgentHandoff, AgentInfo, HookIssue } from '../../shared/protocol.js';
 import { asArgumentHint, asBoolean, asString, asStringList, parseFrontmatter } from './frontmatter.js';
 import { type HookConfig, parseAgentHooks } from './hooks.js';
 import { type CustomizationRoot, displayPath, isDirectory } from './skills.js';
@@ -160,6 +160,39 @@ interface LoadedAgent {
     issues: HookIssue[];
 }
 
+function readHandoffs(value: unknown): AgentHandoff[] | undefined {
+    if (!Array.isArray(value)) {
+        return undefined;
+    }
+    const handoffs: AgentHandoff[] = [];
+    for (const entry of value as unknown[]) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            continue;
+        }
+        const { label, agent, prompt, send, model } = entry as Record<string, unknown>;
+        if (
+            typeof label !== 'string' ||
+            !label.trim() ||
+            typeof agent !== 'string' ||
+            !agent.trim() ||
+            typeof prompt !== 'string' ||
+            !prompt.trim() ||
+            (send !== undefined && typeof send !== 'boolean') ||
+            (model !== undefined && (typeof model !== 'string' || !model.trim()))
+        ) {
+            continue;
+        }
+        handoffs.push({
+            label: label.trim(),
+            agent: agent.trim(),
+            prompt: prompt.trim(),
+            send: send === true,
+            ...(typeof model === 'string' ? { model: model.trim() } : {}),
+        });
+    }
+    return handoffs.length > 0 ? handoffs : undefined;
+}
+
 function loadAgent(root: CustomizationRoot, file: string): LoadedAgent {
     const name = basename(file)
         .replace(/\.agent\.md$/iu, '')
@@ -192,6 +225,7 @@ function loadAgent(root: CustomizationRoot, file: string): LoadedAgent {
     info.model = asStringList(data.model);
     info.reasoningEffort = asString(data['reasoning-effort']);
     info.skills = asStringList(data.skills);
+    info.handoffs = readHandoffs(data.handoffs);
     info.argumentHint = asArgumentHint(data['argument-hint']);
     info.userInvocable = asBoolean(data['user-invocable']) ?? true;
     info.disableModelInvocation = asBoolean(data['disable-model-invocation']) ?? false;

@@ -1,3 +1,5 @@
+import type { HandoffOffer } from './handoff.js';
+
 export type RunStopKind = 'paused' | 'cancelled' | 'failed' | 'interrupted';
 
 export interface RunStop {
@@ -12,6 +14,8 @@ export interface RunLifecycle {
     id: string;
     runtimeId: string;
     startedAt: string;
+    modeId?: string;
+    handoff?: HandoffOffer;
     state: 'running' | 'complete' | 'suspended' | 'stopped';
     lastError?: { message: string; recoverable: boolean };
     requestedStop?: { kind: RunStopKind; reason: string };

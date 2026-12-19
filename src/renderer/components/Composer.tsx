@@ -10,7 +10,7 @@ import {
 import { ComposerFileContext } from './ComposerFileContext';
 import { CHATGPT_USAGE_URL } from '../../shared/chatgpt';
 import { supportsDaybreakBlue } from '../../shared/daybreak';
-import type { PermissionPreset, SkillInfo } from '../../shared/protocol';
+import type { ModeInfo, PermissionPreset, SkillInfo } from '../../shared/protocol';
 import type { ModelSelection } from '../../shared/model-router';
 import type { SessionConnection, SessionViewState } from '../hooks/useSession';
 import { SESSION_COMMANDS, runGoalCommand, runSessionCommand } from '../lib/session-commands';
@@ -155,7 +155,12 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         [app, threadId],
     );
     const pickerDisabled =
-        sessionActionPending || savingReasoning || savingSelection || running || session?.view.status === 'connecting';
+        sessionActionPending ||
+        submitting ||
+        savingReasoning ||
+        savingSelection ||
+        running ||
+        session?.view.status === 'connecting';
     const commandProgress = threadId && state.commandProgress.get(threadId);
     const submitDisabled =
         sessionActionPending ||
@@ -187,23 +192,20 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const slash = dismissed ? null : /^\/([a-zA-Z0-9:_-]*)$/u.exec(text);
     const query = slash?.[1].toLowerCase() ?? '';
 
-    const selectMode = useCallback(
-        (modeId: string): void => {
-            if (pickerDisabled || isSessionActionPending()) {
-                return;
-            }
-            if (session) {
-                const modelId = state.modes.find((mode) => mode.id === modeId)?.modelId;
-                session.connection
-                    .switchMode(modeId, modelId)
-                    .catch((error: unknown) => app.fail(error, 'Switching the agent'));
-            } else {
-                app.updateDraft({ modeId });
-            }
-        },
-        [app, isSessionActionPending, pickerDisabled, session, state.modes],
-    );
-    const commands = useMemo(() => buildCommands(state.modes, skills, selectMode), [state.modes, skills, selectMode]);
+    const selectMode = (modeId: string): void => {
+        if (pickerDisabled || isSessionActionPending()) {
+            return;
+        }
+        if (session) {
+            const modelId = state.modes.find((mode) => mode.id === modeId)?.modelId;
+            session.connection
+                .switchMode(modeId, modelId)
+                .catch((error: unknown) => app.fail(error, 'Switching the agent'));
+        } else {
+            app.updateDraft({ modeId });
+        }
+    };
+    const commands = buildCommands(state.modes, skills, selectMode);
     const actionCommands = SESSION_COMMANDS.filter(
         ({ id }) => id !== '/daybreak' || (!routerId && supportsDaybreakBlue(modelId)),
     ).map((command) => ({
@@ -381,6 +383,73 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     };
 
     const modeId = session ? session.view.modeId : draft.modeId;
+    const completedRun = session?.view.runStatus?.current;
+    const handoffs =
+        completedRun?.state === 'complete' && completedRun.modeId === modeId && session?.view.status === 'live'
+            ? state.modes.find((mode) => mode.id === modeId)?.handoffs
+            : undefined;
+    const handoffDisabled =
+        pickerDisabled || collectingContext || !!commandProgress || !!session?.view.queuedMessages.length;
+
+    const followHandoff = async (handoff: NonNullable<ModeInfo['handoffs']>[number]): Promise<void> => {
+        const current = session?.connection.view.state;
+        if (
+            !session ||
+            !current ||
+            handoffDisabled ||
+            isSessionActionPending() ||
+            app.state.contextCollections.has(scope) ||
+            current.modeId !== modeId ||
+            current.runStatus?.current?.id !== completedRun?.id ||
+            current.running ||
+            current.submitting ||
+            current.queuedMessages.length > 0 ||
+            (!handoff.send && app.state.promptDrafts.get(scope)?.trim())
+        ) {
+            return;
+        }
+        const model = handoff.model;
+        const models = model ? app.state.models.filter((candidate) => candidate.hasApiKey) : [];
+        const matches = model
+            ? models.filter((candidate) =>
+                  [
+                      candidate.displayName,
+                      candidate.modelName,
+                      `${candidate.displayName ?? candidate.modelName} (${candidate.provider})`,
+                  ].some((name) => name?.toLowerCase() === model.toLowerCase()),
+              )
+            : [];
+        const targetModel =
+            models.find((candidate) => candidate.id === model) ?? (matches.length === 1 ? matches[0] : undefined);
+        if (model && !targetModel) {
+            app.toast('info', `Handoff model is unavailable or ambiguous: ${model}`);
+            return;
+        }
+        const request = beginComposerSubmission(app, scope);
+        if (!request) {
+            return;
+        }
+        try {
+            await session.connection.switchMode(handoff.modeId);
+            if (targetModel) {
+                await session.connection.setSelection({ kind: 'model', modelId: targetModel.id });
+            }
+            if (isSessionActionPending() || session.connection.view.state.running) {
+                throw new Error('A session action interrupted the handoff.');
+            }
+            if (handoff.send) {
+                await session.connection.send(handoff.prompt);
+            } else {
+                setText((draftText) => (draftText.trim() ? draftText : handoff.prompt));
+                textarea.current?.focus();
+            }
+        } catch (error) {
+            setText((draftText) => (draftText.trim() ? draftText : handoff.prompt));
+            app.fail(error, 'Handing off the conversation');
+        } finally {
+            finishComposerSubmission(app, scope, request);
+        }
+    };
     const efforts = state.models.find((model) => model.id === modelId && model.hasApiKey)?.reasoningEfforts;
     const summary = session && state.sessions.find(({ id }) => id === session.connection.threadId);
     const reasoning = session ? summary?.reasoning : draft.reasoning;
@@ -552,6 +621,30 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
 
     return (
         <div className={`htp-composer ${session ? '' : 'htp-composer--welcome'}`}>
+            {handoffs && handoffs.length > 0 && (
+                <div className="htp-composer__context" role="group" aria-label="Agent handoffs">
+                    {handoffs.map((handoff, index) => (
+                        <button
+                            key={`${handoff.modeId}:${handoff.label}:${index}`}
+                            className="cyber-btn cyber-btn--sm"
+                            type="button"
+                            disabled={handoffDisabled || (!handoff.send && !!text.trim())}
+                            title={
+                                !handoff.send && text.trim()
+                                    ? 'Send or clear your draft to use this handoff'
+                                    : handoff.prompt
+                            }
+                            onClick={() => {
+                                followHandoff(handoff).catch((error: unknown) =>
+                                    app.fail(error, 'Handing off the conversation'),
+                                );
+                            }}
+                        >
+                            {handoff.label}
+                        </button>
+                    ))}
+                </div>
+            )}
             <div className="htp-composer__context">
                 {workspaceMenu}
                 <ModePicker modes={state.modes} value={modeId} onSelect={selectMode} disabled={pickerDisabled} />

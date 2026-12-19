@@ -438,6 +438,19 @@ export class Api {
         });
     }
 
+    public decideHandoff(
+        threadId: string,
+        workspacePath: string | undefined,
+        runId: string,
+        choice: number | null,
+    ): Promise<void> {
+        return this.#request(
+            'POST',
+            `/htp/sessions/${encodeURIComponent(threadId)}/handoff${query({ workspace: workspacePath })}`,
+            { runId, choice },
+        );
+    }
+
     public cancelQueuedMessage(threadId: string, workspacePath: string | undefined, id: string): Promise<void> {
         return this.#request(
             'DELETE',

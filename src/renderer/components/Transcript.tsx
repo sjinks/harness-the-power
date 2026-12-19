@@ -10,6 +10,7 @@ import {
 } from 'react';
 import type { MastraDBMessage, MastraMessagePart } from '@mastra/client-js';
 import type { PermissionPolicyView } from '../../shared/protocol';
+import type { HandoffOffer } from '../../shared/handoff';
 import { currentRunStop, orderRunTimeline } from '../../shared/run-status';
 import { EXTERNAL_FILE_TOOLS } from '../../shared/external-file-tools';
 import { fileLinkLocation, parseFileLink, resolveFileLinkPath } from '../../shared/file-links';
@@ -657,6 +658,90 @@ interface QuestionPayload {
     selectionMode?: string;
 }
 
+function HandoffCard({
+    offer,
+    disabled,
+    onDecision,
+}: {
+    readonly offer: HandoffOffer;
+    readonly disabled: boolean;
+    readonly onDecision: (choice: number | null) => Promise<void>;
+}): ReactNode {
+    const submitting = useRef(false);
+    const [pending, setPending] = useState(false);
+    const [failure, setFailure] = useState<string>();
+    const decide = async (choice: number | null): Promise<void> => {
+        if (disabled || submitting.current) {
+            return;
+        }
+        submitting.current = true;
+        setPending(true);
+        setFailure(undefined);
+        try {
+            await onDecision(choice);
+        } catch (error) {
+            setFailure(errorMessage(error));
+        } finally {
+            // The ref excludes any other decision while this request is pending.
+            // eslint-disable-next-line require-atomic-updates
+            submitting.current = false;
+            setPending(false);
+        }
+    };
+    return (
+        <section className="cyber-card htp-interaction" aria-label="Agent handoff">
+            <div className="cyber-card__header">
+                <span className="cyber-card__title">Hand off conversation</span>
+                {pending && (
+                    <span role="status">
+                        <Spinner /> Applying choice…
+                    </span>
+                )}
+            </div>
+            <div className="cyber-card__body">
+                {offer.message && <p>{offer.message}</p>}
+                <div className="htp-options">
+                    {offer.choices.map((choice, index) => (
+                        <button
+                            key={`${choice.label}:${index}`}
+                            type="button"
+                            disabled={disabled || pending}
+                            className="htp-option"
+                            onClick={() => {
+                                void decide(index);
+                            }}
+                        >
+                            <strong>{choice.label}</strong>
+                            <span className="htp-text-muted">
+                                {choice.agentName}
+                                {choice.modelId && ` · ${choice.modelId}`}
+                            </span>
+                            <span style={{ whiteSpace: 'pre-wrap' }}>{choice.prompt}</span>
+                        </button>
+                    ))}
+                </div>
+                {failure && (
+                    <Alert tone="error" title="Could not apply handoff">
+                        {failure}
+                    </Alert>
+                )}
+            </div>
+            <div className="cyber-card__footer">
+                <button
+                    type="button"
+                    className="cyber-btn cyber-btn--sm"
+                    disabled={disabled || pending}
+                    onClick={() => {
+                        void decide(null);
+                    }}
+                >
+                    Keep current agent
+                </button>
+            </div>
+        </section>
+    );
+}
+
 function QuestionCard({
     payload,
     onSubmit,
@@ -1040,6 +1125,8 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
     }, [messages, view.runStatus?.stops, activeSubagents, delegationOwners]);
     const approvals = Object.values(display?.pendingApprovals ?? {}) as Approval[];
     const suspensions = Object.values(display?.pendingSuspensions ?? {}) as Suspension[];
+    const latestRun = view.runStatus?.current;
+    const handoff = latestRun?.state === 'complete' && latestRun.modeId === view.modeId ? latestRun.handoff : undefined;
     const suspendedIds = new Set(suspensions.map((suspension) => suspension.toolCallId));
     const toolsRunning = Object.values(display?.activeTools ?? {}).some((tool) => tool.status === 'running');
     const usage = display?.tokenUsage;
@@ -1195,6 +1282,25 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                     sessionAction={sessionAction}
                     showStops={false}
                 />
+                {handoff && latestRun && (
+                    <HandoffCard
+                        key={latestRun.id}
+                        offer={handoff}
+                        disabled={
+                            view.status !== 'live' ||
+                            view.running ||
+                            view.submitting ||
+                            sessionAction.pending ||
+                            approvals.length > 0 ||
+                            suspensions.length > 0
+                        }
+                        onDecision={async (choice) => {
+                            if (!sessionAction.isPending()) {
+                                await connection.decideHandoff(latestRun.id, choice);
+                            }
+                        }}
+                    />
+                )}
                 {approvals.map((approval) => (
                     <ApprovalCard
                         key={approval.toolCallId}

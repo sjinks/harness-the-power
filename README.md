@@ -359,6 +359,27 @@ guidance, not the entire model prompt, and do not truncate instructions or erase
 
 Type `/` in the prompt box to invoke a skill or switch to a custom agent.
 
+Add `handoffs` to a custom agent's YAML frontmatter to offer follow-up buttons after a completed response:
+
+```yaml
+handoffs:
+    - label: Implement plan
+      agent: agent
+      prompt: Implement the plan above and run the relevant tests.
+      send: false
+```
+
+A handoff switches agents in the same conversation. Use `agent` for the default Agent mode or the name or ID of
+another available mode. The prompt goes into the composer by default. Set `send: true` to submit it on click.
+An optional `model` can select an available model by ID or name. Omit it to keep the conversation's model selection.
+
+For choices generated during a desktop chat, instruct the agent to call `request_agent_handoff` when its work is
+complete. If the agent has a restricted `tools` list, include `request_agent_handoff` in that list.
+The tool takes an optional `message` and one to five `handoffs`, each with a `label`, target `agent`, and
+follow-up `prompt`. Use a custom agent's name or `agent` for the default Agent. An optional `model` accepts
+a model ID or exact display name. After the turn finishes, the card shows what each choice will send.
+Selecting a choice starts the follow-up in the same conversation. **Keep current agent** dismisses the offer.
+
 ### Code mode
 
 Settings has a switch for Code mode, which is off by default. With it on the agent has one more tool,

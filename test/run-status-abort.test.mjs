@@ -118,6 +118,7 @@ for (const failure of ['begin validation', 'stop validation', 'stop write']) {
         const session = {
             identity: { getResourceId: () => 'workspace' },
             run: { isRunning: () => failure !== 'begin validation' },
+            mode: { get: () => 'build' },
             suspensions: { hasPending: () => failure === 'begin validation' },
             approval: { isArmed: () => false },
             thread: { getId: () => 'thread' },

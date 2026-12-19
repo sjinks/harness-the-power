@@ -337,6 +337,171 @@ describe('agent runtime', () => {
         assert.match(diff.diff, /-export const answer/);
     });
 
+    it('exposes valid handoffs and records the agent that completed the turn across mode switches', async () => {
+        const path = file('.github/agents/reviewer.agent.md');
+        const original = readFileSync(path, 'utf8');
+        writeFileSync(
+            path,
+            original.replace(
+                '\n---\n',
+                `
+handoffs:
+  - label: Implement
+    agent: agent
+    prompt: Implement the reviewed change.
+  - label: Review again
+    agent: REVIEWER
+    prompt: Review the updated change.
+    send: true
+    model: mock/alternate
+  - label: Missing agent
+    agent: absent
+    prompt: Continue.
+  - label: Invalid send
+    agent: plan
+    prompt: Continue.
+    send: 'true'
+  - label: Routing mode
+    agent: agent-router
+    prompt: Continue.
+---
+`,
+            ),
+        );
+        try {
+            const opened = await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root });
+            controllerId = opened.controllerId;
+            await customizations();
+            const query = `?workspace=${encode(workspace.root)}`;
+            const { modes } = await runtime.call('GET', `/htp/models${query}`);
+            assert.deepEqual(modes.find(({ id }) => id === 'agent:reviewer').handoffs, [
+                { label: 'Implement', modeId: 'build', prompt: 'Implement the reviewed change.', send: false },
+                {
+                    label: 'Review again',
+                    modeId: 'agent:reviewer',
+                    prompt: 'Review the updated change.',
+                    send: true,
+                    model: 'mock/alternate',
+                },
+            ]);
+            const session = await newSession({ modeId: 'agent:reviewer' });
+            await turn(session, 'Review the change.');
+            const status = () => runtime.call('GET', `/htp/sessions/${session.id}/run-status${query}`);
+            const completed = await eventually(status, ({ current }) => current?.state === 'complete', 'completed run');
+            assert.equal(completed.current.modeId, 'agent:reviewer');
+            await sessionClient(session.id).switchMode('build');
+            assert.equal((await status()).current.modeId, 'agent:reviewer');
+            await turn(session, 'Implement the reviewed change.');
+            const next = await eventually(
+                status,
+                ({ current }) => current?.state === 'complete' && current.id !== completed.current.id,
+                'completed implementation run',
+            );
+            assert.equal(next.current.modeId, 'build');
+            const { messages } = await sessionClient(session.id).listMessages(session.id, {
+                orderBy: { field: 'createdAt', direction: 'ASC' },
+            });
+            assert.deepEqual(
+                messages
+                    .filter(({ role, content }) => role === 'user' || content.metadata?.signal?.type === 'user')
+                    .flatMap(({ content }) => content.parts.map(({ text }) => text)),
+                ['Review the change.', 'Implement the reviewed change.'],
+            );
+        } finally {
+            writeFileSync(path, original);
+        }
+    });
+
+    it('starts only the confirmed tool handoff in the same session and rejects duplicate decisions', async () => {
+        const opened = await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root });
+        controllerId = opened.controllerId;
+        const session = await newSession({ modeId: 'build' });
+        const query = `?workspace=${encode(workspace.root)}`;
+        const status = () => runtime.call('GET', `/htp/sessions/${session.id}/run-status${query}`);
+        const decide = (runId, choice) =>
+            runtime.call('POST', `/htp/sessions/${session.id}/handoff${query}`, { runId, choice }, { raw: true });
+        await turn(session, '[mock:handoff]');
+        const completed = await eventually(status, ({ current }) => current?.state === 'complete', 'handoff offer');
+        assert.deepEqual(completed.current.handoff, {
+            message: 'How should we continue?',
+            choices: [
+                {
+                    label: 'Review first',
+                    agentName: 'Reviewer',
+                    modeId: 'agent:reviewer',
+                    prompt: 'Review the proposal.',
+                    modelId: ALTERNATE,
+                },
+                { label: 'Implement', agentName: 'Agent', modeId: 'build', prompt: 'Implement the proposal.' },
+            ],
+        });
+        assert.equal((await sessionClient(session.id).state()).modeId, 'build');
+        assert.equal((await decide(completed.current.id, null)).status, 200);
+        assert.equal((await status()).current.handoff, undefined);
+        assert.equal((await decide(completed.current.id, 0)).status, 409);
+        assert.equal((await sessionClient(session.id).state()).modeId, 'build');
+
+        await turn(session, '[mock:handoff]');
+        const next = await eventually(
+            status,
+            ({ current }) => current?.state === 'complete' && current.id !== completed.current.id,
+            'second handoff offer',
+        );
+        const observed = observe(runtime.client, controllerId, session.id);
+        try {
+            const decisions = await Promise.all([decide(next.current.id, 0), decide(next.current.id, 0)]);
+            assert.deepEqual(decisions.map(({ status }) => status).sort(), [200, 409]);
+            await observed.waitFor((event) => event.type === 'agent_end' && event.reason === 'complete');
+        } finally {
+            observed.close();
+        }
+        const final = await sessionClient(session.id).state();
+        assert.equal(final.modeId, 'agent:reviewer');
+        assert.equal(final.modelId, ALTERNATE);
+        const { messages } = await sessionClient(session.id).listMessages(session.id, {
+            orderBy: { field: 'createdAt', direction: 'ASC' },
+        });
+        assert.deepEqual(
+            messages
+                .filter(({ role, content }) => role === 'user' || content.metadata?.signal?.type === 'user')
+                .flatMap(({ content }) => content.parts.filter(({ type }) => type === 'text').map(({ text }) => text)),
+            ['[mock:handoff]', '[mock:handoff]', 'Review the proposal.'],
+        );
+    });
+
+    it('rejects an entire tool offer when one of its destinations is invalid', async () => {
+        const opened = await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root });
+        controllerId = opened.controllerId;
+        const session = await newSession({ modeId: 'build' });
+        await turn(session, '[mock:handoff-invalid]');
+        const status = () =>
+            runtime.call('GET', `/htp/sessions/${session.id}/run-status?workspace=${encode(workspace.root)}`);
+        const completed = await eventually(
+            status,
+            ({ current }) => current?.state === 'complete',
+            'rejected handoff turn',
+        );
+        assert.equal(completed.current.handoff, undefined);
+        assert.match(await assistantText(session.id), /Handoff agent is unavailable: Unknown agent/);
+    });
+
+    it('offers the handoff tool only on interactive dispatches and when allowed by the mode', async () => {
+        const opened = await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root });
+        controllerId = opened.controllerId;
+        const source = await newSession({ modeId: 'build' });
+        const observed = observe(runtime.client, controllerId, source.id);
+        try {
+            await sessionClient(source.id).sendMessage('[mock:tools]');
+            await observed.waitFor((event) => event.type === 'agent_end' && event.reason === 'complete');
+            assert.doesNotMatch(await assistantText(source.id), /\brequest_agent_handoff\b/);
+        } finally {
+            observed.close();
+        }
+        const restricted = await newSession({ modeId: 'agent:reviewer' });
+        assert.doesNotMatch((await turn(restricted, '[mock:tools]')).text, /\brequest_agent_handoff\b/);
+        assert.match((await turn(source, '[mock:tools]')).text, /\brequest_agent_handoff\b/);
+    });
+
     const agentAnswer = async (session, content) => {
         const observed = observe(runtime.client, controllerId, session.id);
         try {

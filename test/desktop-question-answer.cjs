@@ -24,10 +24,16 @@ const view = {
 };
 let response;
 const answers = [];
+const handoffAnswers = [];
 const connection = {
     threadId: 'question-thread',
     respond(_id, answer) {
         answers.push(answer);
+        response = Promise.withResolvers();
+        return response.promise;
+    },
+    decideHandoff(runId, choice) {
+        handoffAnswers.push([runId, choice]);
         response = Promise.withResolvers();
         return response.promise;
     },
@@ -50,6 +56,28 @@ export const mount = (key, tool) => act(() => {
     root.render(createElement(Transcript, { key, view: { ...view, display }, app, connection }));
 });
 export const click = (index) => act(() => document.querySelectorAll('.htp-option')[index].click());
+export const mountHandoff = (running) => act(() => {
+    const current = {
+        id: 'plan-run', modeId: 'agent:planner', state: running ? 'running' : 'complete',
+        handoff: { message: 'Ready for review?', choices: [
+            { label: 'Review', agentName: 'Reviewer', modeId: 'agent:reviewer',
+                modelId: 'mock/alternate', prompt: 'Review the plan for missing tests.' },
+        ] },
+    };
+    root.render(createElement(Transcript, { key: 'handoff', view: {
+        ...view, display: null, modeId: 'agent:planner', running, runStatus: {current, stops: []},
+    }, app, connection }));
+});
+const handoff = () => document.querySelector('[aria-label="Agent handoff"]');
+export const handoffClick = (...indexes) => act(() => {
+    const buttons = handoff().querySelectorAll('button');
+    for (const index of indexes) buttons[index].click();
+});
+export const handoffCard = () => ({
+    text: handoff()?.textContent,
+    controls: [...(handoff()?.querySelectorAll('button') ?? [])].map((button) => button.disabled),
+    answers: [...handoffAnswers],
+});
 const decisionButtons = () => [...document.querySelectorAll('main button')]
     .filter((button) => ['Continue', 'Decline', 'Approve and build'].includes(button.textContent.trim()));
 export const decide = (...indexes) => act(() => {
@@ -164,6 +192,27 @@ async function run() {
         decision = await execute('fixture.decision()');
         assert.deepEqual(decision.disabled, [true]);
         assert.deepEqual(decision.answers.slice(5), [{ action: 'approved', feedback: '' }]);
+        await execute('fixture.settle("sent")');
+
+        const handoff = () => execute('fixture.handoffCard()');
+        await execute('fixture.mountHandoff(true)');
+        assert.equal((await handoff()).text, undefined);
+        await execute('fixture.mountHandoff(false)');
+        const offer = await handoff();
+        assert.match(offer.text, /Ready for review\?/);
+        assert.match(offer.text, /Reviewer · mock\/alternate/);
+        assert.match(offer.text, /Review the plan for missing tests\./);
+        await execute('fixture.handoffClick(0, 1)');
+        assert.deepEqual((await handoff()).answers, [['plan-run', 0]]);
+        assert.deepEqual((await handoff()).controls, [true, true]);
+        await execute('fixture.settle("network error")');
+        assert.match((await handoff()).text, /Connection dropped/);
+        assert.deepEqual((await handoff()).controls, [false, false]);
+        await execute('fixture.handoffClick(1)');
+        assert.deepEqual((await handoff()).answers, [
+            ['plan-run', 0],
+            ['plan-run', null],
+        ]);
         await execute('fixture.settle("sent")');
     } finally {
         window.destroy();
