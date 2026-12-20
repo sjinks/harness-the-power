@@ -224,8 +224,13 @@ with a separate timestamp. That previous request is not a reconstruction of the 
 
 ### Selected file context
 
-The composer's **Add → Files and folders** picker captures bounded source snapshots for the next message.
-Secure collection currently requires Linux with `/proc` mounted; other platforms report an explicit error rather
+Use **Add → Attach files…** in the composer to choose UTF-8 text files or images anywhere on your device, including in Quick Chat.
+The selected contents are attached to the next message. You can review and remove them before sending.
+WebP, PNG, JPEG, and GIF images are sent as image input and require a model that supports the selected format.
+Images are limited to 5 MiB per message.
+
+Use **Add → Workspace files and folders** to capture workspace files and directories. Secure workspace collection
+currently requires Linux with `/proc` mounted; other platforms report an explicit error rather
 than using an unsafe path-based fallback. Traversal retains directory handles, refuses symlink components and
 checks opened file types before bounded reads. Renaming a selected directory cannot redirect reads to a new
 symlink target. The configured workspace root's ancestors and mount namespace remain trusted; hard-linked files

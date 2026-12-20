@@ -1,5 +1,6 @@
 // Run after build:node: electron --no-sandbox --ozone-platform=headless --disable-gpu test/desktop-composer-file-context.cjs
 const assert = require('node:assert/strict');
+const { Buffer } = require('node:buffer');
 const console = require('node:console');
 const process = require('node:process');
 const { URL } = require('node:url');
@@ -9,9 +10,14 @@ const { join } = require('node:path');
 const { app, BrowserWindow } = require('electron');
 const home = mkdtempSync(join(tmpdir(), 'htp-composer-context-'));
 const workspace = join(home, 'workspace α');
+const external = join(home, 'outside-workspace.txt');
+const image = join(home, 'outside-workspace.webp');
+const webpBase64 = 'UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA';
 mkdirSync(join(workspace, 'nested'), { recursive: true });
 writeFileSync(join(workspace, 'α.txt'), 'alpha source\n');
 writeFileSync(join(workspace, 'nested/b.txt'), 'nested source\n');
+writeFileSync(external, 'external source\n');
+writeFileSync(image, Buffer.from(webpBase64, 'base64'));
 app.setPath('userData', join(home, 'profile'));
 
 const entry = `
@@ -59,10 +65,11 @@ function Fixture() {
             setRun((current) => ({...current, modeId}));
         },
         setSelection: async ({modelId}) => { fixture.model = modelId; },
-        send: async (content) => {
+        send: async (content, _optimistic, _steer, _queuedId, _disabledTools, images) => {
             fixture.attempts++;
             if (fixture.failSend) throw new Error('Fixture send failed');
             fixture.sent.push(content);
+            fixture.sentImages = images;
             fixture.destination = [fixture.mode, fixture.model];
         },
     };
@@ -269,6 +276,56 @@ async function run() {
         assert.deepEqual(snapshot.files.map(({ path, content }) => [path, content]).sort(), [
             ['nested/b.txt', 'nested source\n'],
             ['α.txt', 'alpha source\n'],
+        ]);
+        await window.webContents.executeJavaScript('fixture.setWorkspace(undefined)');
+        const debuggerSession = window.webContents.debugger;
+        debuggerSession.attach('1.3');
+        try {
+            const { root } = await debuggerSession.sendCommand('DOM.getDocument');
+            const { nodeId } = await debuggerSession.sendCommand('DOM.querySelector', {
+                nodeId: root.nodeId,
+                selector: 'input[type="file"]',
+            });
+            await debuggerSession.sendCommand('DOM.setFileInputFiles', { nodeId, files: [external, image] });
+        } finally {
+            debuggerSession.detach();
+        }
+        const externalMessage = await window.webContents.executeJavaScript(`(async () => {
+            const waitFor = async (predicate) => {
+                const deadline = performance.now() + 10000;
+                while (!predicate()) {
+                    if (performance.now() > deadline) throw new Error('External attachment did not settle');
+                    await new Promise((resolve) => setTimeout(resolve, 10));
+                }
+            };
+            await waitFor(() => document.querySelector('[aria-label="Remove attachment outside-workspace.txt"]'));
+            await waitFor(() => document.querySelector('[aria-label="Remove attachment outside-workspace.webp"]'));
+            const before = fixture.sent.length;
+            const textarea = document.querySelector('textarea');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textarea, 'Read this attachment');
+            textarea.dispatchEvent(new Event('input', { bubbles: true }));
+            await waitFor(() => [...document.querySelectorAll('button')].some((button) => button.title === 'Send (Enter)' && !button.disabled));
+            textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            await waitFor(() => fixture.sent.length === before + 1 && !document.querySelector('.htp-context-chip'));
+            return fixture.sent.at(-1);
+        })()`);
+        const externalSnapshot = JSON.parse(
+            externalMessage
+                .split('\n\n')
+                .at(-1)
+                .replace(/^```json\n|\n```$/g, ''),
+        );
+        assert.equal(externalSnapshot.workspacePath, '');
+        assert.deepEqual(externalSnapshot.attachments, [
+            { name: 'outside-workspace.txt', content: 'external source\n', bytes: 16 },
+        ]);
+        assert.equal(externalSnapshot.images, undefined, 'image bytes must stay out of the text snapshot');
+        assert.deepEqual(await window.webContents.executeJavaScript('fixture.sentImages'), [
+            {
+                filename: 'outside-workspace.webp',
+                mediaType: 'image/webp',
+                data: `data:image/webp;base64,${webpBase64}`,
+            },
         ]);
         console.log(
             'Composer file context: multi-picker, removable chips, prompt preservation, scoped workspace selections, pending/duplicate suppression, failure/retry and submitted content passed.',

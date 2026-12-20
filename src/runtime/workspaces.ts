@@ -23,6 +23,8 @@ import { GOAL_CONTINUATION_PROMPT } from './prompts/guidance.js';
 import { RunStatusJournal } from './run-status.js';
 import type { HandoffDecision, HandoffOffer } from '../shared/handoff.js';
 import { INTERACTIVE_HANDOFFS } from './handoff.js';
+import type { ChatImage } from '../shared/file-context.js';
+import { messageWithImages } from './chat-images.js';
 import { DISABLED_REQUEST_TOOLS, disabledRequestTools } from './request-tools.js';
 import { guardSessionStartup, steerSession } from './steering.js';
 import { goalMaxRunsFromNative, nativeGoalMaxRuns } from '../shared/execution-limits.js';
@@ -297,7 +299,7 @@ function reasoningModel(selection: { modelId?: string } | null | undefined): str
     return selection?.modelId;
 }
 
-type PendingQueuedMessage = QueuedMessage & { disabledTools?: readonly string[] };
+type PendingQueuedMessage = QueuedMessage & { disabledTools?: readonly string[]; images?: ChatImage[] };
 
 /**
  * Owns one AgentController per open workspace. A workspace's controller is rebuilt whenever its customizations,
@@ -2298,6 +2300,7 @@ export class WorkspaceManager {
         queuedMessageId?: string,
         interactive = false,
         disabledTools?: readonly string[],
+        images?: ChatImage[],
     ): Promise<void> {
         if (this.#conversationCommands.has(threadId)) {
             throw new RouteError('Wait for the current conversation command to finish.', 409);
@@ -2493,7 +2496,7 @@ export class WorkspaceManager {
                     this.#dispatchedTurns.set(threadId, { count, workspace });
                     let turn;
                     if (steer) {
-                        turn = steerSession(session, () => session.steer({ content, requestContext }));
+                        turn = steerSession(session, () => session.steer({ content, requestContext, files: images }));
                     } else if (queue && queuedMessageId) {
                         turn = this.#queueMessage(
                             workspace,
@@ -2503,14 +2506,16 @@ export class WorkspaceManager {
                             content,
                             abort.signal,
                             requestContext,
+                            images,
                         );
                     } else {
                         turn = guardSessionStartup(session, () =>
                             queue
-                                ? session.followUp({ content, requestContext })
+                                ? session.followUp({ content, requestContext, files: images })
                                 : session.sendMessage({
                                       content,
                                       requestContext,
+                                      files: images,
                                       ...(decision
                                           ? { tracingOptions: { metadata: { routerDecision: decision } } }
                                           : {}),
@@ -2567,6 +2572,7 @@ export class WorkspaceManager {
         content: string,
         abortSignal: AbortSignal,
         requestContext?: RequestContext,
+        images?: ChatImage[],
     ): Promise<void> {
         const { machinery } = session;
         await machinery.authorizeExecute?.();
@@ -2582,12 +2588,12 @@ export class WorkspaceManager {
         if (queue.has(id)) {
             throw new RouteError('This message is already queued.', 409);
         }
-        queue.set(id, { id, text: content, disabledTools: disabledRequestTools(requestContext) });
+        queue.set(id, { id, text: content, disabledTools: disabledRequestTools(requestContext), images });
         threads.set(threadId, queue);
         this.#queuedMessages.set(workspace, threads);
         try {
             const accepted = await agent.queueSignal(
-                { id, type: 'user', tagName: 'user', contents: content },
+                { id, type: 'user', tagName: 'user', contents: messageWithImages(content, images) },
                 { resourceId, threadId, ifIdle: { streamOptions } },
             ).accepted;
             if (accepted.action !== 'deliver' && accepted.action !== 'wake') {
@@ -2645,7 +2651,7 @@ export class WorkspaceManager {
             const deliver = async (decision?: ModelRouterDecision): Promise<void> => {
                 signal.throwIfAborted();
                 const { action } = await session.sendSignal(
-                    { content: message.text },
+                    { content: messageWithImages(message.text, message.images) },
                     {
                         requireDelivery: true,
                         ifActive: { behavior: 'discard' },
@@ -2691,7 +2697,7 @@ export class WorkspaceManager {
                 throw new RouteError('Session not found', 404);
             }
             return [...(this.#queuedMessages.get(workspace)?.get(threadId)?.values() ?? [])].map(
-                ({ disabledTools: _disabledTools, ...message }) => message,
+                ({ disabledTools: _disabledTools, images: _images, ...message }) => message,
             );
         });
     }

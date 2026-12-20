@@ -6,8 +6,11 @@ import {
     beginContextCollection,
     finishContextCollection,
     joinContextPath,
+    readChatAttachments,
+    removeChatImage,
     removeContextSelection,
     setContextDraft,
+    withAttachments,
 } from '../lib/file-context';
 import { errorMessage } from '../lib/format';
 import type { AppController } from '../state/controller';
@@ -99,7 +102,13 @@ function FileContextPicker({
         try {
             const snapshot = await app.api.collectFileContext(workspacePath, [...paths]);
             if (mounted.current) {
-                onCollected(snapshot);
+                const current = app.state.contextDrafts.get(scope);
+                onCollected(
+                    withAttachments(
+                        { ...snapshot, ...(current?.images ? { images: current.images } : {}) },
+                        current?.attachments ?? [],
+                    ),
+                );
                 onClose();
             }
         } catch (cause) {
@@ -116,7 +125,7 @@ function FileContextPicker({
     return createPortal(
         <dialog
             ref={dialog}
-            className="htp-file-picker"
+            className="htp-file-picker htp-tool-picker"
             aria-label="Files and folders"
             onCancel={() => onClose()}
             onKeyDown={(event) => {
@@ -127,15 +136,14 @@ function FileContextPicker({
                 }
             }}
         >
-            <h2>Files and folders</h2>
-            <p>{FILE_CONTEXT_POLICY}</p>
-            <p>
-                Only the current workspace can be selected. Unreadable or missing paths fail collection; nothing is
-                silently truncated.
-            </p>
+            <header className="htp-tool-picker__header">
+                <h2 className="htp-dialog__title">Workspace files and folders</h2>
+                <p>Choose text files and folders to attach to this message.</p>
+            </header>
             <div className="htp-file-picker__navigation">
                 <button
                     type="button"
+                    className="cyber-btn cyber-btn--sm"
                     disabled={directory === workspacePath || collecting}
                     onClick={() => navigate(directory.slice(0, directory.lastIndexOf('/')) || '/')}
                 >
@@ -175,6 +183,7 @@ function FileContextPicker({
                             {entry.type === 'directory' && (
                                 <button
                                     type="button"
+                                    className="cyber-btn cyber-btn--sm"
                                     disabled={collecting}
                                     aria-label={`Browse ${entry.name}`}
                                     onClick={() => navigate(path)}
@@ -205,12 +214,13 @@ function FileContextPicker({
                 </ul>
             </details>
             {error && <p role="alert">{error}</p>}
-            <footer>
-                <button type="button" onClick={onClose}>
+            <footer className="htp-tool-picker__footer">
+                <button type="button" className="cyber-btn cyber-btn--sm" onClick={onClose}>
                     Cancel
                 </button>
                 <button
                     type="button"
+                    className="cyber-btn cyber-btn--sm cyber-btn--filled"
                     disabled={collecting || !paths.size}
                     onClick={() => {
                         void collect();
@@ -238,8 +248,46 @@ export function ComposerFileContext({
     readonly pending: boolean;
 }): React.ReactNode {
     const [open, setOpen] = useState(false);
+    const fileInput = useRef<HTMLInputElement>(null);
+    const attachFiles = async (files: File[]): Promise<void> => {
+        if (!files.length) {
+            return;
+        }
+        const request = beginContextCollection(app, scope);
+        if (!request) {
+            return;
+        }
+        const current = app.state.contextDrafts.get(scope) ?? {
+            workspacePath: workspacePath ?? '',
+            capturedAt: new Date().toISOString(),
+            selections: [],
+            files: [],
+            excluded: [],
+            bytes: 0,
+        };
+        try {
+            const collected = await readChatAttachments(files, current);
+            setContextDraft(app, scope, { ...collected, capturedAt: new Date().toISOString() });
+        } catch (error) {
+            app.fail(error, 'Attaching files');
+        } finally {
+            finishContextCollection(app, scope, request);
+        }
+    };
     return (
         <div className={`htp-composer-files${snapshot ? ' htp-composer-files--attached' : ''}`}>
+            <input
+                ref={fileInput}
+                type="file"
+                multiple
+                hidden
+                aria-label="Choose local files"
+                onChange={(event) => {
+                    const files = Array.from(event.currentTarget.files ?? []);
+                    event.currentTarget.value = '';
+                    void attachFiles(files);
+                }}
+            />
             <Dropdown
                 label={
                     <>
@@ -250,17 +298,30 @@ export function ComposerFileContext({
                 triggerClass="htp-chip"
             >
                 {(close) => (
-                    <DropdownItem
-                        icon="folder-open"
-                        disabled={!workspacePath || pending}
-                        detail={workspacePath ? 'Select workspace text snapshots' : 'Open a workspace first'}
-                        onSelect={() => {
-                            close();
-                            setOpen(true);
-                        }}
-                    >
-                        Files and folders
-                    </DropdownItem>
+                    <>
+                        <DropdownItem
+                            icon="folder-open"
+                            disabled={!workspacePath || pending}
+                            detail={workspacePath ? 'Select workspace text snapshots' : 'Open a workspace first'}
+                            onSelect={() => {
+                                close();
+                                setOpen(true);
+                            }}
+                        >
+                            Workspace files and folders
+                        </DropdownItem>
+                        <DropdownItem
+                            icon="file"
+                            disabled={pending}
+                            detail="Choose text files or images from anywhere on this device"
+                            onSelect={() => {
+                                close();
+                                fileInput.current?.click();
+                            }}
+                        >
+                            Attach files…
+                        </DropdownItem>
+                    </>
                 )}
             </Dropdown>
             {snapshot && (
@@ -271,9 +332,11 @@ export function ComposerFileContext({
                             key={selection}
                             title={joinContextPath(snapshot.workspacePath, selection)}
                         >
-                            <Icon name="file" /> {selection}
+                            <Icon name="file" size={13} />
+                            <span className="htp-context-chip__filename">{selection}</span>
                             <button
                                 type="button"
+                                disabled={pending}
                                 aria-label={`Remove context ${selection}`}
                                 onClick={() => setContextDraft(app, scope, removeContextSelection(snapshot, selection))}
                             >
@@ -281,18 +344,67 @@ export function ComposerFileContext({
                             </button>
                         </span>
                     ))}
+                    {snapshot.attachments?.map((file, index) => (
+                        <span className="htp-context-chip" key={`attachment-${index}`} title={file.name}>
+                            <Icon name="file" size={13} />
+                            <span className="htp-context-chip__filename">{file.name}</span>
+                            <button
+                                type="button"
+                                disabled={pending}
+                                aria-label={`Remove attachment ${file.name}`}
+                                onClick={() => {
+                                    const next = withAttachments(
+                                        snapshot,
+                                        snapshot.attachments?.filter((_, i) => i !== index) ?? [],
+                                    );
+                                    setContextDraft(
+                                        app,
+                                        scope,
+                                        next.files.length || next.attachments?.length || next.images?.length
+                                            ? next
+                                            : undefined,
+                                    );
+                                }}
+                            >
+                                ×
+                            </button>
+                        </span>
+                    ))}
+                    {snapshot.images?.map((image, index) => (
+                        <span className="htp-context-chip" key={`image-${index}`} title={image.filename}>
+                            <Icon name="file" size={13} />
+                            <span className="htp-context-chip__filename">{image.filename}</span>
+                            <button
+                                type="button"
+                                disabled={pending}
+                                aria-label={`Remove attachment ${image.filename}`}
+                                onClick={() => setContextDraft(app, scope, removeChatImage(snapshot, index))}
+                            >
+                                ×
+                            </button>
+                        </span>
+                    ))}
                     <span>
-                        {snapshot.files.length} files · {snapshot.bytes.toLocaleString()} bytes · captured{' '}
+                        {snapshot.files.length + (snapshot.attachments?.length ?? 0) + (snapshot.images?.length ?? 0)}{' '}
+                        files{snapshot.bytes > 0 ? ` · ${snapshot.bytes.toLocaleString()} text bytes` : ''} · captured{' '}
                         {new Date(snapshot.capturedAt).toLocaleTimeString()}
                     </span>
                     <details>
                         <summary>Review context ({snapshot.excluded.length} exclusions)</summary>
-                        <p>{FILE_CONTEXT_POLICY}</p>
+                        {snapshot.selections.length > 0 && <p>{FILE_CONTEXT_POLICY}</p>}
                         <ul>
                             {snapshot.files.map((file) => (
                                 <li key={file.path}>
                                     {file.path}: {file.bytes} bytes
                                 </li>
+                            ))}
+                            {snapshot.attachments?.map((file, index) => (
+                                <li key={`local-${index}`}>
+                                    {file.name}: {file.bytes} bytes
+                                </li>
+                            ))}
+                            {snapshot.images?.map((image, index) => (
+                                <li key={`image-${index}`}>{image.filename}</li>
                             ))}
                         </ul>
                         <ul>

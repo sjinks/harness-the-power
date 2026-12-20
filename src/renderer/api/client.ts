@@ -433,6 +433,7 @@ export class Api {
         queue?: boolean,
         queuedMessageId?: string,
         disabledTools?: readonly string[],
+        images?: import('../../shared/file-context').ChatImage[],
     ): Promise<void> {
         return this.#request('POST', `/htp/sessions/${encodeURIComponent(threadId)}/messages`, {
             workspacePath,
@@ -441,6 +442,7 @@ export class Api {
             queue,
             queuedMessageId,
             disabledTools,
+            images,
         });
     }
 

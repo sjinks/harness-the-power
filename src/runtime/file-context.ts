@@ -3,15 +3,13 @@ import type { Dirent } from 'node:fs';
 import { lstat, open, opendir } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { FileContextSnapshot } from '../shared/file-context.js';
+import { FILE_CONTEXT_LIMITS, type FileContextSnapshot } from '../shared/file-context.js';
 import { git } from './git.js';
 import { RouteError } from './util.js';
 
 const EXCLUDED_DIRECTORIES = new Set(['.git', 'node_modules', 'dist', 'build', 'coverage']);
 const MAX_ENTRIES = 5000;
-const MAX_FILES = 100;
-const MAX_FILE_BYTES = 256 * 1024;
-const MAX_TOTAL_BYTES = 1024 * 1024;
+const { files: MAX_FILES, fileBytes: MAX_FILE_BYTES, totalBytes: MAX_TOTAL_BYTES } = FILE_CONTEXT_LIMITS;
 const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 function inside(root: string, path: string): boolean {

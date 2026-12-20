@@ -206,7 +206,7 @@ function SessionPane({
                 const context = draft?.context;
                 const disabledTools = draft?.disabledTools;
                 connection
-                    .send(content, openingMessage, undefined, undefined, disabledTools)
+                    .send(content, openingMessage, undefined, undefined, disabledTools, context?.images)
                     .then(() => {
                         setPromptDraft(app, scope, (current) => (current === prompt ? '' : current));
                         if (app.state.contextDrafts.get(scope) === context) {

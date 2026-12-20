@@ -304,11 +304,18 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         try {
             if (session) {
                 if (steer) {
-                    await session.connection.steer(content, disabledTools);
+                    await session.connection.steer(content, disabledTools, contextSnapshot?.images);
                 } else if (session.view.running) {
-                    await session.connection.followUp(content, disabledTools);
+                    await session.connection.followUp(content, disabledTools, contextSnapshot?.images);
                 } else {
-                    await session.connection.send(content, undefined, undefined, undefined, disabledTools);
+                    await session.connection.send(
+                        content,
+                        undefined,
+                        undefined,
+                        undefined,
+                        disabledTools,
+                        contextSnapshot?.images,
+                    );
                 }
             } else {
                 await app.newSession({ workspacePath }, content, {

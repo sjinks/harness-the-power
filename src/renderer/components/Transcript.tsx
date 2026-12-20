@@ -18,7 +18,7 @@ import type { SubagentUsage, TokenBreakdown } from '../../shared/token-usage';
 import type { DisplayState, SessionConnection, SessionViewState } from '../hooks/useSession';
 import { installChatCopy } from '../lib/chat-copy';
 import { errorMessage, truncate } from '../lib/format';
-import { isUserMessage, userMessageTextParts } from '../lib/messages';
+import { isUserMessage, userMessageImages, userMessageTextParts } from '../lib/messages';
 import type { AppController } from '../state/controller';
 import { RunStopNotice, RunStops, type SessionActionGuard } from './RunStops';
 import { Markdown } from './Markdown';
@@ -1239,6 +1239,15 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                 <div className="htp-msg__bubble">
                                     {parts.map((text, index) => (
                                         <Markdown key={index} text={text} />
+                                    ))}
+                                    {userMessageImages(message).map((image, index) => (
+                                        <img
+                                            key={index}
+                                            className="htp-chat-image"
+                                            src={image.url}
+                                            alt={image.filename}
+                                            loading="lazy"
+                                        />
                                     ))}
                                 </div>
                                 <div className="htp-msg__actions">

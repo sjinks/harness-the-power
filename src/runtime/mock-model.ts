@@ -10,6 +10,7 @@ interface PromptPart {
     type: string;
     text?: string;
     toolCallId?: string;
+    mediaType?: string;
     toolName?: string;
 }
 
@@ -156,6 +157,7 @@ const MOCK_QUESTION: Scenario = {
 };
 
 const SCENARIOS: Record<string, Scenario> = {
+    'image-input': { reply: (output) => `Received image: ${String(output)}` },
     files: {
         tool: 'find_files',
         args: { path: '.', maxDepth: 1 },
@@ -757,7 +759,11 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
             ];
             let chunks: Record<string, unknown>[];
             if (!scenario.tool) {
-                chunks = answer(undefined);
+                const lastUser = prompt.findLast((message) => message.role === 'user');
+                const image = Array.isArray(lastUser?.content)
+                    ? lastUser.content.find((part) => part.type === 'image' || part.type === 'file')
+                    : undefined;
+                chunks = answer(scenarioName === 'image-input' ? image?.mediaType : undefined);
             } else if (scenarioName === 'code-pages' && steps === 1) {
                 const preview = toolResultText(prompt, 'call-code-pages');
                 const id = /Read resultId ([a-f0-9-]+) with offset 0/u.exec(preview)?.[1];
