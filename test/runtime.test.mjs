@@ -566,6 +566,41 @@ handoffs:
         assert.match(text, /\bview\b/u);
     });
 
+    it('keeps a queued message’s tool selection when the active turn finishes naturally', async () => {
+        controllerId ??= (await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root })).controllerId;
+        const session = await newSession({ modeId: 'build' });
+        const observed = observe(runtime.client, controllerId, session.id);
+        const endpoint = `/htp/sessions/${session.id}/messages`;
+        const workspacePath = workspace.root;
+        const id = queuedMessageId();
+        try {
+            await runtime.call('POST', endpoint, { workspacePath, content: '[mock:slow]' });
+            await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta');
+            await runtime.call('POST', endpoint, {
+                workspacePath,
+                content: '[mock:tools]',
+                queue: true,
+                queuedMessageId: id,
+                disabledTools: ['find_files'],
+            });
+            const queued = await observed.waitFor((event) => event.type === 'follow_up_queued' && event.count === 1);
+            const firstEnd = await observed.waitFor((event) => event.type === 'agent_end');
+            assert.equal(firstEnd.reason, 'complete');
+            const delivered = await observed.waitFor(
+                (event) => event.type === 'message_start' && event.message.id === id,
+            );
+            assert.ok(observed.events.indexOf(queued) < observed.events.indexOf(firstEnd));
+            assert.ok(observed.events.indexOf(firstEnd) < observed.events.indexOf(delivered));
+            const completed = await observed.waitFor((event) => event.type === 'agent_end' && event !== firstEnd);
+            assert.equal(completed.reason, 'complete');
+            const text = await assistantText(session.id);
+            assert.doesNotMatch(text, /\bfind_files\b/u);
+            assert.match(text, /\bview\b/u);
+        } finally {
+            observed.close();
+        }
+    });
+
     it('keeps a queued message’s tool selection when it is steered', async () => {
         controllerId ??= (await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root })).controllerId;
         const session = await newSession({ modeId: 'build' });
