@@ -637,7 +637,40 @@ handoffs:
         }
     });
 
-    it('rejects image attachments specified as remote URLs', async () => {
+    it('rejects replacement images when steering a queued turn and keeps its original image', async () => {
+        controllerId ??= (await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root })).controllerId;
+        const session = await newSession({ modeId: 'build' });
+        const observed = observe(runtime.client, controllerId, session.id);
+        const endpoint = `/htp/sessions/${session.id}/messages`;
+        const queued = {
+            workspacePath: workspace.root,
+            content: '[mock:image-input]',
+            queuedMessageId: queuedMessageId(),
+        };
+        const images = [
+            {
+                filename: 'pixel.webp',
+                mediaType: 'image/webp',
+                data: 'data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA',
+            },
+        ];
+        try {
+            await runtime.call('POST', endpoint, { workspacePath: workspace.root, content: '[mock:slow]' });
+            await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta');
+            await runtime.call('POST', endpoint, { ...queued, queue: true, images });
+            await observed.waitFor((event) => event.type === 'follow_up_queued' && event.count === 1);
+            const rejected = await runtime.call('POST', endpoint, { ...queued, steer: true, images }, { raw: true });
+            assert.equal(rejected.status, 400);
+            assert.match(rejected.body.error, /keeps its original images/u);
+            await runtime.call('POST', endpoint, { ...queued, steer: true });
+            await observed.waitFor((event) => event.type === 'agent_end' && event.reason === 'complete');
+            assert.match(await assistantText(session.id), /Received image: image\/webp/u);
+        } finally {
+            observed.close();
+        }
+    });
+
+    it('rejects image attachments specified as remote URLs or with mismatched content', async () => {
         const session = await newSession({ workspacePath: undefined });
         const result = await runtime.call(
             'POST',
@@ -652,6 +685,23 @@ handoffs:
         );
         assert.equal(result.status, 400);
         assert.match(result.body.error, /Invalid image attachment data/u);
+        const mismatch = await runtime.call(
+            'POST',
+            `/htp/sessions/${session.id}/messages`,
+            {
+                content: 'Fixture',
+                images: [
+                    {
+                        filename: 'pixel.webp',
+                        mediaType: 'image/webp',
+                        data: 'data:image/webp;base64,bm90IGFuIGltYWdl',
+                    },
+                ],
+            },
+            { raw: true },
+        );
+        assert.equal(mismatch.status, 400);
+        assert.match(mismatch.body.error, /does not match its declared format/u);
     });
 
     it('rejects a malformed disabled tool list', async () => {

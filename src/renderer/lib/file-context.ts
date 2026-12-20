@@ -5,6 +5,7 @@ import {
     type FileContextSnapshot,
     IMAGE_CONTEXT_LIMIT,
     isImageMediaType,
+    matchesImageSignature,
 } from '../../shared/file-context';
 import type { AppController } from '../state/controller';
 
@@ -238,6 +239,11 @@ export async function readChatAttachments(
                 reader.onerror = () => reject(new Error(`Could not read ${file.name} as an image.`));
                 reader.readAsDataURL(file);
             });
+            const start = data.indexOf(',') + 1;
+            const header = Uint8Array.from(atob(data.slice(start, start + 16)), (byte) => byte.charCodeAt(0));
+            if (!matchesImageSignature(mediaType, header)) {
+                throw new Error(`${file.name} does not match its declared image format.`);
+            }
             return { filename: file.name, mediaType, data };
         }),
     );
