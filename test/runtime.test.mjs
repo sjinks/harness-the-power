@@ -622,6 +622,38 @@ handoffs:
         }
     });
 
+    it('delivers a WebP as native image input and persists it with direct and queued user messages', async () => {
+        controllerId ??= (await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root })).controllerId;
+        const data = 'data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA';
+        for (const options of [{}, { queue: true, queuedMessageId: queuedMessageId() }]) {
+            const session = await newSession({ modeId: 'build' });
+            const { text } = await turn(session, '[mock:image-input]', {
+                ...options,
+                images: [{ filename: 'pixel.webp', mediaType: 'image/webp', data }],
+            });
+            assert.match(text, /Received image: image\/webp/u);
+            const page = await sessionClient(session.id).listMessages(session.id);
+            assert.ok(JSON.stringify(page).includes(data), 'the image is stored with the message');
+        }
+    });
+
+    it('rejects image attachments specified as remote URLs', async () => {
+        const session = await newSession({ workspacePath: undefined });
+        const result = await runtime.call(
+            'POST',
+            `/htp/sessions/${session.id}/messages`,
+            {
+                content: 'Fixture',
+                images: [
+                    { filename: 'pixel.webp', mediaType: 'image/webp', data: 'https://example.invalid/pixel.webp' },
+                ],
+            },
+            { raw: true },
+        );
+        assert.equal(result.status, 400);
+        assert.match(result.body.error, /Invalid image attachment data/u);
+    });
+
     it('rejects a malformed disabled tool list', async () => {
         const session = await newSession({ workspacePath: undefined });
         const result = await runtime.call(

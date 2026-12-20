@@ -1,7 +1,24 @@
 import type { MastraDBMessage } from '@mastra/client-js';
+import { type ChatImage, isImageMediaType } from '../../shared/file-context';
 
-export function pendingUserMessage(id: string, text: string): MastraDBMessage {
-    return { id, role: 'user', createdAt: new Date(), content: { format: 2, parts: [{ type: 'text', text }] } };
+export function pendingUserMessage(id: string, text: string, images?: ChatImage[]): MastraDBMessage {
+    return {
+        id,
+        role: 'user',
+        createdAt: new Date(),
+        content: {
+            format: 2,
+            parts: [
+                { type: 'text', text },
+                ...(images ?? []).map(({ data, filename, mediaType }) => ({
+                    type: 'file' as const,
+                    data,
+                    mimeType: mediaType,
+                    filename,
+                })),
+            ],
+        },
+    };
 }
 
 export function isUserMessage(message: MastraDBMessage): boolean {
@@ -37,4 +54,34 @@ export function userMessageTextParts(message: MastraDBMessage): string[] {
                   : [],
           )
         : [];
+}
+
+export function userMessageImages(message: MastraDBMessage): { url: string; filename: string }[] {
+    const parts: unknown[] = [...message.content.parts];
+    const signal = message.content.parts.find((part) => part.type === 'data-user-message');
+    const data = signal && 'data' in signal ? signal.data : undefined;
+    if (typeof data === 'object' && data !== null && 'contents' in data && Array.isArray(data.contents)) {
+        const contents: unknown[] = data.contents;
+        parts.push(...contents);
+    }
+    return parts.flatMap((part) => {
+        if (!part || typeof part !== 'object' || !('type' in part) || part.type !== 'file') {
+            return [];
+        }
+        const mediaType =
+            ('mediaType' in part ? part.mediaType : undefined) ?? ('mimeType' in part ? part.mimeType : undefined);
+        if (typeof mediaType !== 'string' || !isImageMediaType(mediaType)) {
+            return [];
+        }
+        const url = ('url' in part ? part.url : undefined) ?? ('data' in part ? part.data : undefined);
+        if (typeof url !== 'string' || !url.startsWith(`data:${mediaType};base64,`)) {
+            return [];
+        }
+        return [
+            {
+                url,
+                filename: 'filename' in part && typeof part.filename === 'string' ? part.filename : 'Attached image',
+            },
+        ];
+    });
 }

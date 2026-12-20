@@ -103,36 +103,72 @@
 .htp-context-chip {
     display: inline-flex;
     align-items: center;
-    gap: var(--space-xs);
+    gap: 5px;
+    box-sizing: border-box;
+    height: 24px;
     border: 1px solid var(--htp-line);
-    padding: var(--space-xs);
-    max-width: 100%;
-    overflow-wrap: anywhere;
-}
-
-.htp-file-picker {
-    color: var(--color-text-primary);
     background: var(--htp-panel-deep);
-    border: 1px solid var(--htp-line);
-    width: min(720px, 90vw);
-    max-height: 85vh;
-    overflow: auto;
-    padding: var(--space-lg);
+    padding-inline: 6px 2px;
+    min-width: 0;
+    max-width: min(100%, 360px);
+    color: var(--color-text-secondary);
+    font-size: var(--text-xs);
 }
 
-.htp-file-picker::backdrop {
-    background: rgb(0 0 0 / 65%);
+.htp-context-chip > svg,
+.htp-context-chip > button {
+    flex: none;
+}
+
+.htp-context-chip__filename {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.htp-context-chip > button {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: inherit;
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.htp-context-chip > button:is(:hover, :focus-visible):not(:disabled) {
+    background: var(--htp-hover);
+    color: var(--htp-accent-300);
+}
+
+.htp-context-chip > button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.htp-chat-image {
+    display: block;
+    max-width: min(320px, 100%);
+    max-height: 240px;
+    object-fit: contain;
+    border-radius: 6px;
+    margin-block: 8px;
 }
 
 .htp-file-picker__entries {
-    max-height: 40vh;
     overflow: auto;
-    margin-block: var(--space-md);
+    min-height: 0;
+    padding-inline: 18px;
 }
 
 .htp-file-picker__entry,
-.htp-file-picker__navigation,
-.htp-file-picker footer {
+.htp-file-picker__navigation {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -141,10 +177,30 @@
     overflow-wrap: anywhere;
 }
 
+.htp-file-picker__navigation,
+.htp-file-picker > details,
+.htp-file-picker > [role='alert'] {
+    margin-inline: 18px;
+}
+
+.htp-file-picker > details {
+    overflow: auto;
+    max-height: 20vh;
+    padding-block: 8px;
+}
+
+.htp-file-picker__entry:hover {
+    background: color-mix(in srgb, var(--htp-accent) 12%, transparent);
+}
+
 .htp-file-picker__entry label {
     display: flex;
     align-items: center;
     gap: var(--space-xs);
+}
+
+.htp-file-picker input[type='checkbox'] {
+    accent-color: var(--htp-accent);
 }
 
 .htp-tool-picker {

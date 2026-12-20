@@ -5,6 +5,7 @@ import {
     type MastraDBMessage,
     isKnownAgentControllerEvent,
 } from '@mastra/client-js';
+import type { ChatImage } from '../../shared/file-context';
 import type { ConversationGoal, PermissionPolicyView, PermissionRulesView, QueuedMessage } from '../../shared/protocol';
 import type { ModelSelection } from '../../shared/model-router';
 import type { ContextWindowUsage } from '../../shared/context-window';
@@ -143,6 +144,16 @@ function describeError(event: Extract<KnownAgentControllerEvent, { type: 'error'
  * One live connection to a Mastra controller session: loads the stored conversation, subscribes to its event
  * stream, and exposes the session operations the chat UI needs. Mastra owns the run; this class only relays.
  */
+function messageAttachments(
+    disabledTools?: readonly string[],
+    images?: ChatImage[],
+): [disabledTools?: readonly string[], images?: ChatImage[]] {
+    if (images?.length) {
+        return [disabledTools, images];
+    }
+    return disabledTools?.length ? [disabledTools] : [];
+}
+
 export class SessionConnection {
     public readonly view = new Store<SessionViewState>({ ...IDLE_VIEW });
     public readonly threadId: string;
@@ -590,13 +601,15 @@ export class SessionConnection {
 
     public async send(
         content: string,
-        optimistic = pendingUserMessage(`pending-${++this.#pendingMessageId}`, content),
+        optimistic?: MastraDBMessage,
         steer?: boolean,
         queuedMessageId?: string,
         disabledTools?: readonly string[],
+        images?: ChatImage[],
     ): Promise<void> {
+        const pending = optimistic ?? pendingUserMessage(`pending-${++this.#pendingMessageId}`, content, images);
         // Show the message at once; the stored copy replaces it when the stream echoes it.
-        this.view.set((current) => ({ liveMessages: [...current.liveMessages, optimistic], submitting: true }));
+        this.view.set((current) => ({ liveMessages: [...current.liveMessages, pending], submitting: true }));
         try {
             await this.api.sendMessage(
                 this.threadId,
@@ -605,11 +618,11 @@ export class SessionConnection {
                 steer,
                 undefined,
                 queuedMessageId,
-                ...(disabledTools?.length ? ([disabledTools] as const) : ([] as const)),
+                ...messageAttachments(disabledTools, images),
             );
         } catch (error) {
             this.view.set((current) => ({
-                liveMessages: current.liveMessages.filter((message) => message.id !== optimistic.id),
+                liveMessages: current.liveMessages.filter((message) => message.id !== pending.id),
             }));
             throw error;
         } finally {
@@ -618,7 +631,7 @@ export class SessionConnection {
     }
 
     /** Queues a message for after the current turn; sent immediately when the session is idle. */
-    public async followUp(content: string, disabledTools?: readonly string[]): Promise<void> {
+    public async followUp(content: string, disabledTools?: readonly string[], images?: ChatImage[]): Promise<void> {
         const id = queuedMessageId();
         this.view.set((current) => ({
             queuedMessages: [...current.queuedMessages, { id, text: content, pending: true }],
@@ -631,7 +644,7 @@ export class SessionConnection {
                 undefined,
                 true,
                 id,
-                ...(disabledTools?.length ? ([disabledTools] as const) : ([] as const)),
+                ...messageAttachments(disabledTools, images),
             );
             this.#setQueuedMessagePending(id, false);
         } catch (error) {
@@ -684,8 +697,8 @@ export class SessionConnection {
     }
 
     /** Aborts the running turn and sends `content` as the next one. */
-    public steer(content: string, disabledTools?: readonly string[]): Promise<void> {
-        return this.send(content, undefined, true, undefined, disabledTools);
+    public steer(content: string, disabledTools?: readonly string[], images?: ChatImage[]): Promise<void> {
+        return this.send(content, undefined, true, undefined, disabledTools, images);
     }
 
     /** Explicitly resumes a recorded stop without touching the composer's unsent draft. */

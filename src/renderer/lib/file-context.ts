@@ -1,4 +1,11 @@
-import type { FileContextSnapshot } from '../../shared/file-context';
+import {
+    type ChatAttachment,
+    type ChatImage,
+    FILE_CONTEXT_LIMITS,
+    type FileContextSnapshot,
+    IMAGE_CONTEXT_LIMIT,
+    isImageMediaType,
+} from '../../shared/file-context';
 import type { AppController } from '../state/controller';
 
 export function contextScope(workspacePath?: string, threadId?: string): string {
@@ -130,6 +137,10 @@ export function finishContextCollection(app: AppController, scope: string, reque
     });
 }
 
+function contextBytes(files: readonly { bytes: number }[]): number {
+    return files.reduce((total, file) => total + file.bytes, 0);
+}
+
 export function removeContextSelection(
     snapshot: FileContextSnapshot,
     selection: string,
@@ -138,7 +149,7 @@ export function removeContextSelection(
     const contains = (path: string): boolean =>
         selection === '.' || path === selection || path.startsWith(`${selection}${separator}`);
     const files = snapshot.files.filter((file) => !contains(file.path));
-    if (!files.length) {
+    if (!files.length && !snapshot.attachments?.length && !snapshot.images?.length) {
         return undefined;
     }
     return {
@@ -146,6 +157,90 @@ export function removeContextSelection(
         selections: snapshot.selections.filter((path) => !contains(path)),
         files,
         excluded: snapshot.excluded.filter((entry) => !contains(entry.path)),
-        bytes: files.reduce((total, file) => total + file.bytes, 0),
+        bytes: contextBytes(files) + contextBytes(snapshot.attachments ?? []),
     };
+}
+
+export function withAttachments(snapshot: FileContextSnapshot, attachments: ChatAttachment[]): FileContextSnapshot {
+    const bytes = contextBytes(snapshot.files) + contextBytes(attachments);
+    if (
+        snapshot.files.length + attachments.length + (snapshot.images?.length ?? 0) > FILE_CONTEXT_LIMITS.files ||
+        bytes > FILE_CONTEXT_LIMITS.totalBytes
+    ) {
+        throw new Error('Chat context is limited to 100 files and 1 MiB in total.');
+    }
+    const { attachments: _previous, ...context } = snapshot;
+    return { ...context, ...(attachments.length ? { attachments } : {}), bytes };
+}
+
+export function removeChatImage(snapshot: FileContextSnapshot, index: number): FileContextSnapshot | undefined {
+    const { images, ...context } = snapshot;
+    const remaining = images?.filter((_, item) => item !== index) ?? [];
+    if (remaining.length) {
+        return { ...context, images: remaining };
+    }
+    return context.files.length || context.attachments?.length ? context : undefined;
+}
+
+export async function readChatAttachments(
+    files: readonly File[],
+    snapshot: FileContextSnapshot,
+): Promise<FileContextSnapshot> {
+    const existing = snapshot.attachments ?? [];
+    const existingImages = snapshot.images ?? [];
+    const imageFiles = files.filter((file) => isImageMediaType(file.type));
+    const textFiles = files.filter((file) => !isImageMediaType(file.type));
+    if (
+        snapshot.files.length + existing.length + existingImages.length + files.length > FILE_CONTEXT_LIMITS.files ||
+        snapshot.bytes + textFiles.reduce((total, file) => total + file.size, 0) > FILE_CONTEXT_LIMITS.totalBytes
+    ) {
+        throw new Error('Chat context is limited to 100 files and 1 MiB in total.');
+    }
+    const imageBytes = existingImages.reduce((total, image) => {
+        const base64 = image.data.slice(image.data.indexOf(',') + 1);
+        return total + (base64.length / 4) * 3 - (base64.endsWith('==') ? 2 : Number(base64.endsWith('=')));
+    }, 0);
+    if (imageBytes + imageFiles.reduce((total, file) => total + file.size, 0) > IMAGE_CONTEXT_LIMIT) {
+        throw new Error('Images are limited to 5 MiB in total.');
+    }
+    const attachments = await Promise.all(
+        textFiles.map(async (file): Promise<ChatAttachment> => {
+            if (file.size > FILE_CONTEXT_LIMITS.fileBytes) {
+                throw new Error(`${file.name} exceeds the 256 KiB per-file limit.`);
+            }
+            try {
+                const bytes = new Uint8Array(await file.arrayBuffer());
+                if (bytes.includes(0)) {
+                    throw new Error('Binary content');
+                }
+                return {
+                    name: file.name,
+                    bytes: bytes.length,
+                    content: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes),
+                };
+            } catch {
+                throw new Error(`Could not read ${file.name} as UTF-8 text.`);
+            }
+        }),
+    );
+    const images = await Promise.all(
+        imageFiles.map(async (file): Promise<ChatImage> => {
+            const mediaType = file.type;
+            if (!isImageMediaType(mediaType) || !file.size) {
+                throw new Error(`Could not read ${file.name} as an image.`);
+            }
+            const data = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () =>
+                    typeof reader.result === 'string'
+                        ? resolve(reader.result)
+                        : reject(new Error('Invalid image data'));
+                reader.onerror = () => reject(new Error(`Could not read ${file.name} as an image.`));
+                reader.readAsDataURL(file);
+            });
+            return { filename: file.name, mediaType, data };
+        }),
+    );
+    const context = withAttachments(snapshot, [...existing, ...attachments]);
+    return images.length ? { ...context, images: [...existingImages, ...images] } : context;
 }

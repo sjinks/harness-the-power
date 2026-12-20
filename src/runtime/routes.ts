@@ -21,6 +21,7 @@ import type {
     ToolListing,
 } from '../shared/protocol.js';
 import { collectFileContext } from './file-context.js';
+import { readMessageImages } from './chat-images.js';
 import { createEntry, listDirectory, readFileContent, writeFileContent } from './files.js';
 import { mutateEntry } from './file-mutations.js';
 import { gitDiff, gitShow, gitStatus } from './git.js';
@@ -508,13 +509,14 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ ok: true });
         }),
         route('/htp/sessions/:threadId/messages', 'POST', async (c) => {
-            const { workspacePath, content, steer, queue, queuedMessageId, disabledTools } = await body<{
+            const { workspacePath, content, steer, queue, queuedMessageId, disabledTools, images } = await body<{
                 workspacePath?: string;
                 content: string;
                 steer?: boolean;
                 queue?: boolean;
                 queuedMessageId?: string;
                 disabledTools?: string[];
+                images?: unknown;
             }>(c);
             if (typeof content !== 'string' || !content.trim()) {
                 throw new RouteError('The message is empty', 400);
@@ -541,6 +543,10 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             if (steer && queuedMessageId && disabledTools?.length) {
                 throw new RouteError('A queued message keeps its original tool selection when steered', 400);
             }
+            const attachments = readMessageImages(images);
+            if (steer && queuedMessageId && attachments?.length) {
+                throw new RouteError('A queued message keeps its original images when steered', 400);
+            }
             await services.workspaces.sendMessage(
                 workspacePath,
                 c.req.param('threadId'),
@@ -552,6 +558,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 queuedMessageId,
                 true,
                 disabledTools,
+                attachments,
             );
             return c.json({ ok: true });
         }),
