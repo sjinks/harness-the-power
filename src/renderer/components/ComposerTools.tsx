@@ -121,13 +121,7 @@ function ToolPicker({
                     </p>
                 )}
                 {error && <p role="alert">{error}</p>}
-                {listing && !listing.ok && (
-                    <p role="status">
-                        {listing.reason === 'no-model'
-                            ? 'Configure a model to list tools.'
-                            : (listing.detail ?? 'Could not list tools.')}
-                    </p>
-                )}
+                {listing && !listing.ok && <p role="status">{listing.detail ?? 'Could not list tools.'}</p>}
                 {unavailable && <p role="alert">Could not load tools for this agent.</p>}
                 {listing?.ok && !unavailable && !visible.length && (
                     <p role="status">{tools.length ? 'No tools match your search.' : 'This agent has no tools.'}</p>

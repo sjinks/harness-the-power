@@ -325,7 +325,7 @@ The selection applies to that request across model providers and can only narrow
 
 Tools a mode leaves out are shown greyed, after the ones it has. Each row says where the tool comes from, how
 permissions treat it (reading, editing, running a command, an MCP tool), and whether the tool has an approval rule of
-its own. Assembling the tools needs a model, so until one is picked the tab says so instead of listing.
+its own. The tab can list tools before a model is selected.
 
 ### Agents starting other agents
 

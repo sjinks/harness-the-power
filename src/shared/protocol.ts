@@ -246,8 +246,7 @@ export interface ToolInfo {
 }
 
 /** The tools of the modes, or why they could not be listed. */
-export type ToolListing =
-    { ok: true; modes: ToolModeInfo[] } | { ok: false; reason: 'no-model' | 'failed'; detail?: string };
+export type ToolListing = { ok: true; modes: ToolModeInfo[] } | { ok: false; reason: 'failed'; detail?: string };
 
 /** The tools of one mode or custom agent. */
 export interface ToolModeInfo {

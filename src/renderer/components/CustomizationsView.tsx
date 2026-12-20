@@ -733,9 +733,7 @@ function ToolsTable({ view }: { readonly view: Customizations }): React.ReactNod
     if (!listing.ok) {
         return (
             <p className="htp-text-muted" role="status">
-                {listing.reason === 'no-model'
-                    ? 'Pick a model to see what each mode is given: assembling the tools needs one.'
-                    : `The tools could not be listed. ${listing.detail ?? ''}`}
+                The tools could not be listed. {listing.detail}
             </p>
         );
     }
