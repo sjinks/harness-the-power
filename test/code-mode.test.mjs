@@ -44,12 +44,13 @@ describe('code mode', () => {
         runtime.call('POST', '/htp/sessions', { workspacePath: workspace.root, modelId: SCRIPTED, ...extra });
 
     /** Sends one message and resolves with the assistant's text and the turn's events once the turn has ended. */
-    async function turn(session, content) {
+    async function turn(session, content, options = {}) {
         const observed = observe(runtime.client, controllerId, session.id);
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                 workspacePath: workspace.root,
                 content,
+                ...options,
             });
             const event = await observed.waitFor(
                 (candidate) => candidate.type === 'agent_end' || candidate.type === 'error',
@@ -195,6 +196,14 @@ describe('code mode', () => {
             subagentOutside.text,
             "The seeker answered: The program answered: failed with ReferenceError: 'external_view' is not defined",
         );
+    });
+
+    it('omits a disabled reading tool from the functions available in Code Mode', async () => {
+        await setCodeMode(true);
+        const result = await turn(await newSession({ modeId: 'build' }), '[mock:code-view]', {
+            disabledTools: ['view'],
+        });
+        assert.equal(result.text, "The program answered: failed with ReferenceError: 'external_view' is not defined");
     });
 
     it('is gone again once the setting turns it off', async () => {

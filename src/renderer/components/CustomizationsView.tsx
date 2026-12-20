@@ -763,12 +763,14 @@ function ToolsTable({ view }: { readonly view: Customizations }): React.ReactNod
                     ))}
                 </select>
                 <span className="htp-text-muted">
-                    {mode.routingOnly
-                        ? `${mode.modeName} switches to the selected agent before it uses tools.`
-                        : `${mode.tools.length} of ${mode.tools.length + mode.excluded.length} tools; the greyed ones are left out by this mode.`}
+                    {mode.routingOnly && `${mode.modeName} switches to the selected agent before it uses tools.`}
+                    {mode.listingFailed && 'Could not load tools for this agent.'}
+                    {!mode.routingOnly &&
+                        !mode.listingFailed &&
+                        `${mode.tools.length} of ${mode.tools.length + mode.excluded.length} tools; the greyed ones are left out by this mode.`}
                 </span>
             </div>
-            {!mode.routingOnly && (
+            {!mode.routingOnly && !mode.listingFailed && (
                 <Table head={['Tool', 'What it does', 'Source', 'Permission']} className="htp-table--tools">
                     {mode.tools.toSorted(compareNames).map((tool) => (
                         <ToolRow key={tool.name} tool={tool} />

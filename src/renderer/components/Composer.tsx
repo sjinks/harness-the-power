@@ -6,8 +6,10 @@ import {
     finishComposerSubmission,
     setContextDraft,
     setPromptDraft,
+    setToolDraft,
 } from '../lib/file-context';
 import { ComposerFileContext } from './ComposerFileContext';
+import { ComposerTools } from './ComposerTools';
 import { CHATGPT_USAGE_URL } from '../../shared/chatgpt';
 import { supportsDaybreakBlue } from '../../shared/daybreak';
 import type { ModeInfo, PermissionPreset, SkillInfo } from '../../shared/protocol';
@@ -132,6 +134,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const workspacePath = session ? session.connection.workspacePath : draft.workspacePath;
     const scope = contextScope(workspacePath, session?.connection.threadId);
     const contextSnapshot = state.contextDrafts.get(scope);
+    const disabledTools = state.toolDrafts.get(scope);
     const collectingContext = state.contextCollections.has(scope);
     const submitting = state.composerSubmissions.has(scope);
     const selection = session ? session.view.routing.selection : draft.selection;
@@ -301,20 +304,27 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         try {
             if (session) {
                 if (steer) {
-                    await session.connection.steer(content);
+                    await session.connection.steer(content, disabledTools);
                 } else if (session.view.running) {
-                    await session.connection.followUp(content);
+                    await session.connection.followUp(content, disabledTools);
                 } else {
-                    await session.connection.send(content);
+                    await session.connection.send(content, undefined, undefined, undefined, disabledTools);
                 }
             } else {
-                await app.newSession({ workspacePath }, content, { text: input, context: contextSnapshot });
+                await app.newSession({ workspacePath }, content, {
+                    text: input,
+                    context: contextSnapshot,
+                    disabledTools,
+                });
                 // Ownership moves to the new session; its opening request clears the draft on success.
                 return;
             }
             // Do not erase a newer selection added while the request was starting.
             if (app.state.contextDrafts.get(scope) === contextSnapshot) {
                 setContextDraft(app, scope);
+            }
+            if (disabledTools && app.state.toolDrafts.get(scope) === disabledTools) {
+                setToolDraft(app, scope);
             }
         } catch (error) {
             setText((current) => current || raw);
@@ -648,6 +658,15 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             <div className="htp-composer__context">
                 {workspaceMenu}
                 <ModePicker modes={state.modes} value={modeId} onSelect={selectMode} disabled={pickerDisabled} />
+                <ComposerTools
+                    key={JSON.stringify([scope, modeId])}
+                    app={app}
+                    workspacePath={workspacePath}
+                    modeId={modeId}
+                    pending={sessionActionPending || submitting || session?.view.status === 'connecting'}
+                    disabledTools={disabledTools}
+                    onChange={(names) => setToolDraft(app, scope, names)}
+                />
                 <ModelPicker
                     models={state.models}
                     value={modelId}

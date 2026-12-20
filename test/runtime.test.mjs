@@ -102,12 +102,13 @@ describe('agent runtime', () => {
     }
 
     /** Sends one message and resolves when its turn has ended without a failed step. */
-    async function turn(session, content) {
+    async function turn(session, content, options = {}) {
         const observed = observe(runtime.client, controllerId, session.id);
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                 workspacePath: workspace.root,
                 content,
+                ...options,
             });
             const end = await observed.waitFor((event) => event.type === 'agent_end', { label: 'turn end' });
             assert.deepEqual(
@@ -537,6 +538,68 @@ handoffs:
         const restricted = await newSession({ modeId: 'agent:reviewer' });
         assert.doesNotMatch((await turn(restricted, '[mock:tools]')).text, /\brequest_agent_handoff\b/);
         assert.match((await turn(source, '[mock:tools]')).text, /\brequest_agent_handoff\b/);
+    });
+
+    it('hides selected tools for one message and restores them on the next turn', async () => {
+        controllerId ??= (await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root })).controllerId;
+        const session = await newSession({ modeId: 'build' });
+        const restricted = await turn(session, '[mock:tools]', {
+            disabledTools: ['find_files', 'request_agent_handoff'],
+        });
+        assert.doesNotMatch(restricted.text, /\b(?:find_files|request_agent_handoff)\b/u);
+        assert.match(restricted.text, /\bview\b/u);
+
+        const restored = await turn(session, '[mock:tools]');
+        assert.match(restored.text, /\bfind_files\b/u);
+        assert.match(restored.text, /\brequest_agent_handoff\b/u);
+    });
+
+    it('intersects a queued message tool selection with the active mode', async () => {
+        controllerId ??= (await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root })).controllerId;
+        const session = await newSession({ modeId: 'ask' });
+        const { text } = await turn(session, '[mock:tools]', {
+            queue: true,
+            queuedMessageId: queuedMessageId(),
+            disabledTools: ['find_files'],
+        });
+        assert.doesNotMatch(text, /\b(?:find_files|write_file)\b/u);
+        assert.match(text, /\bview\b/u);
+    });
+
+    it('keeps a queued message’s tool selection when it is steered', async () => {
+        controllerId ??= (await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root })).controllerId;
+        const session = await newSession({ modeId: 'build' });
+        const observed = observe(runtime.client, controllerId, session.id);
+        const endpoint = `/htp/sessions/${session.id}/messages`;
+        const queued = { workspacePath: workspace.root, content: '[mock:tools]', queuedMessageId: queuedMessageId() };
+        try {
+            await runtime.call('POST', endpoint, { workspacePath: workspace.root, content: '[mock:slow]' });
+            await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta');
+            await runtime.call('POST', endpoint, { ...queued, queue: true, disabledTools: ['find_files'] });
+            await observed.waitFor((event) => event.type === 'follow_up_queued' && event.count === 1);
+            await runtime.call('POST', endpoint, { ...queued, steer: true });
+            await observed.waitFor((event) => event.type === 'agent_end' && event.reason === 'complete');
+            const text = await assistantText(session.id);
+            assert.doesNotMatch(text, /\bfind_files\b/u);
+            assert.match(text, /\bview\b/u);
+        } finally {
+            observed.close();
+        }
+    });
+
+    it('rejects a malformed disabled tool list', async () => {
+        const session = await newSession({ workspacePath: undefined });
+        const result = await runtime.call(
+            'POST',
+            `/htp/sessions/${session.id}/messages`,
+            {
+                content: 'Fixture',
+                disabledTools: ['find_files', false],
+            },
+            { raw: true },
+        );
+        assert.equal(result.status, 400);
+        assert.match(result.body.error, /Expected a list of disabled tool names/u);
     });
 
     const agentAnswer = async (session, content) => {

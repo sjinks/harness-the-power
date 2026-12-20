@@ -127,6 +127,7 @@ export interface AppState {
     /** Questions waiting for the user; the first one is on screen. */
     dialogs: DialogRequest[];
     promptDrafts: ReadonlyMap<string, string>;
+    toolDrafts: ReadonlyMap<string, readonly string[]>;
     contextDrafts: ReadonlyMap<string, FileContextSnapshot>;
     contextCollections: ReadonlyMap<string, symbol>;
     composerSubmissions: ReadonlyMap<string, symbol>;
@@ -228,6 +229,7 @@ export function initialState(): AppState {
         toasts: [],
         dialogs: [],
         promptDrafts: new Map(),
+        toolDrafts: new Map(),
         contextDrafts: new Map(),
         contextCollections: new Map(),
         composerSubmissions: new Map(),

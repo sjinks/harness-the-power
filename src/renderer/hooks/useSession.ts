@@ -593,11 +593,20 @@ export class SessionConnection {
         optimistic = pendingUserMessage(`pending-${++this.#pendingMessageId}`, content),
         steer?: boolean,
         queuedMessageId?: string,
+        disabledTools?: readonly string[],
     ): Promise<void> {
         // Show the message at once; the stored copy replaces it when the stream echoes it.
         this.view.set((current) => ({ liveMessages: [...current.liveMessages, optimistic], submitting: true }));
         try {
-            await this.api.sendMessage(this.threadId, this.workspacePath, content, steer, undefined, queuedMessageId);
+            await this.api.sendMessage(
+                this.threadId,
+                this.workspacePath,
+                content,
+                steer,
+                undefined,
+                queuedMessageId,
+                ...(disabledTools?.length ? ([disabledTools] as const) : ([] as const)),
+            );
         } catch (error) {
             this.view.set((current) => ({
                 liveMessages: current.liveMessages.filter((message) => message.id !== optimistic.id),
@@ -609,13 +618,21 @@ export class SessionConnection {
     }
 
     /** Queues a message for after the current turn; sent immediately when the session is idle. */
-    public async followUp(content: string): Promise<void> {
+    public async followUp(content: string, disabledTools?: readonly string[]): Promise<void> {
         const id = queuedMessageId();
         this.view.set((current) => ({
             queuedMessages: [...current.queuedMessages, { id, text: content, pending: true }],
         }));
         try {
-            await this.api.sendMessage(this.threadId, this.workspacePath, content, undefined, true, id);
+            await this.api.sendMessage(
+                this.threadId,
+                this.workspacePath,
+                content,
+                undefined,
+                true,
+                id,
+                ...(disabledTools?.length ? ([disabledTools] as const) : ([] as const)),
+            );
             this.#setQueuedMessagePending(id, false);
         } catch (error) {
             this.#removeQueuedMessage(id);
@@ -667,8 +684,8 @@ export class SessionConnection {
     }
 
     /** Aborts the running turn and sends `content` as the next one. */
-    public steer(content: string): Promise<void> {
-        return this.send(content, undefined, true);
+    public steer(content: string, disabledTools?: readonly string[]): Promise<void> {
+        return this.send(content, undefined, true, undefined, disabledTools);
     }
 
     /** Explicitly resumes a recorded stop without touching the composer's unsent draft. */
