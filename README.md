@@ -228,6 +228,8 @@ Use **Add → Attach files…** in the composer to choose UTF-8 text files or im
 The selected contents are attached to the next message. You can review and remove them before sending.
 WebP, PNG, JPEG, and GIF images are sent as image input and require a model that supports the selected format.
 Images are limited to 5 MiB per message.
+Images are stored with the conversation and included in message history. When a later turn includes that history,
+it sends those images to the model again.
 
 Use **Add → Workspace files and folders** to capture workspace files and directories. Secure workspace collection
 currently requires Linux with `/proc` mounted; other platforms report an explicit error rather

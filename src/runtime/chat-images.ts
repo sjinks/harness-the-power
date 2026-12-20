@@ -1,4 +1,10 @@
-import { type ChatImage, FILE_CONTEXT_LIMITS, IMAGE_CONTEXT_LIMIT, isImageMediaType } from '../shared/file-context.js';
+import {
+    type ChatImage,
+    FILE_CONTEXT_LIMITS,
+    IMAGE_CONTEXT_LIMIT,
+    isImageMediaType,
+    matchesImageSignature,
+} from '../shared/file-context.js';
 import { RouteError } from './util.js';
 
 export function readMessageImages(input: unknown): ChatImage[] | undefined {
@@ -35,6 +41,9 @@ export function readMessageImages(input: unknown): ChatImage[] | undefined {
         const buffer = Buffer.from(base64, 'base64');
         if (!buffer.length || buffer.toString('base64') !== base64) {
             throw new RouteError('Invalid image attachment data.', 400);
+        }
+        if (!matchesImageSignature(value.mediaType, buffer)) {
+            throw new RouteError('Image content does not match its declared format.', 400);
         }
         totalBytes += buffer.length;
         if (totalBytes > IMAGE_CONTEXT_LIMIT) {

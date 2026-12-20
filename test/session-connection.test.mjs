@@ -7,6 +7,12 @@ const server = await createServer({ configFile: false, server: { middlewareMode:
 after(() => server.close());
 const { SessionConnection } = await server.ssrLoadModule('/src/renderer/hooks/useSession.ts');
 const { ApiError } = await server.ssrLoadModule('/src/renderer/api/client.ts');
+const { userMessageImages } = await server.ssrLoadModule('/src/renderer/lib/messages.ts');
+const webp = {
+    filename: 'pixel.webp',
+    mediaType: 'image/webp',
+    data: 'data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA',
+};
 
 function queuedFixture(t, overrides = {}, initialQueue = []) {
     let onEvent;
@@ -42,6 +48,41 @@ function queuedFixture(t, overrides = {}, initialQueue = []) {
     };
     return { create, messages, emit: (event) => onEvent(event) };
 }
+
+test('follow-up and direct steering forward the selected image to the API', async (t) => {
+    const requests = [];
+    const { create } = queuedFixture(t, {
+        sendMessage: async (...args) => {
+            requests.push(args);
+        },
+    });
+    const connection = create();
+    await connection.followUp('Next', undefined, [webp]);
+    await connection.steer('Steer', ['find_files'], [webp]);
+    assert.equal(requests[0][4], true);
+    assert.deepEqual(requests[0][7], [webp]);
+    assert.equal(requests[1][3], true);
+    assert.deepEqual(requests[1].slice(6), [['find_files'], [webp]]);
+});
+
+test('extracts attached images from a streamed user-message signal', () => {
+    const message = {
+        content: {
+            parts: [
+                {
+                    type: 'data-user-message',
+                    data: {
+                        contents: [
+                            { type: 'text', text: 'Look' },
+                            { type: 'file', ...webp },
+                        ],
+                    },
+                },
+            ],
+        },
+    };
+    assert.deepEqual(userMessageImages(message), [{ filename: 'pixel.webp', url: webp.data }]);
+});
 
 for (const action of ['cancel', 'steer']) {
     for (const status of [200, 410, 409]) {
