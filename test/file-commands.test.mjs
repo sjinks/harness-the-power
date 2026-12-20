@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join as joinNative } from 'node:path';
+import { basename, join as joinNative } from 'node:path';
 import { after, test } from 'node:test';
 import { createServer } from 'vite';
 import { createEntry, renameEntry } from '../dist/runtime/files.js';
@@ -1187,7 +1187,7 @@ test('failed case-only completion and restoration expose the original entry reco
     );
     assert.equal(await readFile(temporary, 'utf8'), 'original');
     assert.equal(await readFile(f.file, 'utf8'), 'CONCURRENT_SOURCE');
-    const expectedEntries = [temporary.slice(temporary.lastIndexOf('/') + 1), 'source file.ts'];
+    const expectedEntries = [basename(temporary), 'source file.ts'];
     if (distinctDestination) {
         assert.equal(await readFile(destination, 'utf8'), 'KEEP_DESTINATION');
         expectedEntries.push('Source file.ts');
