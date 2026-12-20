@@ -320,6 +320,9 @@ offered:
   Commands follow the conversation's permission settings.
 - A custom agent has the tools its file names, and none of the others.
 
+Use **Tools** in the composer to turn individual tools off for the next message, including a queued follow-up.
+The selection applies to that request across model providers and can only narrow the active agent’s tool set.
+
 Tools a mode leaves out are shown greyed, after the ones it has. Each row says where the tool comes from, how
 permissions treat it (reading, editing, running a command, an MCP tool), and whether the tool has an approval rule of
 its own. Assembling the tools needs a model, so until one is picked the tab says so instead of listing.

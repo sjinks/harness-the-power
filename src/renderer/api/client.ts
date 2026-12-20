@@ -432,6 +432,7 @@ export class Api {
         steer?: boolean,
         queue?: boolean,
         queuedMessageId?: string,
+        disabledTools?: readonly string[],
     ): Promise<void> {
         return this.#request('POST', `/htp/sessions/${encodeURIComponent(threadId)}/messages`, {
             workspacePath,
@@ -439,6 +440,7 @@ export class Api {
             steer,
             queue,
             queuedMessageId,
+            disabledTools,
         });
     }
 

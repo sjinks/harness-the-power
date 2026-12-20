@@ -508,12 +508,13 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ ok: true });
         }),
         route('/htp/sessions/:threadId/messages', 'POST', async (c) => {
-            const { workspacePath, content, steer, queue, queuedMessageId } = await body<{
+            const { workspacePath, content, steer, queue, queuedMessageId, disabledTools } = await body<{
                 workspacePath?: string;
                 content: string;
                 steer?: boolean;
                 queue?: boolean;
                 queuedMessageId?: string;
+                disabledTools?: string[];
             }>(c);
             if (typeof content !== 'string' || !content.trim()) {
                 throw new RouteError('The message is empty', 400);
@@ -530,6 +531,16 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             if (queuedMessageId !== undefined && ((!queue && !steer) || !isQueuedMessageId(queuedMessageId))) {
                 throw new RouteError('Invalid queued message ID', 400);
             }
+            if (
+                disabledTools !== undefined &&
+                (!Array.isArray(disabledTools) ||
+                    disabledTools.some((name) => typeof name !== 'string' || !name.trim()))
+            ) {
+                throw new RouteError('Expected a list of disabled tool names', 400);
+            }
+            if (steer && queuedMessageId && disabledTools?.length) {
+                throw new RouteError('A queued message keeps its original tool selection when steered', 400);
+            }
             await services.workspaces.sendMessage(
                 workspacePath,
                 c.req.param('threadId'),
@@ -540,6 +551,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 queue,
                 queuedMessageId,
                 true,
+                disabledTools,
             );
             return c.json({ ok: true });
         }),

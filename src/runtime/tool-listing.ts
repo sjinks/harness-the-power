@@ -1,10 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentController, ToolCategory } from '@mastra/core/agent-controller';
+import type { LanguageModel } from '@mastra/core/llm';
 import { RequestContext } from '@mastra/core/request-context';
 import { REQUEST_AGENT_HANDOFF } from '../shared/handoff.js';
 import { INTERACTIVE_HANDOFFS } from './handoff.js';
 import type { ToolInfo, ToolListing, ToolModeInfo, ToolSource } from '../shared/protocol.js';
 import { TOOL } from './tools.js';
+
+// Tool conversion needs a model interface version. Inventory never calls inference.
+const inventoryModel: LanguageModel = {
+    specificationVersion: 'v3',
+    provider: 'htp',
+    modelId: 'tool-inventory',
+    supportedUrls: {},
+    doGenerate: () => {
+        throw new Error('Tool inventory cannot generate responses');
+    },
+    doStream: () => {
+        throw new Error('Tool inventory cannot stream responses');
+    },
+};
 
 /** A tool as the agent and the controller hand it over. */
 interface ListedTool {
@@ -73,12 +88,12 @@ function infoOf(name: string, tool: ListedTool, categoryOf: (toolName: string) =
 async function toolsOfMode(
     controller: AgentController,
     mode: { id: string; name?: string; defaultModelId?: string; metadata?: Record<string, unknown> },
-    options: { modelId: string; categoryOf: (toolName: string) => ToolCategory | null },
+    options: { modelId?: string; categoryOf: (toolName: string) => ToolCategory | null },
 ): Promise<ToolModeInfo> {
     const empty: ToolModeInfo = {
         modeId: mode.id,
         modeName: mode.name ?? mode.id,
-        isDefault: mode.metadata?.default === true,
+        isDefault: controller.getDefaultMode().id === mode.id,
         tools: [],
         excluded: [],
     };
@@ -90,17 +105,16 @@ async function toolsOfMode(
     const session = await controller.createSession({ id: sessionId, createInitialThread: false });
     try {
         await session.mode.switch({ modeId: mode.id });
-        // The tools do not depend on the model, but assembling them asks the agent for one.
-        await session.model.switch(mode.defaultModelId ?? options.modelId);
-        if (session.mode.get() !== mode.id) {
-            return empty;
+        const modelId = mode.defaultModelId ?? options.modelId;
+        if (modelId) {
+            await session.model.switch(modelId);
         }
         const requestContext = await session.machinery.buildRequestContext(
             new RequestContext<unknown>([[INTERACTIVE_HANDOFFS, true]]),
             { execution: true },
         );
         const [agentTools, toolsets] = await Promise.all([
-            session.machinery.getAgent().getToolsForExecution({ requestContext }),
+            session.machinery.getAgent().getToolsForExecution({ requestContext, model: inventoryModel }),
             session.machinery.buildToolsets(requestContext),
         ]);
         const all = new Map<string, ListedTool>();
@@ -118,24 +132,19 @@ async function toolsOfMode(
         }
         return listed;
     } catch {
-        // A mode or model the session does not know would make the listing lie: it stays empty.
-        return empty;
+        return { ...empty, listingFailed: true };
     } finally {
         await controller.deleteSession({ sessionId });
     }
 }
 
 /**
- * What every mode and custom agent of a controller is given, in the order the controller lists them. Assembling the
- * tools asks the agent for a model, so `modelId` is the model new sessions start with.
+ * What every mode and custom agent of a controller is given, in the order the controller lists them.
  */
 export async function listTools(
     controller: AgentController,
     options: { modelId: string | undefined; categoryOf: (toolName: string) => ToolCategory | null },
 ): Promise<ToolListing> {
-    if (!options.modelId) {
-        return { ok: false, reason: 'no-model' };
-    }
     try {
         const modes = [];
         for (const mode of controller.listModes()) {

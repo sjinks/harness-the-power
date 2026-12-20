@@ -23,6 +23,7 @@ import { GOAL_CONTINUATION_PROMPT } from './prompts/guidance.js';
 import { RunStatusJournal } from './run-status.js';
 import type { HandoffDecision, HandoffOffer } from '../shared/handoff.js';
 import { INTERACTIVE_HANDOFFS } from './handoff.js';
+import { DISABLED_REQUEST_TOOLS, disabledRequestTools } from './request-tools.js';
 import { guardSessionStartup, steerSession } from './steering.js';
 import { goalMaxRunsFromNative, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../shared/model-router.js';
@@ -296,6 +297,8 @@ function reasoningModel(selection: { modelId?: string } | null | undefined): str
     return selection?.modelId;
 }
 
+type PendingQueuedMessage = QueuedMessage & { disabledTools?: readonly string[] };
+
 /**
  * Owns one AgentController per open workspace. A workspace's controller is rebuilt whenever its customizations,
  * MCP servers or LSP servers change, which is what picks up edits to AGENTS.md, skills or agent files.
@@ -307,7 +310,7 @@ export class WorkspaceManager {
     readonly #sessionMutations = new Map<string, Promise<unknown>>();
     readonly #mutatingWorkspaces = new Map<OpenWorkspace, number>();
     readonly #dispatchedTurns = new Map<string, { count: number; workspace: OpenWorkspace }>();
-    readonly #queuedMessages = new WeakMap<OpenWorkspace, Map<string, Map<string, QueuedMessage>>>();
+    readonly #queuedMessages = new WeakMap<OpenWorkspace, Map<string, Map<string, PendingQueuedMessage>>>();
     readonly #dispatchGenerations = new WeakMap<Session, number>();
     readonly #routingAborts = new Map<string, Set<AbortController>>();
     readonly #historyWrites = new Map<string, Promise<void>>();
@@ -1046,7 +1049,7 @@ export class WorkspaceManager {
             if (workspace.built !== built || this.#refreshes.has(workspace)) {
                 continue;
             }
-            if (listing.ok) {
+            if (listing.ok && listing.modes.every((mode) => !mode.listingFailed)) {
                 workspace.toolListing = listing;
             }
             return listing;
@@ -2294,6 +2297,7 @@ export class WorkspaceManager {
         queue = false,
         queuedMessageId?: string,
         interactive = false,
+        disabledTools?: readonly string[],
     ): Promise<void> {
         if (this.#conversationCommands.has(threadId)) {
             throw new RouteError('Wait for the current conversation command to finish.', 409);
@@ -2320,9 +2324,14 @@ export class WorkspaceManager {
                     if (!session) {
                         throw new RouteError('Session not found', 404);
                     }
-                    const requestContext = interactive
-                        ? new RequestContext<unknown>([[INTERACTIVE_HANDOFFS, true]])
-                        : undefined;
+                    const requestContext =
+                        interactive || disabledTools?.length ? new RequestContext<unknown>() : undefined;
+                    if (interactive) {
+                        requestContext?.set(INTERACTIVE_HANDOFFS, true);
+                    }
+                    if (disabledTools?.length) {
+                        requestContext?.set(DISABLED_REQUEST_TOOLS, [...new Set(disabledTools)]);
+                    }
                     let content: string;
                     let handoffChoice: HandoffOffer['choices'][number] | undefined;
                     let handoffSourceMode: string | undefined;
@@ -2568,12 +2577,12 @@ export class WorkspaceManager {
         session.ensureFollowUpBinding(agent, resourceId, threadId);
         const streamOptions = await machinery.buildStreamOptions({ abortSignal, requestContext });
         abortSignal.throwIfAborted();
-        const threads = this.#queuedMessages.get(workspace) ?? new Map<string, Map<string, QueuedMessage>>();
-        const queue = threads.get(threadId) ?? new Map<string, QueuedMessage>();
+        const threads = this.#queuedMessages.get(workspace) ?? new Map<string, Map<string, PendingQueuedMessage>>();
+        const queue = threads.get(threadId) ?? new Map<string, PendingQueuedMessage>();
         if (queue.has(id)) {
             throw new RouteError('This message is already queued.', 409);
         }
-        queue.set(id, { id, text: content });
+        queue.set(id, { id, text: content, disabledTools: disabledRequestTools(requestContext) });
         threads.set(threadId, queue);
         this.#queuedMessages.set(workspace, threads);
         try {
@@ -2618,6 +2627,10 @@ export class WorkspaceManager {
         }
         if (message.text !== content) {
             throw new RouteError('The steering text does not match the queued message.', 409);
+        }
+        if (message.disabledTools?.length) {
+            requestContext ??= new RequestContext<unknown>();
+            requestContext.set(DISABLED_REQUEST_TOOLS, message.disabledTools);
         }
         const interruptedRun = session.stream.activeRunId() ?? session.run.getRunId();
         signal.throwIfAborted();
@@ -2677,7 +2690,9 @@ export class WorkspaceManager {
             if (thread?.resourceId !== workspace.resourceId) {
                 throw new RouteError('Session not found', 404);
             }
-            return [...(this.#queuedMessages.get(workspace)?.get(threadId)?.values() ?? [])];
+            return [...(this.#queuedMessages.get(workspace)?.get(threadId)?.values() ?? [])].map(
+                ({ disabledTools: _disabledTools, ...message }) => message,
+            );
         });
     }
 

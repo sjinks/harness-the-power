@@ -10,6 +10,7 @@ import {
     finishComposerSubmission,
     setContextDraft,
     setPromptDraft,
+    setToolDraft,
 } from '../lib/file-context';
 import { SessionConnection } from '../hooks/useSession';
 import type { AppController } from '../state/controller';
@@ -203,12 +204,16 @@ function SessionPane({
                 const { content, draft } = opening;
                 const prompt = draft?.text;
                 const context = draft?.context;
+                const disabledTools = draft?.disabledTools;
                 connection
-                    .send(content, openingMessage)
+                    .send(content, openingMessage, undefined, undefined, disabledTools)
                     .then(() => {
                         setPromptDraft(app, scope, (current) => (current === prompt ? '' : current));
                         if (app.state.contextDrafts.get(scope) === context) {
                             setContextDraft(app, scope);
+                        }
+                        if (disabledTools && app.state.toolDrafts.get(scope) === disabledTools) {
+                            setToolDraft(app, scope);
                         }
                     })
                     .catch((error: unknown) => app.fail(error, 'Sending the message'))

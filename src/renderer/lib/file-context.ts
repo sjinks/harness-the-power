@@ -46,6 +46,19 @@ export function setPromptDraft(
 export interface ComposerDraft {
     text: string;
     context?: FileContextSnapshot;
+    disabledTools?: readonly string[];
+}
+
+export function setToolDraft(app: AppController, scope: string, disabledTools: readonly string[] = []): void {
+    app.set((state) => {
+        const toolDrafts = new Map(state.toolDrafts);
+        if (disabledTools.length) {
+            toolDrafts.set(scope, disabledTools);
+        } else {
+            toolDrafts.delete(scope);
+        }
+        return { toolDrafts };
+    });
 }
 
 export function transferComposerDraft(
@@ -59,6 +72,13 @@ export function transferComposerDraft(
     app.set((state) => {
         const promptDrafts = new Map(state.promptDrafts).set(target, draft.text);
         const contextDrafts = new Map(state.contextDrafts);
+        const toolDrafts = new Map(state.toolDrafts);
+        if (draft.disabledTools?.length) {
+            toolDrafts.set(target, draft.disabledTools);
+            if (toolDrafts.get(source) === draft.disabledTools) {
+                toolDrafts.delete(source);
+            }
+        }
         if (promptDrafts.get(source) === draft.text) {
             promptDrafts.delete(source);
         }
@@ -68,7 +88,7 @@ export function transferComposerDraft(
                 contextDrafts.delete(source);
             }
         }
-        return { promptDrafts, contextDrafts };
+        return { promptDrafts, contextDrafts, toolDrafts };
     });
 }
 

@@ -55,8 +55,13 @@ Object.defineProperty(app, 'api', { value: {
     sessionRouting: async () => ({ turns: [] }),
     contextWindow: async () => null,
     runStatus: async () => ({ version: 1, current: null, stops: [] }),
-    sendMessage: async (threadId, workspacePath, content) => {
+    customizations: async () => ({ toolListing: { ok: true, modes: [{
+        modeId: 'build', modeName: 'Agent', isDefault: false, excluded: [],
+        tools: [{ name: 'find_files', description: 'Find workspace files', source: 'workspace', category: 'read', needsApproval: false }],
+    }] } }),
+    sendMessage: async (threadId, workspacePath, content, _steer, _queue, _id, disabledTools) => {
         fixture.attempts++;
+        fixture.disabledTools = disabledTools;
         if (fixture.attempts === 1) {
             await pending;
             throw new Error('Fixture opening delivery failed');
@@ -73,7 +78,7 @@ app.refreshGit = async () => undefined;
 app.loadSessionEdits = async () => undefined;
 app.loadCustomizations = async () => undefined;
 app.set((state) => ({
-    draft: { ...state.draft, workspacePath: '/repo', modelId: 'mock/scripted' },
+    draft: { ...state.draft, workspacePath: '/repo', modelId: 'mock/scripted', modeId: 'removed-agent' },
     workspaces: [{ path: '/repo', controllerId: 'controller', name: 'Repo', branch: 'feature/a-long-branch-name-for-the-chat-header' }],
     sessions: [{id: 'existing', workspacePath: '/repo', title: 'Existing session', status: 'idle'}],
 }));
@@ -139,6 +144,16 @@ async function run() {
                 new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
             );
             await wait(() => document.querySelector('textarea') && document.querySelector('.htp-context-chip'));
+            const toolsButton = () => document.querySelector('button[title="Configure tools for the next message"]');
+            toolsButton().click();
+            await wait(() => document.querySelector('.htp-tool-picker input[type=checkbox]'));
+            const picker = document.querySelector('.htp-tool-picker');
+            const bounds = picker.getBoundingClientRect();
+            check(Math.abs(bounds.left + bounds.width / 2 - innerWidth / 2) < 2, 'tools dialog must be centered horizontally');
+            check(Math.abs(bounds.top + bounds.height / 2 - innerHeight / 2) < 2, 'tools dialog must be centered vertically');
+            picker.querySelector('input[type=checkbox]').click();
+            [...picker.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Apply').click();
+            await wait(() => toolsButton().textContent.includes('1 off'));
             type('Explain this source');
             let releaseCreate;
             fixture.holdCreate = new Promise((resolve) => { releaseCreate = resolve; });
@@ -159,6 +174,7 @@ async function run() {
             fixture.failCreate = false;
             submit();
             await wait(() => fixture.attempts === 1);
+            check(JSON.stringify(fixture.disabledTools) === '["find_files"]', 'opening request lost the tool selection');
             const code = document.querySelector('.htp-md pre code');
             check(code, 'captured context must render as a literal JSON code block');
             check(JSON.stringify(JSON.parse(code.textContent)) === JSON.stringify(fixture.snapshot), 'transcript changed captured source bytes');
@@ -194,6 +210,8 @@ async function run() {
             check(document.querySelector('.htp-context-chip'), 'opening failure lost context for retry');
             submit();
             await wait(() => fixture.sent.length === 1 && !document.querySelector('.htp-context-chip'));
+            check(JSON.stringify(fixture.disabledTools) === '["find_files"]', 'retry lost the tool selection');
+            check(!toolsButton().textContent.includes('off'), 'successful retry did not clear the tool selection');
             check(document.querySelector('textarea').value === '', 'successful retry did not clear prompt');
             check(fixture.attempts === 2, 'opening delivery was duplicated');
             const retried = fixture.sent[0];
@@ -208,6 +226,7 @@ async function run() {
             fixture.holdSuccess = new Promise((resolve) => { releaseSuccess = resolve; });
             submit();
             await wait(() => fixture.attempts === 3);
+            check(fixture.disabledTools === undefined, 'tool selection leaked into the next opening request');
             check(document.querySelector('textarea').value === 'Opening succeeds', 'pending successful opening cleared text early');
             fixture.app.selectSession('existing');
             await wait(() => document.querySelector('textarea')?.value === '');

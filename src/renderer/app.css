@@ -147,6 +147,113 @@
     gap: var(--space-xs);
 }
 
+.htp-tool-picker {
+    inset: 0;
+    margin: auto;
+    width: min(580px, calc(100vw - 32px));
+    max-height: min(660px, calc(100dvh - 32px));
+    padding: 0;
+    border: 1px solid var(--htp-line);
+    border-radius: 10px;
+    background: var(--htp-panel-deep);
+    color: var(--color-text-primary);
+    box-shadow: 0 24px 70px rgb(0 0 0 / 45%);
+    overflow: hidden;
+}
+
+.htp-tool-picker[open] {
+    display: flex;
+    flex-direction: column;
+}
+
+.htp-tool-picker::backdrop {
+    background: rgb(0 0 0 / 58%);
+}
+
+.htp-tool-picker__header,
+.htp-tool-picker__footer {
+    padding: 14px 18px;
+}
+
+.htp-tool-picker__header p {
+    margin-block: 6px 12px;
+    color: var(--color-text-secondary);
+}
+
+.htp-tool-picker__search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.htp-tool-picker__search svg {
+    flex: none;
+}
+
+.htp-tool-picker__search input {
+    width: 100%;
+    min-width: 0;
+}
+
+.htp-tool-picker__entries {
+    overflow: auto;
+    min-height: 0;
+    padding: 4px 18px 14px;
+    border-block: 1px solid var(--htp-line);
+}
+
+.htp-tool-picker fieldset {
+    border: 0;
+    padding: 0;
+    margin: 12px 0 0;
+    min-width: 0;
+}
+
+.htp-tool-picker legend {
+    padding: 0 8px 4px;
+    color: var(--color-text-secondary);
+    font-weight: 600;
+}
+
+.htp-tool-picker fieldset label {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-sm);
+    padding: 7px 8px;
+    border-radius: 5px;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+
+.htp-tool-picker fieldset label:is(:hover, :focus-within) {
+    background: color-mix(in srgb, var(--htp-accent) 12%, transparent);
+}
+
+.htp-tool-picker input[type='checkbox'] {
+    flex: none;
+    margin-top: 3px;
+    accent-color: var(--htp-accent);
+}
+
+.htp-tool-picker small {
+    display: block;
+    color: var(--color-text-secondary);
+}
+
+.htp-tool-picker__footer {
+    display: flex;
+    align-items: center;
+    justify-content: end;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.htp-tool-picker__footer span {
+    margin-inline-end: auto;
+    color: var(--color-text-secondary);
+    font-size: 0.85rem;
+}
+
 /* ---------- Memories ---------- */
 .htp-memories {
     padding: var(--space-xl);

@@ -70,10 +70,12 @@ import { SkillsGuidanceProcessor } from './skills-guidance.js';
 import { ReadReuseProcessor } from './read-reuse.js';
 import { TaskCompletionProcessor } from './task-completion.js';
 import { FORKED_SUBAGENT } from './subagent-depth.js';
+import { disabledRequestTools } from './request-tools.js';
 import { SUBAGENT_USAGE, addModelUsage, subagentUsage } from './token-usage.js';
 import { firstNonEmpty } from './util.js';
 import { WorkspaceFilesystem } from './workspace-filesystem.js';
 import {
+    CODE_MODE_TOOLS,
     EXPLORER_SUBAGENT_ID,
     GENERIC_SUBAGENT_ID,
     TOOL,
@@ -839,6 +841,20 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 };
             },
         },
+        {
+            id: 'htp-request-tools',
+            processInputStep: ({ tools, activeTools, requestContext }) => {
+                const disabled = disabledRequestTools(requestContext);
+                if (disabled?.length) {
+                    return {
+                        activeTools: (activeTools ?? Object.keys(tools ?? {})).filter(
+                            (name) => !disabled.includes(name),
+                        ),
+                    };
+                }
+                return undefined;
+            },
+        },
     ];
     const forkUsageProcessor: OutputProcessor = {
         id: 'htp-forked-subagent-usage',
@@ -925,10 +941,12 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                     : undefined;
             const modeId = session?.modeId ?? 'build';
             const mode = modes.find((candidate) => candidate.id === modeId);
-            const modeAllowsDelegation = mode && (mode.availableTools?.includes(TOOL.subagent) ?? true);
+            const disabled = disabledRequestTools(requestContext);
+            const offers = (name: string) =>
+                !disabled?.includes(name) && (mode?.availableTools?.includes(name) ?? true);
+            const modeAllowsDelegation = mode && offers(TOOL.subagent);
             const modeAllowsDiagnostics =
-                Object.hasOwn(controllerTools, TOOL.lspDiagnostics) &&
-                (mode?.availableTools?.includes(TOOL.lspDiagnostics) ?? true);
+                Object.hasOwn(controllerTools, TOOL.lspDiagnostics) && offers(TOOL.lspDiagnostics);
             const { sessionId } = scopeOf(requestContext);
             const liveSession =
                 sessionId && (modeAllowsDelegation || modeAllowsDiagnostics)
@@ -962,10 +980,10 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             if (canDelegate && !disabledSections?.includes('delegation')) {
                 guidance.push(sectionText?.delegation ?? DELEGATION_GUIDANCE);
             }
-            if (mode?.availableTools?.includes(TOOL.readMemory) ?? true) {
+            if (offers(TOOL.readMemory)) {
                 guidance.push(READ_MEMORY_GUIDANCE);
             }
-            if (mode?.availableTools?.includes(TOOL.updateMemory) ?? true) {
+            if (offers(TOOL.updateMemory)) {
                 guidance.push(UPDATE_MEMORY_GUIDANCE);
             }
             if (canDelegate && modeId === 'build' && !disabledSections?.includes('explorer')) {
@@ -1107,7 +1125,21 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             // The tool is asked for first, which has its tools registered; until they are read, the run goes
             // without it, and the next one asks again.
             const mode = modes.find((candidate) => candidate.id === sessionOf(requestContext)?.modeId);
-            const code = codeMode.toolFor(mode?.availableTools);
+            const disabled = disabledRequestTools(requestContext);
+            const available = mode?.availableTools;
+            if (disabled?.includes(TOOL.codeMode) || (available && !available.includes(TOOL.codeMode))) {
+                return shared;
+            }
+            const code = codeMode.toolFor(
+                CODE_MODE_TOOLS.some((name) => disabled?.includes(name))
+                    ? [
+                          TOOL.codeMode,
+                          ...CODE_MODE_TOOLS.filter(
+                              (name) => !disabled?.includes(name) && (!available || available.includes(name)),
+                          ),
+                      ]
+                    : available,
+            );
             return code && (await codeMode.prepare()) ? { ...shared, [TOOL.codeMode]: code } : shared;
         },
         subagents: allSubagents,
