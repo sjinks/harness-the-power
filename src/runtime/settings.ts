@@ -23,6 +23,7 @@ import { DEFAULT_EXECUTION_SETTINGS, EXECUTION_SETTING_RANGES } from '../shared/
 import { RouteError } from './util.js';
 import { ROUTER_CLASSIFIER_MODELS } from '../shared/model-router.js';
 import { SYSTEM_PROMPT_SECTIONS, type SystemPromptSection } from '../shared/system-prompt.js';
+import { dockerSandboxSettingsSchema } from './docker-sandboxes.js';
 
 const classifierModelId = z
     .string()
@@ -272,6 +273,7 @@ export class SettingsStore {
             traceRetentionDays: traceRetentionDays.catch(DEFAULT_TRACE_RETENTION_DAYS).parse(saved.traceRetentionDays),
             disabledCustomizations: disabledCustomizations.catch([]).parse(saved.disabledCustomizations),
             allowTemporaryDirectoryAccess: saved.allowTemporaryDirectoryAccess === true,
+            dockerSandboxes: dockerSandboxSettingsSchema.optional().parse(saved.dockerSandboxes),
             externalFolderGrants: externalFolderGrants
                 .catch([])
                 .parse(saved.externalFolderGrants)
@@ -293,6 +295,12 @@ export class SettingsStore {
 
     public get(): AppSettings {
         return this.#value;
+    }
+
+    public dockerSandboxFor(workspacePath: string | undefined) {
+        const settings = this.#value.dockerSandboxes;
+        const assignment = settings?.assignments.find((entry) => entry.workspacePath === workspacePath);
+        return assignment && settings?.profiles.find(({ id }) => id === assignment.profileId);
     }
 
     #withTemporaryDirectoryStatus(settings: AppSettings): AppSettings {
@@ -411,6 +419,10 @@ export class SettingsStore {
         if (!disabled.success) {
             throw new RouteError('Invalid disabled customizations', 400);
         }
+        const sandboxes = dockerSandboxSettingsSchema.optional().safeParse(patch.dockerSandboxes);
+        if (!sandboxes.success) {
+            throw new RouteError(sandboxes.error.issues[0]?.message ?? 'Invalid Docker sandbox settings.', 400);
+        }
         const next: StoredSettings = {
             ...this.#value,
             ...patch,
@@ -418,6 +430,7 @@ export class SettingsStore {
             ...execution.data,
             ...terminal.data,
             ...promptPreferences.data,
+            dockerSandboxes: sandboxes.data ?? this.#value.dockerSandboxes,
         };
         delete next.approvedTemporaryDirectory;
         delete next.temporaryDirectoryAvailable;
@@ -439,7 +452,7 @@ export class SettingsStore {
         }
         mkdirSync(dirname(this.#file), { recursive: true });
         const temporary = `${this.#file}.tmp`;
-        writeFileSync(temporary, JSON.stringify({ ...next, approvedTemporaryDirectory }, null, 4));
+        writeFileSync(temporary, JSON.stringify({ ...next, approvedTemporaryDirectory }, null, 4), { mode: 0o600 });
         renameSync(temporary, this.#file);
         this.#approvedTemporaryDirectory = approvedTemporaryDirectory;
         this.#value = this.#withTemporaryDirectoryStatus(next);

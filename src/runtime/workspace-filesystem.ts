@@ -16,10 +16,18 @@ export class WorkspaceFilesystem extends LocalFilesystem {
     readonly #writer: LocalFilesystem;
     readonly #grants: () => readonly ExternalFolderGrant[];
 
-    public constructor(basePath: string, grants: () => readonly ExternalFolderGrant[]) {
+    public constructor(
+        basePath: string,
+        grants: () => readonly ExternalFolderGrant[],
+        private readonly commandDirectory?: string,
+    ) {
         super({ basePath });
         this.#writer = new LocalFilesystem({ basePath });
         this.#grants = grants;
+    }
+
+    public async getCommandCwd(): Promise<string | undefined> {
+        return this.commandDirectory;
     }
 
     #reader(): void {

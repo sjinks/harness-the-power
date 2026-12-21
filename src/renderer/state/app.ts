@@ -87,6 +87,7 @@ export interface SessionDraft {
     modelId?: string;
     selection?: ModelSelection;
     reasoning?: SessionSummary['reasoning'];
+    sandboxProfileId?: SessionSummary['sandboxProfileId'];
     permissions?: PermissionPreset;
 }
 

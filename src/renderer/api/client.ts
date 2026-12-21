@@ -416,6 +416,14 @@ export class Api {
         );
     }
 
+    public setChatSandbox(threadId: string, workspacePath: string, selection: string | null): Promise<void> {
+        return this.#request(
+            'PUT',
+            `/htp/sessions/${encodeURIComponent(threadId)}/sandbox${query({ workspace: workspacePath })}`,
+            { selection },
+        );
+    }
+
     /** Renames a stored session; the server resumes it first when it is no longer live. */
     public renameSession(threadId: string, title: string, workspacePath?: string): Promise<void> {
         return this.#request(

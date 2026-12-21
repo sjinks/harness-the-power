@@ -79,6 +79,7 @@ import { type DiagnosticAttachmentRoot, exportSessionDiagnostics } from './sessi
 import { RuntimeStorage } from './storage.js';
 import { readLatestRecordedContext } from './recorded-context.js';
 import type { SettingsStore } from './settings.js';
+import { CHAT_SANDBOX_SETTING, chatSandboxSelection } from './docker-sandboxes.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
 import { listTools } from './tool-listing.js';
 import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, loadDotEnv, trimToSnippet } from './util.js';
@@ -192,6 +193,8 @@ export interface OpenWorkspace {
     envFile?: { mtimeMs: number; applied: Record<string, string> };
     /** Changes whenever files or settings that shape the controller change. */
     fingerprint: string;
+    /** The sandbox profile used to build the current controller. */
+    sandboxFingerprint?: string;
     /** True when a rebuild was deferred because a run was active. */
     stale: boolean;
     /** Bumped whenever the controller is replaced; clients resubscribe when it changes. */
@@ -507,6 +510,7 @@ export class WorkspaceManager {
             Reflect.deleteProperty(registry, workspace.controllerId);
         }
         await built.controller.destroy().catch(() => undefined);
+        await built.disposeChatSandboxes?.().catch(() => undefined);
         await built.workspace?.destroy().catch(() => undefined);
         // Destroying the controller leaves its agent registered under its id, and Mastra then skips the agent of the
         // rebuilt controller, which shares that id. An agent Mastra does not know cannot use custom model gateways.
@@ -946,10 +950,14 @@ export class WorkspaceManager {
                 }
             }),
         );
+        const dockerSandbox = this.#options.settings.dockerSandboxFor(workspace.path);
+        const sandboxProfiles = workspace.path ? this.#options.settings.get().dockerSandboxes?.profiles : undefined;
         const built = buildController({
             controllerId: workspace.controllerId,
             workspacePath: workspace.path,
             workspaceName: workspace.name,
+            dockerSandbox,
+            sandboxProfiles: workspace.path ? (sandboxProfiles ?? []) : undefined,
             gitCoAuthor: () => this.#options.settings.get().gitCoAuthor,
             systemPrompt: () => this.#options.settings.get().systemPrompt,
             systemPromptSettings: () => this.#options.settings.get(),
@@ -999,6 +1007,7 @@ export class WorkspaceManager {
         }
         const readyWorkspace = workspace;
         readyWorkspace.built = built;
+        readyWorkspace.sandboxFingerprint = JSON.stringify([dockerSandbox, sandboxProfiles]);
         readyWorkspace.generation += 1;
         readyWorkspace.stale = false;
         this.#watchSessions(readyWorkspace, built.controller);
@@ -1212,6 +1221,16 @@ export class WorkspaceManager {
         }
     }
 
+    #sandboxChanged(workspace: OpenWorkspace): boolean {
+        return (
+            workspace.sandboxFingerprint !==
+            JSON.stringify([
+                this.#options.settings.dockerSandboxFor(workspace.path),
+                workspace.path ? this.#options.settings.get().dockerSandboxes?.profiles : undefined,
+            ])
+        );
+    }
+
     /** A deferred rebuild must not start another run with outdated customizations. */
     #requireCurrentController(workspace: OpenWorkspace, activeThreadId?: string): void {
         if (!workspace.stale) {
@@ -1227,7 +1246,9 @@ export class WorkspaceManager {
             return;
         }
         throw new RouteError(
-            'Workspace customizations have changed. Wait for active sessions to finish and try again.',
+            this.#sandboxChanged(workspace)
+                ? 'Workspace sandbox settings have changed. Wait for active sessions to finish and try again.'
+                : 'Workspace customizations have changed. Wait for active sessions to finish and try again.',
             409,
         );
     }
@@ -1247,7 +1268,12 @@ export class WorkspaceManager {
         refreshedWorkspace.branch = branch;
         const before = workspace.fingerprint;
         this.#rescan(workspace, variables);
-        if (!options.force && !workspace.stale && before === workspace.fingerprint) {
+        if (
+            !options.force &&
+            !workspace.stale &&
+            !this.#sandboxChanged(workspace) &&
+            before === workspace.fingerprint
+        ) {
             return false;
         }
         // Mastra's run registry is shared by controllers using the same pubsub. Only this
@@ -1445,6 +1471,7 @@ export class WorkspaceManager {
             selection: selectionValue(metadata[MODEL_SELECTION]),
             routingDecision: routerDecision(metadata[ROUTER_DECISION]),
             reasoning: reasoningSelection.safeParse(metadata[REASONING_SETTING]).data,
+            sandboxProfileId: chatSandboxSelection.safeParse(metadata[CHAT_SANDBOX_SETTING]).data,
             daybreakModelId: typeof metadata[DAYBREAK_SETTING] === 'string' ? metadata[DAYBREAK_SETTING] : undefined,
             createdAt: thread.createdAt.toISOString(),
             updatedAt: thread.updatedAt.toISOString(),
@@ -1507,6 +1534,10 @@ export class WorkspaceManager {
         if (!workspace) {
             throw new Error('Open the workspace before starting a session in it');
         }
+        const sandboxProfileId =
+            request.sandboxProfileId === undefined
+                ? undefined
+                : this.#validateChatSandbox(workspace, request.sandboxProfileId);
         await this.refresh(workspace);
         this.#requireCurrentController(workspace);
         // Without a named model there is nothing to choose from until the catalog has loaded at least once.
@@ -1570,6 +1601,9 @@ export class WorkspaceManager {
         }
         if (selected) {
             await session.thread.setSetting({ key: REASONING_SETTING, value: selected });
+        }
+        if (sandboxProfileId !== undefined) {
+            await session.thread.setSetting({ key: CHAT_SANDBOX_SETTING, value: sandboxProfileId });
         }
         await applyPermissions(session, request.permissions ?? this.#options.settings.get().permissionPreset);
         const summary = (await WorkspaceManager.sessions(workspace)).find((candidate) => candidate.id === id);
@@ -1863,6 +1897,36 @@ export class WorkspaceManager {
             });
         }
         return decision;
+    }
+
+    #validateChatSandbox(workspace: OpenWorkspace, value: unknown): string | null {
+        const selection = chatSandboxSelection.safeParse(value);
+        if (
+            !workspace.path ||
+            !selection.success ||
+            (selection.data !== null &&
+                !this.#options.settings.get().dockerSandboxes?.profiles.some(({ id }) => id === selection.data))
+        ) {
+            throw new RouteError('Choose an available sandbox for a workspace chat.', 400);
+        }
+        return selection.data;
+    }
+
+    public async setChatSandbox(workspace: OpenWorkspace, threadId: string, value: unknown): Promise<void> {
+        await this.#serializeSession(threadId, () =>
+            this.#withWorkspaceMutation(workspace, async () => {
+                const session = await this.#sessionForMutation(workspace, threadId);
+                const selection =
+                    value === 'workspace' && workspace.path ? value : this.#validateChatSandbox(workspace, value);
+                const current = await session.thread.getSetting({ key: CHAT_SANDBOX_SETTING });
+                if (selection === (current === undefined ? 'workspace' : current)) {
+                    return;
+                }
+                await session.thread.setSetting({ key: CHAT_SANDBOX_SETTING, value: selection });
+                await workspace.built.releaseChatSandbox?.(threadId);
+                runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
+            }),
+        );
     }
 
     public async setReasoning(
@@ -2726,6 +2790,7 @@ export class WorkspaceManager {
             }
             await session.thread.setSetting({ key: 'htpDone', value: done });
             await workspace.built.controller.deleteSession({ sessionId: threadId });
+            await workspace.built.releaseChatSandbox?.(threadId);
             this.#scheduleSessionNotification(workspacePath);
         });
     }
@@ -2759,6 +2824,7 @@ export class WorkspaceManager {
             }
             await unlink(join(this.#options.dataDir, 'transcripts', `${threadId}.jsonl`)).catch(() => undefined);
             await workspace.built.controller.deleteSession({ sessionId: threadId });
+            await workspace.built.releaseChatSandbox?.(threadId);
             this.#scheduleSessionNotification(workspacePath);
         });
     }

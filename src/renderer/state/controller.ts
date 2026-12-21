@@ -739,6 +739,7 @@ export class AppController {
                         ? draft.reasoning
                         : undefined,
                 permissions: draft.permissions,
+                sandboxProfileId: draft.workspacePath ? draft.sandboxProfileId : undefined,
             });
             if (openingPrompt) {
                 this.#openingPrompts.set(session.id, { content: openingPrompt, draft: openingDraft });
@@ -748,8 +749,19 @@ export class AppController {
             }
             this.set((state) => ({
                 sessions: [session, ...state.sessions.filter((other) => other.id !== session.id)],
-                ...(state.draft === currentDraft && draftOverride?.permissions === undefined && currentDraft.permissions
-                    ? { draft: { ...currentDraft, permissions: undefined } }
+                ...(state.draft === currentDraft &&
+                (currentDraft.permissions !== undefined || currentDraft.sandboxProfileId !== undefined)
+                    ? {
+                          draft: {
+                              ...currentDraft,
+                              permissions:
+                                  draftOverride?.permissions === undefined ? undefined : currentDraft.permissions,
+                              sandboxProfileId:
+                                  draftOverride?.sandboxProfileId === undefined
+                                      ? undefined
+                                      : currentDraft.sandboxProfileId,
+                          },
+                      }
                     : {}),
             }));
             this.selectSession(session.id);
@@ -785,6 +797,18 @@ export class AppController {
             sessions: state.sessions.map((session) =>
                 session.id === threadId
                     ? { ...session, reasoning: effort === null ? undefined : { modelId, effort } }
+                    : session,
+            ),
+        }));
+    }
+
+    public async setChatSandbox(threadId: string, workspacePath: string, selection: string | null): Promise<void> {
+        await this.api.setChatSandbox(threadId, workspacePath, selection);
+        this.#sessionLoad += 1;
+        this.set((state) => ({
+            sessions: state.sessions.map((session) =>
+                session.id === threadId
+                    ? { ...session, sandboxProfileId: selection === 'workspace' ? undefined : selection }
                     : session,
             ),
         }));

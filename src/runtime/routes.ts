@@ -597,6 +597,11 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             await services.workspaces.setReasoning(workspaceOf(services, c), c.req.param('threadId'), modelId, effort);
             return c.json({ ok: true });
         }),
+        route('/htp/sessions/:threadId/sandbox', 'PUT', async (c) => {
+            const { selection } = await body<{ selection: unknown }>(c);
+            await services.workspaces.setChatSandbox(workspaceOf(services, c), c.req.param('threadId'), selection);
+            return c.json({ ok: true });
+        }),
         route('/htp/model-routers', 'POST', async (c) => {
             const path = saveModelRouter(services.paths, await body(c));
             return c.json({ path });

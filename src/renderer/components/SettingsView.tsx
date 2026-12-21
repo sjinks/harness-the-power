@@ -35,6 +35,7 @@ import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
 import { A2aSettings } from './A2aSettings';
 import { ChatGptSettings } from './ChatGptSettings';
+import { DockerSandboxSettings } from './DockerSandboxSettings';
 import { ProviderKeySettings } from './ProviderKeySettings';
 import { TelegramSettingsForm } from './TelegramSettings';
 import { ModelPicker, PermissionPicker } from './pickers';
@@ -85,6 +86,7 @@ const SETTINGS_TABS = [
     { id: 'telegram', label: 'Telegram' },
     { id: 'a2a', label: 'A2A' },
     { id: 'workspace', label: 'Workspace & data' },
+    { id: 'sandboxes', label: 'Sandboxes' },
     { id: 'interface', label: 'Interface' },
 ] as const;
 
@@ -1457,6 +1459,26 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                         </button>
                     </Row>
                 </Section>
+            </SettingsPanel>
+            <SettingsPanel id={`${tabsId}-sandboxes`} active={activeTab === 'sandboxes'}>
+                {settings && (
+                    <DockerSandboxSettings
+                        configuration={settings.dockerSandboxes ?? { profiles: [], assignments: [] }}
+                        workspacePaths={[
+                            ...state.workspaces.map(({ path }) => path).filter(Boolean),
+                            ...(state.runtime?.recentWorkspaces ?? []),
+                        ]}
+                        activeWorkspace={state.draft.workspacePath}
+                        onSave={async (dockerSandboxes) => {
+                            const response = await updateSettings({ dockerSandboxes });
+                            app.set((current) => ({
+                                settings: current.settings
+                                    ? { ...current.settings, dockerSandboxes: response.dockerSandboxes }
+                                    : response,
+                            }));
+                        }}
+                    />
+                )}
             </SettingsPanel>
             <SettingsPanel id={`${tabsId}-interface`} active={activeTab === 'interface'}>
                 <Section title="Appearance">
