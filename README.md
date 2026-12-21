@@ -841,7 +841,11 @@ It sends immediate notices when the agent needs approval or input, resumes work,
 while the agent is waiting for you.
 
 For a pending tool request, the user who started the turn can choose **Approve once** or **Deny** in Telegram.
-Use the desktop app for other input and for pending approvals from an earlier app run. The integration uses the
+When the agent asks a question during a Telegram turn, use Telegram's **Reply** action on the question message.
+Type an answer, enter a listed option number, or enter comma-separated numbers if the question allows multiple choices.
+If Telegram does not confirm a question send, the app makes one additional send. If both copies arrive, reply to either one.
+Use the desktop app for questions that exceed Telegram's message limit, other types of input, and pending questions or
+approvals from an earlier app run. The integration uses the
 [Telegram adapter documented by Mastra](https://mastra.ai/integrations/channels/telegram) in polling mode while
 the app is running. Use a dedicated bot with no webhook or other polling client. The token is stored separately
 from the app's regular settings in the local profile, with owner-only permissions on Unix.

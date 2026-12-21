@@ -13,9 +13,9 @@ export class TelegramProgress {
 
     public constructor(private readonly post: TelegramReply) {}
 
-    public reply(message: AdapterPostableMessage): void {
+    public reply(message: AdapterPostableMessage, post = this.post): void {
         // The delivery callback reports failures; keep the queue usable for later replies.
-        this.#replies = this.#replies.then(() => this.post(message)).catch(() => undefined);
+        this.#replies = this.#replies.then(() => post(message)).catch(() => undefined);
     }
 
     public working(activity: string): void {

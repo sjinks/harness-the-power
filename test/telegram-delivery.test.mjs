@@ -136,11 +136,13 @@ test('permanent rejection is not retried', async (t) => {
 });
 
 test('ambiguous send completion is not retried', async (t) => {
-    const { adapter, requests } = fixture(t, () => {
+    const { adapter, requests, logs } = fixture(t, () => {
         throw new TypeError('Connection lost after request');
     });
     await assert.rejects(adapter.postMessage('telegram:123', 'Possibly delivered'), { classification: 'ambiguous' });
     assert.equal(requests.length, 1);
+    assert.ok(logs.some(({ classification, reason }) => classification === 'ambiguous' && reason === 'transport'));
+    assert.doesNotMatch(JSON.stringify(logs), /Connection lost after request/u);
 });
 
 test('a gateway error without an explicit Telegram rejection does not replay a send', async (t) => {

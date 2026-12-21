@@ -144,7 +144,7 @@ function toolResultText(prompt: PromptMessage[], toolCallId: string): string {
 /** The tools of the request being answered, for the `tools` scenario. */
 let offeredTools: string[] = [];
 
-const MOCK_QUESTION: Scenario = {
+const MOCK_QUESTION = {
     tool: 'ask_user',
     args: {
         question: 'Which accent should the mock theme use?',
@@ -154,7 +154,7 @@ const MOCK_QUESTION: Scenario = {
         ],
     },
     reply: (output) => `You chose **${asText(output).trim()}**. Noted.`,
-};
+} satisfies Scenario;
 
 const SCENARIOS: Record<string, Scenario> = {
     'image-input': { reply: (output) => `Received image: ${String(output)}` },
@@ -194,10 +194,18 @@ const SCENARIOS: Record<string, Scenario> = {
         reply: (output) => `The shell replied:\n\n\`\`\`bash\n${asText(output).trim()}\n\`\`\``,
     },
     ask: MOCK_QUESTION,
+    'ask-text': {
+        ...MOCK_QUESTION,
+        args: { question: 'Which accent should the mock theme use?' },
+    },
+    'ask-multi': {
+        ...MOCK_QUESTION,
+        args: { ...MOCK_QUESTION.args, selectionMode: 'multi_select' },
+    },
     'ask-slow': {
         ...MOCK_QUESTION,
         chunkDelayInMs: 150,
-        reply: (...args) => `${MOCK_QUESTION.reply(...args)}\n\n${'Checking the selected accent.\n'.repeat(50)}`,
+        reply: (output) => `${MOCK_QUESTION.reply(output)}\n\n${'Checking the selected accent.\n'.repeat(50)}`,
     },
     plan: {
         tool: 'write_plan',
