@@ -111,6 +111,8 @@ async function run() {
             await wait(() => button('Files'));
             button('Files').click();
             await wait(() => row('Top α.txt'));
+            const labelLeft = (label) => row(label).querySelector('.htp-filerow__name').getBoundingClientRect().left;
+            check(Math.abs(labelLeft('Top α.txt') - labelLeft('src folder')) < 1, 'sibling files and folders must align');
             const tree = document.querySelector('[role="tree"]');
             const renameInput = () => document.querySelector('.htp-filerow__rename input');
             const editName = (value) => {
@@ -145,6 +147,7 @@ async function run() {
             await wait(() => window.fixture.requests.length === 2);
             row('src folder').click();
             await wait(() => row('new café.md'));
+            check(labelLeft('new café.md') > labelLeft('src folder'), 'child files must be indented past the parent folder');
             const selected = row('β notes.md');
             selected.focus();
             key(selected, 'F10', true);

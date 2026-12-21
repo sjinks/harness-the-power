@@ -2528,6 +2528,10 @@ button {
     cursor: default;
 }
 
+.htp-filerow__disclosure {
+    flex: 0 0 12px;
+}
+
 .htp-filerow__status {
     flex: none;
     width: 14px;
