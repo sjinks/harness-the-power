@@ -1,6 +1,7 @@
 // Drives the real Electron shell through the DevTools protocol and checks the renderer end to end.
 // The agent runtime runs with its scripted model, so the flow is deterministic and needs no API key.
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import {
     existsSync,
     mkdirSync,
@@ -1292,6 +1293,7 @@ try {
     await press('Enter', 'Enter', 13);
     const savedSandboxChat = async () =>
         (await runtimeGet('/htp/sessions?all=1')).find(({ title }) => title === 'Check the saved chat sandbox choice');
+    const runtimeAccess = await evaluate('window.htp.bootstrap()');
     await waitFor('the chat to use its saved local override', async () => {
         const chat = await savedSandboxChat();
         if (
@@ -1301,20 +1303,14 @@ try {
             return false;
         }
         // The renderer can see agent_end just before the runtime finishes dispatch. Probe with the saved value.
-        return evaluate(`(async () => {
-                const { serverUrl, token } = await window.htp.bootstrap();
-                const response = await fetch(serverUrl + ${JSON.stringify(
-                    '/htp/sessions/' +
-                        encodeURIComponent(chat.id) +
-                        '/sandbox?workspace=' +
-                        encodeURIComponent(chat.workspacePath),
-                )}, {
-                    method: 'PUT',
-                    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ selection: null }),
-                });
-                return response.ok;
-            })()`);
+        const url = new URL(`/htp/sessions/${encodeURIComponent(chat.id)}/sandbox`, runtimeAccess.serverUrl);
+        url.searchParams.set('workspace', chat.workspacePath);
+        const response = await fetch(url, {
+            method: 'PUT',
+            headers: { Authorization: `Bearer ${runtimeAccess.token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ selection: null }),
+        });
+        return response.ok;
     });
     await selectChatSandbox(profileId);
     await waitFor(
@@ -2063,6 +2059,16 @@ try {
         );
         await click('[aria-label="Close Terminal"]');
         console.log('✓ a failed terminal load leaves chat usable and reload restores the terminal tab');
+    }
+    if (process.platform === 'linux') {
+        const exit = once(child, 'exit', { signal: AbortSignal.timeout(20_000) });
+        await evaluate('setTimeout(() => window.close(), 0); undefined');
+        const [code] = await exit;
+        const runtimeLog = readFileSync(join(profile, 'logs', 'runtime.log'), 'utf8');
+        if (code !== 0 || !runtimeLog.includes('Runtime stopped') || !runtimeLog.includes('runtime exit code=0')) {
+            throw new Error('Electron quit before the runtime completed graceful shutdown');
+        }
+        console.log('✓ closing the last window waits for graceful runtime shutdown');
     }
     await finish(0);
 } catch (error) {

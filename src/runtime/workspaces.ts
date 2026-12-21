@@ -323,6 +323,8 @@ export class WorkspaceManager {
     readonly #options: WorkspaceManagerOptions;
     readonly #open = new Map<string, OpenWorkspace>();
     readonly #opening = new Map<string, Promise<OpenWorkspace>>();
+    readonly #closing = new Map<string, Promise<void>>();
+    #shuttingDown = false;
     readonly #refreshes = new WeakMap<OpenWorkspace, Promise<boolean>>();
     #notifySessions: NodeJS.Timeout | undefined;
     #modelCatalog: CatalogModel[] = [];
@@ -505,13 +507,25 @@ export class WorkspaceManager {
         if (!built) {
             return;
         }
+        const active = built.controller.listActiveThreadRuns().filter((run) => run.resourceId === workspace.resourceId);
+        await Promise.allSettled(
+            active.map(async ({ threadId }) => {
+                const session = await built.controller.getSession(threadId);
+                await session?.abort();
+            }),
+        );
         const registry = this.#options.mastra.listAgentControllers();
         if (registry[workspace.controllerId] === built.controller) {
             Reflect.deleteProperty(registry, workspace.controllerId);
         }
         await built.controller.destroy().catch(() => undefined);
         await built.disposeChatSandboxes?.().catch(() => undefined);
-        await built.workspace?.destroy().catch(() => undefined);
+        await built.workspace?.destroy().catch((error: unknown) => {
+            this.#options.log.warn('Could not dispose workspace resources', {
+                workspacePath: workspace.path,
+                error: String(error),
+            });
+        });
         // Destroying the controller leaves its agent registered under its id, and Mastra then skips the agent of the
         // rebuilt controller, which shares that id. An agent Mastra does not know cannot use custom model gateways.
         this.#options.mastra.removeAgent(built.agent.id);
@@ -728,8 +742,10 @@ export class WorkspaceManager {
      * get a moment to finish, as they would be cut off with the process.
      */
     public async shutdown(): Promise<void> {
+        this.#shuttingDown = true;
         this.#stopMcpConfigWatch();
         this.#stopMcpToolWatch();
+        await Promise.allSettled(this.#opening.values());
         for (const threadId of this.#routingAborts.keys()) {
             this.abortRouting(threadId);
         }
@@ -752,10 +768,19 @@ export class WorkspaceManager {
                 setTimeout(resolve, SHUTDOWN_HOOK_GRACE_MS);
             }),
         ]);
-        for (const workspace of open) {
-            workspace.hooks.destroy();
-        }
-        await Promise.all(open.map((workspace) => this.#options.mcp.disconnect(workspace.path)));
+        await Promise.allSettled([
+            ...open.map(async (workspace) => {
+                if (workspace.path) {
+                    await this.close(workspace.path);
+                } else {
+                    this.#open.delete(workspace.controllerId);
+                    await this.#refreshes.get(workspace)?.catch(() => undefined);
+                    await this.#dispose(workspace);
+                    await this.#options.mcp.disconnect(workspace.path);
+                }
+            }),
+            ...this.#closing.values(),
+        ]);
     }
 
     /** After a session's first turn, replaces its placeholder title with one Mastra generates from the conversation. */
@@ -1254,7 +1279,7 @@ export class WorkspaceManager {
     }
 
     async #refresh(workspace: OpenWorkspace, options: { force?: boolean }): Promise<boolean> {
-        if (!builtIfReady(workspace) || this.#open.get(workspace.controllerId) !== workspace) {
+        if (this.#shuttingDown || !builtIfReady(workspace) || this.#open.get(workspace.controllerId) !== workspace) {
             return false;
         }
         // The folder's `.env` goes first: it can change which models have credentials, and what its servers expand to.
@@ -1372,6 +1397,12 @@ export class WorkspaceManager {
             throw new Error(`Not a folder: ${inputPath}`);
         }
         const key = keyFor(path);
+        while (this.#closing.has(key)) {
+            await this.#closing.get(key);
+        }
+        if (this.#shuttingDown) {
+            throw new RouteError('The runtime is shutting down.', 503);
+        }
         const existing = this.#open.get(key) ?? this.#opening.get(key);
         if (existing) {
             const ready = await existing;
@@ -1395,7 +1426,23 @@ export class WorkspaceManager {
     }
 
     public async close(path: string): Promise<void> {
-        await this.#opening.get(keyFor(path))?.catch(() => undefined);
+        const key = keyFor(path);
+        const existing = this.#closing.get(key);
+        if (existing) {
+            await existing;
+            return;
+        }
+        const closing = this.#close(path, key);
+        this.#closing.set(key, closing);
+        try {
+            await closing;
+        } finally {
+            this.#closing.delete(key);
+        }
+    }
+
+    async #close(path: string, key: string): Promise<void> {
+        await this.#opening.get(key)?.catch(() => undefined);
         const workspace = this.find(path);
         if (!workspace?.path) {
             return;
@@ -2385,6 +2432,9 @@ export class WorkspaceManager {
                     throw new RouteError('Session not found', 404);
                 }
                 await this.refresh(workspace);
+                if (this.#open.get(workspace.controllerId) !== workspace || this.#shuttingDown) {
+                    throw new RouteError('The workspace closed before the message could run.', 409);
+                }
                 this.#requireCurrentController(workspace, threadId);
                 await this.#withWorkspaceMutation(workspace, async () => {
                     const session = await WorkspaceManager.resume(workspace, threadId);

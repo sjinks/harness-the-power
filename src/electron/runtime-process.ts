@@ -43,6 +43,7 @@ export class RuntimeHost {
     #generation = 0;
     #restarts = 0;
     #restartTimer: NodeJS.Timeout | undefined;
+    #retiring: Promise<void> | undefined;
     #stoppedByUser = false;
     readonly #listeners = new Set<(state: RuntimeState) => void>();
 
@@ -171,17 +172,37 @@ export class RuntimeHost {
         }
         this.#child = undefined;
         this.#emit({ type: 'restarting', reason, generation: this.#generation });
-        child.postMessage({ type: 'shutdown' });
-        const killer = setTimeout(() => child.kill(), 4_000);
-        // The exit handler ignores a child that is no longer the current one, so the replacement starts from here.
-        child.once('exit', () => {
-            clearTimeout(killer);
-            this.#spawn();
+        void this.#retire(child).then(() => {
+            if (!this.#stoppedByUser) {
+                this.#spawn();
+            }
         });
     }
 
+    #retire(child: UtilityProcess): Promise<void> {
+        const retiring = new Promise<void>((resolve) => {
+            const killer = setTimeout(() => {
+                this.#logger.warn('Runtime shutdown timed out; terminating the process');
+                child.kill();
+                resolve();
+            }, 15_000);
+            child.once('exit', () => {
+                clearTimeout(killer);
+                resolve();
+            });
+            child.postMessage({ type: 'shutdown' });
+        });
+        this.#retiring = retiring;
+        void retiring.then(() => {
+            if (this.#retiring === retiring) {
+                this.#retiring = undefined;
+            }
+        });
+        return retiring;
+    }
+
     /** Stops the runtime and leaves it stopped; call `start()` to run it again. */
-    public stop(): void {
+    public async stop(): Promise<void> {
         this.#stoppedByUser = true;
         if (this.#restartTimer) {
             clearTimeout(this.#restartTimer);
@@ -190,9 +211,9 @@ export class RuntimeHost {
         const child = this.#child;
         this.#child = undefined;
         if (child) {
-            child.postMessage({ type: 'shutdown' });
-            const killer = setTimeout(() => child.kill(), 4_000);
-            child.once('exit', () => clearTimeout(killer));
+            await this.#retire(child);
+        } else {
+            await this.#retiring;
         }
     }
 }

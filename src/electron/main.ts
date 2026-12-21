@@ -593,8 +593,22 @@ app.on('second-instance', (_event, argv) => {
     }
 });
 
-// The runtime outlives the window; stop it once the whole app goes away.
-app.on('will-quit', () => runtimeHost?.stop());
+// The runtime outlives the window. Keep Electron alive while it removes workspace containers.
+let runtimeStopped = false;
+let stoppingRuntime = false;
+app.on('will-quit', (event) => {
+    if (!runtimeHost || runtimeStopped) {
+        return;
+    }
+    event.preventDefault();
+    if (!stoppingRuntime) {
+        stoppingRuntime = true;
+        void runtimeHost.stop().finally(() => {
+            runtimeStopped = true;
+            app.quit();
+        });
+    }
+});
 
 app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
