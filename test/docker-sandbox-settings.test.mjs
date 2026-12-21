@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { createWorkspaceTools } from '@mastra/core/workspace';
 import { startRuntime } from '../dist/runtime/runtime.js';
 import { SettingsStore } from '../dist/runtime/settings.js';
@@ -170,5 +171,53 @@ test(
         await assert.rejects(() => chatCommand(localChat.id), /Docker profile is unavailable/u);
         await workspaces.setChatSandbox(workspace, localChat.id, 'workspace');
         assert.equal(await chatCommand(localChat.id), join(workspacePath, 'src'));
+
+        settings.update({ dockerSandboxes: configuration });
+        await workspaces.refresh(workspace);
+        assert.equal(await chatCommand(localChat.id), '/workspace/src');
+        const beforeClose = workspace.built.workspace.sandbox.container;
+        const teardownEntered = Promise.withResolvers();
+        const finishTeardown = Promise.withResolvers();
+        const originalDestroy = workspace.built.workspace.destroy.bind(workspace.built.workspace);
+        t.mock.method(workspace.built.workspace, 'destroy', async () => {
+            teardownEntered.resolve();
+            await finishTeardown.promise;
+            await originalDestroy();
+        });
+        const closing = workspaces.close(workspacePath);
+        await teardownEntered.promise;
+        const reopening = workspaces.open(workspacePath);
+        try {
+            // A parallel open must wait for the old controller and Docker container to finish disposal.
+            assert.equal(
+                await Promise.race([
+                    reopening.then(() => 'opened'),
+                    workspaces.close(workspacePath).then(() => 'closed'),
+                    setImmediate('waiting'),
+                ]),
+                'waiting',
+            );
+        } finally {
+            finishTeardown.resolve();
+        }
+        await closing;
+        const reopened = await reopening;
+        await assert.rejects(beforeClose.inspect(), { statusCode: 404 });
+        const restored = await WorkspaceManager.resume(reopened, localChat.id);
+        const requestContext = await restored.machinery.buildRequestContext();
+        const reopenedTools = await createWorkspaceTools(restored.getWorkspace(), { requestContext });
+        assert.equal(
+            (await reopenedTools.execute_command.execute({ command: 'pwd' }, { requestContext })).trimEnd(),
+            '/workspace',
+        );
+        const workspaceContainer = reopened.built.workspace.sandbox.container;
+        await workspaces.setChatSandbox(reopened, localChat.id, profile.id);
+        const chatContext = await restored.machinery.buildRequestContext();
+        await reopenedTools.execute_command.execute({ command: 'pwd' }, { requestContext: chatContext });
+        const override = await restored.getWorkspace().resolveSandbox({ requestContext: chatContext });
+        const overrideContainer = override.container;
+        await runtime.shutdown();
+        await assert.rejects(workspaceContainer.inspect(), { statusCode: 404 });
+        await assert.rejects(overrideContainer.inspect(), { statusCode: 404 });
     },
 );

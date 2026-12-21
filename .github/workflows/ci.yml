@@ -45,7 +45,9 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - name: Install dependencies
-        run: npm ci
+        run: |
+          mkdir -p .ci-logs
+          npm ci 2>&1 | tee .ci-logs/${{ matrix.id }}-install.log
       - name: Build runtime imports for ESLint
         if: matrix.id == 'lint'
         run: npm run build:node
