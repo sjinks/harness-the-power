@@ -309,6 +309,8 @@ export interface SessionSummary {
     selection?: ModelSelection;
     routingDecision?: ModelRouterDecision;
     reasoning?: ReasoningSelection;
+    /** Null selects host execution. Omitted inherits the workspace's sandbox. */
+    sandboxProfileId?: string | null;
     daybreakModelId?: string;
     createdAt: string;
     updatedAt: string;
@@ -322,6 +324,7 @@ export interface CreateSessionRequest {
     selection?: ModelSelection;
     reasoning?: ReasoningSelection;
     permissions?: PermissionPreset;
+    sandboxProfileId?: string | null;
 }
 
 export type PermissionPreset = 'manual' | 'allow-all';
@@ -504,6 +507,7 @@ export interface QueuedMessage {
 }
 
 export interface AppSettings extends ExecutionSettings {
+    dockerSandboxes?: import('./docker-sandboxes.js').DockerSandboxSettings;
     terminalIgnoreBracketedPasteMode?: boolean;
     terminalDefaultShell?: string;
     terminalInheritEnvironment?: boolean;

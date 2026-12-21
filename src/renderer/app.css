@@ -2882,7 +2882,8 @@ button {
 }
 
 .htp-telegram-fields,
-.htp-a2a-fields {
+.htp-a2a-fields,
+.htp-sandbox-fields {
     display: grid;
     gap: var(--space-sm);
     margin: 0;
@@ -2891,9 +2892,50 @@ button {
     border: 0;
 }
 
-:is(.htp-telegram-fields, .htp-a2a-fields) > label:not(.cyber-checkbox) {
+:is(.htp-telegram-fields, .htp-a2a-fields, .htp-sandbox-fields) > label:not(.cyber-checkbox),
+:is(.htp-sandbox-mount, .htp-sandbox-limits) > label:has(input:not([type='checkbox'])) {
     display: grid;
     gap: var(--space-2xs);
+}
+
+.htp-sandbox-fields {
+    min-inline-size: 0;
+}
+
+.htp-sandbox-fields :is(input:not([type='checkbox']), select, textarea) {
+    inline-size: 100%;
+    min-inline-size: 0;
+}
+
+.htp-sandbox-fields legend {
+    margin-block: var(--space-sm);
+    padding: 0;
+    font-weight: 600;
+}
+
+.htp-sandbox-mount,
+.htp-sandbox-limits {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+    align-items: center;
+    gap: var(--space-xs);
+}
+
+.htp-sandbox-mount {
+    padding-block-end: var(--space-sm);
+    border-block-end: 1px solid var(--htp-line);
+}
+
+.htp-sandbox-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-xs);
+}
+
+.htp-sandbox-assignments {
+    margin-block: var(--space-sm);
+    overflow-wrap: anywhere;
 }
 
 .htp-a2a-settings {

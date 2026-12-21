@@ -1234,6 +1234,106 @@ try {
         '✓ code mode: switched on in Settings, listed in the Tools tab, and a session runs a program that combines the reading tools',
     );
 
+    await click('[role=tab]', 'Sandboxes');
+    const sandboxPanel = 'document.querySelector("[role=tabpanel]:not([hidden])")';
+    const sandboxControl = (label) =>
+        `[...${sandboxPanel}.querySelectorAll('label')].find((label) => label.firstChild.textContent.trim() === ${JSON.stringify(label)})?.querySelector('input, select')`;
+    const sandboxName = sandboxControl('Name');
+    const sandboxProfile = sandboxControl('Profile');
+    const sandboxExecution = sandboxControl('Command execution');
+    const sandboxWorkspace = sandboxControl('Workspace');
+    const assignmentTable = `${sandboxPanel}.querySelector('table[aria-label="Current sandbox assignments"]')`;
+    const deleteSandbox = `[...${sandboxPanel}.querySelectorAll('button')].find((button) => button.textContent === 'Delete profile')`;
+    await waitFor('the Docker sandbox settings', () => evaluate(`Boolean(${sandboxName})`));
+    await evaluate(`${sandboxName}.focus()`);
+    await type('Smoke Docker profile');
+    await click('[role=tabpanel]:not([hidden]) button', 'Create profile');
+    const profileId = await waitFor('the saved Docker profile', () =>
+        evaluate(
+            `[...${sandboxProfile}.options].find((option) => option.textContent === 'Smoke Docker profile')?.value`,
+        ),
+    );
+    const assignSandbox = (value) =>
+        evaluate(`{
+            const select = ${sandboxExecution};
+            select.value = ${JSON.stringify(value)};
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        }`);
+    await assignSandbox(profileId);
+    await waitFor('the saved workspace sandbox assignment', () =>
+        evaluate(
+            `${sandboxExecution}.value === ${JSON.stringify(profileId)} && !${sandboxExecution}.matches(':disabled') &&
+                ${deleteSandbox}?.disabled && ${assignmentTable}?.querySelector('th[scope="row"]')?.textContent === ${sandboxWorkspace}.value &&
+                ${assignmentTable}?.querySelector('td')?.textContent === 'Smoke Docker profile'`,
+        ),
+    );
+    await click('table[aria-label="Current sandbox assignments"] button', 'Remove');
+    await waitFor('the workspace to return to local execution', () =>
+        evaluate(
+            `${sandboxExecution}.value === '' && !${sandboxExecution}.matches(':disabled') &&
+                ${deleteSandbox}?.disabled === false && !${assignmentTable}`,
+        ),
+    );
+    console.log('✓ Sandboxes: created a Docker profile, assigned it to the workspace, and restored local execution');
+
+    await click('.htp-new-session');
+    const chatSandbox =
+        'document.querySelector(\'.htp-main__pane:not([hidden]) .htp-composer select[aria-label="Chat sandbox"]\')';
+    const selectChatSandbox = (value) =>
+        evaluate(`{
+            const select = ${chatSandbox};
+            select.value = ${JSON.stringify(value)};
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        }`);
+    await waitFor('the new chat sandbox picker', () => evaluate(`${chatSandbox}?.value === 'workspace'`));
+    await selectChatSandbox('local');
+    await evaluate("document.querySelector('.htp-composer__input').focus()");
+    await type('Check the saved chat sandbox choice');
+    await press('Enter', 'Enter', 13);
+    const savedSandboxChat = async () =>
+        (await runtimeGet('/htp/sessions?all=1')).find(({ title }) => title === 'Check the saved chat sandbox choice');
+    await waitFor('the chat to use its saved local override', async () => {
+        const chat = await savedSandboxChat();
+        if (
+            chat?.sandboxProfileId !== null ||
+            !(await evaluate(`${chatSandbox}?.value === 'local' && !${chatSandbox}.disabled`))
+        ) {
+            return false;
+        }
+        // The renderer can see agent_end just before the runtime finishes dispatch. Probe with the saved value.
+        return evaluate(`(async () => {
+                const { serverUrl, token } = await window.htp.bootstrap();
+                const response = await fetch(serverUrl + ${JSON.stringify(
+                    '/htp/sessions/' +
+                        encodeURIComponent(chat.id) +
+                        '/sandbox?workspace=' +
+                        encodeURIComponent(chat.workspacePath),
+                )}, {
+                    method: 'PUT',
+                    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ selection: null }),
+                });
+                return response.ok;
+            })()`);
+    });
+    await selectChatSandbox(profileId);
+    await waitFor(
+        'the saved Docker override',
+        async () =>
+            (await savedSandboxChat())?.sandboxProfileId === profileId &&
+            (await evaluate(`${chatSandbox}?.value === ${JSON.stringify(profileId)} && !${chatSandbox}.disabled`)),
+    );
+    await selectChatSandbox('workspace');
+    await waitFor('the chat to inherit its workspace default', async () => {
+        const chat = await savedSandboxChat();
+        return (
+            chat &&
+            chat.sandboxProfileId === undefined &&
+            (await evaluate(`${chatSandbox}?.value === 'workspace' && !${chatSandbox}.disabled`))
+        );
+    });
+    console.log('✓ Chat sandboxes: set the draft override, changed it in chat, and restored inheritance');
+
     // Plan mode: the plan is written to a file, reviewed in the conversation, and approval carries it out in Agent mode.
     await click('.htp-new-session');
     await waitFor('the welcome screen before planning', async () => (await text()).includes("what's the move"));

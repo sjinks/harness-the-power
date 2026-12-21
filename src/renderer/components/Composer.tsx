@@ -149,6 +149,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const [dismissed, setDismissed] = useState(false);
     const [savingReasoning, setSavingReasoning] = useState(false);
     const [savingSelection, setSavingSelection] = useState(false);
+    const [savingSandbox, setSavingSandbox] = useState(false);
     const textarea = useRef<HTMLTextAreaElement>(null);
     const running = session?.view.running === true || session?.view.submitting === true;
     const threadId = session?.connection.threadId;
@@ -162,6 +163,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         submitting ||
         savingReasoning ||
         savingSelection ||
+        savingSandbox ||
         running ||
         session?.view.status === 'connecting';
     const commandProgress = threadId && state.commandProgress.get(threadId);
@@ -173,6 +175,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         collectingContext ||
         savingReasoning ||
         savingSelection ||
+        savingSandbox ||
         (session?.view.submitting ?? false) ||
         session?.view.status === 'connecting';
 
@@ -236,6 +239,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             app.state.composerSubmissions.has(scope) ||
             savingReasoning ||
             savingSelection ||
+            savingSandbox ||
             session?.view.submitting ||
             (threadId && app.state.commandProgress.has(threadId)) ||
             session?.view.status === 'connecting' ||
@@ -516,6 +520,31 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const defaultPermissions = state.settings?.permissionPreset ?? 'manual';
     const permissions = session ? presetOf(session.view) : (draft.permissions ?? defaultPermissions);
     const workspace = state.workspaces.find((candidate) => candidate.path === workspacePath);
+    const sandboxSettings = state.settings?.dockerSandboxes;
+    const sandboxProfiles = sandboxSettings?.profiles ?? [];
+    const sandboxProfileId = session ? summary?.sandboxProfileId : draft.sandboxProfileId;
+    const defaultSandboxId = sandboxSettings?.assignments.find(
+        (entry) => entry.workspacePath === workspacePath,
+    )?.profileId;
+    const defaultSandboxName = sandboxProfiles.find(({ id }) => id === defaultSandboxId)?.name ?? 'Local (host)';
+    const selectSandbox = async (value: string): Promise<void> => {
+        if (!workspacePath || pickerDisabled || isSessionActionPending()) {
+            return;
+        }
+        const selection = value === 'local' ? null : value;
+        if (!session) {
+            app.updateDraft({ sandboxProfileId: selection === 'workspace' ? undefined : selection });
+            return;
+        }
+        setSavingSandbox(true);
+        try {
+            await app.setChatSandbox(session.connection.threadId, workspacePath, selection);
+        } catch (error) {
+            app.fail(error, 'Changing the chat sandbox');
+        } finally {
+            setSavingSandbox(false);
+        }
+    };
 
     const workspaceMenu = (
         <Dropdown
@@ -723,6 +752,31 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                         }
                     }}
                 />
+                {workspacePath && (sandboxProfiles.length > 0 || sandboxProfileId !== undefined) && (
+                    <select
+                        aria-label="Chat sandbox"
+                        title="Chat sandbox"
+                        className="cyber-select cyber-select--sm"
+                        disabled={pickerDisabled}
+                        value={sandboxProfileId === null ? 'local' : (sandboxProfileId ?? 'workspace')}
+                        onChange={(event) => {
+                            void selectSandbox(event.target.value);
+                        }}
+                    >
+                        <option value="workspace">Workspace default ({defaultSandboxName})</option>
+                        <option value="local">Local (host)</option>
+                        {sandboxProfileId && !sandboxProfiles.some(({ id }) => id === sandboxProfileId) && (
+                            <option value={sandboxProfileId} disabled>
+                                Unavailable Docker profile
+                            </option>
+                        )}
+                        {sandboxProfiles.map(({ id, name }) => (
+                            <option value={id} key={id}>
+                                {name}
+                            </option>
+                        ))}
+                    </select>
+                )}
                 <ComposerFileContext
                     key={scope}
                     app={app}

@@ -15,7 +15,13 @@ import type { MastraModelGatewayInterface } from '@mastra/core/llm';
 import { RequestContext } from '@mastra/core/request-context';
 import { mergeWorkspaceSkills, resolveAgentSkills } from '@mastra/core/skills';
 import { createCodingAgent } from '@mastra/core/coding-agent';
-import { type CustomLSPServer, LocalSandbox, Workspace, createWorkspaceTools } from '@mastra/core/workspace';
+import {
+    type CustomLSPServer,
+    LocalSandbox,
+    Workspace,
+    type WorkspaceConfig,
+    createWorkspaceTools,
+} from '@mastra/core/workspace';
 import { z } from 'zod';
 import type { InputProcessor, OutputProcessor } from '@mastra/core/processors';
 import type { AgentInfo, ExternalFolderGrant, ModelInfo } from '../shared/protocol.js';
@@ -74,6 +80,8 @@ import { disabledRequestTools } from './request-tools.js';
 import { SUBAGENT_USAGE, addModelUsage, subagentUsage } from './token-usage.js';
 import { firstNonEmpty } from './util.js';
 import { WorkspaceFilesystem } from './workspace-filesystem.js';
+import { CHAT_SANDBOX_SETTING, createDockerSandbox } from './docker-sandboxes.js';
+import { DOCKER_WORKSPACE_DIRECTORY, type DockerSandboxProfile } from '../shared/docker-sandboxes.js';
 import {
     CODE_MODE_TOOLS,
     EXPLORER_SUBAGENT_ID,
@@ -96,20 +104,32 @@ export interface HarnessState {
  * its hooks, on the same tool without them.
  */
 class HookWorkspace extends Workspace {
-    #plain = false;
+    // Mastra resolves dynamic providers on a workspace proxy during a tool call.
+    private plain = false;
+
+    public constructor(
+        config: WorkspaceConfig,
+        private readonly sharedLsp?: Workspace,
+    ) {
+        super(config);
+    }
+
+    public override get lsp() {
+        return this.sharedLsp?.lsp ?? super.lsp;
+    }
 
     public override getToolsConfig() {
         const config = super.getToolsConfig();
-        return config && this.#plain ? { ...config, hooks: undefined } : config;
+        return config && this.plain ? { ...config, hooks: undefined } : config;
     }
 
     /** The workspace tools without the hooks. */
     public async plainTools(): Promise<Record<string, { execute?: Execute } | undefined>> {
-        this.#plain = true;
+        this.plain = true;
         try {
             return await createWorkspaceTools(this, { workspace: this });
         } finally {
-            this.#plain = false;
+            this.plain = false;
         }
     }
 }
@@ -121,6 +141,7 @@ interface ControllerSession {
 
 interface ControllerLink {
     session?: ControllerSession;
+    threadId?: string;
     getThreadSetting?: (key: string) => Promise<unknown>;
 }
 
@@ -137,6 +158,8 @@ export interface ControllerInputs {
     controllerId: string;
     workspacePath?: string;
     workspaceName: string;
+    dockerSandbox?: DockerSandboxProfile;
+    sandboxProfiles?: readonly DockerSandboxProfile[];
     gitCoAuthor: () => string;
     systemPrompt: () => string | null;
     systemPromptSettings?: () => Pick<
@@ -189,6 +212,8 @@ export interface BuiltController {
     agent: ReturnType<typeof createCodingAgent>;
     progress: GoalProgress;
     workspace?: Workspace;
+    releaseChatSandbox?: (threadId: string) => Promise<void>;
+    disposeChatSandboxes?: () => Promise<void>;
     /** Has the Code Mode tools read the tools their programs may call. Call it once the controller is built. */
     prepareCodeMode: () => Promise<boolean>;
     /** The model used when a session names none: the one new sessions start with. Call it whenever the model catalog changes. */
@@ -646,13 +671,25 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     // A subagent's call of a workspace tool runs on the tool without the hooks, with the hooks around it, as a call
     // from a Code Mode program does.
     let hookWorkspace: HookWorkspace | undefined;
+    let chatWorkspace: HookWorkspace | undefined;
+    const chatSandboxes = new Map<string, LocalSandbox | ReturnType<typeof createDockerSandbox>>();
+    const releaseChatSandbox = async (threadId: string): Promise<void> => {
+        const sandbox = chatSandboxes.get(threadId);
+        chatSandboxes.delete(threadId);
+        if (sandbox && sandbox.status !== 'pending') {
+            await sandbox._destroy().catch(() => inputs.log.warn('Could not remove chat sandbox', { threadId }));
+        }
+    };
     let plainTools: Promise<ToolsInput> | undefined;
     /** The workspace's tools without the hooks, and the diagnostics tool; read once. */
     const plainToolsOf = (): Promise<ToolsInput> => {
-        plainTools ??= (async () => ({
-            ...(hookWorkspace ? await hookWorkspace.plainTools().catch(() => ({})) : {}),
-            ...(workspacePath ? { [TOOL.lspDiagnostics]: createLspDiagnosticsTool(workspacePath) } : {}),
-        }))();
+        plainTools ??= (async () => {
+            const toolWorkspace = chatWorkspace ?? hookWorkspace;
+            return {
+                ...(await toolWorkspace?.plainTools().catch(() => ({}))),
+                ...(workspacePath ? { [TOOL.lspDiagnostics]: createLspDiagnosticsTool(workspacePath) } : {}),
+            };
+        })();
         return plainTools;
     };
     inputs.hooks.setRawTool(async (toolName) => {
@@ -663,16 +700,28 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const handoffTool =
         inputs.offerHandoff && createHandoffTool(modes, inputs.subagentModels ?? (async () => []), inputs.offerHandoff);
     if (workspacePath) {
-        hookWorkspace = new HookWorkspace({
+        const local = () =>
+            new LocalSandbox({ workingDirectory: workspacePath, env: sandboxEnvironment(), timeout: 600_000 });
+        const defaultSandbox = inputs.dockerSandbox
+            ? createDockerSandbox(workspacePath, inputs.dockerSandbox)
+            : local();
+        const workspaceConfig = {
             id: `ws:${inputs.controllerId}`,
             name: inputs.workspaceName,
-            filesystem: new WorkspaceFilesystem(workspacePath, inputs.externalFolders),
-            sandbox: new LocalSandbox({ workingDirectory: workspacePath, env: sandboxEnvironment(), timeout: 600_000 }),
             skills: customizations.skills
                 .filter((skill) => skill.scope === 'workspace' && !skill.disabledByUser && !skill.error)
                 .map((skill) => relative(workspacePath, join(skill.path, 'SKILL.md'))),
             checkSkillFileMtime: true,
             tools: { ...workspaceToolsConfig(), ...inputs.hooks.workspaceToolConfig() },
+        };
+        hookWorkspace = new HookWorkspace({
+            ...workspaceConfig,
+            filesystem: new WorkspaceFilesystem(
+                workspacePath,
+                inputs.externalFolders,
+                inputs.dockerSandbox && DOCKER_WORKSPACE_DIRECTORY,
+            ),
+            sandbox: defaultSandbox,
             ...(inputs.lsp
                 ? {
                       lsp: {
@@ -687,6 +736,38 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                   }
                 : {}),
         });
+        if (inputs.sandboxProfiles) {
+            const profiles = inputs.sandboxProfiles;
+            chatWorkspace = new HookWorkspace(
+                {
+                    ...workspaceConfig,
+                    filesystem: new WorkspaceFilesystem(workspacePath, inputs.externalFolders),
+                    sandbox: async ({ requestContext }) => {
+                        const source = controllerOf(requestContext);
+                        if (!source?.threadId || !source.getThreadSetting) {
+                            return defaultSandbox;
+                        }
+                        const selection = await source.getThreadSetting(CHAT_SANDBOX_SETTING);
+                        if (selection === undefined || selection === 'workspace') {
+                            return defaultSandbox;
+                        }
+                        const existing = chatSandboxes.get(source.threadId);
+                        if (existing) {
+                            return existing;
+                        }
+                        const profile = profiles.find(({ id }) => id === selection);
+                        if (selection !== null && !profile) {
+                            throw new Error('This chat’s Docker profile is unavailable. Choose an available sandbox.');
+                        }
+                        const sandbox = profile ? createDockerSandbox(workspacePath, profile) : local();
+                        chatSandboxes.set(source.threadId, sandbox);
+                        return sandbox;
+                    },
+                    instructions: { dynamicSandbox: 'resolve' },
+                },
+                hookWorkspace,
+            );
+        }
     }
     const workspace: Workspace | undefined = hookWorkspace;
 
@@ -1022,7 +1103,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         modelId?.startsWith(SESSION_MODEL_PREFIX) ? sessionModel(requestContext) : modelId;
     const nestedHost: NestedSubagentHost = {
         controllerTools: () => Object.fromEntries(inputs.hooks.patchTools(controllerTools)) as ToolsInput,
-        workspace: () => workspace,
+        workspace: () => chatWorkspace ?? workspace,
         userSkillDirs,
         mastra: () => agent.getMastraInstance(),
         modelId: (definition, requestContext) => subagentModel(definition.defaultModelId, requestContext),
@@ -1100,7 +1181,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         maxSteps: NATIVE_EXECUTION_MAX_STEPS,
         storage: inputs.storage,
         memory: ({ requestContext }) => inputs.memory.forModel(sessionModel(requestContext)),
-        workspace,
+        workspace: chatWorkspace ?? workspace,
         modes,
         defaultModeId: 'build',
         // Subagents run the controller's tools without the processor, so those carry the hooks for that path. With
@@ -1165,6 +1246,16 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         agent,
         progress,
         workspace,
+        releaseChatSandbox: chatWorkspace && releaseChatSandbox,
+        disposeChatSandboxes: chatWorkspace
+            ? async () => {
+                  try {
+                      await chatWorkspace.destroy();
+                  } finally {
+                      await Promise.all([...chatSandboxes.keys()].map(releaseChatSandbox));
+                  }
+              }
+            : undefined,
         prepareCodeMode: codeMode.prepare,
         modes,
         setDefaultModel: (modelId) => {
