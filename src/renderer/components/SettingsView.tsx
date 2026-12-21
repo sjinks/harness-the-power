@@ -1460,7 +1460,7 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
             </SettingsPanel>
             <SettingsPanel id={`${tabsId}-interface`} active={activeTab === 'interface'}>
                 <Section title="Appearance">
-                    <Row label="Theme" hint="Cybercore accent colors.">
+                    <Row label="Theme">
                         <div className="cyber-tabs cyber-tabs--pills htp-pills" role="tablist">
                             {THEMES.map((option) => (
                                 <button
@@ -1517,10 +1517,7 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                             }
                         />
                     </Row>
-                    <Row
-                        label="Copy on selection"
-                        hint="Automatically copy nonempty terminal selections to the clipboard."
-                    >
+                    <Row label="Copy on selection">
                         <input
                             type="checkbox"
                             aria-label="Copy on selection"

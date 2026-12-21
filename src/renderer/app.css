@@ -2312,20 +2312,6 @@ button {
     margin: 0;
 }
 
-.htp-welcome__mark {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 88px;
-    height: 88px;
-    margin-bottom: var(--space-lg);
-    color: var(--htp-accent-500);
-    border: 1px solid var(--htp-accent-700);
-    background: color-mix(in srgb, var(--htp-accent-500) 6%, transparent);
-    clip-path: polygon(0 0, calc(100% - 18px) 0, 100% 18px, 100% 100%, 18px 100%, 0 calc(100% - 18px));
-    filter: drop-shadow(0 0 16px color-mix(in srgb, var(--htp-accent-500) 40%, transparent));
-}
-
 .htp-welcome__title {
     margin: 0 0 var(--space-xl);
     font-family: var(--font-display);

@@ -48,9 +48,6 @@ export interface FileContextSnapshot {
     bytes: number;
 }
 
-export const FILE_CONTEXT_POLICY =
-    'Secure collection currently requires Linux with /proc mounted. Folders include nested UTF-8 text files. Git-ignored paths (in Git workspaces), .git, node_modules, dist, build and coverage are excluded. Symlinks, binary and invalid UTF-8 files are reported, not followed. Maximum: 100 files, 256 KiB per file, 1 MiB total, 5,000 scanned entries, depth 32. No content is truncated. Snapshots are taken when added and sent verbatim.';
-
 export function withFileContext(prompt: string, snapshot?: FileContextSnapshot): string {
     if (!snapshot || (snapshot.images?.length && !snapshot.files.length && !snapshot.attachments?.length)) {
         return prompt;

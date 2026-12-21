@@ -34,14 +34,11 @@ export function StatusBar({ app, state }: { readonly app: AppController; readonl
                     <Spinner size={12} /> {state.busy}
                 </span>
             )}
-            <span className="htp-statusbar__item" title={`${usable.length} models have credentials or need none`}>
+            <span
+                className="htp-statusbar__item"
+                title={`${usable.length} available models · ${cloud} cloud providers · ${local}`}
+            >
                 <Icon name="chip" size={13} /> {usable.length} models
-            </span>
-            <span className="htp-statusbar__item" title="Providers with an API key in the environment">
-                <Icon name="key" size={13} /> {cloud} provider{cloud === 1 ? '' : 's'}
-            </span>
-            <span className="htp-statusbar__item" title="Local models through Ollama">
-                <Icon name="cpu" size={13} /> {local}
             </span>
             <span className="htp-grow" />
             <button

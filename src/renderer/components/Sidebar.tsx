@@ -484,7 +484,7 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                     </section>
                 )}
                 {state.sessions.length === 0 && state.phase === 'ready' && (
-                    <div className="htp-sidebar__empty">No sessions yet. Start one with “New session”.</div>
+                    <div className="htp-sidebar__empty">No sessions yet.</div>
                 )}
             </div>
             <div className="htp-sidebar__footer">

@@ -353,13 +353,6 @@ export function AutomationsView({ app }: { readonly app: AppController }): React
                         <div className="htp-empty">
                             <Icon name="calendar" size={28} />
                             <p>No automations yet.</p>
-                            <button
-                                type="button"
-                                className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                                onClick={() => setCreating(true)}
-                            >
-                                <Icon name="plus" size={14} /> Create the first one
-                            </button>
                         </div>
                     )
                 )}
