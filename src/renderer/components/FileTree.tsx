@@ -141,6 +141,10 @@ function entryIcon(entry: FileEntryInfo): string {
         : 'file';
 }
 
+function treeIndent(depth: number): { paddingInlineStart: number } {
+    return { paddingInlineStart: 8 + depth * 12 };
+}
+
 function Directory({
     app,
     path,
@@ -186,7 +190,8 @@ function Directory({
             cancelled = true;
         };
     }, [app, path, open, revision]);
-    const padding = { paddingInlineStart: 8 + depth * 12 };
+    const padding = treeIndent(depth);
+    const childPadding = treeIndent(depth + 1);
     const target: FileTarget = { path, workspacePath, type: 'directory' };
     const renaming = renameTarget?.path === path;
     return (
@@ -215,7 +220,11 @@ function Directory({
                     }
                 }}
             >
-                <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} className="htp-text-muted" />
+                <Icon
+                    name={open ? 'chevron-down' : 'chevron-right'}
+                    size={12}
+                    className="htp-text-muted htp-filerow__disclosure"
+                />
                 <Icon name={open ? 'folder-open' : 'folder'} size={15} />
                 {renaming ? (
                     <InlineRename app={app} target={renameTarget} name={name} finish={finishRename} />
@@ -276,8 +285,9 @@ function Directory({
                                 key={entry.name}
                                 role="treeitem"
                                 className="htp-filerow htp-filerow--entry"
-                                style={{ paddingInlineStart: 22 + depth * 12 }}
+                                style={childPadding}
                             >
+                                <span className="htp-filerow__disclosure" aria-hidden="true" />
                                 <Icon name={entryIcon(entry)} size={15} />
                                 <InlineRename app={app} target={renameTarget} name={entry.name} finish={finishRename} />
                             </div>
@@ -290,7 +300,7 @@ function Directory({
                             role="treeitem"
                             data-file-path={entryPath}
                             className="htp-filerow htp-filerow--entry"
-                            style={{ paddingInlineStart: 22 + depth * 12 }}
+                            style={childPadding}
                             title={entryPath}
                             onContextMenu={(event) => pointerMenu(event, file, openMenu)}
                             onKeyDown={(event) => {
@@ -300,6 +310,7 @@ function Directory({
                                 void app.openFile(entryPath, workspacePath, relativeFilePath(workspacePath, entryPath));
                             }}
                         >
+                            <span className="htp-filerow__disclosure" aria-hidden="true" />
                             <Icon name={entryIcon(entry)} size={15} />
                             <span className="htp-filerow__name">{entry.name}</span>
                         </button>
