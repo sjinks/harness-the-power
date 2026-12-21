@@ -238,6 +238,10 @@ checks opened file types before bounded reads. Renaming a selected directory can
 symlink target. The configured workspace root's ancestors and mount namespace remain trusted; hard-linked files
 are treated as workspace files, not as a separate origin boundary.
 
+Text attachments are limited to 100 files, 256 KiB per file, and 1 MiB of text per message. Workspace folder
+collection scans up to 5,000 entries and 32 levels. It skips Git-ignored paths and common generated directories
+and reports any excluded files.
+
 ## Configuration it reads
 
 On Linux, the app profile is `~/.config/harness-the-power/`, or `$XDG_CONFIG_HOME/harness-the-power/` when set.

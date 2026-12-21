@@ -99,9 +99,6 @@ function Welcome({ app, state }: { readonly app: AppController; readonly state: 
     return (
         <div className="htp-welcome">
             <div className="htp-welcome__inner">
-                <div className="htp-welcome__mark" aria-hidden="true">
-                    <Icon name="circuit" size={44} />
-                </div>
                 <h1 className="htp-welcome__title">What&apos;s the move, {state.runtime?.userName ?? 'there'}?</h1>
                 <Composer app={app} placeholder="Pitch your idea" autoFocus={state.focusWelcomeComposer !== false} />
                 {recent.length > 0 && (

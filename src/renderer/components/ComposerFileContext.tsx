@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FILE_CONTEXT_POLICY, type FileContextSnapshot } from '../../shared/file-context';
+import type { FileContextSnapshot } from '../../shared/file-context';
 import type { FileEntryInfo } from '../../shared/protocol';
 import {
     beginContextCollection,
@@ -248,6 +248,8 @@ export function ComposerFileContext({
     readonly pending: boolean;
 }): React.ReactNode {
     const [open, setOpen] = useState(false);
+    const folderFiles = snapshot?.files.filter((file) => !snapshot.selections.includes(file.path)) ?? [];
+    const exclusions = snapshot?.excluded ?? [];
     const fileInput = useRef<HTMLInputElement>(null);
     const attachFiles = async (files: File[]): Promise<void> => {
         if (!files.length) {
@@ -384,37 +386,31 @@ export function ComposerFileContext({
                             </button>
                         </span>
                     ))}
-                    <span>
-                        {snapshot.files.length + (snapshot.attachments?.length ?? 0) + (snapshot.images?.length ?? 0)}{' '}
-                        files{snapshot.bytes > 0 ? ` · ${snapshot.bytes.toLocaleString()} text bytes` : ''} · captured{' '}
-                        {new Date(snapshot.capturedAt).toLocaleTimeString()}
-                    </span>
-                    <details>
-                        <summary>Review context ({snapshot.excluded.length} exclusions)</summary>
-                        {snapshot.selections.length > 0 && <p>{FILE_CONTEXT_POLICY}</p>}
-                        <ul>
-                            {snapshot.files.map((file) => (
-                                <li key={file.path}>
-                                    {file.path}: {file.bytes} bytes
-                                </li>
-                            ))}
-                            {snapshot.attachments?.map((file, index) => (
-                                <li key={`local-${index}`}>
-                                    {file.name}: {file.bytes} bytes
-                                </li>
-                            ))}
-                            {snapshot.images?.map((image, index) => (
-                                <li key={`image-${index}`}>{image.filename}</li>
-                            ))}
-                        </ul>
-                        <ul>
-                            {snapshot.excluded.map((entry) => (
-                                <li key={entry.path}>
-                                    {entry.path}: {entry.reason}
-                                </li>
-                            ))}
-                        </ul>
-                    </details>
+                    {(folderFiles.length > 0 || exclusions.length > 0) && (
+                        <details>
+                            <summary>
+                                {folderFiles.length > 0 && 'Folder contents'}
+                                {folderFiles.length > 0 && exclusions.length > 0 && ' · '}
+                                {exclusions.length > 0 && `${exclusions.length} skipped`}
+                            </summary>
+                            {folderFiles.length > 0 && (
+                                <ul>
+                                    {folderFiles.map((file) => (
+                                        <li key={file.path}>{file.path}</li>
+                                    ))}
+                                </ul>
+                            )}
+                            {exclusions.length > 0 && (
+                                <ul>
+                                    {exclusions.map((entry) => (
+                                        <li key={entry.path}>
+                                            {entry.path}: {entry.reason}
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </details>
+                    )}
                 </>
             )}
             {open && workspacePath && (

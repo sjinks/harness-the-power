@@ -1112,10 +1112,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                     )}
                 </Dropdown>
             </header>
-            <p className="htp-view__intro">
-                Edit Harness the Power, Copilot, Claude and Codex customizations here. Changes apply on the agent's next
-                turn.
-            </p>
+            <p className="htp-view__intro">Changes apply on the agent’s next turn.</p>
             <div className="cyber-tabs htp-sections" role="tablist" aria-label="Customization types">
                 {SECTIONS.map((entry) => (
                     <button

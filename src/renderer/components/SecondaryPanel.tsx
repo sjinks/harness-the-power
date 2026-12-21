@@ -76,13 +76,15 @@ function ChangesView({
                 ) : (
                     workspacePath && <span className="htp-panel__caption">Session changes</span>
                 )}
-                <IconButton
-                    icon="refresh"
-                    label="Refresh changes"
-                    onClick={() => {
-                        void app.refreshGit(workspacePath);
-                    }}
-                />
+                {workspacePath && (
+                    <IconButton
+                        icon="refresh"
+                        label="Refresh changes"
+                        onClick={() => {
+                            void app.refreshGit(workspacePath);
+                        }}
+                    />
+                )}
             </div>
             {!workspacePath && <p className="htp-panel__note">Open a workspace to see its changes.</p>}
             {workspacePath && !isRepo && (

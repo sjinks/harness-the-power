@@ -158,9 +158,11 @@ async function run() {
             choose('nested').click();
             button('Add context').click();
             await wait(() => document.querySelectorAll('.htp-context-chip').length === 2);
+            check(document.querySelector('.htp-composer-files details')?.textContent.includes('nested/b.txt'), 'folder details must show nested files');
             check(input.value === 'Explain these sources', 'context changed editable prompt');
             document.querySelector('[aria-label="Remove context nested"]').click();
             await wait(() => document.querySelectorAll('.htp-context-chip').length === 1);
+            check(!document.querySelector('.htp-composer-files details'), 'a direct file must not repeat in a details list');
             await open();
             choose('nested').click();
             fixture.failCollect = true;
