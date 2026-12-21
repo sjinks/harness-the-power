@@ -142,6 +142,7 @@ interface ControllerSession {
 interface ControllerLink {
     session?: ControllerSession;
     threadId?: string;
+    sandboxThreadId?: string;
     getThreadSetting?: (key: string) => Promise<unknown>;
 }
 
@@ -744,14 +745,15 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                     filesystem: new WorkspaceFilesystem(workspacePath, inputs.externalFolders),
                     sandbox: async ({ requestContext }) => {
                         const source = controllerOf(requestContext);
-                        if (!source?.threadId || !source.getThreadSetting) {
+                        const threadId = source?.sandboxThreadId ?? source?.threadId;
+                        if (!threadId || !source?.getThreadSetting) {
                             return defaultSandbox;
                         }
                         const selection = await source.getThreadSetting(CHAT_SANDBOX_SETTING);
                         if (selection === undefined || selection === 'workspace') {
                             return defaultSandbox;
                         }
-                        const existing = chatSandboxes.get(source.threadId);
+                        const existing = chatSandboxes.get(threadId);
                         if (existing) {
                             return existing;
                         }
@@ -760,7 +762,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                             throw new Error('This chat’s Docker profile is unavailable. Choose an available sandbox.');
                         }
                         const sandbox = profile ? createDockerSandbox(workspacePath, profile) : local();
-                        chatSandboxes.set(source.threadId, sandbox);
+                        chatSandboxes.set(threadId, sandbox);
                         return sandbox;
                     },
                     instructions: { dynamicSandbox: 'resolve' },

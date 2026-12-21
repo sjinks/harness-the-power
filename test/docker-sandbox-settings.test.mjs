@@ -147,6 +147,8 @@ test(
             requestContext: await nativeSession.machinery.buildRequestContext(),
         });
         assert.equal(chatDocker.status, 'pending');
+        await nativeSession.sendMessage({ content: '[mock:generic-command]', untilIdle: true });
+        assert.equal(chatDocker.status, 'running', 'a fresh subagent command starts the chat-owned Docker sandbox');
         await nativeSession.sendMessage({ content: '[mock:command]', untilIdle: true });
         assert.equal((await chatDocker.container.inspect()).State.Running, true);
         assert.equal(await chatCommand(localChat.id), '/workspace/src');
