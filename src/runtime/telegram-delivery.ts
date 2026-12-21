@@ -9,6 +9,20 @@ const BUDGET_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 5_000;
 const MIN_REQUEST_TIMEOUT_MS = 1_000;
 
+function unconfirmedResponseReason(error: unknown): string {
+    const cause: unknown = error instanceof Error && 'originalError' in error ? error.originalError : undefined;
+    switch (cause instanceof Error ? cause.name : undefined) {
+        case 'TimeoutError':
+            return 'timeout';
+        case 'SyntaxError':
+            return 'invalid-json';
+        case 'TypeError':
+            return 'transport';
+        default:
+            return 'unexpected-response';
+    }
+}
+
 export class TelegramDeliveryError extends Error {
     public constructor(
         public readonly classification: Exclude<TelegramDeliveryFailureReason, 'permanent'> | 'cancelled',
@@ -111,7 +125,14 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
                         retryable &&
                         attempt < MAX_ATTEMPTS &&
                         deadline - performance.now() - delay >= MIN_REQUEST_TIMEOUT_MS;
-                    this.log.warn('Telegram delivery attempt failed', { method, attempt, classification, retry });
+                    this.log.warn('Telegram delivery attempt failed', {
+                        method,
+                        attempt,
+                        classification,
+                        retry,
+                        // Log a category only. The exception may include the token-bearing request URL.
+                        ...(ambiguous && { reason: unconfirmedResponseReason(error) }),
+                    });
                     if (!retry) {
                         // Do not let the adapter's split-send rate-limit loop restart an exhausted chunk.
                         if (retryable || ambiguous) {

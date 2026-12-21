@@ -12,6 +12,7 @@ import type { TelegramSettingsView } from '../shared/telegram.js';
 import type { Logger } from './log.js';
 import { isSteeringInterruption } from './steering.js';
 import { TelegramProgress, type TelegramReply } from './telegram-progress.js';
+import { TOOL } from './tools.js';
 import { RouteError, stringifyJson } from './util.js';
 import type { OpenWorkspace, WorkspaceManager } from './workspaces.js';
 
@@ -39,18 +40,26 @@ const settingsSchema = z
 type Settings = z.infer<typeof settingsSchema>;
 type TelegramRequest = { kind: 'new' } | { kind: 'message' | 'review'; content: string };
 type ToolApproval = Extract<AgentControllerEvent, { type: 'tool_approval_required' }>;
-interface PendingApproval {
+type ToolSuspension = Extract<AgentControllerEvent, { type: 'tool_suspended' }>;
+interface PendingInteraction {
     owner: string;
     telegramThreadId: string;
     toolCallId: string;
     session: Session;
+}
+interface PendingQuestion extends PendingInteraction {
+    id: string;
+    runId?: string;
+    options: string[];
+    multiple: boolean;
 }
 interface Connection {
     chat: Chat;
     adapter: DeliveryTelegramAdapter;
     lifetime: AbortController;
     jobs: Map<string, () => void>;
-    approvals: Map<string, PendingApproval>;
+    approvals: Map<string, PendingInteraction>;
+    questions: Set<PendingQuestion>;
 }
 
 const DEFAULTS: Settings = { enabled: false, senderIds: [], workspacePath: '', modeId: 'build' };
@@ -62,19 +71,28 @@ const COMMAND_MESSAGE = z.object({
     date: z.number(),
     chat: z.object({ id: z.number(), type: z.literal('private') }),
 });
+const QUESTION_HEADING = 'The agent is waiting for input.';
+const QUESTION_REFERENCE = /\nQuestion reference: ([a-f0-9-]{36})$/u;
+const questionSchema = z.object({
+    question: z.string().min(1),
+    options: z
+        .array(z.object({ label: z.string(), description: z.string().optional(), recommended: z.boolean().optional() }))
+        .optional(),
+    selectionMode: z.enum(['single_select', 'multi_select']).optional(),
+});
 
 function watchTask(
     session: Session,
     progress: TelegramProgress,
     finish: () => void,
     approvalCard: (event: ToolApproval) => AdapterPostableMessage,
-    closeApproval: (toolCallId: string) => void,
+    showQuestion: (event: ToolSuspension) => boolean,
+    closeInteraction: (toolCallId?: string) => void,
 ): () => void {
     let answer = '';
     let assistantMessageId: string | undefined;
     let waiting = false;
     let ended = false;
-    const approvals = new Set<string>();
     const tools = new Map<string, string>();
     const reportActivity = (otherwise: string): void => {
         const state = session.displayState.get();
@@ -94,10 +112,7 @@ function watchTask(
             return;
         }
         if (isSteeringInterruption(event)) {
-            for (const toolCallId of approvals) {
-                closeApproval(toolCallId);
-            }
-            approvals.clear();
+            closeInteraction();
             tools.clear();
             answer = '';
             assistantMessageId = undefined;
@@ -107,14 +122,12 @@ function watchTask(
         }
         if (event.type === 'agent_start' || event.type === 'tool_start') {
             if (event.type === 'tool_start') {
-                approvals.delete(event.toolCallId);
-                closeApproval(event.toolCallId);
+                closeInteraction(event.toolCallId);
                 tools.set(event.toolCallId, event.toolName);
             }
             reportActivity('Waiting for the model to respond.');
         } else if (event.type === 'tool_end') {
-            approvals.delete(event.toolCallId);
-            closeApproval(event.toolCallId);
+            closeInteraction(event.toolCallId);
             tools.delete(event.toolCallId);
             reportActivity('Waiting for the model to respond.');
         } else if (event.type === 'message_start' && event.message.role === 'assistant') {
@@ -128,13 +141,16 @@ function watchTask(
             answer += event.event.delta;
             reportActivity('Writing a response.');
         } else if (event.type === 'tool_approval_required') {
-            approvals.add(event.toolCallId);
             waiting = true;
             progress.pause();
             progress.reply(approvalCard(event));
+        } else if (event.type === 'tool_suspension_cancelled') {
+            closeInteraction(event.toolCallId);
         } else if (event.type === 'tool_suspended' || (event.type === 'agent_end' && event.reason === 'suspended')) {
             progress.pause();
-            if (!waiting) {
+            if (event.type === 'tool_suspended' && showQuestion(event)) {
+                waiting = true;
+            } else if (!waiting) {
                 waiting = true;
                 progress.reply(
                     'The agent is waiting for input or approval. Open its session in Harness the Power to continue.',
@@ -313,6 +329,7 @@ export class TelegramService {
                 lifetime,
                 jobs: new Map(),
                 approvals: new Map(),
+                questions: new Set(),
             };
             this.#connection = connection;
             const startedAt = Math.floor(Date.now() / 1_000) * 1_000;
@@ -330,15 +347,26 @@ export class TelegramService {
                 }
                 const content = message.text.trim();
                 if (content && !connection.lifetime.signal.aborted) {
+                    const send: TelegramReply = async (reply) => {
+                        await adapter.postMessage(thread.id, reply, message.id);
+                    };
+                    const target = message.replyTo;
+                    if (
+                        target?.author.userId === botId &&
+                        target.author.isBot &&
+                        target.text.startsWith(QUESTION_HEADING)
+                    ) {
+                        const reference = QUESTION_REFERENCE.exec(target.text)?.[1];
+                        await this.#answerQuestion(connection, owner, thread.id, reference, content, send);
+                        return;
+                    }
                     await this.#accept(
                         connection,
                         owner,
                         botId,
                         thread.id,
                         content === '/new' ? { kind: 'new' } : { kind: 'message', content },
-                        async (reply) => {
-                            await adapter.postMessage(thread.id, reply, message.id);
-                        },
+                        send,
                         (emoji) => adapter.addReaction(thread.id, message.id, emoji),
                     );
                 }
@@ -494,6 +522,76 @@ export class TelegramService {
         }
     }
 
+    async #answerQuestion(
+        connection: Connection,
+        owner: string,
+        threadId: string,
+        reference: string | undefined,
+        content: string,
+        send: TelegramReply,
+    ): Promise<void> {
+        const post = (message: string) => this.#deliver(connection, threadId, message, send);
+        const question = [...connection.questions].find(
+            (candidate) =>
+                candidate.owner === owner && candidate.telegramThreadId === threadId && candidate.id === reference,
+        );
+        if (!question) {
+            await post('That question is no longer pending.');
+            return;
+        }
+        let answer: string | string[] = content;
+        const numbered = question.multiple ? /^\d+(?:\s*,\s*\d+)*$/u : /^\d+$/u;
+        if (question.options.length && numbered.test(content)) {
+            const numbers = content.split(',').map(Number);
+            if (numbers.some((number) => number < 1 || number > question.options.length)) {
+                await post('Choose from the option numbers shown, or reply with a written answer.');
+                return;
+            }
+            const selected = numbers.map((number) => question.options[number - 1]);
+            answer = question.multiple ? [...new Set(selected)] : selected[0];
+        }
+        const { session, toolCallId, runId } = question;
+        const claim = session.claimToolSuspension(toolCallId, runId);
+        connection.questions.delete(question);
+        if (!claim.accepted) {
+            await post('That question is no longer pending.');
+            return;
+        }
+        void session
+            .respondToToolSuspension({ address: claim.address, resumeData: answer })
+            .finally(() => session.releaseToolResponse(claim.claimKey))
+            .catch(() => post('Could not resume the agent. Open its session in Harness the Power for details.'));
+    }
+
+    async #sendQuestion(
+        connection: Connection,
+        pending: PendingQuestion,
+        prompt: AdapterPostableMessage,
+    ): Promise<void> {
+        if (!connection.questions.has(pending)) {
+            return;
+        }
+        const send = () => connection.adapter.postMessage(pending.telegramThreadId, prompt);
+        try {
+            await send();
+        } catch (error) {
+            if (!(error instanceof TelegramDeliveryError && error.classification === 'ambiguous')) {
+                connection.questions.delete(pending);
+                throw error;
+            }
+            // Both copies carry the same reference, even when Telegram loses the first response.
+            if (connection.questions.has(pending) && !connection.lifetime.signal.aborted) {
+                this.#log.info('Retrying Telegram question after unconfirmed delivery');
+                try {
+                    await send();
+                } catch {
+                    // The first copy might still arrive and remain answerable.
+                    throw error;
+                }
+            }
+        }
+    }
+
     async #accept(
         connection: Connection,
         owner: string,
@@ -524,6 +622,18 @@ export class TelegramService {
         }
         // Reserve the slot before asynchronous workspace refresh and session creation.
         const progress = new TelegramProgress(post);
+        const closeInteraction = (toolCallId?: string) => {
+            for (const [id, approval] of connection.approvals) {
+                if (approval.owner === owner && (toolCallId === undefined || approval.toolCallId === toolCallId)) {
+                    connection.approvals.delete(id);
+                }
+            }
+            for (const question of connection.questions) {
+                if (question.owner === owner && (toolCallId === undefined || question.toolCallId === toolCallId)) {
+                    connection.questions.delete(question);
+                }
+            }
+        };
         const reset = request.kind === 'new';
         let unsubscribe: (() => void) | undefined;
         const reactionLifetime = new AbortController();
@@ -531,11 +641,7 @@ export class TelegramService {
             reactionLifetime.abort();
             progress.pause();
             unsubscribe?.();
-            for (const [id, approval] of connection.approvals) {
-                if (approval.owner === owner) {
-                    connection.approvals.delete(id);
-                }
-            }
+            closeInteraction();
             connection.jobs.delete(owner);
         };
         connection.jobs.set(owner, finish);
@@ -690,13 +796,56 @@ export class TelegramService {
                             ],
                         };
                     },
-                    (toolCallId) => {
-                        for (const [id, approval] of connection.approvals) {
-                            if (approval.session === live && approval.toolCallId === toolCallId) {
-                                connection.approvals.delete(id);
-                            }
+                    (event) => {
+                        const parsed = questionSchema.safeParse(event.suspendPayload);
+                        if (event.toolName !== TOOL.askUser || !parsed.success) {
+                            return false;
                         }
+                        const { question, options = [], selectionMode } = parsed.data;
+                        const multiple = selectionMode === 'multi_select';
+                        const choices = options.map(({ label, description, recommended }, index) => {
+                            const title = `${index + 1}. ${label}${recommended ? ' (recommended)' : ''}`;
+                            return description ? `${title} — ${description}` : title;
+                        });
+                        let instruction = 'Reply to this message with your answer.';
+                        if (options.length) {
+                            instruction = multiple
+                                ? 'Reply to this message with option numbers separated by commas, or write your own answer.'
+                                : 'Reply to this message with an option number, or write your own answer.';
+                        }
+                        const id = randomUUID();
+                        const prompt = [
+                            QUESTION_HEADING,
+                            question,
+                            choices.join('\n'),
+                            instruction,
+                            `Question reference: ${id}`,
+                        ]
+                            .filter(Boolean)
+                            .join('\n\n');
+                        // Keep the question and its reference together in one message.
+                        if (prompt.length > 4000) {
+                            return false;
+                        }
+                        const pending: PendingQuestion = {
+                            id,
+                            owner,
+                            telegramThreadId,
+                            toolCallId: event.toolCallId,
+                            runId: event.runId,
+                            session: live,
+                            options: options.map(({ label }) => label),
+                            multiple,
+                        };
+                        connection.questions.add(pending);
+                        progress.reply(prompt, (message) =>
+                            this.#deliver(connection, telegramThreadId, message, (reply) =>
+                                this.#sendQuestion(connection, pending, reply),
+                            ),
+                        );
+                        return true;
                     },
+                    closeInteraction,
                 );
             });
         } catch (error) {

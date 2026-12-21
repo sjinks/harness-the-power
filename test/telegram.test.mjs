@@ -21,6 +21,7 @@ async function botApi(
     {
         reactionError = () => undefined,
         sendError = () => undefined,
+        dropSendResponse = () => false,
         existingCommands = [{ command: 'help', description: 'Show help' }],
     } = {},
 ) {
@@ -100,6 +101,10 @@ async function botApi(
             } else {
                 sent.push(message);
             }
+            if (dropSendResponse(message)) {
+                response.destroy();
+                return;
+            }
             return reply({
                 message_id: messageId,
                 date: Math.floor(Date.now() / 1000),
@@ -130,7 +135,12 @@ async function botApi(
     };
 }
 
-function push(bot, id, text, { sender = owner, privateChat = true, date = Math.floor(Date.now() / 1000) } = {}) {
+function push(
+    bot,
+    id,
+    text,
+    { sender = owner, privateChat = true, date = Math.floor(Date.now() / 1000), replyTo } = {},
+) {
     const command = /^\/(?:new|review)(?:@fixture_bot)?(?=\s|$)/u.exec(text)?.[0];
     bot.updates.push({
         update_id: id,
@@ -141,6 +151,15 @@ function push(bot, id, text, { sender = owner, privateChat = true, date = Math.f
             date,
             from: { id: sender, is_bot: false, first_name: 'Tester' },
             chat: { id: privateChat ? sender : -123, type: privateChat ? 'private' : 'group' },
+            ...(replyTo && {
+                reply_to_message: {
+                    message_id: replyTo.message_id,
+                    text: replyTo.text,
+                    date,
+                    from: { id: 12345, is_bot: true, first_name: 'Fixture', username: 'fixture_bot' },
+                    chat: { id: sender, type: 'private' },
+                },
+            }),
         },
     });
 }
@@ -756,8 +775,8 @@ test(
     },
 );
 
-async function steeringTask(t, { content = '[mock:command]', prepareSession } = {}) {
-    const bot = await botApi(t);
+async function steeringTask(t, { content = '[mock:command]', prepareSession, botOptions } = {}) {
+    const bot = await botApi(t, botOptions);
     const { dataDir, api, runtime } = await harness(t, bot);
     const project = join(dataDir, 'project');
     mkdirSync(project);
@@ -966,20 +985,108 @@ test('Telegram reports cancellation during unsuperseded initial startup', { time
     );
 });
 
+test('Telegram resumes a native question with the selected option', { timeout: 30_000 }, async (t) => {
+    const { bot } = await steeringTask(t, { content: 'Ask me [mock:ask]' });
+    const question = bot.sent.find((message) => /waiting for input/.test(message.text));
+    assert.match(question.text, /Which accent should the mock theme use\?/u);
+    assert.match(question.text, /2\. Magenta/u);
+
+    push(bot, 2, '3', { replyTo: question });
+    await waitFor(
+        () => bot.sent.some((message) => /Choose from the option numbers shown/.test(message.text)),
+        'invalid option feedback',
+    );
+    push(bot, 3, '2', { replyTo: question });
+    await waitFor(() => bot.sent.some((message) => /You chose .*Magenta/.test(message.text)), 'resumed answer');
+
+    push(bot, 4, '2', { replyTo: question });
+    await waitFor(
+        () => bot.sent.some((message) => /question is no longer pending/.test(message.text)),
+        'duplicate answer rejection',
+    );
+    assert.equal(bot.sent.filter((message) => /You chose/.test(message.text)).length, 1);
+});
+
+test(
+    'Telegram retries a question whose send response was lost and accepts either copy once',
+    { timeout: 30_000 },
+    async (t) => {
+        let dropped = false;
+        const { bot } = await steeringTask(t, {
+            content: '[mock:ask]',
+            botOptions: {
+                dropSendResponse: (message) => {
+                    if (dropped || !/Which accent should the mock theme use/u.test(message.text)) {
+                        return false;
+                    }
+                    dropped = true;
+                    return true;
+                },
+            },
+        });
+        const copies = () => bot.sent.filter((message) => /Which accent should the mock theme use/u.test(message.text));
+        await waitFor(() => copies().length === 2, 'question retried after missing send acknowledgment');
+        const [original, retry] = copies();
+        assert.equal(original.text, retry.text);
+
+        push(bot, 2, '2', { replyTo: original });
+        await waitFor(
+            () => bot.sent.some((message) => /You chose .*Magenta/u.test(message.text)),
+            'answer to original copy',
+        );
+        push(bot, 3, '1', { replyTo: retry });
+        await waitFor(
+            () => bot.sent.some((message) => /question is no longer pending/u.test(message.text)),
+            'duplicate answer rejected',
+        );
+        assert.equal(bot.sent.filter((message) => /You chose/u.test(message.text)).length, 1);
+    },
+);
+
+for (const { scenario, reply, expected, instruction } of [
+    {
+        scenario: 'ask-text',
+        reply: 'Warm amber',
+        expected: /You chose .*Warm amber/u,
+        instruction: /with your answer/u,
+    },
+    {
+        scenario: 'ask-multi',
+        reply: '2, 1',
+        expected: /You chose .*Magenta, Cyan/u,
+        instruction: /numbers separated by commas/u,
+    },
+]) {
+    test(`Telegram resumes a native question for ${scenario}`, { timeout: 30_000 }, async (t) => {
+        const { bot } = await steeringTask(t, { content: `Ask me [mock:${scenario}]` });
+        const question = bot.sent.find((message) => /Which accent should the mock theme use/.test(message.text));
+        assert.ok(question, 'Telegram delivered the question');
+        assert.match(question.text, instruction);
+        push(bot, 2, reply, { replyTo: question });
+        await waitFor(() => bot.sent.some((message) => expected.test(message.text)), 'resumed answer');
+    });
+}
+
 test('Telegram retains its task when steering a suspended native question', { timeout: 30_000 }, async (t) => {
     const { bot, live, steer } = await steeringTask(t, { content: 'Ask me [mock:ask]' });
+    const question = bot.sent.find((message) => /waiting for input/.test(message.text));
     await waitFor(() => live.run.getRunId() === null, 'question run tracker reset');
     assert.ok(live.getCurrentRunId(), 'the parked question still has a subscription run');
     await steer('Replacement for the suspended question [mock:command]');
     await waitFor(() => bot.sent.some((message) => message.reply_markup), 'replacement approval');
-    push(bot, 2, 'Must not start a concurrent Telegram job');
+    push(bot, 2, 'Cyan', { replyTo: question });
+    await waitFor(
+        () => bot.sent.some((message) => /question is no longer pending/.test(message.text)),
+        'steered question rejects its old reply',
+    );
+    push(bot, 3, 'Must not start a concurrent Telegram job');
     await waitFor(
         () => bot.sent.some((message) => /Finish the current turn/.test(message.text)),
         'retained suspended job slot',
     );
     tap(
         bot,
-        3,
+        4,
         bot.sent.find((message) => message.reply_markup),
         0,
     );
@@ -993,7 +1100,7 @@ test('Telegram retains its task when steering a suspended native question', { ti
         false,
     );
 
-    push(bot, 4, 'Next task after question steering');
+    push(bot, 5, 'Next task after question steering');
     await waitFor(
         () => bot.sent.some((message) => /Next task after question steering/.test(message.text)),
         'released suspended job',
