@@ -107,6 +107,22 @@ Gemini, GLM, DeepSeek, and OpenRouter models. For GLM, DeepSeek, and OpenRouter 
 the picker also offers **On** and **Off**. The setting is saved with the conversation for the selected model.
 Choose **Default** to use the provider’s default behavior.
 
+### Docker sandboxes
+
+With a local Docker daemon running, open **Settings → Sandboxes** to create a profile. Choose a Linux image with
+a shell and support for `sleep infinity`. You can add host bind mounts, environment variables, and optional memory,
+CPU, and process limits. Environment values are stored in local app settings.
+
+Under **Workspace assignment**, pick a workspace and a profile. The workspace is mounted read/write at
+`/workspace`, which is reserved along with its descendants. Use a separate container path such as `/data` for an
+additional mount. The assignment table lists the current workspace defaults. **Remove** restores local execution
+for chats that inherit that workspace’s default.
+
+In a workspace chat, the **Chat sandbox** picker offers **Workspace default**, **Local (host)**, and saved Docker
+profiles. You can choose before the first message or change the choice when the chat is idle. The selection is
+saved per chat and applies to agent shell commands, including those run by subagents. Workspace file tools and the
+desktop terminal still use the host.
+
 ### External folders
 
 In **Settings → Workspace & data → External folders**, select a workspace and add a folder by absolute path or with `~/`. Choose

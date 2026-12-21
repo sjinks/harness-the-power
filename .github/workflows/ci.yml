@@ -79,6 +79,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Run unit and isolated runtime tests
+        env:
+          HTP_TEST_DOCKER: '1'
         run: |
           mkdir -p .ci-logs
           npm test 2>&1 | tee .ci-logs/unit-tests.log

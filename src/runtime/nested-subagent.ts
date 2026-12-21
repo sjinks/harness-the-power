@@ -108,10 +108,12 @@ function requestContextOf(context: ToolExecuteContext<unknown>): RequestContext 
     return requestContext instanceof RequestContext ? requestContext : new RequestContext([]);
 }
 
+type ControllerLink = AgentControllerRequestContext & { sandboxThreadId?: string };
+
 /** The controller's link in the context of a run: what lets the run report to the stream of its session. */
-function controllerLinkOf(context: RequestContext): AgentControllerRequestContext | undefined {
+function controllerLinkOf(context: RequestContext): ControllerLink | undefined {
     const link: unknown = context.get('controller');
-    return typeof link === 'object' && link !== null ? (link as AgentControllerRequestContext) : undefined;
+    return typeof link === 'object' && link !== null ? (link as ControllerLink) : undefined;
 }
 
 /** Nested model calls are outside the main transcript and can reuse its tool call IDs. */
@@ -160,7 +162,13 @@ function runContext(
     const context = new RequestContext(contextOfSubagent(within, agent).entries());
     const link = controllerLinkOf(context);
     if (link) {
-        context.set('controller', { ...link, threadId: null, resourceId: '' });
+        context.set('controller', {
+            ...link,
+            // Keep sandbox ownership tied to the chat without attaching the subagent to its transcript.
+            sandboxThreadId: link.sandboxThreadId ?? link.threadId ?? undefined,
+            threadId: null,
+            resourceId: '',
+        });
     }
     context.delete(MASTRA_THREAD_ID_KEY);
     context.delete(MASTRA_RESOURCE_ID_KEY);
