@@ -1007,6 +1007,22 @@ test('Telegram resumes a native question with the selected option', { timeout: 3
     assert.equal(bot.sent.filter((message) => /You chose/.test(message.text)).length, 1);
 });
 
+test('Telegram sends a desktop handoff when a question prompt is rejected', { timeout: 30_000 }, async (t) => {
+    const { bot, live } = await steeringTask(t, {
+        content: '[mock:ask]',
+        botOptions: {
+            sendError: (message) =>
+                /Which accent should the mock theme use/u.test(message.text)
+                    ? { error_code: 400, description: 'Bad Request: rejected question prompt' }
+                    : undefined,
+        },
+    });
+    assert.ok(
+        bot.sent.some((message) => /waiting for input.*Open its session in Harness the Power/u.test(message.text)),
+    );
+    assert.equal(live.displayState.get().pendingSuspensions.size, 1);
+});
+
 test(
     'Telegram retries a question whose send response was lost and accepts either copy once',
     { timeout: 30_000 },

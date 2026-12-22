@@ -72,6 +72,8 @@ const COMMAND_MESSAGE = z.object({
     chat: z.object({ id: z.number(), type: z.literal('private') }),
 });
 const QUESTION_HEADING = 'The agent is waiting for input.';
+const DESKTOP_INPUT_NOTICE =
+    'The agent is waiting for input or approval. Open its session in Harness the Power to continue.';
 const QUESTION_REFERENCE = /\nQuestion reference: ([a-f0-9-]{36})$/u;
 const questionSchema = z.object({
     question: z.string().min(1),
@@ -152,9 +154,7 @@ function watchTask(
                 waiting = true;
             } else if (!waiting) {
                 waiting = true;
-                progress.reply(
-                    'The agent is waiting for input or approval. Open its session in Harness the Power to continue.',
-                );
+                progress.reply(DESKTOP_INPUT_NOTICE);
             }
         } else if (event.type === 'agent_end' || event.type === 'error') {
             ended = true;
@@ -571,19 +571,23 @@ export class TelegramService {
         if (!connection.questions.has(pending)) {
             return;
         }
-        const send = () => connection.adapter.postMessage(pending.telegramThreadId, prompt);
+        const send: TelegramReply = async (message) => {
+            await connection.adapter.postMessage(pending.telegramThreadId, message);
+        };
         try {
-            await send();
+            await send(prompt);
         } catch (error) {
             if (!(error instanceof TelegramDeliveryError && error.classification === 'ambiguous')) {
-                connection.questions.delete(pending);
+                if (connection.questions.delete(pending) && !connection.lifetime.signal.aborted) {
+                    await this.#deliver(connection, pending.telegramThreadId, DESKTOP_INPUT_NOTICE, send);
+                }
                 throw error;
             }
             // Both copies carry the same reference, even when Telegram loses the first response.
             if (connection.questions.has(pending) && !connection.lifetime.signal.aborted) {
                 this.#log.info('Retrying Telegram question after unconfirmed delivery');
                 try {
-                    await send();
+                    await send(prompt);
                 } catch {
                     // The first copy might still arrive and remain answerable.
                     throw error;
