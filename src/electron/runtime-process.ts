@@ -2,6 +2,7 @@ import { type UtilityProcess, utilityProcess } from 'electron';
 import { type WriteStream, createWriteStream, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { finished } from 'node:stream/promises';
 import type { ChatGptAccess } from '../shared/chatgpt.js';
 import { createLogger } from '../runtime/log.js';
 
@@ -122,7 +123,9 @@ export class RuntimeHost {
         this.#child = child;
         this.#emit({ type: this.#restarts > 0 ? 'restarting' : 'starting', reason: 'restart' });
         const pipe = (chunk: Buffer | string): void => {
-            log.write(chunk);
+            if (!log.writableEnded) {
+                log.write(chunk);
+            }
         };
         child.stdout?.on('data', pipe);
         child.stderr?.on('data', pipe);
@@ -214,6 +217,13 @@ export class RuntimeHost {
             await this.#retire(child);
         } else {
             await this.#retiring;
+        }
+        const log = this.#log;
+        if (log) {
+            this.#log = undefined;
+            const flushed = finished(log, { cleanup: true });
+            log.end();
+            await flushed.catch(() => this.#logger.warn('Could not flush the runtime log during shutdown'));
         }
     }
 }
