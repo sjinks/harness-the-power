@@ -990,6 +990,9 @@ export class WorkspaceManager {
             externalFolders: () => this.#options.settings.externalFoldersFor(workspace.path),
             customizations: workspace.customizations,
             mcpTools: workspace.mcpTools,
+            mcpSkillServers: workspace.mcpConfig.some((config) => config.enabled)
+                ? () => this.#options.mcp.skillServersOf(workspace.path)
+                : undefined,
             hooks: workspace.hooks,
             storage: this.#options.storage,
             memory: this.#options.memory,

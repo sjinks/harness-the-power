@@ -10,6 +10,28 @@ const server = await createServer({
 });
 after(() => server.close());
 const { Api } = await server.ssrLoadModule('/src/renderer/api/client.ts');
+const { AppController } = await server.ssrLoadModule('/src/renderer/state/controller.ts');
+
+test('a pending Customizations response preserves the MCP skill catalog delivered by an event', async (t) => {
+    const response = Promise.withResolvers();
+    t.mock.getter(AppController.prototype, 'api', () => ({ customizations: () => response.promise }));
+    const app = new AppController();
+    const loading = app.loadCustomizations();
+    const skill = {
+        name: 'greetings',
+        description: 'Greet a visitor',
+        uri: 'skill://fixture/greetings/SKILL.md',
+        verifiable: true,
+    };
+    const docs = { name: 'docs', status: 'connected', skills: [skill] };
+    app.handleEvent({ type: 'mcp-status', workspacePath: '', servers: [docs] });
+    response.resolve({ workspacePath: '', mcpServers: [{ name: 'docs', status: 'connecting' }] });
+    await loading;
+    assert.deepEqual(app.state.customizations.mcpServers[0].skills, [skill]);
+
+    app.handleEvent({ type: 'mcp-status', workspacePath: '', servers: [{ name: 'docs', status: 'stopped' }] });
+    assert.equal(app.state.customizations.mcpServers[0].skills, undefined);
+});
 
 function pendingUntilAborted(signal) {
     return new Promise((resolve, reject) => {

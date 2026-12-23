@@ -50,7 +50,12 @@ function defaultMode(modes: ToolModeInfo[]): ToolModeInfo | undefined {
 
 const SECTIONS: { id: Section; label: string; count: (view: Customizations) => number }[] = [
     { id: 'instructions', label: 'Instructions', count: (view) => view.instructions.length },
-    { id: 'skills', label: 'Skills', count: (view) => view.skills.length },
+    {
+        id: 'skills',
+        label: 'Skills',
+        count: (view) =>
+            view.mcpServers.reduce((total, server) => total + (server.skills?.length ?? 0), view.skills.length),
+    },
     { id: 'agents', label: 'Agents', count: (view) => view.agents.length },
     { id: 'personalities', label: 'Personalities', count: (view) => view.personalities.length },
     { id: 'routers', label: 'Model Routers', count: (view) => view.modelRouters.length },
@@ -418,7 +423,7 @@ function InstructionsTable({ app, view, home, open }: ViewProps): React.ReactNod
 
 function SkillsTable({ app, view, home, open }: ViewProps): React.ReactNode {
     return (
-        <Table head={['Enabled', 'Skill', 'Scope', 'Status', 'Path']}>
+        <Table head={['Enabled', 'Skill', 'Source', 'Status', 'Path or URI']}>
             {sortByScopeAndName(view.skills, ['workspace', 'user']).map((skill) => (
                 <tr key={skill.path}>
                     <EnabledCell app={app} workspacePath={view.workspacePath} item={skill} name={skill.name} />
@@ -434,6 +439,31 @@ function SkillsTable({ app, view, home, open }: ViewProps): React.ReactNode {
                     </td>
                 </tr>
             ))}
+            {sortByScopeAndName(view.mcpServers, ['workspace', 'user']).flatMap((server) =>
+                (server.skills ?? []).map((skill) => (
+                    <tr key={JSON.stringify([server.name, skill.uri])}>
+                        <td />
+                        <td>
+                            <NameCell name={skill.name} detail={skill.description} />
+                        </td>
+                        <td title={`${server.scope} MCP server`}>MCP · {server.name}</td>
+                        <td>
+                            {skill.verifiable ? (
+                                <Badge tone="cyan">Approval required</Badge>
+                            ) : (
+                                <Badge tone="yellow" title="The server does not publish a verifiable file manifest.">
+                                    Unavailable
+                                </Badge>
+                            )}
+                        </td>
+                        <td>
+                            <span className="htp-truncate" title={skill.uri}>
+                                {skill.uri}
+                            </span>
+                        </td>
+                    </tr>
+                )),
+            )}
         </Table>
     );
 }

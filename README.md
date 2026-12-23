@@ -301,6 +301,14 @@ workspaces. Servers configured inside a workspace use credentials for that works
 **Stop** disconnects an individual server for the current workspace or Quick Chat until you choose **Start** or
 restart the app. A stopped server's tools are unavailable to new agent turns.
 
+Connected servers that advertise the [MCP Skills extension](https://skills.extensions.modelcontextprotocol.io/)
+can also provide skills. Their catalogs appear in **Customizations → Skills** as the servers connect.
+Ask the agent to find or use a skill from a named server, or give it the server name
+and the skill's `SKILL.md` URI. The agent discovers these through `mcp_skills_discover` and asks for approval
+before loading instructions or reading supporting text. Reads verify the server's file manifest and keep the
+server name attached to the content. Skills without a verifiable manifest are shown as unavailable.
+Individual text reads are limited to 128 KiB. Remote skills use the workspace's normal tool permissions.
+
 How instruction files apply:
 
 - Workspace-wide instructions include `.github/copilot-instructions.md`, `.github/AGENTS.md`, and the first existing

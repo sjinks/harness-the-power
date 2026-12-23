@@ -28,9 +28,11 @@ import type { AgentInfo, ExternalFolderGrant, ModelInfo } from '../shared/protoc
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
 import { SUBAGENT_BOUNDARIES } from './prompts/default-system-prompt.js';
 import { EXTERNAL_FILE_TOOLS } from '../shared/external-file-tools.js';
+import { MCP_SKILL_TOOL } from '../shared/mcp-skills.js';
 import { DEFAULT_EXECUTION_SETTINGS, type ExecutionSettings } from '../shared/execution-limits.js';
 import { DAYBREAK_SETTING } from './daybreak.js';
 import { createExternalFileTools } from './external-file-tools.js';
+import { type McpSkillServer, createMcpSkillTools } from './mcp-skills.js';
 import type { AgentMemory } from './agent-memory.js';
 import { buildAgentPrompt } from './prompts/agent-prompt.js';
 import { type HandoffOffer, REQUEST_AGENT_HANDOFF } from '../shared/handoff.js';
@@ -171,6 +173,7 @@ export interface ControllerInputs {
     externalFolders: () => readonly ExternalFolderGrant[];
     customizations: CustomizationSnapshot;
     mcpTools: ToolsInput;
+    mcpSkillServers?: () => McpSkillServer[];
     /** Extra tools the controller shares with all modes and custom agents. */
     extraTools?: ToolsInput;
     lsp?: {
@@ -319,6 +322,7 @@ function toolWorld(inputs: ControllerInputs): { known: Set<string>; mcpToolNames
         ...Object.keys(inputs.extraTools ?? {}),
         ...BUILTIN_TOOL_NAMES,
         ...(inputs.workspacePath ? EXTERNAL_FILE_TOOLS : []),
+        ...(inputs.mcpSkillServers ? Object.values(MCP_SKILL_TOOL) : []),
     ]);
     const mcpToolNames = new Set(Object.keys(inputs.mcpTools));
     return { known, mcpToolNames, everything: [...known, ...mcpToolNames] };
@@ -523,6 +527,7 @@ function createPlanWriterTool(plans: { directory: string; base: string }) {
 export function buildController(inputs: ControllerInputs): BuiltController {
     const { workspacePath, customizations } = inputs;
     const externalFileTools = workspacePath ? createExternalFileTools(workspacePath, inputs.externalFolders) : {};
+    const mcpSkillTools = inputs.mcpSkillServers ? createMcpSkillTools(inputs.mcpSkillServers) : undefined;
     const progress = new GoalProgress(inputs.storage);
     const goalProgressProcessor = new GoalProgressProcessor(progress);
     const completionEvidence = new CompletionEvidence(inputs.storage, progress);
@@ -586,6 +591,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         ...(inputs.plans ? { [TOOL.writePlan]: createPlanWriterTool(inputs.plans) } : {}),
     };
     const mcpToolNames = Object.keys(inputs.mcpTools);
+    const mcpSkillToolNames = Object.keys(mcpSkillTools ?? {});
     const builtinToolWorld = toolWorld(inputs);
     builtinToolWorld.known.add(TOOL.writePlan);
     const usableAgents = customizations.agents.filter((agent) => !agent.error && !agent.disabledByUser);
@@ -635,6 +641,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 ...(resolveToolRefs(BUILTIN_AGENTS.ask.tools, builtinToolWorld.known, builtinToolWorld.mcpToolNames) ??
                     []),
                 ...mcpToolNames,
+                ...mcpSkillToolNames,
             ],
             metadata: { kind: 'builtin' },
         },
@@ -647,6 +654,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 ...(resolveToolRefs(BUILTIN_AGENTS.plan.tools, builtinToolWorld.known, builtinToolWorld.mcpToolNames) ??
                     []),
                 ...mcpToolNames,
+                ...mcpSkillToolNames,
             ],
             transitionsTo: 'build',
             metadata: { kind: 'builtin' },
@@ -1201,6 +1209,14 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             ) as ToolsInput;
             if (!requestContext?.get(FORKED_SUBAGENT)) {
                 Object.assign(shared, externalFileTools);
+            }
+            if (
+                mcpSkillTools &&
+                !requestContext?.get(FORKED_SUBAGENT) &&
+                !scopeOf(requestContext).agent &&
+                inputs.mcpSkillServers?.().length
+            ) {
+                Object.assign(shared, mcpSkillTools);
             }
             if (!inputs.codeMode()) {
                 return shared;

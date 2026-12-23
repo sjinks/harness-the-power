@@ -6,7 +6,14 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { ReadableStream } from 'node:stream/web';
+import { LibSQLStore } from '@mastra/libsql';
+import { Mastra } from '@mastra/core/mastra';
+import { Memory } from '@mastra/memory';
+import { buildController } from '../dist/runtime/controller.js';
+import { HookRuntime, HookSessions } from '../dist/runtime/hook-events.js';
 import { McpManager } from '../dist/runtime/mcp.js';
+import { createMcpSkillTools } from '../dist/runtime/mcp-skills.js';
 import { MCP_SERVER_SOURCE } from './helpers/fixture.mjs';
 
 const log = { warn() {} };
@@ -34,6 +41,268 @@ function createManager(t, onAuthUrl = () => {}, callbackBase = 'http://127.0.0.1
     });
     return { manager, options };
 }
+
+const SKILL_URI = 'skill://fixture/greetings/SKILL.md';
+const REFERENCE_URI = 'skill://fixture/greetings/references/examples.md';
+const SKILL_TEXT = '---\nname: greetings\ndescription: Greet a visitor\n---\nRead the greeting examples.';
+const REFERENCE_TEXT = 'Hello, visitor!';
+
+function approvedRead(tool, input) {
+    // Direct transport tests simulate the SDK resume context. The controller test exercises a real suspension.
+    return tool.execute(input, { agent: { resumeData: 'Yes', suspendPayload: { target: input } } });
+}
+
+function skillServer(name, mode) {
+    const manifest = {
+        uri: SKILL_URI,
+        frontmatter: { name: 'greetings', description: 'Greet a visitor' },
+        resources:
+            mode === 'dynamic'
+                ? 'dynamic'
+                : [
+                      [SKILL_URI, SKILL_TEXT],
+                      [REFERENCE_URI, REFERENCE_TEXT],
+                  ].map(([uri, text]) => ({
+                      uri,
+                      size: Buffer.byteLength(text),
+                      digest: `sha256:${createHash('sha256').update(text).digest('hex')}`,
+                  })),
+    };
+    const source = `
+        const readline = require('node:readline');
+        const skill = ${JSON.stringify(manifest)};
+        const contents = ${JSON.stringify({
+            [SKILL_URI]: SKILL_TEXT,
+            [REFERENCE_URI]: mode === 'corrupt' ? 'Hullo, visitor!' : REFERENCE_TEXT,
+        })};
+        const caching = { ttlMs: 0, cacheScope: 'private' };
+        const description = {
+            capabilities: { resources: {}, extensions: { 'io.modelcontextprotocol/skills': {} } },
+            serverInfo: { name: 'fixture', version: '1.0.0' },
+        };
+        readline.createInterface({ input: process.stdin }).on('line', (line) => {
+            const { id, method, params } = JSON.parse(line);
+            if (id === undefined) return;
+            let result;
+            switch (method) {
+                case 'initialize': result = { ...description, protocolVersion: params.protocolVersion }; break;
+                case 'server/discover': result = description; break;
+                case 'tools/list': result = { tools: [] }; break;
+                case 'skills/list': result = { resultType: 'complete', skills: [skill], ...caching }; break;
+                case 'skills/get': result = { skill, ...caching }; break;
+                case 'resources/read': result = { contents: [{ uri: params.uri, text: contents[params.uri] }] }; break;
+            }
+            const payload = result ? { result } : { error: { code: -32601, message: 'Method not found' } };
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...payload }) + '\\n');
+        });
+    `;
+    return config(name, { transport: 'stdio', command: process.execPath, args: ['-e', source] });
+}
+
+test('MCP status publishes skill metadata on connection and clears it on stop', { timeout: 10_000 }, async (t) => {
+    const { manager } = createManager(t);
+    const catalog = Promise.withResolvers();
+    const unsubscribe = manager.onStatus((workspacePath, servers) => {
+        const docs = servers.find(({ name }) => name === 'docs');
+        if (workspacePath === undefined && docs?.skills?.length) {
+            catalog.resolve(docs);
+        }
+    });
+    t.after(unsubscribe);
+    await manager.connect(undefined, [skillServer('docs', 'dynamic')], log);
+    const docs = await catalog.promise;
+    assert.equal(docs.status, 'connected');
+    assert.deepEqual(docs.skills, [
+        { uri: SKILL_URI, name: 'greetings', description: 'Greet a visitor', verifiable: false },
+    ]);
+    await manager.stop(undefined, 'docs');
+    assert.equal(manager.statuses(undefined)[0].skills, undefined);
+});
+
+test('MCP skills from a tool-free server return verified instructions and references with their origin', async (t) => {
+    const { manager } = createManager(t);
+    await manager.connect(undefined, [skillServer('docs')], log);
+    const { mcp_skills_discover: discover, mcp_skill_read: read } = createMcpSkillTools(() =>
+        manager.skillServersOf(undefined),
+    );
+    const { skills } = await discover.execute({});
+    assert.deepEqual(
+        skills.map(({ server, uri, name, description }) => ({ server, uri, name, description })),
+        [{ server: 'docs', uri: SKILL_URI, name: 'greetings', description: 'Greet a visitor' }],
+    );
+    const { server, uri, version } = skills[0];
+    const input = { server, uri, version };
+    assert.deepEqual(await read.execute(input), { error: 'Reading an MCP skill requires interactive user approval.' });
+    assert.deepEqual(
+        await read.execute(
+            { ...input, fileUri: REFERENCE_URI },
+            { agent: { resumeData: 'Yes', suspendPayload: { target: input } } },
+        ),
+        { error: 'The requested MCP skill read was not approved.' },
+    );
+    assert.deepEqual(await approvedRead(read, input), {
+        server: 'docs',
+        skillUri: SKILL_URI,
+        fileUri: SKILL_URI,
+        content: 'Read the greeting examples.',
+        files: [REFERENCE_URI],
+    });
+    assert.deepEqual(await approvedRead(read, { ...input, fileUri: REFERENCE_URI }), {
+        server: 'docs',
+        skillUri: SKILL_URI,
+        fileUri: REFERENCE_URI,
+        content: REFERENCE_TEXT,
+    });
+    await manager.stop(undefined, 'docs');
+    assert.deepEqual(await approvedRead(read, input), {
+        error: 'The named MCP server is disconnected or unavailable in this workspace.',
+    });
+    await manager.start(undefined, 'docs', log);
+    assert.deepEqual(await approvedRead(read, input), {
+        error: 'The skill version is unavailable. Discover the current version and request approval again.',
+    });
+});
+
+test('the controller pauses an MCP skill read even when the session allows the tool', async (t) => {
+    const { manager } = createManager(t);
+    await manager.connect(undefined, [skillServer('docs')], log);
+    const servers = () => manager.skillServersOf(undefined);
+    const { skills } = await createMcpSkillTools(servers).mcp_skills_discover.execute({});
+    const { server, uri, version } = skills[0];
+    const input = { server, uri, version };
+    const storage = new LibSQLStore({ id: 'mcp-skills', url: 'file::memory:' });
+    const memory = new Memory({ storage, options: { semanticRecall: false } });
+    let followUpPrompt;
+    const gateway = {
+        id: 'mock',
+        name: 'MCP skills fixture',
+        handlesModel: (id) => id === 'mock/skills',
+        getApiKey: async () => 'fixture',
+        fetchProviders: async () => ({}),
+        buildUrl: () => undefined,
+        resolveLanguageModel: () => ({
+            specificationVersion: 'v2',
+            provider: 'mock',
+            modelId: 'skills',
+            supportedUrls: {},
+            doStream: async ({ prompt }) => {
+                const followUp = prompt.some(({ role }) => role === 'tool');
+                if (followUp) {
+                    followUpPrompt = prompt;
+                }
+                const parts = [
+                    { type: 'stream-start', warnings: [] },
+                    ...(!followUp
+                        ? [
+                              {
+                                  type: 'tool-call',
+                                  toolCallId: 'read-skill',
+                                  toolName: 'mcp_skill_read',
+                                  input: JSON.stringify(input),
+                              },
+                          ]
+                        : []),
+                    {
+                        type: 'finish',
+                        finishReason: followUp ? 'stop' : 'tool-calls',
+                        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                    },
+                ];
+                return {
+                    stream: new ReadableStream({
+                        start(stream) {
+                            for (const part of parts) stream.enqueue(part);
+                            stream.close();
+                        },
+                    }),
+                };
+            },
+        }),
+    };
+    const hooks = new HookRuntime({
+        set: { always: [], workspace: [] },
+        agentHooks: new Map(),
+        agents: new Map(),
+        root: tmpdir(),
+        trusted: true,
+        sessions: new HookSessions(),
+    });
+    const built = buildController({
+        controllerId: 'mcp-skills',
+        workspaceName: 'MCP skills fixture',
+        storage,
+        gitCoAuthor: () => '',
+        systemPrompt: () => null,
+        externalFolders: () => [],
+        customizations: {
+            agents: [],
+            skills: [],
+            instructions: { always: [], nested: [], matching: [], manual: [], files: [] },
+        },
+        mcpTools: {},
+        mcpSkillServers: servers,
+        memory: { forModel: () => memory },
+        agentMemory: { tools: () => ({}) },
+        appVersion: 'fixture',
+        defaultPermissions: { tools: { mcp_skill_read: 'allow' }, categories: {} },
+        gateways: [gateway],
+        modelUseCount: { counts: {}, track() {} },
+        hooks,
+        lspSearchPaths: [],
+        resolveAgentModel: () => undefined,
+        codeMode: () => false,
+        log,
+    });
+    const mastra = new Mastra({
+        storage,
+        gateways: [gateway],
+        agents: { worker: built.agent },
+        agentControllers: { controller: built.controller },
+    });
+    t.after(async () => {
+        await built.controller.destroy();
+        await mastra.shutdown();
+    });
+    built.setDefaultModel('mock/skills');
+    await built.controller.init();
+    const session = await built.controller.createSession({ id: 'skills', threadId: 'skills' });
+    const events = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    t.after(unsubscribe);
+    await session.sendMessage({ content: 'Use the greetings skill from docs.', untilIdle: true });
+    const approval = events.find(({ type }) => type === 'tool_suspended');
+    assert.equal(approval?.toolName, 'mcp_skill_read');
+    assert.deepEqual(approval.suspendPayload.target, { ...input, fileUri: undefined });
+    assert.equal(followUpPrompt, undefined);
+    await session.respondToToolSuspension({ toolCallId: approval.toolCallId, resumeData: 'Yes', untilIdle: true });
+    assert.match(JSON.stringify(followUpPrompt), /Read the greeting examples\./u);
+});
+
+test('MCP skills keep identical URIs distinct across servers and withhold corrupt or unverified content', async (t) => {
+    const { manager } = createManager(t);
+    await manager.connect(undefined, [skillServer('docs', 'corrupt'), skillServer('other', 'dynamic')], log);
+    const { mcp_skills_discover: discover, mcp_skill_read: read } = createMcpSkillTools(() =>
+        manager.skillServersOf(undefined),
+    );
+    const { skills } = await discover.execute({});
+    assert.deepEqual(
+        skills.map(({ server, uri }) => [server, uri]),
+        [
+            ['docs', SKILL_URI],
+            ['other', SKILL_URI],
+        ],
+    );
+    const lookup = await discover.execute({ server: 'docs', uri: SKILL_URI });
+    assert.deepEqual(lookup.skills, [skills[0]]);
+    const { version } = skills[0];
+    assert.equal(skills[1].version, undefined);
+    assert.deepEqual(await approvedRead(read, { server: 'docs', uri: SKILL_URI, version, fileUri: REFERENCE_URI }), {
+        error: 'The remote skill file could not be verified or read.',
+    });
+    assert.deepEqual(await approvedRead(read, { server: 'other', uri: SKILL_URI, version }), {
+        error: 'The skill version is unavailable. Discover the current version and request approval again.',
+    });
+});
 
 async function mockOAuthServer(t) {
     let registration;

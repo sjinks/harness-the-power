@@ -13,6 +13,7 @@ import type { PermissionPolicyView } from '../../shared/protocol';
 import type { HandoffOffer } from '../../shared/handoff';
 import { currentRunStop, orderRunTimeline } from '../../shared/run-status';
 import { EXTERNAL_FILE_TOOLS } from '../../shared/external-file-tools';
+import { MCP_SKILL_TOOL } from '../../shared/mcp-skills';
 import { fileLinkLocation, parseFileLink, resolveFileLinkPath } from '../../shared/file-links';
 import type { SubagentUsage, TokenBreakdown } from '../../shared/token-usage';
 import type { DisplayState, SessionConnection, SessionViewState } from '../hooks/useSession';
@@ -894,9 +895,13 @@ function SuspensionDecisionCard({
     readonly onDecide: (answer: 'Yes' | 'No') => ReturnType<SessionConnection['respond']>;
 }): React.ReactNode {
     const { locked, submit } = useSuspensionDecision(app, sessionAction);
+    const mcpSkill = suspension.toolName === MCP_SKILL_TOOL.read;
+    const payload = suspension.suspendPayload as { question?: string } | undefined;
     return (
-        <Alert tone="warning" title={`${suspension.toolName} is waiting for you`}>
-            <pre className="htp-pre">{JSON.stringify(suspension.suspendPayload, null, 2)}</pre>
+        <Alert tone="warning" title={mcpSkill ? 'Use MCP skill?' : `${suspension.toolName} is waiting for you`}>
+            <pre className="htp-pre">
+                {mcpSkill ? payload?.question : JSON.stringify(suspension.suspendPayload, null, 2)}
+            </pre>
             <div className="htp-row">
                 <button
                     type="button"
@@ -906,7 +911,7 @@ function SuspensionDecisionCard({
                         void submit(() => onDecide('Yes'));
                     }}
                 >
-                    Continue
+                    {mcpSkill ? 'Allow once' : 'Continue'}
                 </button>
                 <button
                     type="button"

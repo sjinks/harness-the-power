@@ -8,6 +8,7 @@ import { extractWWWAuthenticateParams } from '@modelcontextprotocol/client';
 import type { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 import type { McpServerConfig } from './mcp-config.js';
+import type { McpSkillServer } from './mcp-skills.js';
 import {
     type McpOAuthChallenge,
     authorizeMcp,
@@ -28,6 +29,7 @@ interface ServerEntry {
     config: McpServerConfig;
     info: McpServerInfo;
     client?: MCPClient;
+    connectionId?: string;
     closing?: Promise<void>;
     operation?: AbortController;
     challenge?: McpOAuthChallenge;
@@ -212,6 +214,17 @@ export class McpManager {
         return tools;
     }
 
+    public skillServersOf(workspacePath: string | undefined): McpSkillServer[] {
+        return [...this.#entries.values()].flatMap((entry) => {
+            const { client, connectionId } = entry;
+            const isConnected = () =>
+                this.#entries.get(entry.key) === entry && entry.client === client && entry.info.status === 'connected';
+            return entry.workspacePath === workspacePath && client && connectionId && isConnected()
+                ? [{ name: entry.config.name, connectionId, skills: client.skills, isConnected }]
+                : [];
+        });
+    }
+
     #notify(workspacePath: string | undefined): void {
         const servers = this.statuses(workspacePath);
         for (const listener of this.#listeners) {
@@ -256,6 +269,7 @@ export class McpManager {
         entry.client = undefined;
         entry.tools = {};
         entry.info.tools = [];
+        delete entry.info.skills;
         entry.info.status = 'stopped';
         entry.info.error = entry.config.error;
         if (client) {
@@ -412,8 +426,9 @@ export class McpManager {
             if (entry.operation !== operation) {
                 return false;
             }
+            const connectionId = randomUUID();
             client = new MCPClient({
-                id: randomUUID(),
+                id: connectionId,
                 servers: { [config.name]: definition },
                 timeout: CONNECT_TIMEOUT_MS,
                 registerProcessHooks: false,
@@ -438,7 +453,9 @@ export class McpManager {
                 throw new Error(errors[config.name]);
             }
             McpManager.#setTools(entry, client, tools);
+            entry.connectionId = connectionId;
             info.status = 'connected';
+            void this.#discoverSkills(entry, client, log);
             return true;
         } catch (error) {
             if (operation.signal.aborted) {
@@ -460,6 +477,30 @@ export class McpManager {
             }
             if (client && entry.client !== client) {
                 await client.disconnect().catch(() => undefined);
+            }
+        }
+    }
+
+    async #discoverSkills(entry: ServerEntry, client: MCPClient, log: Logger): Promise<void> {
+        const name = entry.config.name;
+        try {
+            const catalogs = await client.skills.list();
+            if (this.#entries.get(entry.key) !== entry || entry.client !== client || !Object.hasOwn(catalogs, name)) {
+                return;
+            }
+            const skills = catalogs[name].map(({ uri, frontmatter, resources }) => ({
+                uri,
+                name: frontmatter.name,
+                description: frontmatter.description,
+                verifiable: resources !== 'dynamic',
+            }));
+            if (skills.length > 0) {
+                entry.info.skills = skills;
+                this.#notify(entry.workspacePath);
+            }
+        } catch (error) {
+            if (this.#entries.get(entry.key) === entry && entry.client === client) {
+                log.warn('MCP skill discovery failed', { server: name, error: describeError(error) });
             }
         }
     }
