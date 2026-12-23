@@ -78,6 +78,37 @@ test('reconnecting refreshes the newly selected workspace while its catalog is p
     assert.deepEqual(app.state.customizations, beta);
 });
 
+test('reconnecting retries a failed catalog load for the selected workspace', async (t) => {
+    const alpha = { workspacePath: '/alpha', mcpServers: [{ name: 'alpha' }] };
+    const beta = { workspacePath: '/beta', mcpServers: [{ name: 'beta' }] };
+    const app = new AppController();
+    const requests = [];
+    app.set({
+        workspaces: [{ path: '/alpha' }, { path: '/beta' }],
+        customizationsWorkspacePath: '/alpha',
+        customizations: alpha,
+    });
+    t.mock.method(app, 'fail', () => {});
+    t.mock.getter(AppController.prototype, 'api', () => ({
+        customizations: async (path) => {
+            requests.push(path);
+            if (requests.length === 1) {
+                throw new Error('Runtime disconnected');
+            }
+            return beta;
+        },
+    }));
+    app.handleEventStreamStatus(true);
+    app.handleEventStreamStatus(false);
+    await app.loadCustomizations('/beta');
+    assert.equal(app.state.customizations, null);
+
+    app.handleEventStreamStatus(true);
+    await setImmediate();
+    assert.deepEqual(requests, ['/beta', '/beta']);
+    assert.deepEqual(app.state.customizations, beta);
+});
+
 for (const action of ['stop', 'sign-in']) {
     test(`a late MCP ${action} in the previous workspace leaves the selected catalog visible`, async (t) => {
         const completed = Promise.withResolvers();

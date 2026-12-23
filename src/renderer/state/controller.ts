@@ -65,6 +65,7 @@ export class AppController {
     #sessionLoad = 0;
     #latestSessionRefresh: { load: number; applied: Promise<boolean> } | undefined;
     #customizationLoad?: { workspacePath: string; mcpServers?: Customizations['mcpServers'] };
+    #customizationsNeedRetry = false;
     readonly #openingPrompts = new Map<string, { content: string; draft?: ComposerDraft }>();
     #lastTerminalTabId: string | undefined;
     #terminalReturnTabId: string | undefined;
@@ -279,7 +280,7 @@ export class AppController {
     public handleEventStreamStatus(open: boolean): void {
         const reconnecting = open && this.state.eventStream === 'closed';
         this.set({ eventStream: open ? 'open' : 'closed' });
-        if (reconnecting && (this.state.customizations || this.#customizationLoad)) {
+        if (reconnecting && (this.state.customizations || this.#customizationLoad || this.#customizationsNeedRetry)) {
             void this.#loadCustomizationsFor(this.state.customizationsWorkspacePath);
         }
     }
@@ -517,6 +518,7 @@ export class AppController {
         }
         const load = { workspacePath: target ?? '', mcpServers: undefined as Customizations['mcpServers'] | undefined };
         this.#customizationLoad = load;
+        this.#customizationsNeedRetry = false;
         if (
             this.state.customizationsWorkspacePath !== target ||
             this.state.customizations?.workspacePath !== load.workspacePath
@@ -542,6 +544,7 @@ export class AppController {
                 this.state.customizationsWorkspacePath === target &&
                 this.#isWorkspaceAvailable(target)
             ) {
+                this.#customizationsNeedRetry = true;
                 this.fail(error, 'Loading customizations');
             }
         } finally {
