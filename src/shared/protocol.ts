@@ -187,6 +187,13 @@ export type McpTransport = 'stdio' | 'http' | 'sse';
 
 export type McpServerStatus = 'stopped' | 'connecting' | 'connected' | 'needs-auth' | 'authenticating' | 'error';
 
+export interface McpSkillInfo {
+    uri: string;
+    name: string;
+    description: string;
+    verifiable: boolean;
+}
+
 export interface McpServerInfo extends CustomizationToggle {
     name: string;
     scope: CustomizationScope;
@@ -200,6 +207,7 @@ export interface McpServerInfo extends CustomizationToggle {
     status: McpServerStatus;
     error?: string;
     tools: string[];
+    skills?: McpSkillInfo[];
 }
 
 export interface LspServerInfo extends CustomizationToggle {

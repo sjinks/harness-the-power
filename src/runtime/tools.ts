@@ -3,6 +3,7 @@ import { WORKSPACE_TOOLS, type WorkspaceToolName, type WorkspaceToolsConfig } fr
 import { EXTERNAL_FILE_TOOL } from '../shared/external-file-tools.js';
 import type { PermissionPreset } from '../shared/protocol.js';
 import { REQUEST_AGENT_HANDOFF } from '../shared/handoff.js';
+import { MCP_SKILL_TOOL } from '../shared/mcp-skills.js';
 
 export const EXPLORER_SUBAGENT_ID = 'explore';
 export const GENERIC_SUBAGENT_ID = 'generic';
@@ -121,6 +122,8 @@ const CATEGORIES: Partial<Record<string, ToolCategory>> = {
     [TOOL.skill]: 'read',
     [TOOL.skillRead]: 'read',
     [TOOL.skillSearch]: 'read',
+    [MCP_SKILL_TOOL.discover]: 'read',
+    [MCP_SKILL_TOOL.read]: 'read',
     [TOOL.writeFile]: 'edit',
     [TOOL.editFile]: 'edit',
     [TOOL.astEdit]: 'edit',

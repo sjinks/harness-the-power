@@ -9,6 +9,7 @@ import { type AdapterPostableMessage, Chat, ConsoleLogger } from 'chat';
 import { z } from 'zod';
 import { DeliveryTelegramAdapter, TelegramDeliveryError } from './telegram-delivery.js';
 import type { TelegramSettingsView } from '../shared/telegram.js';
+import { MCP_SKILL_TOOL } from '../shared/mcp-skills.js';
 import type { Logger } from './log.js';
 import { isSteeringInterruption } from './steering.js';
 import { TelegramProgress, type TelegramReply } from './telegram-progress.js';
@@ -802,7 +803,10 @@ export class TelegramService {
                     },
                     (event) => {
                         const parsed = questionSchema.safeParse(event.suspendPayload);
-                        if (event.toolName !== TOOL.askUser || !parsed.success) {
+                        if (
+                            (event.toolName !== TOOL.askUser && event.toolName !== MCP_SKILL_TOOL.read) ||
+                            !parsed.success
+                        ) {
                             return false;
                         }
                         const { question, options = [], selectionMode } = parsed.data;

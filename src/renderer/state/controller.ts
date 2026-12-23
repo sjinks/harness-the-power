@@ -4,6 +4,7 @@ import { Api, ApiError } from '../api/client';
 import type { ModelSelection } from '../../shared/model-router';
 import type {
     CreateScheduleRequest,
+    Customizations,
     GitStatus,
     RuntimeEvent,
     ScheduleInfo,
@@ -63,7 +64,7 @@ export class AppController {
     #classifierLoad = 0;
     #sessionLoad = 0;
     #latestSessionRefresh: { load: number; applied: Promise<boolean> } | undefined;
-    #customizationLoad = 0;
+    #customizationLoad?: { workspacePath: string; mcpServers?: Customizations['mcpServers'] };
     readonly #openingPrompts = new Map<string, { content: string; draft?: ComposerDraft }>();
     #lastTerminalTabId: string | undefined;
     #terminalReturnTabId: string | undefined;
@@ -333,6 +334,9 @@ export class AppController {
                 this.scheduleGitRefresh(event.workspacePath);
                 break;
             case 'mcp-status':
+                if (this.#customizationLoad?.workspacePath === event.workspacePath) {
+                    this.#customizationLoad.mcpServers = event.servers;
+                }
                 this.set((state) =>
                     state.customizations?.workspacePath === event.workspacePath
                         ? { customizations: { ...state.customizations, mcpServers: event.servers } }
@@ -499,15 +503,25 @@ export class AppController {
         if (!this.#isWorkspaceAvailable(target)) {
             return;
         }
-        const load = ++this.#customizationLoad;
+        const load = { workspacePath: target ?? '', mcpServers: undefined as Customizations['mcpServers'] | undefined };
+        this.#customizationLoad = load;
         try {
             const customizations = await this.api.customizations(target);
             if (load === this.#customizationLoad && this.#isWorkspaceAvailable(target)) {
-                this.set({ customizations, customizationsWorkspacePath: target });
+                this.set({
+                    customizations: load.mcpServers
+                        ? { ...customizations, mcpServers: load.mcpServers }
+                        : customizations,
+                    customizationsWorkspacePath: target,
+                });
             }
         } catch (error) {
             if (load === this.#customizationLoad && this.#isWorkspaceAvailable(target)) {
                 this.fail(error, 'Loading customizations');
+            }
+        } finally {
+            if (load === this.#customizationLoad) {
+                this.#customizationLoad = undefined;
             }
         }
     }

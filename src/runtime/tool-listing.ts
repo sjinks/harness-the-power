@@ -3,6 +3,7 @@ import type { AgentController, ToolCategory } from '@mastra/core/agent-controlle
 import type { LanguageModel } from '@mastra/core/llm';
 import { RequestContext } from '@mastra/core/request-context';
 import { REQUEST_AGENT_HANDOFF } from '../shared/handoff.js';
+import { MCP_SKILL_TOOL } from '../shared/mcp-skills.js';
 import { INTERACTIVE_HANDOFFS } from './handoff.js';
 import type { ToolInfo, ToolListing, ToolModeInfo, ToolSource } from '../shared/protocol.js';
 import { TOOL } from './tools.js';
@@ -36,6 +37,8 @@ const HARNESS_TOOLS: Record<string, ToolSource> = {
     [TOOL.skill]: 'skill',
     [TOOL.skillRead]: 'skill',
     [TOOL.skillSearch]: 'skill',
+    [MCP_SKILL_TOOL.discover]: 'mcp',
+    [MCP_SKILL_TOOL.read]: 'mcp',
     [TOOL.subagent]: 'controller',
     [TOOL.subagentModels]: 'controller',
     [TOOL.askUser]: 'controller',
@@ -77,7 +80,8 @@ function infoOf(name: string, tool: ListedTool, categoryOf: (toolName: string) =
         description: description.length > 0 ? description : '(no description)',
         source: sourceOf(name, tool),
         category: categoryOf(name) ?? 'other',
-        needsApproval: typeof tool.needsApprovalFn === 'function' || tool.requireApproval === true,
+        needsApproval:
+            name === MCP_SKILL_TOOL.read || typeof tool.needsApprovalFn === 'function' || tool.requireApproval === true,
     };
 }
 
