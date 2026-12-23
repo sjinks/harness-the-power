@@ -183,6 +183,16 @@ export class RuntimeHost {
     }
 
     #retire(child: UtilityProcess): Promise<void> {
+        // Electron can emit exit before all piped output has been read, and clears the stream properties after exit.
+        const drained = Promise.all(
+            [child.stdout, child.stderr]
+                .filter((stream) => stream !== null)
+                .map((stream) =>
+                    finished(stream, { readable: true, writable: false, cleanup: true }).catch((error: unknown) =>
+                        this.#logger.warn('Could not drain runtime output during shutdown', { error: String(error) }),
+                    ),
+                ),
+        );
         const retiring = new Promise<void>((resolve) => {
             const killer = setTimeout(() => {
                 this.#logger.warn('Runtime shutdown timed out; terminating the process');
@@ -190,8 +200,10 @@ export class RuntimeHost {
                 resolve();
             }, 15_000);
             child.once('exit', () => {
-                clearTimeout(killer);
-                resolve();
+                void drained.then(() => {
+                    clearTimeout(killer);
+                    resolve();
+                });
             });
             child.postMessage({ type: 'shutdown' });
         });
