@@ -543,10 +543,9 @@ function McpActions({
                     type="button"
                     className="cyber-btn cyber-btn--ghost cyber-btn--sm"
                     onClick={() => {
-                        app.api
-                            .authenticateMcp(server.name, workspacePath)
-                            .then(() => app.loadCustomizations(workspacePath))
-                            .catch((error: unknown) => app.fail(error, 'Signing in to MCP'));
+                        app.changeMcpServer(server.name, 'sign-in', workspacePath).catch((error: unknown) =>
+                            app.fail(error, 'Signing in to MCP'),
+                        );
                     }}
                 >
                     Sign in
@@ -556,10 +555,9 @@ function McpActions({
                 type="button"
                 className="cyber-btn cyber-btn--ghost cyber-btn--sm"
                 onClick={() => {
-                    app.api
-                        .mcpAction(server.name, action, workspacePath)
-                        .then(() => app.loadCustomizations(workspacePath))
-                        .catch((error: unknown) => app.fail(error, 'Changing MCP server status'));
+                    app.changeMcpServer(server.name, action, workspacePath).catch((error: unknown) =>
+                        app.fail(error, 'Changing MCP server status'),
+                    );
                 }}
             >
                 {action === 'start' ? 'Start' : 'Stop'}
@@ -1012,7 +1010,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
     const reload = (): void => {
         void app.api
             .refreshWorkspace(workspacePath)
-            .then(() => Promise.all([app.loadCustomizations(workspacePath), app.loadModelRouters()]))
+            .then(() => Promise.all([app.refreshSelectedCustomizations(workspacePath), app.loadModelRouters()]))
             .then(() => app.toast('success', 'Customizations reloaded'))
             .catch((error: unknown) => app.fail(error, 'Reloading customizations'));
     };

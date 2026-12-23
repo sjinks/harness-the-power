@@ -280,7 +280,7 @@ export class AppController {
         const reconnecting = open && this.state.eventStream === 'closed';
         this.set({ eventStream: open ? 'open' : 'closed' });
         if (reconnecting && (this.state.customizations || this.#customizationLoad)) {
-            void this.loadCustomizations();
+            void this.#loadCustomizationsFor(this.state.customizationsWorkspacePath);
         }
     }
 
@@ -508,23 +508,40 @@ export class AppController {
 
     public async loadCustomizations(workspacePath?: string): Promise<void> {
         const target = workspacePath ?? this.state.customizationsWorkspacePath ?? this.state.draft.workspacePath;
+        await this.#loadCustomizationsFor(target);
+    }
+
+    async #loadCustomizationsFor(target: string | undefined): Promise<void> {
         if (!this.#isWorkspaceAvailable(target)) {
             return;
         }
         const load = { workspacePath: target ?? '', mcpServers: undefined as Customizations['mcpServers'] | undefined };
         this.#customizationLoad = load;
+        if (
+            this.state.customizationsWorkspacePath !== target ||
+            this.state.customizations?.workspacePath !== load.workspacePath
+        ) {
+            this.set({ customizationsWorkspacePath: target, customizations: null });
+        }
         try {
             const customizations = await this.api.customizations(target);
-            if (load === this.#customizationLoad && this.#isWorkspaceAvailable(target)) {
+            if (
+                load === this.#customizationLoad &&
+                this.state.customizationsWorkspacePath === target &&
+                this.#isWorkspaceAvailable(target)
+            ) {
                 this.set({
                     customizations: load.mcpServers
                         ? { ...customizations, mcpServers: load.mcpServers }
                         : customizations,
-                    customizationsWorkspacePath: target,
                 });
             }
         } catch (error) {
-            if (load === this.#customizationLoad && this.#isWorkspaceAvailable(target)) {
+            if (
+                load === this.#customizationLoad &&
+                this.state.customizationsWorkspacePath === target &&
+                this.#isWorkspaceAvailable(target)
+            ) {
                 this.fail(error, 'Loading customizations');
             }
         } finally {
@@ -532,6 +549,25 @@ export class AppController {
                 this.#customizationLoad = undefined;
             }
         }
+    }
+
+    public async refreshSelectedCustomizations(workspacePath: string | undefined): Promise<void> {
+        if (this.state.customizationsWorkspacePath === workspacePath) {
+            await this.#loadCustomizationsFor(workspacePath);
+        }
+    }
+
+    public async changeMcpServer(
+        name: string,
+        action: 'start' | 'stop' | 'sign-in',
+        workspacePath?: string,
+    ): Promise<void> {
+        if (action === 'sign-in') {
+            await this.api.authenticateMcp(name, workspacePath);
+        } else {
+            await this.api.mcpAction(name, action, workspacePath);
+        }
+        await this.refreshSelectedCustomizations(workspacePath);
     }
 
     public async refreshGit(workspacePath?: string): Promise<void> {
