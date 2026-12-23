@@ -138,6 +138,39 @@ for (const action of ['stop', 'sign-in']) {
     });
 }
 
+test('a late model-router save refresh preserves the selected workspace and its catalog', async (t) => {
+    const saved = Promise.withResolvers();
+    const alpha = { workspacePath: '/alpha', mcpServers: [{ name: 'alpha' }] };
+    const beta = { workspacePath: '/beta', mcpServers: [{ name: 'beta' }] };
+    const app = new AppController();
+    const requests = [];
+    const refreshes = [];
+    app.set({
+        workspaces: [{ path: '/alpha' }, { path: '/beta' }],
+        customizationsWorkspacePath: '/alpha',
+        customizations: alpha,
+    });
+    t.mock.method(app, 'loadModelRouters', async () => {});
+    t.mock.getter(AppController.prototype, 'api', () => ({
+        refreshWorkspace: async (path, options) => refreshes.push([path, options]),
+        customizations: async (path) => {
+            requests.push(path);
+            if (path === '/alpha') throw new Error('Old workspace unavailable');
+            return beta;
+        },
+    }));
+    t.mock.method(app, 'fail', () => {});
+    const refreshAfterSave = saved.promise.then(() => app.refreshWorkspaceCustomizations('/alpha', { force: false }));
+    await app.loadCustomizations('/beta');
+    saved.resolve();
+    await refreshAfterSave;
+
+    assert.deepEqual(refreshes, [['/alpha', { force: false }]]);
+    assert.deepEqual(requests, ['/beta']);
+    assert.equal(app.state.customizationsWorkspacePath, '/beta');
+    assert.deepEqual(app.state.customizations, beta);
+});
+
 test('an MCP refresh already in flight cannot replace the catalog after a workspace switch', async (t) => {
     const delayed = Promise.withResolvers();
     const alpha = { workspacePath: '/alpha', mcpServers: [{ name: 'alpha' }] };

@@ -1008,9 +1008,8 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
         void app.revealFile(path, 1);
     };
     const reload = (): void => {
-        void app.api
-            .refreshWorkspace(workspacePath)
-            .then(() => Promise.all([app.refreshSelectedCustomizations(workspacePath), app.loadModelRouters()]))
+        void app
+            .refreshWorkspaceCustomizations(workspacePath)
             .then(() => app.toast('success', 'Customizations reloaded'))
             .catch((error: unknown) => app.fail(error, 'Reloading customizations'));
     };
@@ -1029,9 +1028,8 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
         setRouterEditor((current) => (current === routerEditor ? undefined : current));
         app.filesChanged();
         app.toast('success', 'Model router saved', path);
-        void app.api
-            .refreshWorkspace(workspacePath, { force: false })
-            .then(() => Promise.all([app.loadCustomizations(workspacePath), app.loadModelRouters()]))
+        void app
+            .refreshWorkspaceCustomizations(workspacePath, { force: false })
             .catch((error: unknown) => app.fail(error, 'Router saved; refreshing customizations'));
     }
 
