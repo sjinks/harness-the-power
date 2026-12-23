@@ -560,6 +560,14 @@ export class AppController {
         }
     }
 
+    public async refreshWorkspaceCustomizations(
+        workspacePath: string | undefined,
+        options?: { force?: boolean },
+    ): Promise<void> {
+        await this.api.refreshWorkspace(workspacePath, options);
+        await Promise.all([this.refreshSelectedCustomizations(workspacePath), this.loadModelRouters()]);
+    }
+
     public async changeMcpServer(
         name: string,
         action: 'start' | 'stop' | 'sign-in',
