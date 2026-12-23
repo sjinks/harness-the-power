@@ -545,6 +545,7 @@ function McpActions({
                     onClick={() => {
                         app.api
                             .authenticateMcp(server.name, workspacePath)
+                            .then(() => app.loadCustomizations(workspacePath))
                             .catch((error: unknown) => app.fail(error, 'Signing in to MCP'));
                     }}
                 >
@@ -557,6 +558,7 @@ function McpActions({
                 onClick={() => {
                     app.api
                         .mcpAction(server.name, action, workspacePath)
+                        .then(() => app.loadCustomizations(workspacePath))
                         .catch((error: unknown) => app.fail(error, 'Changing MCP server status'));
                 }}
             >

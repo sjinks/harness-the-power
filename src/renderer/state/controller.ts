@@ -252,7 +252,7 @@ export class AppController {
             this.#stopEvents?.();
             this.#stopEvents = this.api.events(
                 (event) => this.handleEvent(event),
-                (open) => this.set({ eventStream: open ? 'open' : 'closed' }),
+                (open) => this.handleEventStreamStatus(open),
             );
             await this.refreshSessions();
             // The workspace comes first. A runtime that has just started, or restarted, does not have it open yet, and
@@ -273,6 +273,14 @@ export class AppController {
             this.set({ phase: 'ready' });
         } catch (error) {
             this.set({ phase: 'error', runtimeError: errorMessage(error) });
+        }
+    }
+
+    public handleEventStreamStatus(open: boolean): void {
+        const reconnecting = open && this.state.eventStream === 'closed';
+        this.set({ eventStream: open ? 'open' : 'closed' });
+        if (reconnecting && (this.state.customizations || this.#customizationLoad)) {
+            void this.loadCustomizations();
         }
     }
 

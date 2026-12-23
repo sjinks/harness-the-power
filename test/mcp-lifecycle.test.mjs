@@ -71,6 +71,9 @@ function skillServer(name, mode) {
     const source = `
         const readline = require('node:readline');
         const skill = ${JSON.stringify(manifest)};
+        const mode = ${JSON.stringify(mode)};
+        let skillGets = 0;
+        if (mode === 'oversized') skill.resources[1].size = 131073;
         const contents = ${JSON.stringify({
             [SKILL_URI]: SKILL_TEXT,
             [REFERENCE_URI]: mode === 'corrupt' ? 'Hullo, visitor!' : REFERENCE_TEXT,
@@ -89,7 +92,11 @@ function skillServer(name, mode) {
                 case 'server/discover': result = description; break;
                 case 'tools/list': result = { tools: [] }; break;
                 case 'skills/list': result = { resultType: 'complete', skills: [skill], ...caching }; break;
-                case 'skills/get': result = { skill, ...caching }; break;
+                case 'skills/get': {
+                    if (mode === 'changing' && ++skillGets === 2) skill.resources[1].size += 1;
+                    result = { skill, ...caching };
+                    break;
+                }
                 case 'resources/read': result = { contents: [{ uri: params.uri, text: contents[params.uri] }] }; break;
             }
             const payload = result ? { result } : { error: { code: -32601, message: 'Method not found' } };
@@ -115,8 +122,12 @@ test('MCP status publishes skill metadata on connection and clears it on stop', 
     assert.deepEqual(docs.skills, [
         { uri: SKILL_URI, name: 'greetings', description: 'Greet a visitor', verifiable: false },
     ]);
+    const inventories = [];
+    const unsubscribeTools = manager.onToolsChanged((path) => inventories.push(manager.skillServersOf(path).length));
+    t.after(unsubscribeTools);
     await manager.stop(undefined, 'docs');
     assert.equal(manager.statuses(undefined)[0].skills, undefined);
+    assert.deepEqual(inventories, [0]);
 });
 
 test('MCP skills from a tool-free server return verified instructions and references with their origin', async (t) => {
@@ -132,6 +143,15 @@ test('MCP skills from a tool-free server return verified instructions and refere
     );
     const { server, uri, version } = skills[0];
     const input = { server, uri, version };
+    const preflight = { agent: { suspend: () => assert.fail('Ineligible skill reads must not prompt') } };
+    assert.match(
+        (await read.execute({ ...input, version: '0'.repeat(64) }, preflight)).error,
+        /version is unavailable/u,
+    );
+    assert.match(
+        (await read.execute({ ...input, fileUri: 'skill://fixture/greetings/unlisted.md' }, preflight)).error,
+        /Request a listed skill file/u,
+    );
     assert.deepEqual(await read.execute(input), { error: 'Reading an MCP skill requires interactive user approval.' });
     assert.deepEqual(
         await read.execute(
@@ -276,6 +296,34 @@ test('the controller pauses an MCP skill read even when the session allows the t
     assert.equal(followUpPrompt, undefined);
     await session.respondToToolSuspension({ toolCallId: approval.toolCallId, resumeData: 'Yes', untilIdle: true });
     assert.match(JSON.stringify(followUpPrompt), /Read the greeting examples\./u);
+});
+
+test('MCP skill reads reject oversized entries before approval and changed manifests after approval', async (t) => {
+    const { manager } = createManager(t);
+    await manager.connect(undefined, [skillServer('large', 'oversized'), skillServer('changing', 'changing')], log);
+    const { mcp_skills_discover: discover, mcp_skill_read: read } = createMcpSkillTools(() =>
+        manager.skillServersOf(undefined),
+    );
+    const { skills } = await discover.execute({});
+    const large = { server: 'large', uri: SKILL_URI, version: skills[0].version, fileUri: REFERENCE_URI };
+    const changing = { server: 'changing', uri: SKILL_URI, version: skills[1].version };
+    assert.match(
+        (await read.execute(large, { agent: { suspend: () => assert.fail('Oversized files must not prompt') } })).error,
+        /at most 128 KiB/u,
+    );
+    let suspension;
+    await read.execute(changing, {
+        agent: {
+            suspend: (payload) => {
+                suspension = payload;
+            },
+        },
+    });
+    assert.deepEqual(suspension.target, { ...changing, fileUri: undefined });
+    assert.match(
+        (await read.execute(changing, { agent: { resumeData: 'Yes', suspendPayload: suspension } })).error,
+        /version is unavailable/u,
+    );
 });
 
 test('MCP skills keep identical URIs distinct across servers and withhold corrupt or unverified content', async (t) => {

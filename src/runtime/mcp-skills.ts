@@ -106,30 +106,14 @@ export function createMcpSkillTools(servers: () => McpSkillServer[]) {
             if (!agent) {
                 return { error: 'Reading an MCP skill requires interactive user approval.' };
             }
-            if (agent.resumeData === undefined) {
-                if (!servers().some((entry) => entry.name === server)) {
-                    return { error: 'The named MCP server is disconnected or unavailable in this workspace.' };
-                }
-                const target = { server, uri, version, fileUri };
-                const approvalText =
-                    fileUri && fileUri !== uri
-                        ? 'Allow the agent to read this supporting file from the remote skill.'
-                        : MCP_SKILL_APPROVAL_TEXT;
-                const question = [
-                    approvalText,
-                    `Server ${JSON.stringify(server)}`,
-                    `Skill ${JSON.stringify(uri)}`,
-                    ...(fileUri ? [`File ${JSON.stringify(fileUri)}`] : []),
-                ].join('\n');
-                return agent.suspend({ question, options: [{ label: 'Yes' }, { label: 'No' }], target });
-            }
             const approved = agent.suspendPayload?.target;
             if (
-                agent.resumeData !== 'Yes' ||
-                approved?.server !== server ||
-                approved.uri !== uri ||
-                approved.version !== version ||
-                approved.fileUri !== fileUri
+                agent.resumeData !== undefined &&
+                (agent.resumeData !== 'Yes' ||
+                    approved?.server !== server ||
+                    approved.uri !== uri ||
+                    approved.version !== version ||
+                    approved.fileUri !== fileUri)
             ) {
                 return { error: 'The requested MCP skill read was not approved.' };
             }
@@ -152,6 +136,20 @@ export function createMcpSkillTools(servers: () => McpSkillServer[]) {
             const file = skill.resources.find((entry) => entry.uri === requestedUri);
             if (!file || file.size > MAX_FILE_BYTES) {
                 return { error: 'Request a listed skill file of at most 128 KiB.' };
+            }
+            if (agent.resumeData === undefined) {
+                const target = { server, uri, version, fileUri };
+                const approvalText =
+                    fileUri && fileUri !== uri
+                        ? 'Allow the agent to read this supporting file from the remote skill.'
+                        : MCP_SKILL_APPROVAL_TEXT;
+                const question = [
+                    approvalText,
+                    `Server ${JSON.stringify(server)}`,
+                    `Skill ${JSON.stringify(uri)}`,
+                    ...(fileUri ? [`File ${JSON.stringify(fileUri)}`] : []),
+                ].join('\n');
+                return agent.suspend({ question, options: [{ label: 'Yes' }, { label: 'No' }], target });
             }
             try {
                 const result = await source.skills.read(server, skill, fileUri);

@@ -1007,6 +1007,54 @@ test('Telegram resumes a native question with the selected option', { timeout: 3
     assert.equal(bot.sent.filter((message) => /You chose/.test(message.text)).length, 1);
 });
 
+for (const decision of ['yes', 'no']) {
+    test(
+        `Telegram validates skill approval replies before resuming with ${decision}`,
+        { timeout: 30_000 },
+        async (t) => {
+            const { bot } = await steeringTask(t, {
+                content: 'Ask me [mock:ask]',
+                prepareSession: (session) => {
+                    const subscribe = session.subscribe.bind(session);
+                    // Keep the real parked run and Telegram reply path while supplying a skill approval prompt.
+                    t.mock.method(session, 'subscribe', (listener) =>
+                        subscribe((event) =>
+                            listener(
+                                event.type === 'tool_suspended'
+                                    ? {
+                                          ...event,
+                                          toolName: 'mcp_skill_read',
+                                          suspendPayload: {
+                                              question: 'Use the MCP skill?',
+                                              options: [{ label: 'Yes' }, { label: 'No' }],
+                                          },
+                                      }
+                                    : event,
+                            ),
+                        ),
+                    );
+                    return { entered: Promise.resolve() };
+                },
+            });
+            const prompt = () => bot.sent.find((message) => message.text.includes('Use the MCP skill?'));
+            await waitFor(prompt, 'skill approval prompt');
+            const question = prompt();
+            assert.ok(question);
+            push(bot, 2, 'maybe', { replyTo: question });
+            await waitFor(
+                () => bot.sent.some((message) => message.text.includes('approval is still pending')),
+                'invalid decision feedback',
+            );
+            push(bot, 3, decision, { replyTo: question });
+            const expected = decision === 'yes' ? /You chose .*Yes/u : /You chose .*No/u;
+            await waitFor(
+                () => bot.sent.some((message) => expected.test(message.text)),
+                'canonical decision received by the agent',
+            );
+        },
+    );
+}
+
 test('Telegram sends a desktop handoff when a question prompt is rejected', { timeout: 30_000 }, async (t) => {
     const { bot, live } = await steeringTask(t, {
         content: '[mock:ask]',

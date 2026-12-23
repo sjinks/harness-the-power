@@ -53,6 +53,7 @@ interface PendingQuestion extends PendingInteraction {
     runId?: string;
     options: string[];
     multiple: boolean;
+    skillApproval: boolean;
 }
 interface Connection {
     chat: Chat;
@@ -542,7 +543,17 @@ export class TelegramService {
         }
         let answer: string | string[] = content;
         const numbered = question.multiple ? /^\d+(?:\s*,\s*\d+)*$/u : /^\d+$/u;
-        if (question.options.length && numbered.test(content)) {
+        if (question.skillApproval) {
+            const choice = content.trim().toLowerCase();
+            if (choice === '1' || choice === 'yes') {
+                answer = 'Yes';
+            } else if (choice === '2' || choice === 'no') {
+                answer = 'No';
+            } else {
+                await post('Reply with Yes or No, or choose 1 or 2. This approval is still pending.');
+                return;
+            }
+        } else if (question.options.length && numbered.test(content)) {
             const numbers = content.split(',').map(Number);
             if (numbers.some((number) => number < 1 || number > question.options.length)) {
                 await post('Choose from the option numbers shown, or reply with a written answer.');
@@ -810,6 +821,7 @@ export class TelegramService {
                             return false;
                         }
                         const { question, options = [], selectionMode } = parsed.data;
+                        const skillApproval = event.toolName === MCP_SKILL_TOOL.read;
                         const multiple = selectionMode === 'multi_select';
                         const choices = options.map(({ label, description, recommended }, index) => {
                             const title = `${index + 1}. ${label}${recommended ? ' (recommended)' : ''}`;
@@ -820,6 +832,9 @@ export class TelegramService {
                             instruction = multiple
                                 ? 'Reply to this message with option numbers separated by commas, or write your own answer.'
                                 : 'Reply to this message with an option number, or write your own answer.';
+                        }
+                        if (skillApproval) {
+                            instruction = 'Reply to this message with Yes or No, or choose 1 or 2.';
                         }
                         const id = randomUUID();
                         const prompt = [
@@ -844,6 +859,7 @@ export class TelegramService {
                             session: live,
                             options: options.map(({ label }) => label),
                             multiple,
+                            skillApproval,
                         };
                         connection.questions.add(pending);
                         progress.reply(prompt, (message) =>
