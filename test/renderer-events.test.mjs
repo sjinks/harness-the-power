@@ -34,23 +34,97 @@ test('a pending Customizations response preserves the MCP skill catalog delivere
 });
 
 test('reconnecting the event stream refreshes a catalog after a missed stop event', async (t) => {
-    const stopped = Promise.withResolvers();
     const available = { workspacePath: '', mcpServers: [{ name: 'docs', skills: [{ name: 'greetings' }] }] };
     const offline = { workspacePath: '', mcpServers: [{ name: 'docs', status: 'stopped' }] };
     const app = new AppController();
     app.set({ customizations: available });
     t.mock.getter(AppController.prototype, 'api', () => ({
-        customizations: () => {
-            stopped.resolve();
-            return Promise.resolve(offline);
-        },
+        customizations: async () => offline,
     }));
     app.handleEventStreamStatus(true);
     app.handleEventStreamStatus(false);
     app.handleEventStreamStatus(true);
-    await stopped.promise;
     await setImmediate();
     assert.deepEqual(app.state.customizations.mcpServers, offline.mcpServers);
+});
+
+test('reconnecting refreshes the newly selected workspace while its catalog is pending', async (t) => {
+    const first = Promise.withResolvers();
+    const latest = Promise.withResolvers();
+    const alpha = { workspacePath: '/alpha', mcpServers: [{ name: 'alpha' }] };
+    const beta = { workspacePath: '/beta', mcpServers: [{ name: 'beta' }] };
+    const requests = [];
+    const app = new AppController();
+    app.set({
+        workspaces: [{ path: '/alpha' }, { path: '/beta' }],
+        customizationsWorkspacePath: '/alpha',
+        customizations: alpha,
+    });
+    t.mock.getter(AppController.prototype, 'api', () => ({
+        customizations: (path) => {
+            requests.push(path);
+            return requests.length === 1 ? first.promise : latest.promise;
+        },
+    }));
+    app.handleEventStreamStatus(true);
+    const loading = app.loadCustomizations('/beta');
+    app.handleEventStreamStatus(false);
+    app.handleEventStreamStatus(true);
+    latest.resolve(beta);
+    first.resolve({ ...beta, mcpServers: [] });
+    await loading;
+    await setImmediate();
+    assert.deepEqual(requests, ['/beta', '/beta']);
+    assert.deepEqual(app.state.customizations, beta);
+});
+
+for (const action of ['stop', 'sign-in']) {
+    test(`a late MCP ${action} in the previous workspace leaves the selected catalog visible`, async (t) => {
+        const completed = Promise.withResolvers();
+        const requests = [];
+        const alpha = { workspacePath: '/alpha', mcpServers: [{ name: 'alpha' }] };
+        const beta = { workspacePath: '/beta', mcpServers: [{ name: 'beta' }] };
+        const app = new AppController();
+        app.set({
+            workspaces: [{ path: '/alpha' }, { path: '/beta' }],
+            customizationsWorkspacePath: '/alpha',
+            customizations: alpha,
+        });
+        t.mock.getter(AppController.prototype, 'api', () => ({
+            mcpAction: () => completed.promise,
+            authenticateMcp: () => completed.promise,
+            customizations: async (path) => {
+                requests.push(path);
+                return path === '/beta' ? beta : alpha;
+            },
+        }));
+        const changing = app.changeMcpServer('alpha', action, '/alpha');
+        await app.loadCustomizations('/beta');
+        completed.resolve();
+        await changing;
+        assert.deepEqual(requests, ['/beta']);
+        assert.deepEqual(app.state.customizations, beta);
+    });
+}
+
+test('an MCP refresh already in flight cannot replace the catalog after a workspace switch', async (t) => {
+    const delayed = Promise.withResolvers();
+    const alpha = { workspacePath: '/alpha', mcpServers: [{ name: 'alpha' }] };
+    const beta = { workspacePath: '/beta', mcpServers: [{ name: 'beta' }] };
+    const app = new AppController();
+    app.set({
+        workspaces: [{ path: '/alpha' }, { path: '/beta' }],
+        customizationsWorkspacePath: '/alpha',
+        customizations: alpha,
+    });
+    t.mock.getter(AppController.prototype, 'api', () => ({
+        customizations: (path) => (path === '/alpha' ? delayed.promise : Promise.resolve(beta)),
+    }));
+    const refreshing = app.refreshSelectedCustomizations('/alpha');
+    await app.loadCustomizations('/beta');
+    delayed.resolve(alpha);
+    await refreshing;
+    assert.deepEqual(app.state.customizations, beta);
 });
 
 function pendingUntilAborted(signal) {
