@@ -585,7 +585,7 @@ export class McpManager {
                 return;
             }
             const connected = await this.#connect(entry, log);
-            if (connected && options.background && Object.keys(entry.tools).length > 0) {
+            if (connected && options.background) {
                 this.#notifyToolsChanged(workspacePath);
             }
         });
@@ -612,10 +612,10 @@ export class McpManager {
     public async stop(workspacePath: string | undefined, name: string): Promise<void> {
         const entry = this.#entry(workspacePath, name);
         this.#stopped.add(entry.key);
-        const hadTools = Object.keys(entry.tools).length > 0;
+        const wasConnected = entry.info.status === 'connected';
         const closing = McpManager.#stopEntry(entry);
         this.#notify(workspacePath);
-        if (hadTools) {
+        if (wasConnected) {
             this.#notifyToolsChanged(workspacePath);
         }
         await closing;

@@ -33,6 +33,26 @@ test('a pending Customizations response preserves the MCP skill catalog delivere
     assert.equal(app.state.customizations.mcpServers[0].skills, undefined);
 });
 
+test('reconnecting the event stream refreshes a catalog after a missed stop event', async (t) => {
+    const stopped = Promise.withResolvers();
+    const available = { workspacePath: '', mcpServers: [{ name: 'docs', skills: [{ name: 'greetings' }] }] };
+    const offline = { workspacePath: '', mcpServers: [{ name: 'docs', status: 'stopped' }] };
+    const app = new AppController();
+    app.set({ customizations: available });
+    t.mock.getter(AppController.prototype, 'api', () => ({
+        customizations: () => {
+            stopped.resolve();
+            return Promise.resolve(offline);
+        },
+    }));
+    app.handleEventStreamStatus(true);
+    app.handleEventStreamStatus(false);
+    app.handleEventStreamStatus(true);
+    await stopped.promise;
+    await setImmediate();
+    assert.deepEqual(app.state.customizations.mcpServers, offline.mcpServers);
+});
+
 function pendingUntilAborted(signal) {
     return new Promise((resolve, reject) => {
         signal.addEventListener('abort', () => reject(new Error('request aborted')), { once: true });
