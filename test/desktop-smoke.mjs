@@ -1236,7 +1236,7 @@ try {
     );
 
     await click('[role=tab]', 'Sandboxes');
-    const sandboxPanel = 'document.querySelector("[role=tabpanel]:not([hidden])")';
+    const sandboxPanel = 'document.querySelector(".htp-settings [role=tabpanel]:not([hidden])")';
     const sandboxControl = (label) =>
         `[...${sandboxPanel}.querySelectorAll('label')].find((label) => label.firstChild.textContent.trim() === ${JSON.stringify(label)})?.querySelector('input, select')`;
     const sandboxName = sandboxControl('Name');
@@ -1248,7 +1248,7 @@ try {
     await waitFor('the Docker sandbox settings', () => evaluate(`Boolean(${sandboxName})`));
     await evaluate(`${sandboxName}.focus()`);
     await type('Smoke Docker profile');
-    await click('[role=tabpanel]:not([hidden]) button', 'Create profile');
+    await click('.htp-settings [role=tabpanel]:not([hidden]) button', 'Create profile');
     const profileId = await waitFor('the saved Docker profile', () =>
         evaluate(
             `[...${sandboxProfile}.options].find((option) => option.textContent === 'Smoke Docker profile')?.value`,
