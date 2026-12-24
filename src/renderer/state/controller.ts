@@ -46,6 +46,7 @@ export class AppController {
     #sessionTimer: ReturnType<typeof setTimeout> | undefined;
     #gitTimer: ReturnType<typeof setTimeout> | undefined;
     #toastId = 0;
+    #dialogId = 0;
     /** Resolves the dialog on screen, in the order the dialogs were asked. */
     readonly #dialogAnswers: ((answer: DialogAnswer) => void)[] = [];
     #shellHooked = false;
@@ -182,7 +183,7 @@ export class AppController {
     #ask(request: DialogRequest): Promise<DialogAnswer> {
         return new Promise((resolve) => {
             this.#dialogAnswers.push(resolve);
-            this.set((state) => ({ dialogs: [...state.dialogs, request] }));
+            this.set((state) => ({ dialogs: [...state.dialogs, { ...request, id: ++this.#dialogId }] }));
         });
     }
 

@@ -3166,9 +3166,12 @@ button {
 }
 
 /*
- * A question for the user, on top of everything. cybercore shows a modal when it has `cyber-modal--open`, which a
- * dialog of ours has from the start.
+ * A native modal question for the user, on top of everything. Cybercore styles its surface and backdrop.
  */
+.htp-dialog {
+    width: min(100% - 2rem, var(--modal-width, 360px));
+}
+
 .htp-dialog__title {
     text-transform: none;
     letter-spacing: 0;

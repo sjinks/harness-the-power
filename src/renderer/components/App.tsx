@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import type { AppState } from '../state/app';
 import { app } from '../state/controller';
 import { useStore } from '../state/store';
-import { Dialog } from './Dialog';
+import { DialogHost } from './Dialog';
 import { EditorArea } from './EditorArea';
 import { SecondaryPanel } from './SecondaryPanel';
 import { Sidebar } from './Sidebar';
@@ -65,13 +65,7 @@ export function App(): React.ReactNode {
             </div>
             <StatusBar app={app} state={state} />
             <Toasts toasts={state.toasts} onDismiss={(id) => app.dismissToast(id)} />
-            {state.dialogs[0] && (
-                <Dialog
-                    key={state.dialogs.length}
-                    request={state.dialogs[0]}
-                    onAnswer={(answer) => app.answerDialog(answer)}
-                />
-            )}
+            <DialogHost app={app} />
         </div>
     );
 }
