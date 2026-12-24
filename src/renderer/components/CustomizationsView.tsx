@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useId, useState } from 'react';
 import type {
     AgentInfo,
     CustomizationToggle,
@@ -997,6 +997,7 @@ function emptyView(): Customizations {
 export function CustomizationsView({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     const [section, setSection] = useState<Section>('instructions');
+    const tabsId = useId();
     const [preferredScope, setPreferredScope] = useState<CreationScope>('workspace');
     const [routerEditor, setRouterEditor] = useState<RouterEditorSession>();
     const view = state.customizations;
@@ -1141,13 +1142,45 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                 </Dropdown>
             </header>
             <p className="htp-view__intro">Changes apply on the agent’s next turn.</p>
-            <div className="cyber-tabs htp-sections" role="tablist" aria-label="Customization types">
+            <div
+                className="cyber-tabs htp-sections"
+                role="tablist"
+                aria-label="Customization types"
+                onKeyDown={(event) => {
+                    const current = SECTIONS.findIndex((entry) => entry.id === section);
+                    const last = SECTIONS.length - 1;
+                    let next: number;
+                    switch (event.key) {
+                        case 'ArrowLeft':
+                            next = current === 0 ? last : current - 1;
+                            break;
+                        case 'ArrowRight':
+                            next = current === last ? 0 : current + 1;
+                            break;
+                        case 'Home':
+                            next = 0;
+                            break;
+                        case 'End':
+                            next = last;
+                            break;
+                        default:
+                            return;
+                    }
+                    event.preventDefault();
+                    setSection(SECTIONS[next].id);
+                    const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+                    tabs.at(next)?.focus();
+                }}
+            >
                 {SECTIONS.map((entry) => (
                     <button
                         key={entry.id}
+                        id={`${tabsId}-${entry.id}-tab`}
                         type="button"
                         role="tab"
                         aria-selected={section === entry.id}
+                        aria-controls={`${tabsId}-${entry.id}-panel`}
+                        tabIndex={section === entry.id ? 0 : -1}
                         className={`cyber-tab ${section === entry.id ? 'cyber-tab--active' : ''}`}
                         onClick={() => setSection(entry.id)}
                     >
@@ -1156,10 +1189,20 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                     </button>
                 ))}
             </div>
-            <div className="htp-view__body">
-                {view && <div hidden={section !== 'routers'}>{renderRouters()}</div>}
-                {renderSection()}
-            </div>
+            {SECTIONS.map(({ id }) => (
+                <div
+                    key={id}
+                    id={`${tabsId}-${id}-panel`}
+                    className="htp-view__body"
+                    role="tabpanel"
+                    aria-labelledby={`${tabsId}-${id}-tab`}
+                    hidden={section !== id}
+                    tabIndex={0}
+                >
+                    {/* Keep the router editor mounted so switching sections never discards its draft. */}
+                    {id === 'routers' && view ? <div>{renderRouters()}</div> : section === id && renderSection()}
+                </div>
+            ))}
         </div>
     );
 }
