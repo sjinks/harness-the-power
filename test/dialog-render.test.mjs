@@ -16,12 +16,12 @@ for (const [description, request, expected] of [
     [
         'single-line text',
         { kind: 'text', title: 'Name', label: 'Project', value: 'Example' },
-        ['role="form"', '<input', 'value="Example"'],
+        ['role="dialog"', '<input', 'value="Example"'],
     ],
     [
         'multiline text',
         { kind: 'text', title: 'Notes', label: 'Content', value: 'Example', multiline: true },
-        ['role="form"', '<textarea', '>Example</textarea>'],
+        ['role="dialog"', '<textarea', '>Example</textarea>'],
     ],
     [
         'choice',

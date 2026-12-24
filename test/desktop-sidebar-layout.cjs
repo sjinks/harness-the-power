@@ -16,7 +16,7 @@ const focusFixture = `
 import { act, createElement, Fragment } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ChatView } from '/src/renderer/components/ChatView.tsx';
-import { Dialog } from '/src/renderer/components/Dialog.tsx';
+import { DialogHost } from '/src/renderer/components/Dialog.tsx';
 import { Sidebar } from '/src/renderer/components/Sidebar.tsx';
 import { Toasts } from '/src/renderer/components/Toasts.tsx';
 import { AppController } from '/src/renderer/state/controller.ts';
@@ -74,16 +74,13 @@ class TestController extends AppController {
 }
 
 function Fixture({ controller }) {
-    const { dialogs, toasts } = useStore(controller.store);
+    const { toasts } = useStore(controller.store);
     return createElement(Fragment, null,
         createElement(Sidebar, { app: controller }),
         createElement(ChatView, { app: controller }),
         createElement(Toasts, { toasts, onDismiss: (id) => controller.dismissToast(id) }),
         createElement('button', { id: 'elsewhere' }, 'Elsewhere'),
-        dialogs[0] && createElement(Dialog, {
-            request: dialogs[0],
-            onAnswer: (answer) => controller.answerDialog(answer),
-        }),
+        createElement(DialogHost, { app: controller }),
     );
 }
 
@@ -177,7 +174,11 @@ async function verifySessionActionFocus(window, server) {
     await execute('fixture.mount()');
     await openMenu();
     await execute(`fixture.choose('Delete')`);
-    assert.equal(await execute(`document.activeElement.textContent.trim()`), 'Delete', 'confirmation owns focus');
+    assert.equal(
+        await execute(`document.activeElement.textContent.trim()`),
+        'Cancel',
+        'destructive confirmation starts on the safe action',
+    );
     await execute('fixture.escape()');
     view = await read();
     assert.equal(view.rowFocused, true, 'canceling returns focus to the session');

@@ -15,8 +15,8 @@ import { CustomizationsView } from '/src/renderer/components/CustomizationsView.
 import { AppController } from '/src/renderer/state/controller.ts';
 import '/src/renderer/app.css';
 const app = new AppController();
-let view = { instructions: [], skills: [], agents: [], modelRouters: [], modelRouterIssues: [],
-    mcpServers: [], lspServers: [], hooks: [], toolListing: { ok: false } };
+let view = { workspacePath: '', instructions: [], skills: [], agents: [], personalities: [], modelRouters: [], modelRouterIssues: [],
+    mcpServers: [], lspServers: [], hooks: [], hookIssues: [], toolListing: { ok: false, reason: 'failed', detail: 'Fixture' } };
 const fixture = window.fixture = { app, requests: [], pending: [], refreshes: 0 };
 // Only the HTTP boundary is replaced. The real editor, validation, store, refresh and table run unchanged.
 Object.defineProperty(app, 'api', { value: {

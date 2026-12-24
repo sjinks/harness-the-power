@@ -1,5 +1,7 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { DialogRequest } from '../state/app';
+import type { AppController } from '../state/controller';
+import { useStore } from '../state/store';
 
 /**
  * A question for the user, answered in the window. Electron has no `window.prompt`: it throws, and `window.confirm`
@@ -16,6 +18,8 @@ export function Dialog({
     const multiline = asking && request.multiline;
     const choosing = request.kind === 'choice';
     const titleId = useId();
+    const bodyId = useId();
+    const dialog = useRef<HTMLDialogElement>(null);
     const input = useRef<HTMLInputElement>(null);
     const textarea = useRef<HTMLTextAreaElement>(null);
     let initialValue = '';
@@ -30,10 +34,13 @@ export function Dialog({
     const cancelLabel = choosing ? 'Cancel' : (request.cancelLabel ?? 'Cancel');
     const fieldId = useId();
     const confirmButton = useRef<HTMLButtonElement>(null);
+    const cancelButton = useRef<HTMLButtonElement>(null);
     const select = useRef<HTMLSelectElement>(null);
-    useEffect(() => {
+    useLayoutEffect(() => {
+        const element = dialog.current;
+        element?.showModal();
         // Something in the dialog has the keyboard from the start: the field, with its text selected so that a new
-        // name replaces it, or else the button that confirms.
+        // name replaces it, or else the safe action for an irreversible decision.
         if (asking) {
             const field = multiline ? textarea.current : input.current;
             field?.focus();
@@ -41,15 +48,20 @@ export function Dialog({
         } else if (choosing) {
             select.current?.focus();
         } else {
-            confirmButton.current?.focus();
+            (danger ? cancelButton.current : confirmButton.current)?.focus();
         }
-    }, [asking, choosing, multiline]);
+        return () => element?.close();
+    }, [asking, choosing, multiline, danger]);
 
-    let role: 'dialog' | 'form' | 'alertdialog' = 'alertdialog';
-    if (choosing) {
-        role = 'dialog';
-    } else if (asking) {
-        role = 'form';
+    const role = request.kind === 'confirm' ? 'alertdialog' : 'dialog';
+    const empty = (asking || choosing) && value.trim().length === 0;
+    function answer(result: string | boolean | undefined): void {
+        // Closing first releases native modality and restores the opener before a queued question or
+        // the calling action tries to move focus. The open check also prevents duplicate answers.
+        if (dialog.current?.open) {
+            dialog.current.close();
+            onAnswer(result);
+        }
     }
 
     function body(): React.ReactNode {
@@ -115,57 +127,84 @@ export function Dialog({
     }
 
     return (
-        <div
-            className="cyber-modal cyber-modal--sm cyber-modal--open htp-dialog"
-            role="presentation"
+        <dialog
+            ref={dialog}
+            className={`cyber-dialog cyber-dialog--sm htp-dialog htp-dialog__box ${request.kind === 'confirm' && request.monospace ? 'htp-dialog__box--code' : ''}`}
+            role={role}
+            aria-modal="true"
+            aria-labelledby={titleId}
+            aria-describedby={request.kind === 'confirm' ? bodyId : undefined}
+            onCancel={(event) => {
+                event.preventDefault();
+                answer(undefined);
+            }}
             onPointerDown={(event) => {
                 if (event.target === event.currentTarget) {
-                    onAnswer(undefined);
+                    const bounds = event.currentTarget.getBoundingClientRect();
+                    if (
+                        event.clientX < bounds.left ||
+                        event.clientX > bounds.right ||
+                        event.clientY < bounds.top ||
+                        event.clientY > bounds.bottom
+                    ) {
+                        answer(undefined);
+                    }
+                }
+            }}
+            onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    answer(undefined);
+                } else if (
+                    asking &&
+                    (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) &&
+                    event.key === 'Enter' &&
+                    !event.nativeEvent.isComposing &&
+                    (!multiline || event.ctrlKey || event.metaKey)
+                ) {
+                    event.preventDefault();
+                    if (!empty) {
+                        answer(value.trim());
+                    }
                 }
             }}
         >
-            <div
-                className={`cyber-modal__dialog htp-dialog__box ${request.kind === 'confirm' && request.monospace ? 'htp-dialog__box--code' : ''}`}
-                role={role}
-                aria-modal="true"
-                aria-labelledby={titleId}
-                onKeyDown={(event) => {
-                    if (event.key === 'Escape') {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        onAnswer(undefined);
-                    } else if (
-                        asking &&
-                        event.key === 'Enter' &&
-                        !event.nativeEvent.isComposing &&
-                        (!multiline || event.ctrlKey || event.metaKey)
-                    ) {
-                        event.preventDefault();
-                        onAnswer(value.trim());
-                    }
-                }}
-            >
-                <header className="cyber-modal__header">
-                    <h2 className="cyber-modal__title htp-dialog__title" id={titleId}>
-                        {request.title}
-                    </h2>
-                </header>
-                <div className="cyber-modal__body htp-dialog__body">{body()}</div>
-                <footer className="cyber-modal__footer">
-                    <button type="button" className="cyber-btn cyber-btn--sm" onClick={() => onAnswer(undefined)}>
-                        {cancelLabel}
-                    </button>
-                    <button
-                        ref={confirmButton}
-                        type="button"
-                        className={`cyber-btn cyber-btn--sm ${danger ? 'cyber-btn--magenta' : 'cyber-btn--filled'}`}
-                        disabled={(asking || choosing) && value.trim().length === 0}
-                        onClick={() => onAnswer(asking || choosing ? value.trim() : true)}
-                    >
-                        {confirmLabel}
-                    </button>
-                </footer>
+            <header className="cyber-modal__header">
+                <h2 className="cyber-modal__title htp-dialog__title" id={titleId}>
+                    {request.title}
+                </h2>
+            </header>
+            <div className="cyber-modal__body htp-dialog__body" id={bodyId}>
+                {body()}
             </div>
-        </div>
+            <footer className="cyber-modal__footer">
+                <button
+                    ref={cancelButton}
+                    type="button"
+                    className="cyber-btn cyber-btn--sm"
+                    onClick={() => answer(undefined)}
+                >
+                    {cancelLabel}
+                </button>
+                <button
+                    ref={confirmButton}
+                    type="button"
+                    className={`cyber-btn cyber-btn--sm ${danger ? 'cyber-btn--magenta' : 'cyber-btn--filled'}`}
+                    disabled={empty}
+                    onClick={() => answer(asking || choosing ? value.trim() : true)}
+                >
+                    {confirmLabel}
+                </button>
+            </footer>
+        </dialog>
     );
+}
+
+/** Keep the active question mounted when another request joins the queue. */
+export function DialogHost({ app }: { readonly app: AppController }): React.ReactNode {
+    const request = useStore(app.store).dialogs.at(0);
+    return request ? (
+        <Dialog key={request.id} request={request} onAnswer={(answer) => app.answerDialog(answer)} />
+    ) : null;
 }

@@ -366,7 +366,7 @@ try {
                     message: box.querySelector('.htp-dialog__message')?.innerText ?? null,
                     value: input?.value ?? null,
                     selected,
-                    focus: document.activeElement === input ? 'input' : document.activeElement === buttons.at(-1) ? 'confirm' : 'other',
+                    focus: document.activeElement === input ? 'input' : document.activeElement === buttons.at(-1) ? 'confirm' : document.activeElement === buttons[0] ? 'cancel' : 'other',
                     buttons: buttons.map((button) => button.innerText),
                     confirmDisabled: buttons.at(-1)?.disabled ?? null,
                 };
@@ -904,7 +904,7 @@ try {
     await click('.htp-menu--floating [role=menuitem]', 'Rename');
     const renameDialog = await waitFor('the dialog that renames the session', dialogFacts);
     if (!(
-        renameDialog.role === 'form' &&
+        renameDialog.role === 'dialog' &&
         renameDialog.value === renameDialog.selected &&
         renameDialog.value?.includes('List the root files') &&
         renameDialog.focus === 'input' &&
@@ -924,7 +924,7 @@ try {
     const deleteDialog = await waitFor('the dialog that deletes the session', dialogFacts);
     if (!(
         deleteDialog.role === 'alertdialog' &&
-        deleteDialog.focus === 'confirm' &&
+        deleteDialog.focus === 'cancel' &&
         deleteDialog.message?.includes('Renamed in a dialog') &&
         deleteDialog.buttons.join() === 'CANCEL,DELETE'
     )) {
@@ -1433,7 +1433,7 @@ try {
     }
     const newFile = await waitFor('the dialog for a new file', dialogFacts);
     if (!(
-        newFile.role === 'form' &&
+        newFile.role === 'dialog' &&
         newFile.value === '' &&
         newFile.selected === '' &&
         newFile.focus === 'input' &&
@@ -1562,8 +1562,8 @@ try {
         await click('.htp-menu--floating [role=menuitem]', entry);
         const opened = await waitFor(`the dialog that asks for a name for ${entry}`, dialogFacts);
         const problemsWithDialog = [];
-        if (opened.role !== 'form') {
-            problemsWithDialog.push('the dialog is not a form');
+        if (opened.role !== 'dialog') {
+            problemsWithDialog.push('the dialog does not have a dialog role');
         }
         if (!opened.focus) {
             problemsWithDialog.push('the field does not have the keyboard');
