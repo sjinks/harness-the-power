@@ -46,8 +46,73 @@ function queuedFixture(t, overrides = {}, initialQueue = []) {
         t.after(() => connection.close());
         return connection;
     };
-    return { create, messages, emit: (event) => onEvent(event) };
+    return { create, messages, session, emit: (event) => onEvent(event) };
 }
+
+test(
+    'opening shows history before context and stream setup, then reconciles without blocking sends',
+    { timeout: 10000 },
+    async (t) => {
+        const context = Promise.withResolvers();
+        const streamRequested = Promise.withResolvers();
+        const stream = Promise.withResolvers();
+        const reconciliationRequested = Promise.withResolvers();
+        const reconciliation = Promise.withResolvers();
+        const initial = { id: 'stored', role: 'assistant', content: { format: 2, parts: [] } };
+        const missed = { id: 'missed', role: 'assistant', content: { format: 2, parts: [] } };
+        const usage = { estimatedTokens: 100, contextWindowTokens: 32000 };
+        let contextRequests = 0;
+        let historyRequests = 0;
+        let onEvent;
+        const { create, session } = queuedFixture(t, {
+            contextWindow: () => {
+                contextRequests++;
+                return context.promise;
+            },
+        });
+        session.subscribe = (options) => {
+            onEvent = options.onEvent;
+            streamRequested.resolve();
+            return stream.promise;
+        };
+        session.listMessages = async () => {
+            if (++historyRequests === 1) {
+                return { messages: [initial] };
+            }
+            reconciliationRequested.resolve();
+            return reconciliation.promise;
+        };
+        const connection = create();
+        const opening = connection.open();
+        await streamRequested.promise;
+        assert.equal(connection.view.state.snapshotLoaded, true);
+        assert.deepEqual(connection.view.state.messages, [initial]);
+        assert.equal(connection.view.state.status, 'connecting', 'the composer still waits for the stream');
+        assert.equal(connection.view.state.contextWindow, null);
+        stream.resolve({ unsubscribe() {} });
+        await reconciliationRequested.promise;
+        assert.equal(connection.view.state.status, 'live');
+        assert.deepEqual(connection.view.state.messages, [initial]);
+        assert.equal(contextRequests, 1);
+        onEvent({ type: 'mode_changed', modeId: 'ask' });
+        reconciliation.resolve({ messages: [initial, missed] });
+        await opening;
+        assert.deepEqual(connection.view.state.messages, [initial, missed]);
+        assert.equal(connection.view.state.modeId, 'ask');
+        assert.equal(contextRequests, 2, 'the missed message invalidates the first context request');
+        const contextApplied = Promise.withResolvers();
+        t.after(
+            connection.view.subscribe(() => {
+                if (connection.view.state.contextWindow === usage) {
+                    contextApplied.resolve();
+                }
+            }),
+        );
+        context.resolve(usage);
+        await contextApplied.promise;
+        assert.deepEqual(connection.view.state.contextWindow, usage);
+    },
+);
 
 test('follow-up and direct steering forward the selected image to the API', async (t) => {
     const requests = [];
@@ -398,12 +463,10 @@ test(
             contextWindow: () => {
                 switch (++contextCalls) {
                     case 1:
-                    case 2:
-                        // Opening reads the initial snapshot and reloads after subscribing.
                         return Promise.resolve(initial);
-                    case 3:
+                    case 2:
                         return staleContext.promise;
-                    case 4:
+                    case 3:
                         reloadStarted.resolve();
                         return reloadContext.promise;
                     default:
