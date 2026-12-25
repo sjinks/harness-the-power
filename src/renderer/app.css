@@ -1803,6 +1803,7 @@ button {
 }
 
 .htp-subagent__model {
+    flex: 0 0 auto;
     max-width: 40%;
     font-family: var(--font-mono);
     font-size: var(--text-xs);
