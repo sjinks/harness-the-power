@@ -1,6 +1,6 @@
-const BLUE_MODELS = new Set(['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-6-sol', 'gpt-6-luna']);
+import { daybreakBlueModels } from './daybreak-models.generated.js';
 
 export function supportsDaybreakBlue(modelId: string | undefined): boolean {
     const [provider, model, ...suffix] = modelId?.split('/') ?? [];
-    return suffix.length === 0 && (provider === 'openai' || provider === 'chatgpt') && BLUE_MODELS.has(model);
+    return suffix.length === 0 && (provider === 'openai' || provider === 'chatgpt') && daybreakBlueModels.has(model);
 }
