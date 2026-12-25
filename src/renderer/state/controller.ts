@@ -705,7 +705,9 @@ export class AppController {
         const previous = this.state.draft;
         const draft = { ...previous, ...patch };
         const workspaceChanged = previous.workspacePath !== draft.workspacePath;
-        persistDraft(draft);
+        if (workspaceChanged) {
+            persistDraft(draft);
+        }
         this.set({ draft, ...(workspaceChanged ? { customizationsWorkspacePath: draft.workspacePath } : {}) });
         if (workspaceChanged) {
             void this.loadModels();
@@ -819,11 +821,14 @@ export class AppController {
             }
             this.set((state) => ({
                 sessions: [session, ...state.sessions.filter((other) => other.id !== session.id)],
-                ...(state.draft === currentDraft &&
-                (currentDraft.permissions !== undefined || currentDraft.sandboxProfileId !== undefined)
+                ...(state.draft === currentDraft
                     ? {
                           draft: {
                               ...currentDraft,
+                              modeId: undefined,
+                              modelId: undefined,
+                              selection: undefined,
+                              reasoning: undefined,
                               permissions:
                                   draftOverride?.permissions === undefined ? undefined : currentDraft.permissions,
                               sandboxProfileId:
