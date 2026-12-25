@@ -21,6 +21,7 @@ export { ROUTER_CLASSIFIER_MODELS };
 interface CatalogModel {
     id: string;
     hasApiKey: boolean;
+    reasoningEfforts?: string[];
 }
 
 export interface EligibleModelRoute {
@@ -50,7 +51,7 @@ export function eligibleModelRoutes(router: ModelRouterDefinition, models: Itera
             }
             if (route.effort !== undefined) {
                 try {
-                    validateEffort(modelId, route.effort);
+                    validateEffort(modelId, route.effort, model.reasoningEfforts);
                 } catch {
                     report(`${modelId} does not support reasoning effort ${route.effort}`);
                     continue;

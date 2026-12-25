@@ -13,6 +13,7 @@ import { AgentMemory } from './agent-memory.js';
 import { A2aListener } from './a2a-listener.js';
 import { AutomationService } from './automations.js';
 import { CompactionMemory } from './compaction.js';
+import { ModelCapabilitiesStore } from './model-capabilities.js';
 import { runtimeEvents } from './events.js';
 import { loadEnvFile } from './env.js';
 import { type LogLevel, type Logger, createLogger, setLogLevel } from './log.js';
@@ -82,9 +83,12 @@ async function startInitializedRuntime(
     loadEnvFile(join(paths.dataDir, '.env'));
 
     const settings = new SettingsStore(join(paths.dataDir, 'settings.json'));
+    const modelCapabilities = new ModelCapabilitiesStore(join(paths.dataDir, 'models.json'));
     const ollama = new OllamaGateway();
     const vireonix = new VireonixGateway();
-    const chatGpt = options.chatGptAccess ? new ChatGptGateway(options.chatGptAccess) : undefined;
+    const chatGpt = options.chatGptAccess
+        ? new ChatGptGateway(options.chatGptAccess, (id) => modelCapabilities.current().get(id)?.reasoningEfforts)
+        : undefined;
     const storage = new RuntimeStorage({
         id: 'htp-storage',
         path: join(paths.dataDir, 'htp.db'),
@@ -111,13 +115,14 @@ async function startInitializedRuntime(
         ...(chatGpt ? [chatGpt] : []),
         ...(process.env.HTP_MOCK_MODEL === '1' ? [new ScriptedMockGateway()] : []),
     ];
-    const memory = new CompactionMemory(storage, settings, ollama, gateways);
+    const memory = new CompactionMemory(storage, settings, ollama, gateways, modelCapabilities);
     const appVersion = readAppVersion(paths.appRoot);
     // The routes close over this object before Mastra exists; the manager is attached right after.
     const services = {
         appVersion,
         paths,
         settings,
+        modelCapabilities,
         ollama,
         log,
         providerApiKey: options.providerApiKey,
@@ -316,6 +321,7 @@ async function startInitializedRuntime(
             mastra,
             storage,
             memory,
+            modelCapabilities,
             agentMemory: services.agentMemory,
             mcp,
             ollama,

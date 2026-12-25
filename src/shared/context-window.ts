@@ -4,7 +4,7 @@ export interface ContextWindowUsage {
     contextWindowTokens: number;
     /** Effective retained conversation budget; null without automatic compaction. */
     workingContextTokens: number | null;
-    limitSource: 'catalog' | 'ollama' | 'fallback';
+    limitSource: 'catalog' | 'ollama' | 'fallback' | 'override';
     estimatedTokens: number;
     messageTokens: number;
     observationTokens: number;

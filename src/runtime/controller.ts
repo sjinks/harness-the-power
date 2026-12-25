@@ -53,6 +53,7 @@ import { ExecutionProgressProcessor, GOAL_MAX_RUNS, NATIVE_EXECUTION_MAX_STEPS }
 import { GoalProgress, GoalProgressProcessor } from './goal-progress.js';
 import { CompletionEvidence } from './completion-evidence.js';
 import type { CompactionMemory } from './compaction.js';
+import type { ModelCapabilitiesStore } from './model-capabilities.js';
 import { createCodeModeTools } from './code-mode.js';
 import { readAgentInstructions } from './customizations/agents.js';
 import { PathInstructionsInjector } from './customizations/path-instructions.js';
@@ -187,6 +188,7 @@ export interface ControllerInputs {
     plans?: { directory: string; base: string };
     storage: MastraCompositeStore;
     memory: CompactionMemory;
+    modelCapabilities?: ModelCapabilitiesStore;
     agentMemory: AgentMemory;
     appVersion: string;
     defaultPermissions: PermissionRules;
@@ -902,7 +904,13 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                     const modelId = sessionModel(forkContext);
                                     if (
                                         input.reasoningEffort &&
-                                        !reasoningProviderOptions(modelId, { modelId, effort: input.reasoningEffort })
+                                        !reasoningProviderOptions(
+                                            modelId,
+                                            { modelId, effort: input.reasoningEffort },
+                                            modelId
+                                                ? inputs.modelCapabilities?.current().get(modelId)?.reasoningEfforts
+                                                : undefined,
+                                        )
                                     ) {
                                         return {
                                             content: 'The selected model does not support that reasoning effort.',
@@ -1000,7 +1008,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const effort = requestContext?.get(SUBAGENT_REASONING_EFFORT);
             const selected =
                 effort === undefined ? await controller?.getThreadSetting?.(REASONING_SETTING) : { modelId, effort };
-            const providerOptions = reasoningProviderOptions(modelId, selected);
+            const override = modelId ? inputs.modelCapabilities?.current().get(modelId) : undefined;
+            const providerOptions = reasoningProviderOptions(modelId, selected, override?.reasoningEfforts);
             const daybreak =
                 supportsDaybreakBlue(modelId) && (await controller?.getThreadSetting?.(DAYBREAK_SETTING)) === modelId;
             const maxSteps = NATIVE_EXECUTION_MAX_STEPS;
@@ -1117,6 +1126,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         userSkillDirs,
         mastra: () => agent.getMastraInstance(),
         modelId: (definition, requestContext) => subagentModel(definition.defaultModelId, requestContext),
+        reasoningOverride: (modelId) => inputs.modelCapabilities?.current().get(modelId)?.reasoningEfforts,
         executionMaxSteps: () => (inputs.executionSettings?.() ?? DEFAULT_EXECUTION_SETTINGS).executionMaxSteps,
         genericProcessors: instructionProcessors,
         genericWorkspaceTools: async (starter, requestContext) => {
