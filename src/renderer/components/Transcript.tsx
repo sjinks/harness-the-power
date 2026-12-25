@@ -1218,7 +1218,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
             }}
         >
             <div ref={content} className="htp-transcript__inner">
-                {view.status === 'connecting' && (
+                {view.status === 'connecting' && !view.snapshotLoaded && (
                     <div className="htp-transcript__state">
                         <Spinner /> Opening the session…
                     </div>
