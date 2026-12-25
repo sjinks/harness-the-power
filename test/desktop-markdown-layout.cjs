@@ -57,8 +57,8 @@ async function run() {
         const view = {
             status: 'live',
             display: { activeSubagents: {
-                'delegate-0': { agentType: 'generic', task: tasks[0], status: 'completed' },
-                'delegate-1': { agentType: 'generic', task: tasks[1], status: 'completed', result: 'Earlier output.' },
+                'delegate-0': { agentType: 'generic', modelId: '', task: tasks[0], status: 'completed' },
+                'delegate-1': { agentType: 'agent:review', modelId: 'zai-coding-plan/glm-5.4', task: tasks[1], status: 'completed', result: 'Earlier output.' },
                 'delegate-2': { agentType: 'generic', task: tasks[2], status: 'error', result: 'Earlier failure.' },
                 'delegate-3': { agentType: 'generic', task: tasks[3], status: 'error', result: 'Recorded failure.' },
             } },
@@ -69,8 +69,11 @@ async function run() {
                     toolInvocation: {
                         toolCallId: 'delegate-' + index, toolName: 'subagent',
                         state: index < 2 ? 'result' : 'output-error',
-                        args: { agentType: 'generic', task },
-                        result: index < 2 ? { content: 'Task complete.' } : undefined,
+                        args: { agentType: index === 1 ? 'agent:review' : 'generic', task },
+                        result: index < 2 ? {
+                            content: 'Task complete.',
+                            ...(index === 0 ? { subagentUsage: { modelId: 'chatgpt/gpt-6.2-sol', children: [] } } : {}),
+                        } : undefined,
                         errorText: index === 2 ? 'Tool connection closed.' : undefined,
                     },
                 }] },
@@ -326,6 +329,16 @@ async function run() {
         assert.ok(taskLayout.longWraps, 'long subagent task lines wrap inside the panel');
         assert.ok(taskLayout.endReachable, 'the last line of a long subagent task is reachable by scrolling');
         console.log('PASS: long subagent tasks wrap and scroll inside the task panel');
+        const subagentModels = await window.webContents.executeJavaScript(`(() => {
+            return [...document.querySelectorAll('.htp-subagent > button')].slice(0, 2).map((button) => {
+                const model = button.querySelector('.htp-subagent__model');
+                return { name: model?.textContent, visible: Boolean(model?.clientWidth && model.clientWidth >= model.scrollWidth) };
+            });
+        })()`);
+        assert.deepEqual(subagentModels, [
+            { name: 'chatgpt/gpt-6.2-sol', visible: true },
+            { name: 'zai-coding-plan/glm-5.4', visible: true },
+        ]);
         const finalOutputs = await window.webContents.executeJavaScript(
             "[...document.querySelectorAll('.htp-subagent')].map((card) => card.querySelector('.htp-md')?.textContent.trim())",
         );

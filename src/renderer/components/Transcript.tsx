@@ -346,7 +346,8 @@ function SubagentCard({
     readonly stats?: SubagentUsage;
 }): React.ReactNode {
     const name = state.displayName ?? (state.agentType === 'explore' ? 'Explorer' : state.agentType);
-    const modelId = state.modelId ?? stats?.modelId;
+    const liveModelId = state.modelId?.trim();
+    const modelId = liveModelId?.length ? liveModelId : stats?.modelId;
     const result = state.result ?? state.textDelta;
     const tokens = tokenSummary(stats?.usage);
     return (
