@@ -10,11 +10,14 @@ const server = await createServer({
 after(() => server.close());
 const { AppController } = await server.ssrLoadModule('/src/renderer/state/controller.ts');
 
-function fixture(t, overrides = {}) {
+function fixture(t, overrides = {}, savedDraft) {
     const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
     Object.defineProperty(globalThis, 'localStorage', {
         configurable: true,
-        value: { getItem: () => null, setItem() {} },
+        value: {
+            getItem: (key) => (key === 'htp.draft' && savedDraft ? JSON.stringify(savedDraft) : null),
+            setItem() {},
+        },
     });
     t.after(() => {
         if (storage) {
@@ -38,6 +41,17 @@ function fixture(t, overrides = {}) {
     });
     return app;
 }
+
+test('a legacy saved draft restores the workspace and starts with the runtime defaults', async (t) => {
+    const selected = { kind: 'model', modelId: 'provider/luna' };
+    const app = fixture(t, {}, { workspacePath: '/a', modeId: 'ask', modelId: selected.modelId, selection: selected });
+    app.set({ workspaces: [{ path: '/a' }] });
+    const session = await app.newSession();
+    assert.equal(session.workspacePath, '/a');
+    assert.equal(session.modeId, undefined, 'the runtime chooses the default agent');
+    assert.equal(session.modelId, undefined, 'the runtime chooses the configured model');
+    assert.equal(session.selection, undefined);
+});
 
 for (const workspacePath of ['/a', undefined]) {
     test(
@@ -149,14 +163,19 @@ for (const selection of [
             });
             const creating = app.newSession();
             const newer = app.selectDraftModel(selection);
+            app.updateDraft({ modeId: 'ask' });
             newerRequest.resolve();
             await newer;
             const session = await creating;
             assert.deepEqual(session.selection, selection);
+            assert.equal(session.modeId, 'ask');
             assert.equal(session.modelId, selection.kind === 'model' ? 'provider/newer' : undefined);
             olderRequest.resolve();
             await older;
-            assert.deepEqual(app.state.draft.selection, selection);
+            const next = await app.newSession();
+            assert.equal(next.selection, undefined);
+            assert.equal(next.modelId, undefined);
+            assert.equal(next.modeId, undefined);
         },
     );
 }

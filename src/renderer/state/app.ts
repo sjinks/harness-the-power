@@ -205,7 +205,7 @@ export function saveTheme(theme: string): void {
 
 export function initialState(): AppState {
     const layout = readJson<Pick<AppState, 'sidebarOpen' | 'secondaryOpen'>>(LAYOUT_KEY);
-    const { workspacePath, modeId, modelId, selection, reasoning } = readJson<SessionDraft>(DRAFT_KEY);
+    const { workspacePath } = readJson<SessionDraft>(DRAFT_KEY);
     return {
         phase: 'waiting-runtime',
         runtime: null,
@@ -213,7 +213,7 @@ export function initialState(): AppState {
         workspaces: [],
         sessions: [],
         sessionActions: new Map(),
-        draft: { workspacePath, modeId, modelId, selection, reasoning },
+        draft: { workspacePath },
         models: [],
         modelRouters: [],
         classifierModels: [],
@@ -247,8 +247,8 @@ export function persistLayout(state: AppState): void {
     );
 }
 
-export function persistDraft({ workspacePath, modeId, modelId, selection, reasoning }: SessionDraft): void {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify({ workspacePath, modeId, modelId, selection, reasoning }));
+export function persistDraft({ workspacePath }: SessionDraft): void {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ workspacePath }));
 }
 
 /** The Mastra controller key that serves a session's workspace. */
