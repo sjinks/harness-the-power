@@ -437,6 +437,13 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             });
         }),
 
+        route('/htp/settings/model-capabilities', 'GET', async (c) => c.json(services.modelCapabilities.read())),
+        route('/htp/settings/model-capabilities', 'PUT', async (c) => {
+            const { text, expectedText } = await body<{ text?: unknown; expectedText?: unknown }>(c);
+            const saved = services.modelCapabilities.save(text, expectedText);
+            runtimeEvents.emit({ type: 'models-changed' });
+            return c.json(saved);
+        }),
         route('/htp/models/selections', 'POST', async (c) => {
             const { modelId } = await body<{ modelId?: unknown }>(c);
             if (typeof modelId !== 'string' || !modelId.trim()) {

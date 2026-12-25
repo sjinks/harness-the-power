@@ -28,6 +28,16 @@ window.htp = {
     onChatGptChanged: () => () => {},
 };
 fixture.app = new AppController();
+fixture.modelsFile = '{"models":{}}';
+Object.defineProperty(fixture.app, 'api', {value:{
+    modelCapabilities: async () => ({text:fixture.modelsFile}),
+    saveModelCapabilities: async (text, expectedText) => {
+        if (expectedText !== fixture.modelsFile) throw new Error('The file changed on disk.');
+        JSON.parse(text);
+        fixture.modelsFile = text;
+        return {text};
+    },
+}});
 fixture.app.set({settings:{classifierModelId:null},models:[],classifierModels:[
     {id:'typesafe-ai/jev-latest',displayName:'Jev',configured:true},
 ]});
@@ -84,6 +94,31 @@ async function run() {
         await window.loadURL(server.resolvedUrls.local[0]);
         await wait('Boolean(document.querySelector(\'[role="tab"]\'))', 'settings');
         await evaluate(`[...document.querySelectorAll('[role="tab"]')].find(tab=>tab.textContent==='Models').click()`);
+        const editor = 'document.querySelector(\'[aria-label="models.json"]\')';
+        const save =
+            '[...document.querySelectorAll("button")].find(button => button.textContent === "Save models.json")';
+        const edit = (text) =>
+            evaluate(`{
+            const editor = ${editor};
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(editor, ${JSON.stringify(text)});
+            editor.dispatchEvent(new Event('input', {bubbles:true}));
+        }`);
+        await wait(`${editor}?.value === '{"models":{}}'`, 'model capability editor');
+        await edit('{');
+        await wait(`!${save}?.disabled`, 'edited JSON');
+        await evaluate(`${save}.click()`);
+        await wait(
+            `${editor}.value === '{' && Boolean(${editor}.parentElement.querySelector('[role="alert"]'))`,
+            'rejected edit remains editable',
+        );
+        const override = '{"models":{"openai/fixture":{"contextWindowTokens":32768}}}';
+        await edit(override);
+        await evaluate(`${save}.click()`);
+        await wait(
+            `${editor}.parentElement.querySelector('[role="status"]')?.textContent === 'Saved models.json'`,
+            'saved JSON acknowledgment',
+        );
+        assert.equal(await evaluate('fixture.modelsFile'), override);
         await wait(`${select} && !${select}.disabled`, 'credential status');
         await selectProvider('typesafe-ai');
         await wait(`${label} === 'Using environment or .env'`, 'classifier-only credential label');

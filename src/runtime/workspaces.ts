@@ -52,6 +52,7 @@ import { type HookConfig, emptyHookSet, hookInfos } from './customizations/hooks
 import { customizationToggle } from './customizations/preferences.js';
 import { type BuiltController, buildController, pickDefaultModel } from './controller.js';
 import type { CompactionMemory } from './compaction.js';
+import type { ModelCapabilitiesStore } from './model-capabilities.js';
 import type { AgentMemory } from './agent-memory.js';
 import { HookRuntime, HookSessions } from './hook-events.js';
 import { type TranscriptMessage, transcriptLines } from './hook-transcript.js';
@@ -99,7 +100,7 @@ const TITLE_SNIPPET_LENGTH = 80;
 type Variables = Record<string, string | undefined>;
 
 type CatalogModel = (AvailableModel | CustomAvailableModel) &
-    Pick<ModelInfo, 'displayName' | 'reasoningEfforts' | 'apiKeyProviderName'>;
+    Pick<ModelInfo, 'displayName' | 'reasoningEfforts' | 'apiKeyProviderName' | 'inputModalities'>;
 
 const CATALOG_WAIT_MS = 8_000;
 /** Shape of a model id that names its provider, such as `ollama/qwen3:8b`. */
@@ -216,6 +217,7 @@ export interface WorkspaceManagerOptions {
     mastra: Mastra;
     storage: MastraCompositeStore;
     memory: CompactionMemory;
+    modelCapabilities?: ModelCapabilitiesStore;
     agentMemory: AgentMemory;
     mcp: McpManager;
     ollama: OllamaGateway;
@@ -996,6 +998,7 @@ export class WorkspaceManager {
             hooks: workspace.hooks,
             storage: this.#options.storage,
             memory: this.#options.memory,
+            modelCapabilities: this.#options.modelCapabilities,
             agentMemory: this.#options.agentMemory,
             appVersion: this.#options.appVersion,
             defaultPermissions: permissionRulesFor(this.#options.settings.get().permissionPreset),
@@ -1133,7 +1136,6 @@ export class WorkspaceManager {
             this.#modelCatalog = models.map((model) => ({
                 ...model,
                 displayName: this.#options.modelDisplayName?.(model.id),
-                reasoningEfforts: reasoningEfforts(model.id),
                 apiKeyProviderName: providerApiKeyName(model.provider),
             }));
             this.#refreshModelUsage();
@@ -1168,7 +1170,15 @@ export class WorkspaceManager {
                 : this.#catalogLoad);
         }
         this.#refreshModelUsage();
-        return this.#modelCatalog.map((model) => ({ ...model }));
+        const overrides = this.#options.modelCapabilities?.current();
+        return this.#modelCatalog.map((model) => {
+            const override = overrides?.get(model.id);
+            return {
+                ...model,
+                reasoningEfforts: reasoningEfforts(model.id, override?.reasoningEfforts),
+                inputModalities: override?.inputModalities,
+            };
+        });
     }
 
     /** Record one accepted draft picker choice; session creation must not count it again. */
@@ -1597,9 +1607,9 @@ export class WorkspaceManager {
         if (request.selection !== undefined && !selectionValue(request.selection)) {
             throw new RouteError('Invalid model selection.', 400);
         }
-        const models = await this.models({ timeoutMs: selection ? CATALOG_WAIT_MS : 0 });
+        let models = await this.models({ timeoutMs: selection ? CATALOG_WAIT_MS : 0 });
         if (models.length === 0 && !request.modelId && this.#catalogLoad) {
-            await this.models();
+            models = await this.models();
         }
         this.#requireCurrentController(workspace);
         // A custom agent runs on the model its file names unless the session is started on one of its own.
@@ -1613,7 +1623,7 @@ export class WorkspaceManager {
             selection?.kind === 'router' ? WorkspaceManager.#selectedRouter(workspace, selection.routerId) : undefined;
         let modelId: string;
         if (router) {
-            modelId = WorkspaceManager.#routerPlaceholder(router, this.#modelCatalog);
+            modelId = WorkspaceManager.#routerPlaceholder(router, models);
         } else {
             modelId =
                 (selection ? undefined : mode?.defaultModelId) ??
@@ -1627,7 +1637,11 @@ export class WorkspaceManager {
             if (reasoningModel(selected) !== modelId) {
                 throw new RouteError('The model changed before its reasoning effort was saved', 409);
             }
-            validateEffort(modelId, selected.effort);
+            validateEffort(
+                modelId,
+                selected.effort,
+                this.#options.modelCapabilities?.current().get(modelId)?.reasoningEfforts,
+            );
         }
         const id = randomUUID();
         const session = await workspace.built.controller.createSession({
@@ -1995,7 +2009,11 @@ export class WorkspaceManager {
                     throw new RouteError('The model changed before its reasoning effort was saved', 409);
                 }
                 if (effort !== null) {
-                    validateEffort(modelId, effort);
+                    validateEffort(
+                        modelId,
+                        effort,
+                        this.#options.modelCapabilities?.current().get(modelId)?.reasoningEfforts,
+                    );
                 }
                 await session.thread.setSetting({
                     key: REASONING_SETTING,
@@ -2532,6 +2550,13 @@ export class WorkspaceManager {
                         decision = routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
                     }
                     abort.signal.throwIfAborted();
+                    const messageModel = handoffChoice?.modelId ?? decision?.modelId ?? session.model.get();
+                    const modalities = messageModel
+                        ? this.#options.modelCapabilities?.current().get(messageModel)?.inputModalities
+                        : undefined;
+                    if (images?.length && modalities && !modalities.includes('image')) {
+                        throw new RouteError(`Model ${messageModel} is configured for text input only.`, 400);
+                    }
                     if (routedMode !== undefined) {
                         if (session.mode.get() !== 'agent-router' || this.#hasActiveTurn(session, threadId)) {
                             throw new RouteError('The session changed while Agent Router was selecting an agent.', 409);

@@ -38,7 +38,10 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
     #displayNames = new Map<string, string>();
     #catalogGeneration = 0;
 
-    public constructor(private readonly access: () => Promise<ChatGptAccess | undefined>) {}
+    public constructor(
+        private readonly access: () => Promise<ChatGptAccess | undefined>,
+        private readonly reasoningOverride?: (id: string) => string[] | undefined,
+    ) {}
 
     public invalidate(): void {
         this.#catalogGeneration += 1;
@@ -133,6 +136,7 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
             },
         }).responses(modelId);
 
+        const reasoningOverride = this.reasoningOverride;
         return {
             specificationVersion: model.specificationVersion,
             modelId: model.modelId,
@@ -146,8 +150,10 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
                     options.providerOptions;
                 const openai = providerOptions?.openai;
                 // The SDK requests a summary automatically only when an effort is supplied.
+                const catalogId = `${PROVIDER}/${modelId}`;
                 const requestSummary =
-                    openai?.reasoningEffort === undefined && reasoningEfforts(`${PROVIDER}/${modelId}`);
+                    openai?.reasoningEffort === undefined &&
+                    Boolean(reasoningEfforts(catalogId, reasoningOverride?.(catalogId))?.length);
                 const {
                     maxOutputTokens: _maxOutputTokens,
                     temperature: _temperature,

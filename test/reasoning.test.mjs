@@ -442,6 +442,22 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     assert.equal((await change(reasoningModel, null)).status, 200);
     await send('Default effort fixture prompt', 'gpt-5.1', undefined);
 
+    await context.test('models.json restricts reasoning in the picker and on the provider request path', async () => {
+        const endpoint = 'settings/model-capabilities';
+        const original = await (await call(endpoint)).json();
+        const text = JSON.stringify({ models: { [reasoningModel]: { reasoningEfforts: ['low'] } } });
+        assert.equal((await call(endpoint, 'PUT', { text, expectedText: original.text })).status, 200);
+        try {
+            const effective = await (await call('models')).json();
+            assert.deepEqual(effective.models.find(({ id }) => id === reasoningModel).reasoningEfforts, ['low']);
+            assert.equal((await change(reasoningModel, 'high')).status, 400);
+            assert.equal((await change(reasoningModel, 'low')).status, 200);
+            await send('Overridden effort fixture prompt', 'gpt-5.1', 'low');
+        } finally {
+            assert.equal((await call(endpoint, 'PUT', { text: original.text, expectedText: text })).status, 200);
+        }
+    });
+
     for (const modelId of ['openai/gpt-5.1', 'anthropic/claude-sonnet-4-6']) {
         await context.test(`${modelId} receives the saved effort in its native request`, async () => {
             await session.model.switch(modelId);

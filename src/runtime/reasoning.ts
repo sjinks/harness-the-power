@@ -37,27 +37,32 @@ function reasoningProvider(modelId: string) {
     }
 }
 
-export function reasoningEfforts(modelId: string): string[] | undefined {
+export function reasoningEfforts(modelId: string, override?: string[]): string[] | undefined {
     const provider = reasoningProvider(modelId);
     if (!provider) {
         return undefined;
     }
     const catalogId = modelId.replace(/^chatgpt\//u, 'openai/');
     const options = getModelReasoningOptions(catalogId);
-    const levels = options?.find((option) => option.type === 'effort')?.values;
+    const levels = override ?? options?.find((option) => option.type === 'effort')?.values;
     if (provider === 'google') {
         return levels?.filter((level) => googleThinkingLevels.has(level));
     }
     const supportedLevels =
         provider === 'deepseek' ? levels?.filter((level) => deepseekReasoningLevels.has(level)) : levels;
-    if (provider !== 'openai' && provider !== 'anthropic' && options?.some((option) => option.type === 'toggle')) {
+    if (
+        override === undefined &&
+        provider !== 'openai' &&
+        provider !== 'anthropic' &&
+        options?.some((option) => option.type === 'toggle')
+    ) {
         return [...(supportedLevels ?? []), 'enabled', 'disabled'];
     }
     return supportedLevels;
 }
 
-export function validateEffort(modelId: string, effort: unknown): asserts effort is string {
-    const supported = reasoningEfforts(modelId);
+export function validateEffort(modelId: string, effort: unknown, override?: string[]): asserts effort is string {
+    const supported = reasoningEfforts(modelId, override);
     if (!supported) {
         throw new RouteError(
             `Reasoning settings are unknown for model ${modelId}. Call list_subagent_models to check known models and settings.`,
@@ -75,9 +80,10 @@ export function validateEffort(modelId: string, effort: unknown): asserts effort
 export function reasoningProviderOptions(
     modelId: string | undefined,
     value: unknown,
+    override?: string[],
 ): Record<string, Record<string, JSONValue>> | undefined {
     const { data: selected } = reasoningSelection.safeParse(value);
-    if (!selected || modelId !== selected.modelId || !reasoningEfforts(modelId)?.includes(selected.effort)) {
+    if (!selected || modelId !== selected.modelId || !reasoningEfforts(modelId, override)?.includes(selected.effort)) {
         return undefined;
     }
     const provider = reasoningProvider(modelId);

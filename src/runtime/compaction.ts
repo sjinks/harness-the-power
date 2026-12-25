@@ -13,6 +13,7 @@ import {
     DEFAULT_PI_RESERVE_TOKENS,
 } from '../shared/compaction.js';
 import type { OllamaGateway } from './models.js';
+import type { ModelCapabilitiesStore } from './model-capabilities.js';
 import type { SettingsStore } from './settings.js';
 import { observationSkillsProjection } from './skills-guidance.js';
 import { RouteError } from './util.js';
@@ -38,6 +39,7 @@ const modelLimits = z.object({
 });
 type ModelLimits = z.infer<typeof modelLimits>;
 type EffectiveLimits = ModelLimits & {
+    outputOverride?: number;
     contextWindow: number;
     source: ContextWindowUsage['limitSource'];
 };
@@ -102,8 +104,11 @@ class ModelsDevLimits {
 }
 
 /** Leave room for replies, prompt overhead, and the observations already in context. */
-function conversationBudget(limits: ModelLimits): number {
-    const replyTokens = Math.min(limits.output ?? 8_192, 8_192, Math.ceil(limits.context / 4));
+function conversationBudget(limits: EffectiveLimits): number {
+    const replyTokens =
+        limits.outputOverride === undefined
+            ? Math.min(limits.output ?? 8_192, 8_192, Math.ceil(limits.context / 4))
+            : Math.min(limits.outputOverride, Math.max(0, limits.context - 2));
     const inputTokens = Math.min(limits.input ?? Infinity, limits.context - replyTokens);
     return Math.max(2, Math.floor(inputTokens * 0.85));
 }
@@ -133,6 +138,7 @@ export class CompactionMemory {
         private readonly settings: SettingsStore,
         private readonly ollama: OllamaGateway,
         private readonly gateways: MastraModelGatewayInterface[],
+        private readonly overrides?: ModelCapabilitiesStore,
     ) {
         this.#plain = new ContextMemory({ storage });
     }
@@ -142,13 +148,25 @@ export class CompactionMemory {
             this.#catalog.get(modelId),
             this.ollama.contextWindow(modelId),
         ]);
+        const override = this.overrides?.current().get(modelId);
+        const outputOverride = override?.maxOutputTokens;
+        if (override?.contextWindowTokens !== undefined) {
+            const context = override.contextWindowTokens;
+            return { ...catalog, outputOverride, context, contextWindow: context, source: 'override' };
+        }
         const context = Math.min(catalog?.context ?? fallback, runningContext ?? Infinity);
         // Preserve the conservative compaction budget. The gauge can report a known active allocation
         // even when it exceeds the budget's configured unknown-model fallback.
         if (runningContext !== undefined && (!catalog || runningContext <= catalog.context)) {
-            return { ...catalog, context, contextWindow: runningContext, source: 'ollama' };
+            return { ...catalog, outputOverride, context, contextWindow: runningContext, source: 'ollama' };
         }
-        return { ...catalog, context, contextWindow: context, source: catalog ? 'catalog' : 'fallback' };
+        return {
+            ...catalog,
+            outputOverride,
+            context,
+            contextWindow: context,
+            source: catalog ? 'catalog' : 'fallback',
+        };
     }
 
     async #readContext(threadId: string, resourceId: string, modelId: string | undefined) {

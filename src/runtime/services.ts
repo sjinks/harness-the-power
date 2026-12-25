@@ -9,12 +9,14 @@ import type { WorkspaceManager } from './workspaces.js';
 import type { TelegramService } from './telegram.js';
 import type { A2aListener } from './a2a-listener.js';
 import type { AgentMemory } from './agent-memory.js';
+import type { ModelCapabilitiesStore } from './model-capabilities.js';
 
 /** Everything the HTTP routes need. Created once per runtime process and handed to the routes before Mastra exists. */
 export interface RuntimeServices {
     appVersion: string;
     paths: RuntimePaths;
     settings: SettingsStore;
+    modelCapabilities: ModelCapabilitiesStore;
     mcp: McpManager;
     ollama: OllamaGateway;
     log: Logger;
