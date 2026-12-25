@@ -41,7 +41,7 @@
         "@ai-sdk/typesafe-ai": "^3.0.50",
         "@chat-adapter/state-memory": "4.49.0",
         "@chat-adapter/telegram": "4.49.0",
-        "@fontsource-variable/dm-sans": "^5.3.1",
+        "@fontsource-variable/dm-sans": "^6.0.0",
         "@fontsource/exo-2": "^5.3.0",
         "@fontsource/jetbrains-mono": "^6.0.0",
         "@fontsource/orbitron": "^5.3.0",
