@@ -197,6 +197,11 @@ test('conversation tracing saves model inputs locally only while enabled', async
     assert.ok(context, 'the latest real model inference is available as recorded context');
     assert.match(JSON.stringify(context.messages), /Trace fixture path reminder/);
     assert.match(JSON.stringify(context.messages), /Trace fixture custom instructions/);
+    assert.match(JSON.stringify(context.messages), /Use `ask_user` for questions that need a reply/);
+    assert.match(
+        JSON.stringify(context.messages),
+        /For authorization, name the intended action and its material effect/,
+    );
     assert.equal(
         context.tools?.find((tool) => tool.name === 'ask_user')?.parameters.properties.question.type,
         'string',
@@ -244,6 +249,11 @@ test('conversation tracing saves model inputs locally only while enabled', async
     const deniedContext = await recordedContext(denied);
     assert.ok(deniedContext?.tools);
     assert.ok(!deniedContext.tools.some((tool) => tool.name === 'lsp_diagnostics'));
+    const questionsDenied = await send('Trace fixture with questions denied', 'build', workspace, 'ask_user');
+    const withoutQuestions = await recordedContext(questionsDenied);
+    assert.ok(withoutQuestions?.tools);
+    assert.ok(!withoutQuestions.tools.some((tool) => tool.name === 'ask_user'));
+    assert.doesNotMatch(JSON.stringify(withoutQuestions.messages), /Use `ask_user` for questions that need a reply/);
     assert.match(buildPrompt, /Use `subagent` when specialization/);
     assert.match(buildPrompt, /Use the built-in `explore` subagent/);
     const noDelegation = await send('Trace fixture with delegation denied', 'build', workspace, 'subagent');
@@ -290,6 +300,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
     assert.doesNotMatch(overridden, /^## Working on a task$/m);
     assert.match(overridden, /Trace fixture workspace instructions\./);
     assert.match(overridden, /Trace fixture custom instructions\./);
+    assert.match(overridden, /Do not ask those questions in chat text/);
     assert.match(overridden, /^# Available Skills$/m);
     assert.equal((await call('settings', { systemPrompt: null })).systemPrompt, null);
     const restored = systemPrompt(await traceSpans(await send('Trace fixture with the restored prompt')));
