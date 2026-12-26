@@ -49,6 +49,72 @@ function queuedFixture(t, overrides = {}, initialQueue = []) {
     return { create, messages, emit: (event) => onEvent(event) };
 }
 
+function toolMessage(id, calls) {
+    return {
+        id,
+        role: 'assistant',
+        content: {
+            format: 2,
+            parts: calls.map(([toolCallId, state]) => ({
+                type: 'tool-invocation',
+                toolInvocation: { toolCallId, state, toolName: 'skill_read', args: { path: toolCallId } },
+            })),
+        },
+    };
+}
+
+test('tool completion settles the matching live card without a message-part update', async (t) => {
+    const { create, emit } = queuedFixture(t);
+    const connection = create();
+    await connection.open();
+    emit({
+        type: 'message_start',
+        message: toolMessage('live', [
+            ['first.md', 'call'],
+            ['second.md', 'call'],
+            ['third.md', 'call'],
+        ]),
+    });
+    emit({ type: 'tool_end', toolCallId: 'second.md', result: 'Second skill contents', isError: false });
+    emit({ type: 'tool_end', toolCallId: 'first.md', result: 'Could not read skill', isError: true });
+    emit({ type: 'tool_end', toolCallId: 'second.md', result: 'Replay', isError: false });
+    assert.deepEqual(
+        connection.view.state.liveMessages[0].content.parts.map(({ toolInvocation }) => toolInvocation),
+        [
+            {
+                toolCallId: 'first.md',
+                state: 'result',
+                toolName: 'skill_read',
+                args: { path: 'first.md' },
+                result: 'Could not read skill',
+                isError: true,
+            },
+            {
+                toolCallId: 'second.md',
+                state: 'result',
+                toolName: 'skill_read',
+                args: { path: 'second.md' },
+                result: 'Second skill contents',
+                isError: false,
+            },
+            { toolCallId: 'third.md', state: 'call', toolName: 'skill_read', args: { path: 'third.md' } },
+        ],
+    );
+});
+
+test('a denied tool settles its stored card after reconnecting without a live message', async (t) => {
+    const { create, emit, messages } = queuedFixture(t);
+    messages.push(toolMessage('stored', [['declined.md', 'approval-requested']]));
+    const connection = create();
+    await connection.open();
+    emit({ type: 'tool_end', toolCallId: 'declined.md', result: 'Declined', isError: false, denied: true });
+    const invocation = connection.view.state.messages[0].content.parts[0].toolInvocation;
+    assert.equal(invocation.state, 'output-denied');
+    assert.equal(invocation.result, 'Declined');
+    assert.equal(invocation.isError, false);
+    assert.deepEqual(connection.view.state.liveMessages, []);
+});
+
 test('follow-up and direct steering forward the selected image to the API', async (t) => {
     const requests = [];
     const { create } = queuedFixture(t, {

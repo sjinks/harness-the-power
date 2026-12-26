@@ -71,6 +71,36 @@ function isRunningInvocation(state: string): boolean {
     );
 }
 
+function settleToolCard(
+    messages: MastraDBMessage[],
+    event: Extract<KnownAgentControllerEvent, { type: 'tool_end' }>,
+): MastraDBMessage[] | undefined {
+    const matches = (part: MastraDBMessage['content']['parts'][number]) =>
+        part.type === 'tool-invocation' && part.toolInvocation.toolCallId === event.toolCallId;
+    const index = messages.findLastIndex((message) => message.content.parts.some(matches));
+    if (index === -1) {
+        return undefined;
+    }
+    const message = messages[index];
+    const parts = message.content.parts.map((part) =>
+        part.type === 'tool-invocation' && matches(part) && isRunningInvocation(part.toolInvocation.state)
+            ? {
+                  ...part,
+                  toolInvocation: {
+                      ...part.toolInvocation,
+                      state: event.denied ? ('output-denied' as const) : ('result' as const),
+                      result: event.result,
+                      isError: event.isError,
+                  },
+              }
+            : part,
+    );
+    if (parts.every((part, partIndex) => part === message.content.parts[partIndex])) {
+        return messages;
+    }
+    return messages.with(index, { ...message, content: { ...message.content, parts } });
+}
+
 /** Applies a compact stream delta to its message, as described by the Agent Controller event contract. */
 export function applyMessageUpdate(message: MastraDBMessage, update: MessageUpdate): MastraDBMessage {
     const parts = [...message.content.parts] as MastraDBMessage['content']['parts'];
@@ -547,11 +577,23 @@ export class SessionConnection {
                     this.#fileChangingCalls.add(event.toolCallId);
                 }
                 break;
-            case 'tool_end':
+            case 'tool_end': {
+                // A resumed or reconnected stream may deliver the outcome without the corresponding part update.
+                const current = this.view.state;
+                const liveMessages = settleToolCard(current.liveMessages, event);
+                if (liveMessages && liveMessages !== current.liveMessages) {
+                    this.view.set({ liveMessages });
+                } else if (!liveMessages) {
+                    const messages = settleToolCard(current.messages, event);
+                    if (messages && messages !== current.messages) {
+                        this.view.set({ messages });
+                    }
+                }
                 if (this.#fileChangingCalls.delete(event.toolCallId)) {
                     this.#listener.onFilesChanged?.();
                 }
                 break;
+            }
             case 'thread_title_updated':
             case 'tool_approval_required':
             case 'tool_suspended':
