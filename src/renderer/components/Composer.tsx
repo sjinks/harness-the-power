@@ -143,6 +143,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const modelId = session
         ? session.view.modelId
         : (draft.modelId ?? state.modes.find((mode) => mode.id === draft.modeId)?.modelId ?? state.defaultModelId);
+    const activeModel = state.models.find((model) => model.id === modelId && model.hasApiKey);
     const text = state.promptDrafts.get(scope) ?? '';
     const setText = (update: string | ((current: string) => string)): void => setPromptDraft(app, scope, update);
     const [highlight, setHighlight] = useState(0);
@@ -294,6 +295,10 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                 setText((current) => current || raw);
                 app.fail(error, `Running ${command.id}`);
             }
+            return;
+        }
+        if (!routerId && contextSnapshot?.images?.length && activeModel?.inputModalities?.includes('image') === false) {
+            app.toast('info', 'This model is configured for text input only.');
             return;
         }
         const content = withFileContext(expandSlash(raw, skills), contextSnapshot);
@@ -471,7 +476,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             finishComposerSubmission(app, scope, request);
         }
     };
-    const efforts = state.models.find((model) => model.id === modelId && model.hasApiKey)?.reasoningEfforts;
+    const efforts = activeModel?.reasoningEfforts;
     const summary = session && state.sessions.find(({ id }) => id === session.connection.threadId);
     const reasoning = session ? summary?.reasoning : draft.reasoning;
     const daybreakEnabled = Boolean(!routerId && modelId && summary?.daybreakModelId === modelId);

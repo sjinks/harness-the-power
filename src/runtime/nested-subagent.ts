@@ -44,6 +44,7 @@ export interface NestedSubagentHost {
     mastra: () => Mastra | undefined;
     /** The model a subagent runs on: the one its definition names, else the one the run that started it uses. */
     modelId: (definition: AgentControllerSubagent, requestContext: RequestContext) => string | undefined;
+    reasoningOverride?: (modelId: string) => string[] | undefined;
     executionMaxSteps: () => number;
     genericWorkspaceTools: (starter: DelegatingAgent, requestContext: RequestContext) => Promise<string[]>;
     genericProcessors: InputProcessor[];
@@ -215,11 +216,12 @@ async function runSubagent(
         );
     }
     requestContext.set(DELEGATING_MODEL_ID, modelId);
+    const overrideEfforts = host.reasoningOverride?.(modelId);
     if (reasoningEffort !== undefined) {
-        validateEffort(modelId, reasoningEffort);
+        validateEffort(modelId, reasoningEffort, overrideEfforts);
     }
     stats.modelId = modelId;
-    const reasoningOptions = reasoningProviderOptions(modelId, { modelId, effort: reasoningEffort });
+    const reasoningOptions = reasoningProviderOptions(modelId, { modelId, effort: reasoningEffort }, overrideEfforts);
     const affinity = chatGptAffinity(modelId, requestContext);
     const providerOptions = affinity ? { ...reasoningOptions, htp: { chatGptSessionId: affinity } } : reasoningOptions;
     const tools: ToolsInput = {

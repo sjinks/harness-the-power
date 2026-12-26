@@ -205,7 +205,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                     env: ['OPENAI_API_KEY'],
                     npm: '@ai-sdk/openai',
                     api: 'https://api.openai.com/v1',
-                    models: { 'gpt-5.1': {}, 'gpt-6-sol': {} },
+                    models: { 'gpt-5.1': {}, 'gpt-6-sol': {}, 'gpt-6.2-sol': {} },
                 },
                 anthropic: {
                     env: ['ANTHROPIC_API_KEY'],
@@ -442,6 +442,22 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     assert.equal((await change(reasoningModel, null)).status, 200);
     await send('Default effort fixture prompt', 'gpt-5.1', undefined);
 
+    await context.test('models.json restricts reasoning in the picker and on the provider request path', async () => {
+        const endpoint = 'settings/model-capabilities';
+        const original = await (await call(endpoint)).json();
+        const text = JSON.stringify({ models: { [reasoningModel]: { reasoningEfforts: ['low'] } } });
+        assert.equal((await call(endpoint, 'PUT', { text, expectedText: original.text })).status, 200);
+        try {
+            const effective = await (await call('models')).json();
+            assert.deepEqual(effective.models.find(({ id }) => id === reasoningModel).reasoningEfforts, ['low']);
+            assert.equal((await change(reasoningModel, 'high')).status, 400);
+            assert.equal((await change(reasoningModel, 'low')).status, 200);
+            await send('Overridden effort fixture prompt', 'gpt-5.1', 'low');
+        } finally {
+            assert.equal((await call(endpoint, 'PUT', { text: original.text, expectedText: text })).status, 200);
+        }
+    });
+
     for (const modelId of ['openai/gpt-5.1', 'anthropic/claude-sonnet-4-6']) {
         await context.test(`${modelId} receives the saved effort in its native request`, async () => {
             await session.model.switch(modelId);
@@ -499,14 +515,15 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     await context.test('Daybreak Blue toggles the OpenAI request field on both authentication paths', async () => {
         const toggle = () => call(`sessions/${created.id}/daybreak`, 'POST');
         assert.equal((await toggle()).status, 409, 'a non-OpenAI model cannot enable Daybreak');
-        for (const modelId of ['chatgpt/gpt-6-sol', 'openai/gpt-6-sol']) {
+        for (const modelId of ['chatgpt/gpt-6-sol', 'openai/gpt-6-sol', 'openai/gpt-6.2-sol']) {
+            const slug = modelId.split('/')[1];
             await session.model.switch(modelId);
-            const before = await requestFor(`${modelId} before Daybreak`, 'gpt-6-sol');
+            const before = await requestFor(`${modelId} before Daybreak`, slug);
             assert.equal(before.access_programs, undefined);
             const enabled = await toggle();
             assert.equal(enabled.status, 200);
             assert.deepEqual(await enabled.json(), { enabled: true, modelId });
-            const active = await requestFor(`${modelId} with Daybreak`, 'gpt-6-sol');
+            const active = await requestFor(`${modelId} with Daybreak`, slug);
             assert.deepEqual(active.access_programs, { cyber: 'daybreak_blue' }, modelId);
             const list = await (await call('sessions')).json();
             assert.equal(list.find(({ id }) => id === created.id).daybreakModelId, modelId);
@@ -515,7 +532,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             assert.equal(switched.access_programs, undefined);
             await session.model.switch(modelId);
             assert.deepEqual(await (await toggle()).json(), { enabled: false, modelId });
-            const disabled = await requestFor(`${modelId} after Daybreak`, 'gpt-6-sol');
+            const disabled = await requestFor(`${modelId} after Daybreak`, slug);
             assert.equal(disabled.access_programs, undefined);
         }
         assert.ok(

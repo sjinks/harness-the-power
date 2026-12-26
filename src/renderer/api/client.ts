@@ -187,6 +187,17 @@ export class Api {
         return this.#request('DELETE', `/htp/memories${query({ workspace: workspacePath, owner })}`);
     }
 
+    public modelCapabilities(): Promise<import('../../shared/model-capabilities').ModelCapabilitiesFile> {
+        return this.#request('GET', '/htp/settings/model-capabilities');
+    }
+
+    public saveModelCapabilities(
+        text: string,
+        expectedText: string,
+    ): Promise<import('../../shared/model-capabilities').ModelCapabilitiesFile> {
+        return this.#request('PUT', '/htp/settings/model-capabilities', { text, expectedText });
+    }
+
     public getSettings(signal?: AbortSignal): Promise<AppSettings> {
         return this.#request('GET', '/htp/settings', undefined, signal);
     }

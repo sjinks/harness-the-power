@@ -36,6 +36,7 @@ import { useStore } from '../state/store';
 import { A2aSettings } from './A2aSettings';
 import { ChatGptSettings } from './ChatGptSettings';
 import { DockerSandboxSettings } from './DockerSandboxSettings';
+import { ModelCapabilitiesSettings } from './ModelCapabilitiesSettings';
 import { ProviderKeySettings } from './ProviderKeySettings';
 import { TelegramSettingsForm } from './TelegramSettings';
 import { ModelPicker, PermissionPicker } from './pickers';
@@ -1240,6 +1241,9 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
                 </Section>
             </SettingsPanel>
             <SettingsPanel id={`${tabsId}-models`} active={activeTab === 'models'}>
+                <Section title="Model capabilities">
+                    <ModelCapabilitiesSettings app={app} active={activeTab === 'models'} />
+                </Section>
                 <Section title="Chat titles">
                     <Row
                         label="Title model"

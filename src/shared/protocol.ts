@@ -429,6 +429,7 @@ export interface ModelInfo {
     modelName: string;
     displayName?: string;
     reasoningEfforts?: string[];
+    inputModalities?: import('./model-capabilities.js').ModelCapabilities['inputModalities'];
     releaseDate?: string;
     hasApiKey: boolean;
     apiKeyEnvVar?: string;
