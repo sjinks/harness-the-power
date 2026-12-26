@@ -590,6 +590,9 @@ try {
     await waitFor('the first prompt to appear while the event stream is still connecting', () =>
         centerOf('.htp-transcript .htp-msg--user .htp-msg__bubble', 'hello without a project'),
     );
+    if (await evaluate("Boolean(document.querySelector('.htp-transcript__state'))")) {
+        throw new Error('The opening spinner stayed visible after the initial snapshot loaded');
+    }
     if (messagePosts.length !== 0) {
         throw new Error('The opening prompt was sent before the chat stream connected');
     }

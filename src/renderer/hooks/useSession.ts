@@ -36,6 +36,8 @@ export type DisplayState = Extract<KnownAgentControllerEvent, { type: 'display_s
 
 export interface SessionViewState {
     status: 'connecting' | 'live' | 'error';
+    /** The transcript can render before the event stream is ready for interactive turns. */
+    snapshotLoaded?: boolean;
     /** Connection problem, if any. */
     error?: string;
     /** Stored conversation, reloaded after each run. */
@@ -103,7 +105,6 @@ interface Snapshot {
     modeId?: string;
     modelId?: string;
     routing: SessionRouting;
-    contextWindow: ContextWindowUsage | null;
     messages: MastraDBMessage[];
     permissions: PermissionRulesView;
     goal: ConversationGoal | null;
@@ -167,6 +168,8 @@ export class SessionConnection {
     #reloadAgain = false;
     #routingLoad = 0;
     #contextLoad = 0;
+    #modeRevision = 0;
+    #modelRevision = 0;
     #queueLoad = 0;
     #taskRevision = 0;
     #runStatusRevision = 0;
@@ -205,6 +208,7 @@ export class SessionConnection {
     public async open(): Promise<void> {
         const id = Symbol();
         this.#openId = id;
+        this.view.set({ status: 'connecting', error: undefined });
         const isOpen = (): boolean => this.#openId === id;
         try {
             await this.api.resumeSession(this.threadId, this.workspacePath);
@@ -215,7 +219,8 @@ export class SessionConnection {
             if (!isOpen()) {
                 return;
             }
-            this.view.set(snapshot);
+            this.view.set({ ...snapshot, snapshotLoaded: true });
+            void this.refreshContextWindow();
             const subscription = await this.#session.subscribe({
                 onEvent: (event) => {
                     if (isOpen()) {
@@ -242,8 +247,11 @@ export class SessionConnection {
                 return;
             }
             this.#subscription = subscription;
+            if (this.view.state.status === 'connecting') {
+                this.view.set({ status: 'live' });
+            }
             // Recover changes made after the initial snapshot but before the stream was attached.
-            await Promise.all([this.#reload(), this.#refreshQueuedMessages()]);
+            await Promise.all([this.#reload('reconcile'), this.#refreshQueuedMessages()]);
         } catch (error) {
             if (isOpen()) {
                 this.view.set({ status: 'error', error: errorMessage(error) });
@@ -274,13 +282,12 @@ export class SessionConnection {
         const stateRequest = this.#session.state();
         const historyRequest = this.history();
         const permissionsRequest: Promise<PermissionRulesView | null | undefined> = this.#session.getPermissions();
-        const [state, history, permissions, goal, routing, contextWindow, runStatus] = await Promise.all([
+        const [state, history, permissions, goal, routing, runStatus] = await Promise.all([
             stateRequest,
             historyRequest,
             permissionsRequest,
             this.api.goal(this.threadId, this.workspacePath),
             this.api.sessionRouting(this.threadId, this.workspacePath),
-            this.api.contextWindow(this.threadId, this.workspacePath).catch(() => null),
             this.api.runStatus(this.threadId, this.workspacePath).then(
                 (status) => ({ runStatus: status, runStatusError: undefined }),
                 (error: unknown) => ({ runStatus: null, runStatusError: errorMessage(error) }),
@@ -295,7 +302,6 @@ export class SessionConnection {
             permissions: permissions ?? {},
             goal,
             routing,
-            contextWindow,
         };
     }
 
@@ -370,7 +376,7 @@ export class SessionConnection {
         }
     }
 
-    async #reload(): Promise<void> {
+    async #reload(reason: 'refresh' | 'reconcile' = 'refresh'): Promise<void> {
         const id = this.#openId;
         if (id === undefined) {
             return;
@@ -381,9 +387,14 @@ export class SessionConnection {
         }
         this.#reloading = true;
         const routingLoad = this.#routingLoad;
-        const contextLoad = ++this.#contextLoad;
+        if (reason === 'refresh') {
+            void this.refreshContextWindow();
+        }
         const taskRevision = this.#taskRevision;
         const runStatusRevision = this.#runStatusRevision;
+        const modeRevision = this.#modeRevision;
+        const modelRevision = this.#modelRevision;
+        const goal = this.view.state.goal;
         const finished = new Set(
             this.view.state.running
                 ? []
@@ -394,30 +405,47 @@ export class SessionConnection {
         try {
             const snapshot = await this.#snapshot();
             if (this.#openId === id) {
+                const latest = this.view.state;
+                const modelId = modelRevision === this.#modelRevision ? snapshot.modelId : latest.modelId;
+                const refreshedGoal =
+                    snapshot.goal?.status === 'active' &&
+                    snapshot.goal.objective === latest.goal?.objective &&
+                    snapshot.goal.runsUsed === latest.goal.runsUsed &&
+                    latest.goal.waitingForUser
+                        ? { ...snapshot.goal, waitingForUser: true }
+                        : snapshot.goal;
+                const needsContextRefresh =
+                    reason === 'reconcile' &&
+                    (modelId !== latest.modelId ||
+                        snapshot.messages.length !== latest.messages.length ||
+                        snapshot.messages.at(-1)?.id !== latest.messages.at(-1)?.id);
                 const storedIds = new Set(snapshot.messages.map((message) => message.id));
                 // A steer or queued follow-up may already be streaming while history catches up.
                 this.view.set((current) => ({
                     ...snapshot,
+                    modeId: modeRevision === this.#modeRevision ? snapshot.modeId : current.modeId,
+                    modelId,
                     tasks: taskRevision === this.#taskRevision ? snapshot.tasks : current.tasks,
                     runStatus: runStatusRevision === this.#runStatusRevision ? snapshot.runStatus : current.runStatus,
                     routing: routingLoad === this.#routingLoad ? snapshot.routing : current.routing,
-                    contextWindow: contextLoad === this.#contextLoad ? snapshot.contextWindow : current.contextWindow,
-                    goal:
-                        snapshot.goal?.status === 'active' &&
-                        snapshot.goal.objective === current.goal?.objective &&
-                        snapshot.goal.runsUsed === current.goal.runsUsed &&
-                        current.goal.waitingForUser
-                            ? { ...snapshot.goal, waitingForUser: true }
-                            : snapshot.goal,
+                    goal: current.goal !== goal ? current.goal : refreshedGoal,
                     liveMessages: current.liveMessages.filter((message) => !finished.has(message.id)),
                     queuedMessages: current.queuedMessages.filter((message) => !storedIds.has(message.id)),
                     status: 'live',
                     error: undefined,
                 }));
+                if (needsContextRefresh && this.#openId === id) {
+                    void this.refreshContextWindow();
+                }
             }
         } catch (error) {
             if (this.#openId === id) {
-                this.view.set({ status: 'error', error: errorMessage(error) });
+                if (reason === 'reconcile') {
+                    // Keep the initial snapshot and let stream callbacks own connection errors.
+                    console.warn('Session opening reconciliation failed', errorMessage(error));
+                } else {
+                    this.view.set({ status: 'error', error: errorMessage(error) });
+                }
             }
         } finally {
             this.#reloading = false;
@@ -559,10 +587,12 @@ export class SessionConnection {
                 this.#listener.onChanged();
                 break;
             case 'mode_changed':
+                this.#modeRevision++;
                 this.view.set({ modeId: event.modeId });
                 this.#listener.onChanged();
                 break;
             case 'model_changed':
+                this.#modelRevision++;
                 this.view.set({ modelId: event.modelId });
                 void this.refreshRouting().catch(() => undefined);
                 void this.refreshContextWindow();
