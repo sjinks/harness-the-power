@@ -38,6 +38,7 @@ import { buildAgentPrompt } from './prompts/agent-prompt.js';
 import { type HandoffOffer, REQUEST_AGENT_HANDOFF } from '../shared/handoff.js';
 import { INTERACTIVE_HANDOFFS, createHandoffTool } from './handoff.js';
 import {
+    ASK_USER_GUIDANCE,
     DELEGATION_GUIDANCE,
     EXPLORE_GUIDANCE,
     EXTERNAL_FILE_GUIDANCE,
@@ -1038,9 +1039,10 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const modeAllowsDelegation = mode && offers(TOOL.subagent);
             const modeAllowsDiagnostics =
                 Object.hasOwn(controllerTools, TOOL.lspDiagnostics) && offers(TOOL.lspDiagnostics);
+            const modeAllowsQuestions = !requestContext?.get(FORKED_SUBAGENT) && offers(TOOL.askUser);
             const { sessionId } = scopeOf(requestContext);
             const liveSession =
-                sessionId && (modeAllowsDelegation || modeAllowsDiagnostics)
+                sessionId && (modeAllowsDelegation || modeAllowsDiagnostics || modeAllowsQuestions)
                     ? await bindings.controller?.getSession(sessionId, requestContext)
                     : undefined;
             const canDelegate =
@@ -1049,6 +1051,9 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const disabledSections = promptSettings?.disabledSystemPromptSections;
             const sectionText = promptSettings?.systemPromptSectionText;
             const guidance: string[] = [];
+            if (modeAllowsQuestions && liveSession?.resolveToolApproval(TOOL.askUser, requestContext) !== 'deny') {
+                guidance.push(ASK_USER_GUIDANCE);
+            }
             if (
                 modeAllowsDiagnostics &&
                 liveSession?.resolveToolApproval(TOOL.lspDiagnostics, requestContext) !== 'deny'
