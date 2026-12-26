@@ -114,6 +114,66 @@ test(
     },
 );
 
+test('failed opening reconciliation keeps the session live with its initial history', async (t) => {
+    const { create, messages, session } = queuedFixture(t);
+    const initial = { id: 'stored', role: 'assistant', content: { format: 2, parts: [] } };
+    messages.push(initial);
+    const listMessages = session.listMessages;
+    let initialRead = true;
+    session.listMessages = async () => {
+        if (initialRead) {
+            initialRead = false;
+            return listMessages();
+        }
+        throw new Error('Reconciliation history unavailable');
+    };
+
+    const connection = create();
+    await connection.open();
+
+    assert.equal(connection.view.state.status, 'live');
+    assert.equal(connection.view.state.error, undefined);
+    assert.equal(connection.view.state.snapshotLoaded, true);
+    assert.deepEqual(connection.view.state.messages, [initial]);
+});
+
+test('a failed initial history read still reports an opening error', async (t) => {
+    const { create, session } = queuedFixture(t);
+    session.listMessages = async () => {
+        throw new Error('Initial history unavailable');
+    };
+
+    const connection = create();
+    await connection.open();
+
+    assert.equal(connection.view.state.status, 'error');
+    assert.equal(connection.view.state.error, 'Initial history unavailable');
+    assert.notEqual(connection.view.state.snapshotLoaded, true);
+});
+
+test('a failed end-of-turn history reload still reports a connection error', { timeout: 10000 }, async (t) => {
+    const { create, emit, session } = queuedFixture(t);
+    const connection = create();
+    await connection.open();
+    assert.equal(connection.view.state.status, 'live');
+
+    session.listMessages = async () => {
+        throw new Error('End-of-turn history unavailable');
+    };
+    const failed = Promise.withResolvers();
+    t.after(
+        connection.view.subscribe(() => {
+            if (connection.view.state.status === 'error') {
+                failed.resolve();
+            }
+        }),
+    );
+    emit({ type: 'agent_end', reason: 'complete' });
+    await failed.promise;
+
+    assert.equal(connection.view.state.error, 'End-of-turn history unavailable');
+});
+
 test('follow-up and direct steering forward the selected image to the API', async (t) => {
     const requests = [];
     const { create } = queuedFixture(t, {

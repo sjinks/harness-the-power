@@ -251,7 +251,7 @@ export class SessionConnection {
                 this.view.set({ status: 'live' });
             }
             // Recover changes made after the initial snapshot but before the stream was attached.
-            await Promise.all([this.#reload(false), this.#refreshQueuedMessages()]);
+            await Promise.all([this.#reload('reconcile'), this.#refreshQueuedMessages()]);
         } catch (error) {
             if (isOpen()) {
                 this.view.set({ status: 'error', error: errorMessage(error) });
@@ -376,7 +376,7 @@ export class SessionConnection {
         }
     }
 
-    async #reload(refreshContext = true): Promise<void> {
+    async #reload(reason: 'refresh' | 'reconcile' = 'refresh'): Promise<void> {
         const id = this.#openId;
         if (id === undefined) {
             return;
@@ -387,7 +387,7 @@ export class SessionConnection {
         }
         this.#reloading = true;
         const routingLoad = this.#routingLoad;
-        if (refreshContext) {
+        if (reason === 'refresh') {
             void this.refreshContextWindow();
         }
         const taskRevision = this.#taskRevision;
@@ -415,7 +415,7 @@ export class SessionConnection {
                         ? { ...snapshot.goal, waitingForUser: true }
                         : snapshot.goal;
                 const needsContextRefresh =
-                    !refreshContext &&
+                    reason === 'reconcile' &&
                     (modelId !== latest.modelId ||
                         snapshot.messages.length !== latest.messages.length ||
                         snapshot.messages.at(-1)?.id !== latest.messages.at(-1)?.id);
@@ -440,7 +440,12 @@ export class SessionConnection {
             }
         } catch (error) {
             if (this.#openId === id) {
-                this.view.set({ status: 'error', error: errorMessage(error) });
+                if (reason === 'reconcile') {
+                    // Keep the initial snapshot and let stream callbacks own connection errors.
+                    console.warn('Session opening reconciliation failed', errorMessage(error));
+                } else {
+                    this.view.set({ status: 'error', error: errorMessage(error) });
+                }
             }
         } finally {
             this.#reloading = false;
