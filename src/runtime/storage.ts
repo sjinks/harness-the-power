@@ -1,4 +1,5 @@
 import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { type Client, createClient } from '@libsql/client';
 import { TABLE_SPANS, TABLE_THREADS, TABLE_THREAD_STATE } from '@mastra/core/storage';
 import { LibSQLStore, ObservabilityLibSQL } from '@mastra/libsql';
@@ -15,9 +16,11 @@ export class RuntimeStorage extends LibSQLStore {
     readonly #primaryClient: Client;
     readonly #diagnosticClient: Client;
     readonly #telemetryUrl: string;
+    readonly #primaryUrl: string;
     readonly #legacyReadUrl: string;
     #initialization: Promise<void> | undefined;
     #cleanup: Promise<void> | undefined;
+    #cleanupRequested = false;
 
     public constructor(options: { id: string; path: string; telemetryPath?: string }) {
         const path = pathToFileURL(options.path);
@@ -27,7 +30,8 @@ export class RuntimeStorage extends LibSQLStore {
         }
         // Keep the adapter's local-file pragmas and transaction gates intact.
         super({ id: options.id, url: path.href });
-        this.#primaryClient = createClient({ url: path.href, timeout: 5000 });
+        this.#primaryUrl = path.href;
+        this.#primaryClient = createClient({ url: this.#primaryUrl, timeout: 5000 });
         this.#telemetryUrl = telemetry.href;
         this.#diagnosticClient = createClient({ url: this.#telemetryUrl, timeout: 5000 });
         this.stores.observability = new ObservabilityLibSQL({ client: this.#diagnosticClient });
@@ -139,6 +143,7 @@ export class RuntimeStorage extends LibSQLStore {
     }
 
     public flushDeletedTelemetry(): Promise<void> {
+        this.#cleanupRequested = true;
         this.#cleanup ??= this.#deleteQueuedTelemetry().finally(() => {
             this.#cleanup = undefined;
         });
@@ -146,49 +151,32 @@ export class RuntimeStorage extends LibSQLStore {
     }
 
     async #deleteQueuedTelemetry(): Promise<void> {
-        const { rows } = await this.#primaryClient.execute(
-            `SELECT threadId, resourceId FROM "${TRACE_DELETIONS}" LIMIT 100`,
-        );
-        if (!rows.length) {
-            return;
-        }
-        const threads = rows.map(({ threadId, resourceId }) => {
-            if (typeof threadId !== 'string' || typeof resourceId !== 'string') {
-                throw new Error('Invalid queued telemetry deletion.');
+        while (this.#cleanupRequested) {
+            this.#cleanupRequested = false;
+            const pending = await this.#primaryClient.execute(`SELECT 1 FROM "${TRACE_DELETIONS}" LIMIT 1`);
+            if (pending.rows.length === 0) {
+                continue;
             }
-            return { threadId, resourceId };
-        });
-        // Make the deletion durable before acknowledging it in the other database.
-        // Use a separate connection to keep the trace exporter's normal sync policy.
-        const cleanupClient = createClient({ url: this.#telemetryUrl, timeout: 5000 });
-        try {
-            await cleanupClient.execute('PRAGMA synchronous = FULL');
-            // Follow descendants even when they have no thread ID or use another resource.
-            await cleanupClient.execute({
-                sql: `WITH RECURSIVE deleted(threadId, resourceId) AS (VALUES ${threads.map(() => '(?, ?)').join(', ')}),
-                      branch(traceId, spanId) AS (
-                          SELECT span.traceId, span.spanId FROM deleted
-                          JOIN "${TABLE_SPANS}" AS span USING (threadId, resourceId)
-                          UNION
-                          SELECT child.traceId, child.spanId FROM branch AS parent
-                          JOIN "${TABLE_SPANS}" AS child ON child.traceId = parent.traceId AND child.parentSpanId = parent.spanId
-                      )
-                      DELETE FROM "${TABLE_SPANS}" WHERE (traceId, spanId) IN (SELECT traceId, spanId FROM branch)`,
-                args: threads.flatMap(({ threadId, resourceId }) => [threadId, resourceId]),
+            await new Promise<void>((resolve, reject) => {
+                const worker = new Worker(new URL('./telemetry-deletion-worker.js', import.meta.url), {
+                    workerData: { primaryUrl: this.#primaryUrl, telemetryUrl: this.#telemetryUrl },
+                });
+                worker.once('error', reject);
+                worker.once('exit', (code) => {
+                    if (code === 0) {
+                        resolve();
+                    } else {
+                        reject(new Error(`Telemetry deletion worker exited with code ${code}.`));
+                    }
+                });
             });
-        } finally {
-            cleanupClient.close();
         }
-        await this.#primaryClient.batch(
-            threads.map(({ threadId, resourceId }) => ({
-                sql: `DELETE FROM "${TRACE_DELETIONS}" WHERE threadId = ? AND resourceId = ?`,
-                args: [threadId, resourceId],
-            })),
-            'write',
-        );
     }
 
     public override async close(): Promise<void> {
+        this.#cleanupRequested = false;
+        // A failed cleanup leaves its durable queue intact for the next runtime.
+        await this.#cleanup?.catch(() => undefined);
         try {
             await super.close();
         } finally {

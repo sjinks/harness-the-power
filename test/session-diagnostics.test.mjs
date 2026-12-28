@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import fs, { link, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -14,10 +15,63 @@ import { SpanType } from '@mastra/core/observability';
 import { TABLE_SPANS } from '@mastra/core/storage';
 import { LibSQLStore } from '@mastra/libsql';
 import { exportSessionDiagnostics, initializeDiagnosticAttachmentRoot } from '../dist/runtime/session-diagnostics.js';
+import { startRuntime } from './helpers/runtime.mjs';
 
 const instant = new Date('2026-01-01T00:00:00.000Z');
 const traceId = '1'.repeat(32);
 const rootSpanId = '1'.repeat(16);
+
+test(
+    'a locked telemetry database does not hold up conversation deletion or workspace opening',
+    { timeout: 60000 },
+    async (t) => {
+        const home = await mkdtemp(join(tmpdir(), 'htp-telemetry-home-'));
+        t.after(() => rm(home, { recursive: true, force: true }));
+        const runtime = await startRuntime({ env: { HOME: home, COPILOT_HOME: join(home, '.copilot') } });
+        const primary = createClient({ url: pathToFileURL(join(runtime.dataDir, 'htp.db')).href });
+        const telemetry = createClient({ url: pathToFileURL(join(runtime.dataDir, 'htp-telemetry.db')).href });
+        t.after(async () => {
+            primary.close();
+            telemetry.close();
+            await runtime.stop();
+        });
+        const workspacePath = join(runtime.dataDir, 'reopen-workspace');
+        await mkdir(workspacePath);
+        const session = await runtime.call('POST', '/htp/sessions', { modelId: 'mock/scripted' });
+        const lock = await telemetry.transaction('write');
+        const queued = async () =>
+            (
+                await primary.execute({
+                    sql: 'SELECT threadId FROM htp_trace_deletions WHERE threadId = ?',
+                    args: [session.id],
+                })
+            ).rows.length;
+        try {
+            const deleted = await Promise.race([
+                runtime.call('DELETE', `/htp/sessions/${session.id}`, undefined, { raw: true }),
+                delay(3000, { status: 'blocked by telemetry cleanup' }, { ref: false }),
+            ]);
+            assert.equal(deleted.status, 200);
+            assert.deepEqual(deleted.body, { ok: true });
+            const opened = await Promise.race([
+                runtime.call('POST', '/htp/workspaces/open', { path: workspacePath, backgroundMcp: true }),
+                delay(3000, null, { ref: false }),
+            ]);
+            assert.equal(opened?.path, workspacePath);
+            assert.equal(await queued(), 1, 'the deletion is durable while the worker waits on the lock');
+        } finally {
+            await lock.rollback();
+        }
+        for (let attempt = 0; attempt < 100 && (await queued()); attempt++) {
+            await delay(25);
+        }
+        assert.equal(await queued(), 0, 'the worker drains the queue after the lock is released');
+        const { rows } = await telemetry.execute(
+            `EXPLAIN QUERY PLAN SELECT spanId FROM "${TABLE_SPANS}" WHERE traceId = 'parent' AND parentSpanId = 'span'`,
+        );
+        assert.match(rows[0].detail, /htp_trace_parent_idx \(traceId=\? AND parentSpanId=\?\)/u);
+    },
+);
 
 test('existing databases can look up diagnostic trace pages without scanning unrelated spans', async (t) => {
     const directory = await mkdtemp(join(tmpdir(), 'htp-diagnostic-index-'));
@@ -385,6 +439,34 @@ test('deleting a conversation purges its trace branches, subagent traces and thr
 
     await f.memory.deleteThread({ threadId: 'root' });
     assert.ok(await f.observability.getTrace({ traceId: forkTrace }), 'leave the queued deletion unprocessed');
+    // Simulate an interruption after removing a branch root but before its next span batch.
+    const orphanedSpan = '8'.repeat(16);
+    await f.span(orphanedSpan, {
+        traceId: legacyForkTrace,
+        parentSpanId: '6'.repeat(16),
+        threadId: null,
+        resourceId: null,
+    });
+    const telemetry = createClient({
+        url: pathToFileURL(join(f.directory, 'diagnostics.db.telemetry')).href,
+    });
+    try {
+        await telemetry.batch(
+            [
+                {
+                    sql: 'INSERT INTO htp_trace_deletion_spans (traceId, spanId) VALUES (?, ?)',
+                    args: [legacyForkTrace, orphanedSpan],
+                },
+                {
+                    sql: `DELETE FROM "${TABLE_SPANS}" WHERE traceId = ? AND spanId = ?`,
+                    args: [legacyForkTrace, '6'.repeat(16)],
+                },
+            ],
+            'write',
+        );
+    } finally {
+        telemetry.close();
+    }
     await f.storage.close();
 
     // Restart between deleting the conversation and flushing telemetry to exercise the durable queue.
@@ -397,6 +479,18 @@ test('deleting a conversation purges its trace branches, subagent traces and thr
     assert.equal(await observability.getTrace({ traceId }), null);
     assert.equal(await observability.getTrace({ traceId: forkTrace }), null);
     assert.equal(await observability.getTrace({ traceId: legacyForkTrace }), null);
+    const reopenedTelemetry = createClient({
+        url: pathToFileURL(join(f.directory, 'diagnostics.db.telemetry')).href,
+    });
+    try {
+        const { rows } = await reopenedTelemetry.execute({
+            sql: `SELECT spanId FROM "${TABLE_SPANS}" WHERE traceId = ? AND spanId = ?`,
+            args: [legacyForkTrace, orphanedSpan],
+        });
+        assert.deepEqual(rows, [], 'a descendant on the durable worklist is removed after restart');
+    } finally {
+        reopenedTelemetry.close();
+    }
     assert.ok(await observability.getTrace({ traceId: otherWorkspaceTrace }));
     assert.equal(await reopenedState.getState({ threadId: 'root', type: 'goal' }), undefined);
     assert.ok(await observability.getTrace({ traceId: '9'.repeat(32) }));
