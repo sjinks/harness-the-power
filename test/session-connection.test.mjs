@@ -16,6 +16,7 @@ const webp = {
 
 function queuedFixture(t, overrides = {}, initialQueue = []) {
     let onEvent;
+    let onReconnect;
     const messages = [];
     const session = {
         state: async () => ({}),
@@ -23,6 +24,7 @@ function queuedFixture(t, overrides = {}, initialQueue = []) {
         getPermissions: async () => ({}),
         subscribe: async (options) => {
             onEvent = options.onEvent;
+            onReconnect = options.onReconnect;
             return { unsubscribe() {} };
         },
     };
@@ -46,7 +48,7 @@ function queuedFixture(t, overrides = {}, initialQueue = []) {
         t.after(() => connection.close());
         return connection;
     };
-    return { create, messages, emit: (event) => onEvent(event) };
+    return { create, messages, emit: (event) => onEvent(event), reconnect: () => onReconnect() };
 }
 
 function toolMessage(id, calls) {
@@ -74,6 +76,41 @@ test('a reused tool call ID starts without the prior execution marker', async (t
     emit(start);
     assert.equal(connection.view.state.finishedToolCalls.has('reused'), false);
 });
+
+for (const boundary of ['suspension', 'reconnect']) {
+    test(
+        `an executed tool keeps its completion marker after ${boundary} and history reload`,
+        { timeout: 10000 },
+        async (t) => {
+            const { create, emit, messages, reconnect } = queuedFixture(t);
+            const connection = create();
+            await connection.open();
+            const message = toolMessage('pending-batch', [['fast.md', 'call']]);
+            emit({ type: 'agent_start' });
+            emit({ type: 'message_start', message });
+            emit({ type: 'tool_start', toolCallId: 'fast.md', toolName: 'skill_read', args: {} });
+            emit({ type: 'tool_update', toolCallId: 'fast.md', partialResult: 'htp:tool-execution-finished' });
+            messages.push(message);
+            const reloaded = Promise.withResolvers();
+            t.after(
+                connection.view.subscribe(() => {
+                    if (connection.view.state.messages.some(({ id }) => id === message.id)) {
+                        reloaded.resolve();
+                    }
+                }),
+            );
+            if (boundary === 'suspension') {
+                emit({ type: 'agent_end', reason: 'suspended' });
+            } else {
+                reconnect();
+            }
+            await reloaded.promise;
+            assert.equal(connection.view.state.finishedToolCalls?.has('fast.md'), true);
+            emit({ type: 'agent_end', reason: 'complete' });
+            assert.equal(connection.view.state.finishedToolCalls?.has('fast.md') ?? false, false);
+        },
+    );
+}
 
 test('tool completion settles the matching live card without a message-part update', async (t) => {
     const { create, emit } = queuedFixture(t);
