@@ -162,6 +162,39 @@ describe('an agent starting other agents', () => {
         assert.match(readFileSync(join(workspace.root, 'mock-note.md'), 'utf8'), /^# Mock note\n/);
     });
 
+    it('reports a fast tool as executed before a sibling subagent finishes', async () => {
+        const events = [];
+        const answer = await answerOf(
+            await newSession({ permissions: 'allow-all' }),
+            '[mock:parallel-tool-feedback]',
+            events,
+        );
+        const started = events.findIndex((event) => event.type === 'subagent_start');
+        const finished = events.findIndex((event) => event.type === 'subagent_end');
+        const feedback = events.findIndex(
+            (event) =>
+                event.type === 'tool_update' &&
+                event.toolCallId === 'call-fast-tool' &&
+                event.partialResult === 'htp:tool-execution-finished',
+        );
+        const result = events.findIndex((event) => event.type === 'tool_end' && event.toolCallId === 'call-fast-tool');
+        assert.notEqual(started, -1);
+        assert.ok(feedback >= 0 && feedback < finished, 'execution feedback arrives while the subagent is unfinished');
+        assert.ok(
+            events
+                .slice(feedback, finished)
+                .some(
+                    (event) =>
+                        event.type === 'display_state_changed' &&
+                        event.displayState.activeTools['call-fast-tool']?.partialResult ===
+                            'htp:tool-execution-finished',
+                ),
+            'the live card receives the execution marker before the batch ends',
+        );
+        assert.ok(result > finished, 'the SDK still publishes the canonical result after the batch');
+        assert.match(answer, /Delegated reply complete/);
+    });
+
     it('lets Generic load a user skill through the skill tool in a workspace', async () => {
         const answer = await answerOf(await newSession(), '[mock:generic-skill] user-test-skill');
         assert.match(answer, /Use personal fixture instructions\./);

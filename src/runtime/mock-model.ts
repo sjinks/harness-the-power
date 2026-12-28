@@ -563,6 +563,15 @@ const SCENARIOS: Record<string, Scenario> = {
         args: { agentType: 'agent:seeker', task: '[mock:code-pages]' },
         reply: (output) => `The seeker answered: ${asText(output).trim()}`,
     },
+    'parallel-tool-feedback': {
+        tool: 'subagent',
+        args: { agentType: 'generic', task: '[mock:slow-delegated-reply]' },
+        reply: (output) => `The delegated reply was: ${asText(output)}`,
+    },
+    'slow-delegated-reply': {
+        initialDelayInMs: 2000,
+        reply: () => 'Delegated reply complete.',
+    },
     slow: {
         chunkDelayInMs: 150,
         initialDelayInMs: 5_000,
@@ -811,6 +820,9 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                               agentType: 'generic',
                               task: '[mock:files]',
                           })
+                        : []),
+                    ...(scenarioName === 'parallel-tool-feedback'
+                        ? toolCallParts('call-fast-tool', 'find_files', { path: '.', maxDepth: 1 })
                         : []),
                     {
                         type: 'finish',

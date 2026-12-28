@@ -61,6 +61,9 @@ async function run() {
                 'delegate-1': { agentType: 'agent:review', modelId: 'zai-coding-plan/glm-5.4', task: tasks[1], status: 'completed', result: 'Earlier output.' },
                 'delegate-2': { agentType: 'generic', task: tasks[2], status: 'error', result: 'Earlier failure.' },
                 'delegate-3': { agentType: 'generic', task: tasks[3], status: 'error', result: 'Recorded failure.' },
+            }, activeTools: {
+                'fast-tool': { status: 'running', partialResult: 'htp:tool-execution-finished' },
+                'slow-tool': { status: 'running' },
             } },
             messages: [...tasks.map((task, index) => ({
                 id: 'message-' + index, role: 'assistant', createdAt: new Date(0),
@@ -84,7 +87,13 @@ async function run() {
                     { type: 'text', text: '*Next block* continues here.' },
                 ] },
             }],
-            liveMessages: [], routing: { turns: [] }, permissions: {}, tasks: [], queuedMessages: [],
+            liveMessages: [{
+                id: 'parallel-tools', role: 'assistant', createdAt: new Date(2000),
+                content: { format: 2, parts: ['fast-tool', 'slow-tool'].map((toolCallId) => ({
+                    type: 'tool-invocation',
+                    toolInvocation: { toolCallId, toolName: 'find_files', state: 'call', args: {} },
+                })) },
+            }], routing: { turns: [] }, permissions: {}, tasks: [], queuedMessages: [],
         };
         const root = createRoot(transcript);
         const store = new Store({ sessionActions: new Map() });
@@ -347,6 +356,17 @@ async function run() {
             'Task complete.',
             'Tool connection closed.',
             'Recorded failure.',
+        ]);
+        const toolCards = await window.webContents
+            .executeJavaScript(`[...document.querySelectorAll('.htp-tool > button')].map(
+            (card) => ({
+                status: card.querySelector('.htp-tool__status')?.textContent.trim(),
+                spinning: Boolean(card.querySelector('.htp-spinner')),
+            })
+        )`);
+        assert.deepEqual(toolCards, [
+            { status: 'Awaiting batch', spinning: false },
+            { status: 'Running', spinning: true },
         ]);
     } finally {
         window.destroy();
