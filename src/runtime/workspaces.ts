@@ -2871,7 +2871,7 @@ export class WorkspaceManager {
             this.#queuedMessages.get(workspace)?.delete(threadId);
             const storage = this.#options.storage;
             if (storage instanceof RuntimeStorage) {
-                await storage.flushDeletedTelemetry().catch((error: unknown) => {
+                void storage.flushDeletedTelemetry().catch((error: unknown) => {
                     this.#options.log.warn('Could not delete conversation telemetry', { error: String(error) });
                 });
             }

@@ -75,7 +75,21 @@ test('diagnostic endpoint exports a real tool conversation with native recorded 
     );
     assert.deepEqual(deleted, { ok: true });
     const sql = createClient({ url: pathToFileURL(join(runtime.dataDir, 'htp-telemetry.db')).href });
+    const primary = createClient({ url: pathToFileURL(join(runtime.dataDir, 'htp.db')).href });
     try {
+        let pending;
+        const deadline = Date.now() + 5000;
+        do {
+            ({ rows: pending } = await primary.execute({
+                sql: 'SELECT threadId FROM htp_trace_deletions WHERE threadId = ?',
+                args: [session.id],
+            }));
+            if (!pending.length) {
+                break;
+            }
+            await delay(25);
+        } while (Date.now() < deadline);
+        assert.deepEqual(pending, [], 'background cleanup acknowledges the deletion');
         for (const { traceId } of partial.traces) {
             const { rows } = await sql.execute({
                 sql: `SELECT spanId FROM "${TABLE_SPANS}" WHERE traceId = ?`,
@@ -84,6 +98,7 @@ test('diagnostic endpoint exports a real tool conversation with native recorded 
             assert.deepEqual(rows, [], `Deleted session still has trace ${traceId}`);
         }
     } finally {
+        primary.close();
         sql.close();
     }
 });
