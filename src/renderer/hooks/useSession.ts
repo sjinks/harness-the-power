@@ -252,7 +252,7 @@ export class SessionConnection {
             if (!isOpen()) {
                 return;
             }
-            this.view.set(snapshot);
+            this.view.set({ ...snapshot, display: null });
             const subscription = await this.#session.subscribe({
                 onEvent: (event) => {
                     if (isOpen()) {
@@ -498,6 +498,15 @@ export class SessionConnection {
                 this.view.set((current) => ({
                     display: event.displayState,
                     running: event.displayState.isRunning,
+                    // Seed late subscribers once. Later snapshots can retain partial results for reused call IDs.
+                    finishedToolCalls:
+                        current.display === null && current.finishedToolCalls === undefined
+                            ? new Set(
+                                  Object.entries(event.displayState.activeTools)
+                                      .filter(([, tool]) => tool.partialResult === TOOL_EXECUTION_FINISHED)
+                                      .map(([id]) => id),
+                              )
+                            : current.finishedToolCalls,
                     compaction:
                         current.compaction ??
                         (progress.status !== 'idle'

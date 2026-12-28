@@ -14,7 +14,7 @@ const webp = {
     data: 'data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA',
 };
 
-function queuedFixture(t, overrides = {}, initialQueue = []) {
+function queuedFixture(t, overrides = {}, initialQueue = [], initialEvent) {
     let onEvent;
     let onReconnect;
     const messages = [];
@@ -25,6 +25,9 @@ function queuedFixture(t, overrides = {}, initialQueue = []) {
         subscribe: async (options) => {
             onEvent = options.onEvent;
             onReconnect = options.onReconnect;
+            if (initialEvent) {
+                onEvent(initialEvent);
+            }
             return { unsubscribe() {} };
         },
     };
@@ -75,6 +78,34 @@ test('a reused tool call ID starts without the prior execution marker', async (t
     assert.equal(connection.view.state.finishedToolCalls.has('reused'), true);
     emit(start);
     assert.equal(connection.view.state.finishedToolCalls.has('reused'), false);
+});
+
+test('opening a parked session restores completion from its initial display snapshot', async (t) => {
+    const snapshot = {
+        type: 'display_state_changed',
+        displayState: {
+            isRunning: false,
+            omProgress: { status: 'idle' },
+            activeTools: {
+                'fast.md': { status: 'error', partialResult: 'htp:tool-execution-finished' },
+                'other.md': { status: 'error', partialResult: 'partial output' },
+            },
+        },
+    };
+    const { create, emit, messages } = queuedFixture(t, {}, [], snapshot);
+    const message = toolMessage('parked-batch', [
+        ['fast.md', 'call'],
+        ['other.md', 'call'],
+    ]);
+    messages.push(message);
+    const connection = create();
+    await connection.open();
+    assert.deepEqual(connection.view.state.messages, [message]);
+    assert.deepEqual(connection.view.state.finishedToolCalls, new Set(['fast.md']));
+
+    emit({ type: 'agent_start' });
+    emit(snapshot);
+    assert.equal(connection.view.state.finishedToolCalls?.has('fast.md') ?? false, false);
 });
 
 for (const boundary of ['suspension', 'reconnect']) {
