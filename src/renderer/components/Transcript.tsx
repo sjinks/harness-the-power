@@ -9,7 +9,7 @@ import {
     useSyncExternalStore,
 } from 'react';
 import type { MastraDBMessage, MastraMessagePart } from '@mastra/client-js';
-import type { PermissionPolicyView } from '../../shared/protocol';
+import { type PermissionPolicyView, TOOL_EXECUTION_FINISHED } from '../../shared/protocol';
 import type { HandoffOffer } from '../../shared/handoff';
 import { currentRunStop, orderRunTimeline } from '../../shared/run-status';
 import { EXTERNAL_FILE_TOOLS } from '../../shared/external-file-tools';
@@ -224,15 +224,19 @@ function ToolCard({
     invocation,
     shellOutput,
     suspended,
+    executionFinished,
 }: {
     readonly app: AppController;
     readonly invocation: Invocation;
     readonly shellOutput?: string;
     readonly suspended?: boolean;
+    readonly executionFinished?: boolean;
 }): React.ReactNode {
-    const { label: stateLabel, failed } = statusLabel(invocation.state, invocation.isError);
-    const running = !suspended && statusLabel(invocation.state, invocation.isError).running;
-    const label = suspended ? 'Waiting for you' : stateLabel;
+    const { label: stateLabel, failed, running: pending } = statusLabel(invocation.state, invocation.isError);
+    const awaitingBatch = !suspended && pending && executionFinished;
+    const running = !suspended && pending && !awaitingBatch;
+    const executionLabel = awaitingBatch ? 'Awaiting batch' : stateLabel;
+    const label = suspended ? 'Waiting for you' : executionLabel;
     const summary = toolSummary(invocation.toolName, invocation.args);
     const result = useMemo(() => {
         const text = shellOutput ?? textOf(invocation.result);
@@ -252,6 +256,9 @@ function ToolCard({
         }
         if (running) {
             return <Spinner size={13} />;
+        }
+        if (awaitingBatch) {
+            return <Icon name="clock" size={14} />;
         }
         return <Icon name={failed ? 'error' : 'check'} size={14} />;
     }
@@ -292,6 +299,11 @@ function ToolCard({
             {!result && running && (
                 <div className="htp-tool__block htp-text-muted">
                     <Spinner /> Waiting for output…
+                </div>
+            )}
+            {!result && awaitingBatch && (
+                <div className="htp-tool__block htp-text-muted">
+                    Execution finished. Waiting for the remaining tools.
                 </div>
             )}
         </Collapsible>
@@ -437,6 +449,7 @@ function AssistantMessage({
     message,
     suspended,
     subagentFor,
+    activeTools,
     streaming,
     routingDecision,
 }: {
@@ -444,6 +457,7 @@ function AssistantMessage({
     readonly message: MastraDBMessage;
     readonly suspended: Set<string>;
     readonly subagentFor: (callId: string) => ActiveSubagents[string] | undefined;
+    readonly activeTools?: DisplayState['activeTools'];
     readonly streaming: boolean;
     readonly routingDecision?: import('../../shared/model-router').ModelRouterDecision;
 }): React.ReactNode {
@@ -530,6 +544,7 @@ function AssistantMessage({
                                 app={app}
                                 invocation={part.toolInvocation}
                                 suspended={suspended.has(callId)}
+                                executionFinished={activeTools?.[callId]?.partialResult === TOOL_EXECUTION_FINISHED}
                             />
                         );
                     }
@@ -1272,6 +1287,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                 app={app}
                                 message={message}
                                 suspended={suspendedIds}
+                                activeTools={display?.activeTools}
                                 subagentFor={(callId) =>
                                     delegationOwners.get(callId) === message.id ? activeSubagents?.[callId] : undefined
                                 }

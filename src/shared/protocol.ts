@@ -507,6 +507,9 @@ export interface RecordedSystemMessage {
     createdAt: string;
 }
 
+/** A display-only acknowledgement. The SDK still publishes the canonical result after the batch. */
+export const TOOL_EXECUTION_FINISHED = 'htp:tool-execution-finished';
+
 export interface QueuedMessage {
     id: string;
     text: string;

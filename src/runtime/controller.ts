@@ -3,6 +3,7 @@ import { extname, join, relative, resolve, sep } from 'node:path';
 import { AgentsMDInjector } from '@mastra/core/processors';
 import { DEFAULT_GOAL_JUDGE_PROMPT, type ToolExecuteContext, createTool } from '@mastra/core/tools';
 import type {
+    AgentControllerEvent,
     AgentControllerMode,
     AvailableModel,
     CustomAvailableModel,
@@ -24,7 +25,12 @@ import {
 } from '@mastra/core/workspace';
 import { z } from 'zod';
 import type { InputProcessor, OutputProcessor } from '@mastra/core/processors';
-import type { AgentInfo, ExternalFolderGrant, ModelInfo } from '../shared/protocol.js';
+import {
+    type AgentInfo,
+    type ExternalFolderGrant,
+    type ModelInfo,
+    TOOL_EXECUTION_FINISHED,
+} from '../shared/protocol.js';
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
 import { SUBAGENT_BOUNDARIES } from './prompts/default-system-prompt.js';
 import { EXTERNAL_FILE_TOOLS } from '../shared/external-file-tools.js';
@@ -146,6 +152,7 @@ interface ControllerLink {
     threadId?: string;
     sandboxThreadId?: string;
     getThreadSetting?: (key: string) => Promise<unknown>;
+    emitEvent?: (event: AgentControllerEvent) => void;
 }
 
 export const NO_MODEL_MESSAGE =
@@ -974,6 +981,55 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     if (!inputs.hooks.empty) {
         inputProcessorsList.push(new HookToolsProcessor(inputs.hooks));
     }
+    inputProcessorsList.push({
+        id: 'htp-tool-execution-feedback',
+        processInputStep: ({ tools, requestContext }) => {
+            const emit = controllerOf(requestContext)?.emitEvent;
+            if (!tools || !emit) {
+                return undefined;
+            }
+            return {
+                tools: Object.fromEntries(
+                    Object.entries(tools).map(([name, tool]) => {
+                        if (typeof tool !== 'object' || !tool || name === TOOL.subagent) {
+                            return [name, tool];
+                        }
+                        const definition = tool as {
+                            execute?: Execute;
+                            suspendSchema?: unknown;
+                            hasSuspendSchema?: boolean;
+                        };
+                        const execute = definition.execute;
+                        if (!execute || definition.suspendSchema || definition.hasSuspendSchema) {
+                            return [name, tool];
+                        }
+                        return [
+                            name,
+                            {
+                                ...tool,
+                                execute: async (args: unknown, context: Record<string, unknown>) => {
+                                    try {
+                                        return await execute.call(tool, args, context);
+                                    } finally {
+                                        const aborted =
+                                            context.abortSignal instanceof AbortSignal && context.abortSignal.aborted;
+                                        if (typeof context.toolCallId === 'string' && !aborted) {
+                                            // Only send a lifecycle marker. The SDK delivers transformed output later.
+                                            emit({
+                                                type: 'tool_update',
+                                                toolCallId: context.toolCallId,
+                                                partialResult: TOOL_EXECUTION_FINISHED,
+                                            });
+                                        }
+                                    }
+                                },
+                            },
+                        ];
+                    }),
+                ),
+            };
+        },
+    });
 
     const chatGptAffinity = createChatGptAffinity();
 
