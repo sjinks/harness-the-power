@@ -572,6 +572,11 @@ const SCENARIOS: Record<string, Scenario> = {
         initialDelayInMs: 2000,
         reply: () => 'Delegated reply complete.',
     },
+    'forked-tool-feedback': {
+        tool: 'subagent',
+        args: { agentType: 'agent:reviewer', task: '[mock:files]', forked: true },
+        reply: asText,
+    },
     slow: {
         chunkDelayInMs: 150,
         initialDelayInMs: 5_000,

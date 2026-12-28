@@ -61,10 +61,8 @@ async function run() {
                 'delegate-1': { agentType: 'agent:review', modelId: 'zai-coding-plan/glm-5.4', task: tasks[1], status: 'completed', result: 'Earlier output.' },
                 'delegate-2': { agentType: 'generic', task: tasks[2], status: 'error', result: 'Earlier failure.' },
                 'delegate-3': { agentType: 'generic', task: tasks[3], status: 'error', result: 'Recorded failure.' },
-            }, activeTools: {
-                'fast-tool': { status: 'running', partialResult: 'htp:tool-execution-finished' },
-                'slow-tool': { status: 'running' },
             } },
+            finishedToolCalls: new Set(['fast-tool']),
             messages: [...tasks.map((task, index) => ({
                 id: 'message-' + index, role: 'assistant', createdAt: new Date(0),
                 content: { format: 2, parts: [{
@@ -368,6 +366,7 @@ async function run() {
             { status: 'Awaiting batch', spinning: false },
             { status: 'Running', spinning: true },
         ]);
+        console.log('PASS: a completed tool stops spinning while its batch is still running');
     } finally {
         window.destroy();
         await server.close();

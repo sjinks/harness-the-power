@@ -63,6 +63,18 @@ function toolMessage(id, calls) {
     };
 }
 
+test('a reused tool call ID starts without the prior execution marker', async (t) => {
+    const { create, emit } = queuedFixture(t);
+    const connection = create();
+    await connection.open();
+    const start = { type: 'tool_start', toolCallId: 'reused', toolName: 'skill_read', args: {} };
+    emit(start);
+    emit({ type: 'tool_update', toolCallId: 'reused', partialResult: 'htp:tool-execution-finished' });
+    assert.equal(connection.view.state.finishedToolCalls.has('reused'), true);
+    emit(start);
+    assert.equal(connection.view.state.finishedToolCalls.has('reused'), false);
+});
+
 test('tool completion settles the matching live card without a message-part update', async (t) => {
     const { create, emit } = queuedFixture(t);
     const connection = create();

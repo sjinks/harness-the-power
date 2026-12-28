@@ -192,8 +192,42 @@ describe('an agent starting other agents', () => {
             'the live card receives the execution marker before the batch ends',
         );
         assert.ok(result > finished, 'the SDK still publishes the canonical result after the batch');
+        assert.deepEqual(
+            events
+                .filter(
+                    (event) => event.type === 'tool_update' && event.partialResult === 'htp:tool-execution-finished',
+                )
+                .map(({ toolCallId }) => toolCallId),
+            ['call-fast-tool'],
+        );
         assert.match(answer, /Delegated reply complete/);
     });
+
+    it('does not publish parent execution feedback for tools inside a fork', async () => {
+        const events = [];
+        await answerOf(await newSession({ permissions: 'allow-all' }), '[mock:forked-tool-feedback]', events);
+        assert.equal(events.find((event) => event.type === 'subagent_start')?.forked, true);
+        assert.ok(events.some((event) => event.type === 'subagent_tool_end' && event.subToolName === 'find_files'));
+        assert.ok(
+            !events.some(
+                (event) => event.type === 'tool_update' && event.partialResult === 'htp:tool-execution-finished',
+            ),
+        );
+    });
+
+    for (const policy of ['ask', 'deny']) {
+        it(`keeps skill loading exempt from the read policy ${policy}`, async () => {
+            const session = await newSession();
+            await runtime.client
+                .getAgentController(controllerId)
+                .session(session.id)
+                .setPermissionForCategory('read', policy);
+            const events = [];
+            const answer = await answerOf(session, '[mock:load-skill] user-test-skill', events);
+            assert.match(answer, /Use personal fixture instructions\./);
+            assert.ok(!events.some((event) => event.type === 'tool_approval_required'));
+        });
+    }
 
     it('lets Generic load a user skill through the skill tool in a workspace', async () => {
         const answer = await answerOf(await newSession(), '[mock:generic-skill] user-test-skill');

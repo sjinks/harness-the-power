@@ -9,7 +9,7 @@ import {
     useSyncExternalStore,
 } from 'react';
 import type { MastraDBMessage, MastraMessagePart } from '@mastra/client-js';
-import { type PermissionPolicyView, TOOL_EXECUTION_FINISHED } from '../../shared/protocol';
+import type { PermissionPolicyView } from '../../shared/protocol';
 import type { HandoffOffer } from '../../shared/handoff';
 import { currentRunStop, orderRunTimeline } from '../../shared/run-status';
 import { EXTERNAL_FILE_TOOLS } from '../../shared/external-file-tools';
@@ -449,7 +449,7 @@ function AssistantMessage({
     message,
     suspended,
     subagentFor,
-    activeTools,
+    finishedToolCalls,
     streaming,
     routingDecision,
 }: {
@@ -457,7 +457,7 @@ function AssistantMessage({
     readonly message: MastraDBMessage;
     readonly suspended: Set<string>;
     readonly subagentFor: (callId: string) => ActiveSubagents[string] | undefined;
-    readonly activeTools?: DisplayState['activeTools'];
+    readonly finishedToolCalls?: ReadonlySet<string>;
     readonly streaming: boolean;
     readonly routingDecision?: import('../../shared/model-router').ModelRouterDecision;
 }): React.ReactNode {
@@ -544,7 +544,7 @@ function AssistantMessage({
                                 app={app}
                                 invocation={part.toolInvocation}
                                 suspended={suspended.has(callId)}
-                                executionFinished={activeTools?.[callId]?.partialResult === TOOL_EXECUTION_FINISHED}
+                                executionFinished={finishedToolCalls?.has(callId)}
                             />
                         );
                     }
@@ -1287,7 +1287,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                                 app={app}
                                 message={message}
                                 suspended={suspendedIds}
-                                activeTools={display?.activeTools}
+                                finishedToolCalls={view.finishedToolCalls}
                                 subagentFor={(callId) =>
                                     delegationOwners.get(callId) === message.id ? activeSubagents?.[callId] : undefined
                                 }
