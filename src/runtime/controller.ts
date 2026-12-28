@@ -63,7 +63,7 @@ import { createCodeModeTools } from './code-mode.js';
 import { readAgentInstructions } from './customizations/agents.js';
 import { PathInstructionsInjector } from './customizations/path-instructions.js';
 import { type CustomizationSnapshot, type InstructionSet, renderInstructionContext } from './customizations/index.js';
-import { type Execute, HookRuntime, HookToolsProcessor, scopeOf } from './hook-events.js';
+import { APPROVAL_EXEMPT, type Execute, HookRuntime, HookToolsProcessor, scopeOf } from './hook-events.js';
 import {
     DELEGATING_MODEL_ID,
     type DelegatingAgent,
@@ -981,11 +981,12 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     if (!inputs.hooks.empty) {
         inputProcessorsList.push(new HookToolsProcessor(inputs.hooks));
     }
+    // Wrap the final tool definitions so feedback follows execution and its hooks.
     inputProcessorsList.push({
         id: 'htp-tool-execution-feedback',
         processInputStep: ({ tools, requestContext }) => {
             const emit = controllerOf(requestContext)?.emitEvent;
-            if (!tools || !emit) {
+            if (!tools || !emit || requestContext?.get(FORKED_SUBAGENT) || scopeOf(requestContext).agent?.forked) {
                 return undefined;
             }
             return {
@@ -1003,28 +1004,29 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                         if (!execute || definition.suspendSchema || definition.hasSuspendSchema) {
                             return [name, tool];
                         }
-                        return [
-                            name,
-                            {
-                                ...tool,
-                                execute: async (args: unknown, context: Record<string, unknown>) => {
-                                    try {
-                                        return await execute.call(tool, args, context);
-                                    } finally {
-                                        const aborted =
-                                            context.abortSignal instanceof AbortSignal && context.abortSignal.aborted;
-                                        if (typeof context.toolCallId === 'string' && !aborted) {
-                                            // Only send a lifecycle marker. The SDK delivers transformed output later.
-                                            emit({
-                                                type: 'tool_update',
-                                                toolCallId: context.toolCallId,
-                                                partialResult: TOOL_EXECUTION_FINISHED,
-                                            });
-                                        }
+                        const wrapped = {
+                            ...tool,
+                            execute: async (args: unknown, context: Record<string, unknown>) => {
+                                try {
+                                    return await execute.call(tool, args, context);
+                                } finally {
+                                    const aborted =
+                                        context.abortSignal instanceof AbortSignal && context.abortSignal.aborted;
+                                    if (typeof context.toolCallId === 'string' && !aborted) {
+                                        // Only send a lifecycle marker. The SDK delivers transformed output later.
+                                        emit({
+                                            type: 'tool_update',
+                                            toolCallId: context.toolCallId,
+                                            partialResult: TOOL_EXECUTION_FINISHED,
+                                        });
                                     }
-                                },
+                                }
                             },
-                        ];
+                        };
+                        if (Reflect.get(tool, APPROVAL_EXEMPT) === true) {
+                            Object.defineProperty(wrapped, APPROVAL_EXEMPT, { value: true });
+                        }
+                        return [name, wrapped];
                     }),
                 ),
             };

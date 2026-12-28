@@ -41,7 +41,7 @@ export type Execute = (args: unknown, context: Record<string, unknown>) => Promi
 export const SUBAGENT_KEY = 'htpSubagent';
 
 /** Marks tools that never ask for approval, such as the skill tools. Mastra keeps the mark non-enumerable. */
-const APPROVAL_EXEMPT = Symbol.for('mastra.tool.approvalExempt');
+export const APPROVAL_EXEMPT = Symbol.for('mastra.tool.approvalExempt');
 
 /** `additionalContext` of postToolUse hooks, joined, is capped here. */
 const TOOL_CONTEXT_LIMIT = 10 * 1024;

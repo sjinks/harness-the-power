@@ -6,7 +6,13 @@ import {
     isKnownAgentControllerEvent,
 } from '@mastra/client-js';
 import type { ChatImage } from '../../shared/file-context';
-import type { ConversationGoal, PermissionPolicyView, PermissionRulesView, QueuedMessage } from '../../shared/protocol';
+import {
+    type ConversationGoal,
+    type PermissionPolicyView,
+    type PermissionRulesView,
+    type QueuedMessage,
+    TOOL_EXECUTION_FINISHED,
+} from '../../shared/protocol';
 import type { ModelSelection } from '../../shared/model-router';
 import type { ContextWindowUsage } from '../../shared/context-window';
 import type { RunStatusSnapshot } from '../../shared/run-status';
@@ -53,6 +59,7 @@ export interface SessionViewState {
     continuing?: boolean;
     continuationError?: string;
     display: DisplayState | null;
+    finishedToolCalls?: ReadonlySet<string>;
     tasks: DisplayState['tasks'];
     modeId?: string;
     modelId?: string;
@@ -259,7 +266,7 @@ export class SessionConnection {
                 },
                 onReconnect: () => {
                     if (isOpen()) {
-                        this.view.set({ compaction: undefined });
+                        this.view.set({ compaction: undefined, finishedToolCalls: undefined });
                         void this.#reload();
                         void this.#refreshQueuedMessages();
                     }
@@ -289,7 +296,7 @@ export class SessionConnection {
         this.#compactionTimer = undefined;
         this.#subscription?.unsubscribe();
         this.#subscription = undefined;
-        this.view.set({ compaction: undefined });
+        this.view.set({ compaction: undefined, finishedToolCalls: undefined });
     }
 
     public async history(): Promise<MastraDBMessage[]> {
@@ -515,6 +522,7 @@ export class SessionConnection {
                 this.#runStatusRevision++;
                 this.view.set((current) => ({
                     running: true,
+                    finishedToolCalls: undefined,
                     runError: undefined,
                     continuationError: undefined,
                     runStatus: current.runStatus?.current
@@ -567,17 +575,29 @@ export class SessionConnection {
                 break;
             case 'agent_end':
                 this.#runStatusRevision++;
-                this.view.set({ running: false });
+                this.view.set({ running: false, finishedToolCalls: undefined });
                 void this.#reload();
                 void this.#refreshQueuedMessages();
                 this.#listener.onChanged();
                 break;
             case 'tool_start':
+                this.#clearToolExecutionFeedback(event.toolCallId);
                 if (FILE_CHANGING_TOOLS.has(event.toolName)) {
                     this.#fileChangingCalls.add(event.toolCallId);
                 }
                 break;
+            case 'tool_update':
+                if (
+                    event.partialResult === TOOL_EXECUTION_FINISHED &&
+                    !this.view.state.finishedToolCalls?.has(event.toolCallId)
+                ) {
+                    this.view.set({
+                        finishedToolCalls: new Set(this.view.state.finishedToolCalls).add(event.toolCallId),
+                    });
+                }
+                break;
             case 'tool_end': {
+                this.#clearToolExecutionFeedback(event.toolCallId);
                 // A resumed or reconnected stream may deliver the outcome without the corresponding part update.
                 const current = this.view.state;
                 const liveMessages = settleToolCard(current.liveMessages, event);
@@ -622,6 +642,15 @@ export class SessionConnection {
                 break;
             default:
                 break;
+        }
+    }
+
+    #clearToolExecutionFeedback(toolCallId: string): void {
+        const finished = this.view.state.finishedToolCalls;
+        if (finished?.has(toolCallId)) {
+            const remaining = new Set(finished);
+            remaining.delete(toolCallId);
+            this.view.set({ finishedToolCalls: remaining });
         }
     }
 
