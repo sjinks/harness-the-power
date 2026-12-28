@@ -266,7 +266,7 @@ export class SessionConnection {
                 },
                 onReconnect: () => {
                     if (isOpen()) {
-                        this.view.set({ compaction: undefined, finishedToolCalls: undefined });
+                        this.view.set({ compaction: undefined });
                         void this.#reload();
                         void this.#refreshQueuedMessages();
                     }
@@ -575,7 +575,10 @@ export class SessionConnection {
                 break;
             case 'agent_end':
                 this.#runStatusRevision++;
-                this.view.set({ running: false, finishedToolCalls: undefined });
+                this.view.set((current) => ({
+                    running: false,
+                    finishedToolCalls: event.reason === 'suspended' ? current.finishedToolCalls : undefined,
+                }));
                 void this.#reload();
                 void this.#refreshQueuedMessages();
                 this.#listener.onChanged();
