@@ -1228,12 +1228,14 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                         {view.error}
                     </Alert>
                 )}
-                {view.status === 'live' && messages.length === 0 && !view.running && (
-                    <div className="htp-transcript__empty">
-                        <Icon name="zap" size={28} />
-                        <p>Describe a task. The agent reads, edits and runs commands in {workspaceName}.</p>
-                    </div>
-                )}
+                {(view.status === 'live' || (view.status === 'connecting' && view.snapshotLoaded)) &&
+                    messages.length === 0 &&
+                    !view.running && (
+                        <div className="htp-transcript__empty">
+                            <Icon name="zap" size={28} />
+                            <p>Describe a task. The agent reads, edits and runs commands in {workspaceName}.</p>
+                        </div>
+                    )}
                 {timeline.map((item) => {
                     if (item.kind === 'subagent') {
                         return <SubagentCard key={`subagent:${item.id}`} state={item.state} />;

@@ -216,6 +216,7 @@ test(
                 return context.promise;
             },
         });
+        session.state = async () => ({ modeId: 'agent', modelId: 'mock/previous' });
         session.subscribe = (options) => {
             onEvent = options.onEvent;
             streamRequested.resolve();
@@ -241,11 +242,13 @@ test(
         assert.deepEqual(connection.view.state.messages, [initial]);
         assert.equal(contextRequests, 1);
         onEvent({ type: 'mode_changed', modeId: 'ask' });
+        onEvent({ type: 'model_changed', modelId: 'mock/selected' });
         reconciliation.resolve({ messages: [initial, missed] });
         await opening;
         assert.deepEqual(connection.view.state.messages, [initial, missed]);
         assert.equal(connection.view.state.modeId, 'ask');
-        assert.equal(contextRequests, 2, 'the missed message invalidates the first context request');
+        assert.equal(connection.view.state.modelId, 'mock/selected');
+        assert.equal(contextRequests, 3, 'the model change and missed message each refresh context');
         const contextApplied = Promise.withResolvers();
         t.after(
             connection.view.subscribe(() => {
