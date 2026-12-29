@@ -502,7 +502,8 @@ export class SessionConnection {
                     finishedToolCalls:
                         current.display === null && current.finishedToolCalls === undefined
                             ? new Set(
-                                  Object.entries(event.displayState.activeTools)
+                                  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- Older display frames may omit the map.
+                                  Object.entries(event.displayState.activeTools ?? {})
                                       .filter(([, tool]) => tool.partialResult === TOOL_EXECUTION_FINISHED)
                                       .map(([id]) => id),
                               )
