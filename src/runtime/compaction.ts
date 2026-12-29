@@ -106,9 +106,9 @@ class ModelsDevLimits {
 /** Leave room for replies, prompt overhead, and the observations already in context. */
 function conversationBudget(limits: EffectiveLimits): number {
     const replyTokens =
-        limits.outputOverride === undefined
-            ? Math.min(limits.output ?? 8_192, 8_192, Math.ceil(limits.context / 4))
-            : Math.min(limits.outputOverride, Math.max(0, limits.context - 2));
+        limits.outputOverride !== undefined && limits.outputOverride < limits.context
+            ? limits.outputOverride
+            : Math.min(limits.output ?? 8_192, 8_192, Math.ceil(limits.context / 4));
     const inputTokens = Math.min(limits.input ?? Infinity, limits.context - replyTokens);
     return Math.max(2, Math.floor(inputTokens * 0.85));
 }
@@ -151,8 +151,14 @@ export class CompactionMemory {
         const override = this.overrides?.current().get(modelId);
         const outputOverride = override?.maxOutputTokens;
         if (override?.contextWindowTokens !== undefined) {
-            const context = override.contextWindowTokens;
-            return { ...catalog, outputOverride, context, contextWindow: context, source: 'override' };
+            const context = Math.min(override.contextWindowTokens, runningContext ?? Infinity);
+            return {
+                output: catalog?.output,
+                outputOverride,
+                context,
+                contextWindow: context,
+                source: context < override.contextWindowTokens ? 'ollama' : 'override',
+            };
         }
         const context = Math.min(catalog?.context ?? fallback, runningContext ?? Infinity);
         // Preserve the conservative compaction budget. The gauge can report a known active allocation

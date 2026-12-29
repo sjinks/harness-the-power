@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -67,4 +67,52 @@ test('saved capabilities update an existing session budget and reject unsupporte
     await writeFile(join(dataDir, 'models.json'), 'invalid');
     assert.match((await call('GET', endpoint)).error, /invalid JSON/u);
     assert.equal((await call('GET', `${session}/context-window`)).contextWindowTokens, 16_384);
+});
+
+test('DeepSeek router eligibility uses effective reasoning capabilities', async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'htp-deepseek-router-'));
+    const routers = join(home, '.agents', 'model-routers');
+    await mkdir(routers, { recursive: true });
+    const deepseek = 'deepseek/deepseek-v4-pro';
+    await writeFile(
+        join(routers, 'deepseek.model-router.yaml'),
+        `version: 1\ndisplay-name: DeepSeek\nroutes:\n  - name: fast\n    model: ${deepseek}\n    effort: disabled\n`,
+    );
+    const runtime = await startRuntime({
+        env: { HOME: home, COPILOT_HOME: join(home, '.copilot'), DEEPSEEK_API_KEY: 'fixture-key' },
+    });
+    t.after(async () => {
+        await runtime.stop();
+        await rm(home, { recursive: true, force: true });
+    });
+    const { call } = runtime;
+    const create = () =>
+        call('POST', '/htp/sessions', { selection: { kind: 'router', routerId: 'router:deepseek' } }, { raw: true });
+    const listedEfforts = async () =>
+        (await call('GET', '/htp/models')).models.find(({ id }) => id === deepseek).reasoningEfforts;
+    assert.ok((await listedEfforts()).includes('disabled'));
+    assert.equal((await create()).status, 200);
+
+    const { text: initial } = await call('GET', endpoint);
+    const save = (id, reasoningEfforts, expectedText) =>
+        call(
+            'PUT',
+            endpoint,
+            { text: JSON.stringify({ models: { [id]: { reasoningEfforts } } }), expectedText },
+            { raw: true },
+        );
+    const enabled = await save(deepseek, ['enabled'], initial);
+    assert.equal(enabled.status, 200);
+    assert.deepEqual(await listedEfforts(), ['enabled']);
+    assert.equal((await create()).status, 400, 'the explicit override excludes disabled');
+
+    const disabled = await save(deepseek, ['low', 'disabled'], enabled.body.text);
+    assert.equal(disabled.status, 200);
+    assert.deepEqual(await listedEfforts(), ['low', 'disabled']);
+    assert.equal((await create()).status, 200);
+
+    const unsupported = await save('ollama/fixture', ['low'], disabled.body.text);
+    assert.equal(unsupported.status, 400);
+    assert.match(JSON.stringify(unsupported.body), /reasoningEfforts is unsupported for this provider/u);
+    assert.deepEqual(await listedEfforts(), ['low', 'disabled']);
 });

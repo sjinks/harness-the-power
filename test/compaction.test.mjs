@@ -9,6 +9,7 @@ import { LibSQLStore } from '@mastra/libsql';
 import { CompactionMemory } from '../dist/runtime/compaction.js';
 import { GoalProgress, GoalProgressProcessor } from '../dist/runtime/goal-progress.js';
 import { OllamaGateway } from '../dist/runtime/models.js';
+import { ModelCapabilitiesStore } from '../dist/runtime/model-capabilities.js';
 import { SettingsStore } from '../dist/runtime/settings.js';
 import { startRuntime as startInProcessRuntime } from '../dist/runtime/runtime.js';
 import { observe, startRuntime } from './helpers/runtime.mjs';
@@ -68,6 +69,43 @@ test('compaction uses provider-specific limits, the configured fallback and Olla
     }
     settings.update({ compactionThresholdPercent: 75 });
     assert.equal(await threshold('first/fixture'), 5_100);
+});
+
+test('context overrides replace catalog input caps and respect live Ollama allocations', async (context) => {
+    const { settings, settingsFile, storage } = await fixture(context);
+    const models = new ModelCapabilitiesStore(join(settingsFile, '..', 'models.json'));
+    models.save(
+        JSON.stringify({
+            models: {
+                'fixture/raised': { contextWindowTokens: 100_000 },
+                'fixture/oversized-output': { maxOutputTokens: 20_000 },
+                'ollama/fixture:latest': { contextWindowTokens: 131_072, maxOutputTokens: 8_192 },
+            },
+        }),
+        models.read().text,
+    );
+    context.mock.method(globalThis, 'fetch', async (url) => {
+        if (url === 'http://ollama.test/api/ps') {
+            return Response.json({ models: [{ model: 'fixture:latest', context_length: 4_096 }] });
+        }
+        assert.equal(url, 'https://models.dev/api.json');
+        const limit = { context: 16_000, input: 10_000, output: 4_000 };
+        return Response.json({ fixture: { models: { raised: { limit }, 'oversized-output': { limit } } } });
+    });
+    const memory = new CompactionMemory(storage, settings, new OllamaGateway('http://ollama.test'), [], models);
+    const thread = { threadId: 'overridden-context', resourceId: 'fixture' };
+    await (await memory.forModel('fixture/raised')).createThread(thread);
+
+    for (const [modelId, window, budget, source] of [
+        ['fixture/raised', 100_000, 81_600, 'override'],
+        ['fixture/oversized-output', 16_000, 8_500, 'catalog'],
+        ['ollama/fixture:latest', 4_096, 2_611, 'ollama'],
+    ]) {
+        const usage = await memory.contextWindow(thread.threadId, thread.resourceId, modelId);
+        assert.equal(usage.contextWindowTokens, window, modelId);
+        assert.equal(usage.workingContextTokens, budget, modelId);
+        assert.equal(usage.limitSource, source, modelId);
+    }
 });
 
 test('ChatGPT uses OpenAI catalog limits and respects a smaller summarizer window', async (context) => {

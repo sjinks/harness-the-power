@@ -64,8 +64,8 @@ export function ModelCapabilitiesSettings({
             <p>
                 Add overrides under <code>models</code>, keyed by exact <code>provider/model</code> IDs. Use{' '}
                 <code>contextWindowTokens</code> and <code>maxOutputTokens</code> to budget retained context. Use{' '}
-                <code>reasoningEfforts</code> to set picker options and <code>inputModalities</code> to allow text or
-                text and images. Omitted fields use model defaults.
+                <code>reasoningEfforts</code> to set picker options for providers with reasoning controls. Use{' '}
+                <code>inputModalities</code> to allow text or text and images. Omitted fields use model defaults.
             </p>
             <textarea
                 className="cyber-textarea"
