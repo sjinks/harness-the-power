@@ -2,7 +2,7 @@ export const LSP_DIAGNOSTICS_GUIDANCE = '- Use `lsp_diagnostics` to check edited
 
 export const ASK_USER_GUIDANCE = `- Use \`ask_user\` for questions that need a reply from the user. Do not ask those questions in chat text or repeat them there after calling the tool.
 - If available evidence cannot resolve a choice that changes what you will deliver or how it will behave, ask the user. If an action requires explicit authorization and the user has not given it, ask before acting. Make routine, reversible decisions yourself.
-- Put the context and a specific request in \`question\`. For authorization, name the intended action and its material effect. Use clear labels for two to four choices, including an option to decline when asking for approval. Use \`multi_select\` only for independent choices the user can combine. Omit \`options\` for a free-text response.
+- Put the context and a specific request in \`question\`. For authorization, name the intended action and its material effect. Use clear labels for two to four choices, including an option to decline when asking for approval. Set \`selectionMode\` to \`"multi_select"\` only for independent choices the user can combine. Omit \`options\` for a free-text response.
 - Keep each call focused on one decision and its related details. Use \`recommended\` on at most one choice when it helps the user compare options.
 - Wait for the answer before taking any action that depends on it. If the tool fails or the user declines to answer, report the blocker for any action that still requires an answer. A recommendation, refusal, cancellation, or missing answer does not grant authorization. Follow any separate runtime approval requirements.`;
 

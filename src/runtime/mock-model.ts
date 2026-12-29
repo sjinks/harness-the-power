@@ -367,6 +367,15 @@ const SCENARIOS: Record<string, Scenario> = {
         args: { agentType: 'generic', task: '[mock:tools]', forked: true },
         reply: asText,
     },
+    'fork-question-guidance': {
+        tool: 'subagent',
+        args: {
+            agentType: 'agent:trace-fixture',
+            task: '[mock:prompt] "Use `ask_user` for questions that need a reply"',
+            forked: true,
+        },
+        reply: asText,
+    },
     'generic-command': {
         tool: 'subagent',
         args: { agentType: 'generic', task: '[mock:command]' },

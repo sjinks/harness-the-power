@@ -5,7 +5,7 @@ Edit the TypeScript modules in this directory to change the application's built-
 - `default-system-prompt.ts`: base, subagent, and goal guidance.
 - `agent-prompt.ts`: assembly of the main agent prompt and tool-efficiency guidance.
 - `agents/*.agent.md`: built-in Agent, Ask, Plan, Review, Explorer, and Generic names, descriptions, instructions, and static tool lists. The controller retains mode transitions and dynamically adds MCP tools to Ask and Plan; Review uses its listed tools. Generic uses tools permitted by its caller and session.
-- `controller.ts`: delegation and goal-judge guidance.
+- `controller.ts`: runtime guidance for tools, including structured questions and delegation, and for goal judging.
 - `compaction.ts`: observation, recall, and rolling-summary instructions.
 - `progress.ts`: goal recovery, progress warnings, and completion-evidence guidance.
 - `guidance.ts`: skill, router, continuation, and file-context guidance.

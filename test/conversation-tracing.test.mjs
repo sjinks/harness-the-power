@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { RequestContext } from '@mastra/core/request-context';
+import { DISABLED_REQUEST_TOOLS } from '../dist/runtime/request-tools.js';
 import { startRuntime } from '../dist/runtime/runtime.js';
 import { readLatestRecordedContext } from '../dist/runtime/recorded-context.js';
 import { promptCacheDiagnostics } from '../dist/runtime/prompt-cache-diagnostics.js';
@@ -89,6 +91,10 @@ test('conversation tracing saves model inputs locally only while enabled', async
         '---\nname: trace-fixture\ndescription: Trace fixture\ndisallowed-tools: [lsp_diagnostics]\n---\nTrace fixture custom instructions.',
     );
     const workspacePath = join(dataDir, 'workspace');
+    await writeFile(
+        join(dataDir, 'agents', 'trace-bare.agent.md'),
+        '---\nname: trace-bare\ndescription: Tool-free trace fixture\ntools: []\n---\nAnswer from the prompt.\n',
+    );
     await mkdir(join(workspacePath, 'src/feature'), { recursive: true });
     fixtureGit(workspacePath, 'init', '--quiet', '--initial-branch=trace-fixture-branch');
     fixtureGit(workspacePath, 'commit', '--quiet', '-m', 'Initial', '--allow-empty');
@@ -130,7 +136,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
         assert.equal(response.status, status);
         return response.json();
     };
-    const send = async (content, modeId = 'agent:trace-fixture', target = workspace, deniedTool) => {
+    const send = async (content, modeId = 'agent:trace-fixture', target = workspace, deniedTool, disabledTool) => {
         const created = await runtime.services.workspaces.createSession({
             modelId: 'mock/scripted',
             modeId,
@@ -141,7 +147,10 @@ test('conversation tracing saves model inputs locally only while enabled', async
             if (deniedTool) {
                 await session.permissions.setForTool({ toolName: deniedTool, policy: 'deny' });
             }
-            await session.sendMessage({ content, untilIdle: true });
+            const requestContext = disabledTool
+                ? new RequestContext([[DISABLED_REQUEST_TOOLS, [disabledTool]]])
+                : undefined;
+            await session.sendMessage({ content, untilIdle: true, requestContext });
         } finally {
             await target.built.controller.deleteSession({ sessionId: created.id });
         }
@@ -198,6 +207,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
     assert.match(JSON.stringify(context.messages), /Trace fixture path reminder/);
     assert.match(JSON.stringify(context.messages), /Trace fixture custom instructions/);
     assert.match(JSON.stringify(context.messages), /Use `ask_user` for questions that need a reply/);
+    assert.match(JSON.stringify(context.messages), /Set `selectionMode` to `\\"multi_select\\"`/);
     assert.match(
         JSON.stringify(context.messages),
         /For authorization, name the intended action and its material effect/,
@@ -254,6 +264,37 @@ test('conversation tracing saves model inputs locally only while enabled', async
     assert.ok(withoutQuestions?.tools);
     assert.ok(!withoutQuestions.tools.some((tool) => tool.name === 'ask_user'));
     assert.doesNotMatch(JSON.stringify(withoutQuestions.messages), /Use `ask_user` for questions that need a reply/);
+    const bare = await send('Trace fixture with a tool-free mode', 'agent:trace-bare');
+    const disabled = await send(
+        'Trace fixture with questions disabled for this turn',
+        'build',
+        workspace,
+        undefined,
+        'ask_user',
+    );
+    for (const [label, threadId] of [
+        ['tool-free mode', bare],
+        ['disabled for this turn', disabled],
+    ]) {
+        const captured = await recordedContext(threadId);
+        assert.ok(captured, label);
+        assert.ok(!captured.tools?.some((tool) => tool.name === 'ask_user'), label);
+        assert.doesNotMatch(JSON.stringify(captured.messages), /Use `ask_user` for questions that need a reply/, label);
+    }
+    const fork = await send('Trace fixture with a fork [mock:fork-question-guidance]', 'build');
+    const forkSpans = await traceSpans(fork);
+    const forkedInference = forkSpans.find(
+        (span) =>
+            span.spanType === 'model_inference' &&
+            span.input?.some(
+                (message) => message.role === 'user' && JSON.stringify(message.content).includes('[mock:prompt]'),
+            ),
+    );
+    assert.ok(forkedInference, 'the fork must reach model inference');
+    assert.doesNotMatch(
+        JSON.stringify(forkedInference.input.filter((message) => message.role === 'system')),
+        /Use `ask_user` for questions that need a reply/,
+    );
     assert.match(buildPrompt, /Use `subagent` when specialization/);
     assert.match(buildPrompt, /Use the built-in `explore` subagent/);
     const noDelegation = await send('Trace fixture with delegation denied', 'build', workspace, 'subagent');
