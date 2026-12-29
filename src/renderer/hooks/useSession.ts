@@ -921,8 +921,23 @@ export class SessionConnection {
     }
 
     public async setSelection(selection: ModelSelection, implicit?: boolean): Promise<void> {
+        const id = this.#openId;
         await this.api.setSelection(this.threadId, selection, this.workspacePath, implicit);
-        await this.refreshRouting();
+        if (id === undefined || this.#openId !== id) {
+            return;
+        }
+        const revision = this.#modelRevision;
+        const [state] = await Promise.all([this.#session.state(), this.refreshRouting()]);
+        if (this.#openId !== id) {
+            return;
+        }
+        if (revision === this.#modelRevision) {
+            this.#modelRevision++;
+            if (state.modelId !== this.view.state.modelId) {
+                this.view.set({ modelId: state.modelId });
+                void this.refreshContextWindow();
+            }
+        }
         this.#listener.onChanged();
     }
 
