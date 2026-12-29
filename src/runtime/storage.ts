@@ -3,6 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { type Client, createClient } from '@libsql/client';
 import { TABLE_SPANS, TABLE_THREADS, TABLE_THREAD_STATE } from '@mastra/core/storage';
 import { LibSQLStore, ObservabilityLibSQL } from '@mastra/libsql';
+import type { TelemetryDeletionWorkerData } from './telemetry-deletion-worker.js';
 
 const TRACE_DELETIONS = 'htp_trace_deletions';
 
@@ -20,7 +21,9 @@ export class RuntimeStorage extends LibSQLStore {
     readonly #legacyReadUrl: string;
     #initialization: Promise<void> | undefined;
     #cleanup: Promise<void> | undefined;
+    #cleanupWorker: Worker | undefined;
     #cleanupRequested = false;
+    #closing: Promise<void> | undefined;
 
     public constructor(options: { id: string; path: string; telemetryPath?: string }) {
         const path = pathToFileURL(options.path);
@@ -143,6 +146,9 @@ export class RuntimeStorage extends LibSQLStore {
     }
 
     public flushDeletedTelemetry(): Promise<void> {
+        if (this.#closing) {
+            return this.#closing;
+        }
         this.#cleanupRequested = true;
         this.#cleanup ??= this.#deleteQueuedTelemetry().finally(() => {
             this.#cleanup = undefined;
@@ -154,16 +160,30 @@ export class RuntimeStorage extends LibSQLStore {
         while (this.#cleanupRequested) {
             this.#cleanupRequested = false;
             const pending = await this.#primaryClient.execute(`SELECT 1 FROM "${TRACE_DELETIONS}" LIMIT 1`);
-            if (pending.rows.length === 0) {
+            if (this.#closing || pending.rows.length === 0) {
                 continue;
             }
             await new Promise<void>((resolve, reject) => {
-                const worker = new Worker(new URL('./telemetry-deletion-worker.js', import.meta.url), {
-                    workerData: { primaryUrl: this.#primaryUrl, telemetryUrl: this.#telemetryUrl },
+                const workerData = {
+                    primaryUrl: this.#primaryUrl,
+                    telemetryUrl: this.#telemetryUrl,
+                    queueTable: TRACE_DELETIONS,
+                    spansTable: TABLE_SPANS,
+                } satisfies TelemetryDeletionWorkerData;
+                const worker = new Worker(new URL('./telemetry-deletion-worker.js', import.meta.url), { workerData });
+                this.#cleanupWorker = worker;
+                let failure: Error | undefined;
+                worker.once('error', (error) => {
+                    failure =
+                        error instanceof Error
+                            ? error
+                            : new Error('Telemetry deletion worker failed.', { cause: error });
                 });
-                worker.once('error', reject);
                 worker.once('exit', (code) => {
-                    if (code === 0) {
+                    this.#cleanupWorker = undefined;
+                    if (failure !== undefined) {
+                        reject(failure);
+                    } else if (code === 0 || this.#closing) {
                         resolve();
                     } else {
                         reject(new Error(`Telemetry deletion worker exited with code ${code}.`));
@@ -174,8 +194,14 @@ export class RuntimeStorage extends LibSQLStore {
     }
 
     public override async close(): Promise<void> {
+        this.#closing ??= this.#close();
+        return this.#closing;
+    }
+
+    async #close(): Promise<void> {
         this.#cleanupRequested = false;
-        // A failed cleanup leaves its durable queue intact for the next runtime.
+        // The queue and worklist let the next runtime continue an interrupted drain.
+        await this.#cleanupWorker?.terminate();
         await this.#cleanup?.catch(() => undefined);
         try {
             await super.close();

@@ -20,6 +20,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { createClient } from '@libsql/client';
+import { TABLE_SPANS, TABLE_THREADS } from '@mastra/core/storage';
 import { LibSQLStore } from '@mastra/libsql';
 import { MCP_SERVER_SOURCE } from './helpers/fixture.mjs';
 
@@ -386,6 +389,51 @@ try {
     }
     if (runtime.dataDir !== expected || !existsSync(expected)) {
         throw new Error(`The app used the wrong data folder: ${JSON.stringify(facts)}`);
+    }
+    const headers = { Authorization: `Bearer ${connection.token}` };
+    const created = await fetch(`${connection.serverUrl}/htp/sessions`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modelId: 'mock/scripted' }),
+    });
+    if (!created.ok) {
+        throw new Error(`Could not create the desktop telemetry deletion fixture (${created.status})`);
+    }
+    const { id: deletionThreadId } = await created.json();
+    const primary = createClient({ url: pathToFileURL(join(runtime.dataDir, 'htp.db')).href });
+    const telemetry = createClient({ url: pathToFileURL(join(runtime.dataDir, 'htp-telemetry.db')).href });
+    try {
+        const {
+            rows: [thread],
+        } = await primary.execute({
+            sql: `SELECT resourceId FROM "${TABLE_THREADS}" WHERE id = ?`,
+            args: [deletionThreadId],
+        });
+        const trace = 'a'.repeat(32);
+        await telemetry.execute({
+            sql: `INSERT INTO "${TABLE_SPANS}"
+                      (traceId, spanId, threadId, resourceId, name, spanType, isEvent, startedAt, createdAt, updatedAt)
+                  VALUES (?, ?, ?, ?, 'Desktop trace fixture', 'agent_run', 0, datetime('now'), datetime('now'), datetime('now'))`,
+            args: [trace, 'b'.repeat(16), deletionThreadId, thread.resourceId],
+        });
+        const deleted = await fetch(`${connection.serverUrl}/htp/sessions/${deletionThreadId}`, {
+            method: 'DELETE',
+            headers,
+        });
+        if (!deleted.ok) {
+            throw new Error(`Could not delete the desktop telemetry fixture (${deleted.status})`);
+        }
+        await waitFor('the Electron runtime cleanup worker to purge the deleted session trace', async () => {
+            const { rows } = await telemetry.execute({
+                sql: `SELECT spanId FROM "${TABLE_SPANS}" WHERE traceId = ?`,
+                args: [trace],
+            });
+            return rows.length === 0;
+        });
+        console.log('✓ the Electron runtime worker purges telemetry after conversation deletion');
+    } finally {
+        telemetry.close();
+        primary.close();
     }
     if (process.platform === 'linux') {
         if (existsSync(legacyDataDir) || readFileSync(join(expected, 'AGENTS.md'), 'utf8') !== legacyInstructions) {
