@@ -15,6 +15,7 @@ import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {SettingsView} from '/src/renderer/components/SettingsView.tsx';
 import {AppController} from '/src/renderer/state/controller.ts';
+import {Api} from '/src/renderer/api/client.ts';
 const fixture = window.fixture = {savedProviders:[]};
 // Fake the desktop credential transport only; render the real settings and store.
 window.htp = {
@@ -29,15 +30,19 @@ window.htp = {
 };
 fixture.app = new AppController();
 fixture.modelsFile = '{"models":{}}';
-Object.defineProperty(fixture.app, 'api', {value:{
-    modelCapabilities: async () => ({text:fixture.modelsFile}),
-    saveModelCapabilities: async (text, expectedText) => {
-        if (expectedText !== fixture.modelsFile) throw new Error('The file changed on disk.');
-        JSON.parse(text);
-        fixture.modelsFile = text;
-        return {text};
-    },
-}});
+Object.defineProperty(fixture.app, 'api', {value: new Api({serverUrl: location.origin, token: 'fixture'})});
+const fetchOriginal = window.fetch;
+window.fetch = async (url, options) => {
+    if (url !== location.origin + '/htp/settings/model-capabilities') return fetchOriginal(url, options);
+    if (options.method === 'GET') return Response.json({text: fixture.modelsFile});
+    const {text, expectedText} = JSON.parse(options.body);
+    if (expectedText !== fixture.modelsFile) {
+        return Response.json({error: 'models.json changed on disk. Reload it before saving.'}, {status: 409});
+    }
+    JSON.parse(text);
+    fixture.modelsFile = text;
+    return Response.json({text});
+};
 fixture.app.set({settings:{classifierModelId:null},models:[],classifierModels:[
     {id:'typesafe-ai/jev-latest',displayName:'Jev',configured:true},
 ]});
@@ -119,6 +124,20 @@ async function run() {
             'saved JSON acknowledgment',
         );
         assert.equal(await evaluate('fixture.modelsFile'), override);
+        const localEdit = '{"models":{"openai/fixture":{"contextWindowTokens":65536}}}';
+        const externalEdit = '{"models":{"openai/fixture":{"contextWindowTokens":16384}}}';
+        await edit(localEdit);
+        await evaluate(`fixture.modelsFile = ${JSON.stringify(externalEdit)}`);
+        await evaluate(`${save}.click()`);
+        await wait(
+            `${editor}.parentElement.querySelector('[role="alert"]')?.textContent.includes('changed on disk')`,
+            'conflict notice',
+        );
+        assert.equal(await evaluate(`${editor}.value`), localEdit);
+        await evaluate(
+            `[...document.querySelectorAll('button')].find(button => button.textContent === 'Discard edits and reload').click()`,
+        );
+        await wait(`${editor}.value === ${JSON.stringify(externalEdit)}`, 'reloaded disk contents');
         await wait(`${select} && !${select}.disabled`, 'credential status');
         await selectProvider('typesafe-ai');
         await wait(`${label} === 'Using environment or .env'`, 'classifier-only credential label');

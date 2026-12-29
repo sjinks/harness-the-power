@@ -238,6 +238,17 @@ directly; **`/context save`** saves it as a JSON file. The snapshot contains cur
 When conversation tracing previously captured a model call, it also includes the last recorded request and tool definitions,
 with a separate timestamp. That previous request is not a reconstruction of the next call; inspecting context never enables tracing.
 
+### Per-model capabilities
+
+In **Settings → Models**, edit `models.json`. Put overrides under `models`, keyed by the exact `provider/model` ID.
+`contextWindowTokens` replaces the catalog context and input limits for compaction. A smaller live Ollama allocation
+still takes precedence. `maxOutputTokens` sets the reply reserve. If it meets or exceeds the effective window, the
+app uses its normal model-aware reserve. Omitted token fields use the catalog, live allocation, or fallback described above.
+
+`reasoningEfforts` replaces the effort list for providers with supported reasoning controls. An empty list disables
+those controls for the model. Unsupported providers are rejected when saving. `inputModalities` accepts `["text"]` or
+`["text", "image"]`. Invalid edits leave the last valid overrides active.
+
 ### Selected file context
 
 Use **Add → Attach files…** in the composer to choose UTF-8 text files or images anywhere on your device, including in Quick Chat.

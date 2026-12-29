@@ -83,7 +83,7 @@ async function startInitializedRuntime(
     loadEnvFile(join(paths.dataDir, '.env'));
 
     const settings = new SettingsStore(join(paths.dataDir, 'settings.json'));
-    const modelCapabilities = new ModelCapabilitiesStore(join(paths.dataDir, 'models.json'));
+    const modelCapabilities = new ModelCapabilitiesStore(join(paths.dataDir, 'models.json'), log);
     const ollama = new OllamaGateway();
     const vireonix = new VireonixGateway();
     const chatGpt = options.chatGptAccess

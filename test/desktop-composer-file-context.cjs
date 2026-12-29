@@ -56,6 +56,11 @@ function Fixture() {
         runStatus: {current: {id: 'completed-plan', state: 'complete', modeId: 'agent:planner'}},
     });
     fixture.setWorkspace = setWorkspace;
+    fixture.useTextOnlyModel = () => {
+        app.set({models: [{id: 'mock/text-only', hasApiKey: true, modelName: 'text-only', displayName: 'Text only', useCount: 0, inputModalities: ['text']}]});
+        setRun((current) => ({...current, modelId: 'mock/text-only'}));
+    };
+    fixture.clearTextOnlyModel = () => setRun((current) => ({...current, modelId: undefined}));
     const view = {status: 'live', modeId: 'build', routing: {turns: []}, permissions: {categories:{}}, running: false, submitting: false, queuedMessages: [], ...run};
     const connection = {
         threadId: 'session-a', workspacePath,
@@ -307,6 +312,16 @@ async function run() {
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textarea, 'Read this attachment');
             textarea.dispatchEvent(new Event('input', { bubbles: true }));
             await waitFor(() => [...document.querySelectorAll('button')].some((button) => button.title === 'Send (Enter)' && !button.disabled));
+            fixture.useTextOnlyModel();
+            await waitFor(() => document.querySelector('.htp-model-picker button')?.textContent.includes('Text only'));
+            const attempts = fixture.attempts;
+            textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            await waitFor(() => fixture.app.state.toasts.some((toast) => toast.message === 'This model is configured for text input only.'));
+            if (fixture.attempts !== attempts || !document.querySelector('[aria-label="Remove attachment outside-workspace.webp"]')) {
+                throw new Error('Blocked image submission sent the prompt or discarded the attachment');
+            }
+            fixture.clearTextOnlyModel();
+            await waitFor(() => !document.querySelector('.htp-model-picker button')?.textContent.includes('Text only'));
             textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
             await waitFor(() => fixture.sent.length === before + 1 && !document.querySelector('.htp-context-chip'));
             return fixture.sent.at(-1);

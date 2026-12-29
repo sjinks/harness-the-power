@@ -15,6 +15,7 @@ import type { ContextWindowSnapshot, ContextWindowUsage } from '../../shared/con
 import type { SessionDiagnosticBundle } from '../../shared/session-diagnostics';
 import type { TelegramSettingsUpdate, TelegramSettingsView } from '../../shared/telegram';
 import type { SaveModelRouterRequest } from '../../shared/model-router-schema';
+import type { ModelCapabilitiesFile } from '../../shared/model-capabilities';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../../shared/model-router';
 import type {
     AppSettings,
@@ -187,14 +188,11 @@ export class Api {
         return this.#request('DELETE', `/htp/memories${query({ workspace: workspacePath, owner })}`);
     }
 
-    public modelCapabilities(): Promise<import('../../shared/model-capabilities').ModelCapabilitiesFile> {
+    public modelCapabilities(): Promise<ModelCapabilitiesFile> {
         return this.#request('GET', '/htp/settings/model-capabilities');
     }
 
-    public saveModelCapabilities(
-        text: string,
-        expectedText: string,
-    ): Promise<import('../../shared/model-capabilities').ModelCapabilitiesFile> {
+    public saveModelCapabilities(text: string, expectedText: string): Promise<ModelCapabilitiesFile> {
         return this.#request('PUT', '/htp/settings/model-capabilities', { text, expectedText });
     }
 

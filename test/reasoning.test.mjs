@@ -111,7 +111,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             }
             const delegation =
                 last?.role === 'user' &&
-                /Delegate fixture (fresh|forked-fallback|forked-failure|forked|allowlisted)/.exec(
+                /Delegate fixture (fresh|forked-fallback|forked-failure|forked-override|forked|allowlisted)/.exec(
                     JSON.stringify(last.content),
                 );
             if (delegation) {
@@ -125,7 +125,9 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                     arguments: JSON.stringify({
                         agentType: forked ? 'agent:fixture-worker' : 'generic',
                         task: `Reasoning fixture assignment for ${kind}`,
-                        ...(kind === 'forked-fallback' ? {} : { reasoningEffort: 'low' }),
+                        ...(kind === 'forked-fallback'
+                            ? {}
+                            : { reasoningEffort: kind === 'forked-override' ? 'high' : 'low' }),
                         ...(forked && { forked: true, modelId: otherModel }),
                     }),
                 };
@@ -453,6 +455,18 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             assert.equal((await change(reasoningModel, 'high')).status, 400);
             assert.equal((await change(reasoningModel, 'low')).status, 200);
             await send('Overridden effort fixture prompt', 'gpt-5.1', 'low');
+
+            const start = requests.length;
+            await session.sendMessage({ content: 'Delegate fixture forked-override', untilIdle: true });
+            const delegated = requests
+                .slice(start)
+                .find(({ input }) =>
+                    JSON.stringify(input.at(-1)?.content ?? '').includes('assignment for forked-override'),
+                );
+            assert.equal(delegated, undefined, 'an excluded effort must not reach a subagent provider request');
+            const result = await delegationResult('forked-override');
+            assert.equal(result?.isError, true);
+            assert.match(result?.content, /does not support that reasoning effort/u);
         } finally {
             assert.equal((await call(endpoint, 'PUT', { text: original.text, expectedText: text })).status, 200);
         }

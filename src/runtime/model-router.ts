@@ -12,7 +12,7 @@ import {
     ROUTER_CLASSIFIER_MODELS,
     type RouterClassifierUsage,
 } from '../shared/model-router.js';
-import { validateEffort } from './reasoning.js';
+import { reasoningEfforts } from './reasoning.js';
 import { RouteError, firstNonEmpty } from './util.js';
 import { ROUTER_INSTRUCTIONS } from './prompts/guidance.js';
 
@@ -49,13 +49,12 @@ export function eligibleModelRoutes(router: ModelRouterDefinition, models: Itera
                 report(`No credentials are configured for ${modelId}`);
                 continue;
             }
-            if (route.effort !== undefined) {
-                try {
-                    validateEffort(modelId, route.effort, model.reasoningEfforts);
-                } catch {
-                    report(`${modelId} does not support reasoning effort ${route.effort}`);
-                    continue;
-                }
+            if (
+                route.effort !== undefined &&
+                !(model.reasoningEfforts ?? reasoningEfforts(modelId))?.includes(route.effort)
+            ) {
+                report(`${modelId} does not support reasoning effort ${route.effort}`);
+                continue;
             }
             availableModelIds.push(modelId);
         }

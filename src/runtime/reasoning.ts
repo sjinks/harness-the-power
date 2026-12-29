@@ -15,7 +15,7 @@ export const subagentReasoningEffort = z
 
 // These SDKs validate the value locally before sending it to the provider.
 const googleThinkingLevels = new Set(['minimal', 'low', 'medium', 'high']);
-const deepseekReasoningLevels = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+const deepseekReasoningLevels = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'enabled', 'disabled']);
 
 function reasoningProvider(modelId: string) {
     const provider = modelId.split('/', 1)[0];

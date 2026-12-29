@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
 import type { ModelCapabilities, ModelCapabilitiesFile } from '../shared/model-capabilities.js';
+import type { Logger } from './log.js';
+import { reasoningEfforts } from './reasoning.js';
 import { RouteError } from './util.js';
 
 const modelId = z.string().regex(/^[^/\s]+\/[^\s]+$/u, 'Use a provider/model ID.');
@@ -36,14 +38,30 @@ function parse(text: string): Map<string, ModelCapabilities> {
         const issue = result.error.issues[0];
         throw new RouteError(`models.json: ${issue.path.join('.') || 'root'}: ${issue.message}`, 400);
     }
-    return new Map(Object.entries(result.data.models));
+    const models = new Map(Object.entries(result.data.models));
+    for (const [id, model] of models) {
+        if (model.reasoningEfforts === undefined) {
+            continue;
+        }
+        const supported = reasoningEfforts(id, model.reasoningEfforts);
+        if (supported === undefined) {
+            throw new RouteError(`models.json: ${id}: reasoningEfforts is unsupported for this provider.`, 400);
+        }
+        if (supported.length !== model.reasoningEfforts.length) {
+            throw new RouteError(`models.json: ${id}: reasoningEfforts contains unsupported values.`, 400);
+        }
+    }
+    return models;
 }
 
 export class ModelCapabilitiesStore {
     #snapshot: ModelCapabilitiesFile | undefined;
     #models = new Map<string, ModelCapabilities>();
 
-    public constructor(private readonly file: string) {}
+    public constructor(
+        private readonly file: string,
+        private readonly log?: Pick<Logger, 'warn'>,
+    ) {}
 
     #readText(): string {
         try {
@@ -64,6 +82,7 @@ export class ModelCapabilitiesStore {
                 this.#snapshot = { text };
             } catch (error) {
                 this.#snapshot = { text, error: (error as Error).message };
+                this.log?.warn('Ignoring invalid models.json and retaining the last valid overrides');
             }
         }
         return this.#snapshot;
