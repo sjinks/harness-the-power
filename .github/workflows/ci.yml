@@ -120,7 +120,7 @@ jobs:
       - name: Exercise Explorer operations
         run: node --test test/file-operations.test.mjs test/file-commands.test.mjs
       - name: Exercise the telemetry deletion worker
-        run: node --test test/telemetry-deletion.test.mjs
+        run: node --expose-gc --test test/telemetry-deletion.test.mjs
 
   desktop:
     name: Desktop tests

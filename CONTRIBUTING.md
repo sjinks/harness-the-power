@@ -74,8 +74,9 @@ branch protection are **Typecheck**, **Lint**, **Unit tests**, **Build** and **D
 checks build the application independently and run `npm run test:desktop` under Xvfb, separate from unit/runtime tests.
 The **Native file operations (windows-latest)** and **Native file operations (macos-latest)** jobs build the runtime,
 and run `node --test test/file-operations.test.mjs test/file-commands.test.mjs`. These cover real platform filesystem
-behavior, including case-only renames and trusted directory-link traversal. The Linux unit suite runs the same cases,
-and the desktop suite exercises inline rename in the Files tree.
+behavior, including case-only renames and trusted directory-link traversal. Both native jobs also run
+`node --expose-gc --test test/telemetry-deletion.test.mjs` so the fixtures can release libSQL handles at teardown.
+The Linux unit suite runs the same cases, and the desktop suite exercises inline rename in the Files tree.
 
 Validation uses read-only repository permissions, no supplied secrets, and checkout without persisted Git credentials.
 It supports fork pull requests without `pull_request_target`. Actions are pinned to commit SHAs. Dependency downloads
