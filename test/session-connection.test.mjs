@@ -379,7 +379,10 @@ for (const closeDuring of ['save', 'read']) {
         };
 
         const selection = connection.setSelection({ kind: 'model', modelId: 'mock/selected' });
-        await started.promise;
+        assert.equal(
+            await Promise.race([started.promise.then(() => 'started'), selection.then(() => 'saved')]),
+            'started',
+        );
         connection.close();
         pending.resolve();
         await selection;
@@ -399,6 +402,43 @@ test('an acknowledged agent switch updates the open session without a stream eve
     await connection.switchMode('build');
 
     assert.equal(connection.view.state.modeId, 'build');
+});
+
+test('closing during an agent switch still saves its implicit model', async (t) => {
+    const switched = Promise.withResolvers();
+    const selections = [];
+    const { create, session } = queuedFixture(t, {
+        setSelection: async (_threadId, selection, _workspacePath, implicit) =>
+            selections.push({ selection, implicit }),
+    });
+    session.state = async () => ({ modeId: 'ask' });
+    session.switchMode = () => switched.promise;
+    const connection = create();
+    await connection.open();
+
+    const switching = connection.switchMode('build', 'mock/agent-default');
+    connection.close();
+    switched.resolve();
+    await switching;
+
+    assert.deepEqual(selections, [{ selection: { kind: 'model', modelId: 'mock/agent-default' }, implicit: true }]);
+    assert.equal(connection.view.state.modeId, 'ask');
+});
+
+test('an agent switch acknowledgement preserves a newer streamed mode', async (t) => {
+    const switched = Promise.withResolvers();
+    const { create, session, emit } = queuedFixture(t);
+    session.state = async () => ({ modeId: 'ask' });
+    session.switchMode = () => switched.promise;
+    const connection = create();
+    await connection.open();
+
+    const switching = connection.switchMode('build');
+    emit({ type: 'mode_changed', modeId: 'plan' });
+    switched.resolve();
+    await switching;
+
+    assert.equal(connection.view.state.modeId, 'plan');
 });
 
 test('saving the current model leaves the context window request alone', async (t) => {

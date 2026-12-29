@@ -915,14 +915,13 @@ export class SessionConnection {
         const id = this.#openId;
         const revision = this.#modeRevision;
         await this.#session.switchMode(modeId);
-        if (id === undefined || this.#openId !== id) {
-            return;
+        if (id !== undefined && this.#openId === id) {
+            if (revision === this.#modeRevision) {
+                this.#modeRevision++;
+                this.view.set({ modeId });
+            }
+            this.#listener.onChanged();
         }
-        if (revision === this.#modeRevision) {
-            this.#modeRevision++;
-            this.view.set({ modeId });
-        }
-        this.#listener.onChanged();
         if (modelId && !this.view.state.routing.selection) {
             await this.setSelection({ kind: 'model', modelId }, true);
         }
