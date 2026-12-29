@@ -25,6 +25,9 @@ async function fixture(t) {
         await storage.close();
         primary.close();
         telemetry.close();
+        // libSQL 0.18 releases local database handles when V8 finalizes its statements.
+        // Collect before removing the fixture on platforms that prohibit unlinking open files.
+        globalThis.gc?.();
         await rm(directory, { recursive: true, force: true });
     });
     await storage.init();

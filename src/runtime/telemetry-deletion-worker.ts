@@ -3,12 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { workerData } from 'node:worker_threads';
 import { createClient } from '@libsql/client';
 
-export interface TelemetryDeletionWorkerData {
-    primaryUrl: string;
-    telemetryUrl: string;
-    queueTable: string;
-    spansTable: string;
-}
+import type { TelemetryDeletionWorkerData } from './telemetry-deletion-worker-data.js';
 
 const WORKLIST = 'htp_trace_deletion_spans';
 const batchSize = 500;

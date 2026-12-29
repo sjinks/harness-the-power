@@ -3,7 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { type Client, createClient } from '@libsql/client';
 import { TABLE_SPANS, TABLE_THREADS, TABLE_THREAD_STATE } from '@mastra/core/storage';
 import { LibSQLStore, ObservabilityLibSQL } from '@mastra/libsql';
-import type { TelemetryDeletionWorkerData } from './telemetry-deletion-worker.js';
+import type { TelemetryDeletionWorkerData } from './telemetry-deletion-worker-data.js';
 
 const TRACE_DELETIONS = 'htp_trace_deletions';
 
