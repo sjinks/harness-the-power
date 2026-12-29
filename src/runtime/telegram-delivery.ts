@@ -10,7 +10,7 @@ const REQUEST_TIMEOUT_MS = 5_000;
 const MIN_REQUEST_TIMEOUT_MS = 1_000;
 
 function unconfirmedResponseReason(error: unknown): string {
-    const cause: unknown = error instanceof Error && 'originalError' in error ? error.originalError : undefined;
+    const cause = error instanceof Error && 'originalError' in error ? error.originalError : undefined;
     switch (cause instanceof Error ? cause.name : undefined) {
         case 'TimeoutError':
             return 'timeout';

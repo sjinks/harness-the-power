@@ -2191,7 +2191,7 @@ export class WorkspaceManager {
                     continue;
                 }
                 const recorded = await store.getSpan({ traceId, spanId: first.spanId });
-                const input: unknown = recorded?.span.input;
+                const input = recorded?.span.input;
                 return Array.isArray(input)
                     ? input.flatMap<RecordedSystemMessage>((message: unknown) => {
                           const item = message as { role?: unknown; content?: unknown } | null | undefined;

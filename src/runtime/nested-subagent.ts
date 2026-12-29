@@ -14,14 +14,7 @@ import { z } from 'zod';
 import type { SubagentUsage } from '../shared/token-usage.js';
 import { createChatGptAffinity } from './chatgpt-affinity.js';
 import { NATIVE_EXECUTION_MAX_STEPS } from './execution-progress.js';
-import {
-    type AgentScope,
-    type CallScope,
-    type Execute,
-    HookRuntime,
-    contextOfSubagent,
-    scopeOf,
-} from './hook-events.js';
+import { type AgentScope, type Execute, HookRuntime, contextOfSubagent, scopeOf } from './hook-events.js';
 import { reasoningProviderOptions, subagentReasoningEffort, validateEffort } from './reasoning.js';
 import { skillsGuidance } from './skills-guidance.js';
 import { contextWithin, mayDelegate } from './subagent-depth.js';
@@ -431,7 +424,7 @@ export function createNestedSubagentTool(
                 );
             };
             // Mastra runs a subagent's steps without the hooks processor, so a nested start runs the hooks itself.
-            const scope: CallScope = scopeOf(context?.requestContext);
+            const scope = scopeOf(context?.requestContext);
             return scope.agent
                 ? host.hooks.subagentCall(scope, input, context ?? {}, start)
                 : start(input, context ?? {});

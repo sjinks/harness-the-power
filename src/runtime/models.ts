@@ -75,7 +75,7 @@ export class OllamaGateway implements MastraModelGatewayInterface {
             if (!response.ok) {
                 return contexts;
             }
-            const body: unknown = await response.json();
+            const body = await response.json();
             for (const candidate of runningModels.parse(body).models) {
                 const parsed = runningModel.safeParse(candidate);
                 if (parsed.success) {
