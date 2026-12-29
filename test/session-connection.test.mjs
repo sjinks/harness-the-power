@@ -316,12 +316,108 @@ test('a model selection refresh preserves a newer streamed model', { timeout: 10
     };
 
     const selection = connection.setSelection({ kind: 'model', modelId: 'mock/selected' });
-    await requested.promise;
+    assert.equal(await Promise.race([requested.promise.then(() => 'read'), selection.then(() => 'saved')]), 'read');
     emit({ type: 'model_changed', modelId: 'mock/newer' });
     state.resolve({ modelId: 'mock/selected' });
     await selection;
 
     assert.equal(connection.view.state.modelId, 'mock/newer');
+});
+
+for (const failedRead of ['state', 'routing']) {
+    test(`a failed ${failedRead} read preserves the saved selection and the other refresh`, async (t) => {
+        const selected = { kind: 'model', modelId: 'mock/selected' };
+        let saved = false;
+        const { create, session } = queuedFixture(t, {
+            setSelection: async () => {
+                saved = true;
+            },
+            sessionRouting: async () => {
+                if (saved && failedRead === 'routing') {
+                    throw new Error('Routing unavailable');
+                }
+                return { turns: [], selection: saved ? selected : undefined };
+            },
+        });
+        session.state = async () => {
+            if (saved && failedRead === 'state') {
+                throw new Error('State unavailable');
+            }
+            return { modelId: saved ? 'mock/selected' : 'mock/previous' };
+        };
+        const connection = create();
+        await connection.open();
+
+        await connection.setSelection(selected);
+
+        assert.equal(connection.view.state.modelId, failedRead === 'state' ? 'mock/previous' : 'mock/selected');
+        assert.deepEqual(connection.view.state.routing.selection, failedRead === 'routing' ? undefined : selected);
+    });
+}
+
+for (const closeDuring of ['save', 'read']) {
+    test(`closing during the model ${closeDuring} leaves the detached view unchanged`, async (t) => {
+        const pending = Promise.withResolvers();
+        const started = Promise.withResolvers();
+        const { create, session } = queuedFixture(t, {
+            setSelection: async () => {
+                if (closeDuring === 'save') {
+                    started.resolve();
+                    await pending.promise;
+                }
+            },
+        });
+        session.state = async () => ({ modelId: 'mock/previous' });
+        const connection = create();
+        await connection.open();
+        let reads = 0;
+        session.state = async () => {
+            reads++;
+            started.resolve();
+            await pending.promise;
+            return { modelId: 'mock/selected' };
+        };
+
+        const selection = connection.setSelection({ kind: 'model', modelId: 'mock/selected' });
+        await started.promise;
+        connection.close();
+        pending.resolve();
+        await selection;
+
+        assert.equal(reads, closeDuring === 'save' ? 0 : 1);
+        assert.equal(connection.view.state.modelId, 'mock/previous');
+    });
+}
+
+test('an acknowledged agent switch updates the open session without a stream event', async (t) => {
+    const { create, session } = queuedFixture(t);
+    session.state = async () => ({ modeId: 'ask' });
+    session.switchMode = async (modeId) => assert.equal(modeId, 'build');
+    const connection = create();
+    await connection.open();
+
+    await connection.switchMode('build');
+
+    assert.equal(connection.view.state.modeId, 'build');
+});
+
+test('saving the current model leaves the context window request alone', async (t) => {
+    let contextRequests = 0;
+    const { create, session } = queuedFixture(t, {
+        setSelection: async () => undefined,
+        contextWindow: async () => {
+            contextRequests++;
+            return null;
+        },
+    });
+    session.state = async () => ({ modelId: 'mock/current' });
+    const connection = create();
+    await connection.open();
+    assert.equal(contextRequests, 1);
+
+    await connection.setSelection({ kind: 'model', modelId: 'mock/current' });
+
+    assert.equal(contextRequests, 1);
 });
 
 test('a failed initial history read still reports an opening error', async (t) => {

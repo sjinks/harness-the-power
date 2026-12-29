@@ -667,8 +667,7 @@ export class SessionConnection {
                 this.#listener.onChanged();
                 break;
             case 'model_changed':
-                this.#modelRevision++;
-                this.view.set({ modelId: event.modelId });
+                this.#applyModel(event.modelId);
                 void this.refreshRouting().catch(() => undefined);
                 void this.refreshContextWindow();
                 this.#listener.onChanged();
@@ -913,7 +912,16 @@ export class SessionConnection {
 
     /** Switches the agent, adopting its named model only when the user did not explicitly select a model or router. */
     public async switchMode(modeId: string, modelId?: string): Promise<void> {
+        const id = this.#openId;
+        const revision = this.#modeRevision;
         await this.#session.switchMode(modeId);
+        if (id === undefined || this.#openId !== id) {
+            return;
+        }
+        if (revision === this.#modeRevision) {
+            this.#modeRevision++;
+            this.view.set({ modeId });
+        }
         this.#listener.onChanged();
         if (modelId && !this.view.state.routing.selection) {
             await this.setSelection({ kind: 'model', modelId }, true);
@@ -926,19 +934,29 @@ export class SessionConnection {
         if (id === undefined || this.#openId !== id) {
             return;
         }
-        const revision = this.#modelRevision;
-        const [state] = await Promise.all([this.#session.state(), this.refreshRouting()]);
-        if (this.#openId !== id) {
-            return;
+        await Promise.all([this.#refreshSelectedModel(id), this.refreshRouting().catch(() => undefined)]);
+        if (this.#openId === id) {
+            this.#listener.onChanged();
         }
-        if (revision === this.#modelRevision) {
-            this.#modelRevision++;
-            if (state.modelId !== this.view.state.modelId) {
-                this.view.set({ modelId: state.modelId });
+    }
+
+    async #refreshSelectedModel(id: symbol): Promise<void> {
+        // Read the effective model after an acknowledged save, even when its stream event was missed.
+        // A model event received during this read takes precedence over the snapshot.
+        const revision = this.#modelRevision;
+        const state = await this.#session.state().catch(() => undefined);
+        if (state && this.#openId === id && revision === this.#modelRevision) {
+            const changed = state.modelId !== this.view.state.modelId;
+            this.#applyModel(state.modelId);
+            if (changed) {
                 void this.refreshContextWindow();
             }
         }
-        this.#listener.onChanged();
+    }
+
+    #applyModel(modelId: string): void {
+        this.#modelRevision++;
+        this.view.set({ modelId });
     }
 
     public async setPermissionPolicy(
