@@ -77,7 +77,7 @@ class ModelsDevLimits {
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status}`);
             }
-            const body: unknown = await response.json();
+            const body = await response.json();
             const catalog = catalogSchema.parse(body);
             const limits = new Map<string, ModelLimits>();
             const entry = z.object({ limit: modelLimits });

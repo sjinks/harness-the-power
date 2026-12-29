@@ -91,7 +91,7 @@ export function recordCodeModePage(context: unknown, outcome: CodeOutcome, index
 
 function canonical(value: unknown): string {
     return (
-        stringifyJson(value, (_key, entry: unknown) => {
+        stringifyJson(value, (_key, entry) => {
             if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
                 return Object.fromEntries(Object.entries(entry).sort(([a], [b]) => a.localeCompare(b)));
             }

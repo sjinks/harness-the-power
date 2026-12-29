@@ -80,7 +80,7 @@ function asText(output: unknown): string {
  * it failed.
  */
 function codeResult(output: unknown): string {
-    let read: unknown = output;
+    let read = output;
     if (typeof read === 'string') {
         try {
             read = JSON.parse(read);

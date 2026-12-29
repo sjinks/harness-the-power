@@ -45,7 +45,7 @@ export async function git(cwd: string, args: string[], input?: string): Promise<
             { cwd, env, maxBuffer: MAX_BUFFER, windowsHide: true },
             (error, stdout, stderr) => {
                 if (error) {
-                    const code = (error as NodeJS.ErrnoException).code;
+                    const code = error.code;
                     // Exit 1 can mean a successful check-ignore probe with no matches.
                     resolve({ code: typeof code === 'number' ? code : -1, stdout, stderr });
                     return;

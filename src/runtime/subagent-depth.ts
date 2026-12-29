@@ -29,7 +29,7 @@ function entriesOf(context: unknown): Record<string, unknown> {
 
 /** The subagents started on the way to a run, outermost first. Mastra starts the first itself, which leaves no link. */
 export function subagentChain(context: unknown): ChainLink[] {
-    const chain: unknown = entriesOf(context)[SUBAGENT_CHAIN];
+    const chain = entriesOf(context)[SUBAGENT_CHAIN];
     return Array.isArray(chain) ? (chain as ChainLink[]) : [];
 }
 

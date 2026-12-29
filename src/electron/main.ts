@@ -67,7 +67,7 @@ function workspaceArgument(argv: string[] = process.argv): string | undefined {
 }
 
 /** Folder requested on launch; handed to the renderer with its bootstrap information. */
-const requestedPath: string | undefined = workspaceArgument();
+const requestedPath = workspaceArgument();
 
 interface WindowState {
     bounds: { x?: number; y?: number; width: number; height: number };
