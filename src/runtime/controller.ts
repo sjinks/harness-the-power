@@ -1097,6 +1097,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const modeAllowsDelegation = mode && offers(TOOL.subagent);
             const modeAllowsDiagnostics =
                 Object.hasOwn(controllerTools, TOOL.lspDiagnostics) && offers(TOOL.lspDiagnostics);
+            // Forked runs can see ask_user, but their suspension does not reach the user.
             const modeAllowsQuestions = !requestContext?.get(FORKED_SUBAGENT) && offers(TOOL.askUser);
             const { sessionId } = scopeOf(requestContext);
             const liveSession =
