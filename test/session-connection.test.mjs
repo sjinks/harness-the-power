@@ -286,6 +286,44 @@ test('failed opening reconciliation keeps the session live with its initial hist
     assert.deepEqual(connection.view.state.messages, [initial]);
 });
 
+test('a saved model selection updates the open session without a stream event', async (t) => {
+    let modelId = 'mock/previous';
+    const { create, session } = queuedFixture(t, {
+        setSelection: async (_threadId, selection) => {
+            assert.deepEqual(selection, { kind: 'model', modelId: 'mock/selected' });
+            modelId = 'mock/selected';
+        },
+    });
+    session.state = async () => ({ modelId });
+    const connection = create();
+    await connection.open();
+    assert.equal(connection.view.state.modelId, 'mock/previous');
+
+    await connection.setSelection({ kind: 'model', modelId: 'mock/selected' });
+
+    assert.equal(connection.view.state.modelId, 'mock/selected');
+});
+
+test('a model selection refresh preserves a newer streamed model', { timeout: 10000 }, async (t) => {
+    const requested = Promise.withResolvers();
+    const state = Promise.withResolvers();
+    const { create, session, emit } = queuedFixture(t, { setSelection: async () => undefined });
+    const connection = create();
+    await connection.open();
+    session.state = () => {
+        requested.resolve();
+        return state.promise;
+    };
+
+    const selection = connection.setSelection({ kind: 'model', modelId: 'mock/selected' });
+    await requested.promise;
+    emit({ type: 'model_changed', modelId: 'mock/newer' });
+    state.resolve({ modelId: 'mock/selected' });
+    await selection;
+
+    assert.equal(connection.view.state.modelId, 'mock/newer');
+});
+
 test('a failed initial history read still reports an opening error', async (t) => {
     const { create, session } = queuedFixture(t);
     session.listMessages = async () => {
