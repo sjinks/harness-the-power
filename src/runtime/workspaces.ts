@@ -183,6 +183,8 @@ export interface OpenWorkspace {
     toolListing?: ToolListing;
     /** What the hooks know about each session. It outlives the controller, so a rebuild does not replay a session. */
     hookSessions: HookSessions;
+    /** Live sessions of the current controller, including sessions parked on a tool suspension. */
+    liveSessions: Set<Session>;
     /**
      * Whether the folder is trusted. Until it is, nothing the folder defines runs in this process: its MCP servers,
      * its language servers and hooks, and the variables of its `.env` file.
@@ -534,7 +536,8 @@ export class WorkspaceManager {
     }
 
     #watchSessions(workspace: OpenWorkspace, controller: AgentController): void {
-        controller.onSessionCreated((session) => {
+        const stopWatching = controller.onSessionCreated((session) => {
+            workspace.liveSessions.add(session);
             const toolNames = new Map<string, string>();
             session.subscribe((event) => {
                 this.#runStatus.event(session, event);
@@ -570,6 +573,13 @@ export class WorkspaceManager {
                 this.#onSessionEvent(workspace, session, event);
             });
         });
+        workspace.unsubscribers.push(
+            stopWatching,
+            controller.onSessionDeleted((session) => {
+                workspace.liveSessions.delete(session);
+            }),
+            () => workspace.liveSessions.clear(),
+        );
     }
 
     #recordRoutedMessage(workspace: OpenWorkspace, session: Session, messageId: string): void {
@@ -1319,6 +1329,11 @@ export class WorkspaceManager {
         if (
             this.#mutatingWorkspaces.has(workspace) ||
             [...this.#dispatchedTurns.values()].some((entry) => entry.workspace === workspace) ||
+            // A parked question belongs to the session even if it is absent from the shared run index.
+            // Once its answer is claimed, the session arms the resumed run before removing the suspension.
+            [...workspace.liveSessions].some(
+                (session) => session.suspensions.hasPending() || session.run.isRunning(),
+            ) ||
             workspace.built.controller.listActiveThreadRuns().some((run) => run.resourceId === workspace.resourceId)
         ) {
             // Never interrupt a running agent; the next send or periodic refresh picks the change up.
@@ -1326,6 +1341,10 @@ export class WorkspaceManager {
             return false;
         }
         workspace.stale = true;
+        this.#options.log.info('Rebuilding workspace controller', {
+            workspacePath: workspace.path,
+            generation: workspace.generation,
+        });
         await this.#dispose(workspace);
         await this.#build(workspace);
         runtimeEvents.emit({ type: 'customizations-changed', workspacePath: workspace.path ?? '' });
@@ -1361,6 +1380,7 @@ export class WorkspaceManager {
             built: undefined as unknown as BuiltController,
             hooks: undefined as unknown as HookRuntime,
             hookSessions: new HookSessions(),
+            liveSessions: new Set(),
             toolListing: undefined,
             customizations: empty,
             mcpConfig: [],
