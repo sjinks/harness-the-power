@@ -469,7 +469,8 @@ never waits for an approval, and nothing that writes or runs a command is given 
 
 The native workspace text tools (`view`, `search_content`, `execute_command`, `get_process_output`) use Mastra's 2,000-token preview limit (per stream for commands). Read additional file ranges or narrower searches as needed. Before potentially verbose commands, preserve necessary full output in an authorized workspace log file and inspect focused ranges rather than relying on a truncated command preview. Native media responses follow their separate size limits.
 
-Switching Code mode on or off rebuilds the controllers. One with a run going is rebuilt once the run has ended.
+Switching Code mode on or off rebuilds the controllers. Rebuilds wait for active runs and pending questions or
+permission prompts to settle. Finish or cancel that work before revoking workspace trust or changing sandbox settings.
 
 ## Trusting a folder
 
