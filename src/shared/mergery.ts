@@ -24,7 +24,7 @@ export interface MergeryPreferences {
 }
 
 export type MergeryAction =
-    | { type: 'status' }
+    | { type: 'status' | 'reset-storage' }
     | { type: 'enable' | 'pause' | 'disconnect'; id: string }
     | { type: 'run' | 'publish' | 'skip'; id: string; requestId: string }
     | { type: 'prepare-reply'; id: string; requestId: string; text: string }
@@ -43,8 +43,8 @@ export interface MergeryJob {
 export type MergeryRunEvent =
     | { type: 'session'; id: string }
     | { type: 'working' | 'input' | 'heartbeat' }
-    | { type: 'done'; text: string }
-    | { type: 'error' };
+    | { type: 'done'; text: string; reviewRequired?: boolean }
+    | { type: 'error'; message?: string };
 
 export interface MergeryStatus extends MergeryPreferences {
     job?: MergeryJob;

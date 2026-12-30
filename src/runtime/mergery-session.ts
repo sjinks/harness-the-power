@@ -1,5 +1,7 @@
 import { EventEmitter, once } from 'node:events';
 import type { Session } from '@mastra/core/agent-controller';
+import type { Logger } from './log.js';
+import { RouteError } from './util.js';
 import type { MergeryPreferences, MergeryRunEvent } from '../shared/mergery.js';
 import { isSteeringInterruption } from './steering.js';
 import type { OpenWorkspace, WorkspaceManager } from './workspaces.js';
@@ -26,10 +28,19 @@ async function backgroundExitCodes(
     jobs: { exits: Map<string, number>; events: EventEmitter },
     pending: Set<string>,
     signal: AbortSignal,
-): Promise<{ process: string; exitCode: number }[]> {
-    const waitSignal = AbortSignal.any([signal, AbortSignal.timeout(600_000)]);
-    while (Array.from(pending).some((pid) => !jobs.exits.has(pid))) {
-        await once(jobs.events, 'exit', { signal: waitSignal });
+    timeoutMs: number,
+): Promise<{ process: string; exitCode: number }[] | undefined> {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const waitSignal = AbortSignal.any([signal, timeout]);
+    try {
+        while (Array.from(pending).some((pid) => !jobs.exits.has(pid))) {
+            await once(jobs.events, 'exit', { signal: waitSignal });
+        }
+    } catch (error) {
+        if (timeout.aborted && !signal.aborted) {
+            return undefined;
+        }
+        throw error;
     }
     return Array.from(pending, (process) => ({ process, exitCode: jobs.exits.get(process)! }));
 }
@@ -110,6 +121,8 @@ export function runMergerySession(
     >,
     requestSignal: AbortSignal,
     scratch?: OpenWorkspace,
+    log?: Pick<Logger, 'warn'>,
+    backgroundTimeoutMs = 600_000,
 ): ReadableStream<Uint8Array> {
     const lifetime = new AbortController();
     const signal = AbortSignal.any([lifetime.signal, requestSignal]);
@@ -126,7 +139,13 @@ export function runMergerySession(
                     scratch ??
                     (preferences.workspacePath ? workspaces.find(preferences.workspacePath) : workspaces.quick());
                 if (!workspace || (!scratch && preferences.workspacePath && !workspace.trusted)) {
-                    emit({ type: 'error' });
+                    log?.warn('Mergery workspace unavailable', { reason: workspace ? 'untrusted' : 'closed' });
+                    emit({
+                        type: 'error',
+                        message: workspace
+                            ? 'Trust the selected workspace before running Mergery assignments.'
+                            : 'Open the selected workspace before running Mergery assignments.',
+                    });
                     controller.close();
                     return;
                 }
@@ -207,15 +226,37 @@ export function runMergerySession(
                             emit(answer.trim() ? { type: 'done', text: answer.trim() } : { type: 'error' });
                             break;
                         }
-                        const exits = await backgroundExitCodes(jobs, pending, signal);
+                        const exits = await backgroundExitCodes(jobs, pending, signal, backgroundTimeoutMs);
+                        if (!exits) {
+                            log?.warn('Mergery background commands still running after wait limit', {
+                                sessionId,
+                                pending: pending.size,
+                            });
+                            emit(
+                                answer.trim()
+                                    ? { type: 'done', text: answer.trim(), reviewRequired: true }
+                                    : {
+                                          type: 'error',
+                                          message: 'Background commands are still running. Check the Harness session.',
+                                      },
+                            );
+                            break;
+                        }
                         for (const pid of pending) {
                             jobs.exits.delete(pid);
                         }
                         pending.clear();
                         message = `Background commands finished: ${JSON.stringify(exits)}. Continue the original Mergery assignment, check relevant results, and prepare the reply when the task is complete.`;
                     }
-                } catch {
-                    emit({ type: 'error' });
+                } catch (error) {
+                    if (!signal.aborted) {
+                        log?.warn('Mergery session failed', {
+                            sessionId,
+                            kind: error instanceof Error ? error.name : 'unknown',
+                            status: error instanceof RouteError ? error.status : undefined,
+                        });
+                        emit({ type: 'error', message: error instanceof RouteError ? error.message : undefined });
+                    }
                 } finally {
                     clearInterval(heartbeat);
                     if (signal.aborted && sessionId) {

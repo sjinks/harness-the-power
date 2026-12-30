@@ -1,0 +1,294 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { MergeryClient } from '../dist/electron/mergery.js';
+import { runMergerySession } from '../dist/runtime/mergery-session.js';
+import { MERGERY_SCRATCH_WORKSPACE } from '../dist/shared/mergery.js';
+import { startRuntime } from './helpers/runtime.mjs';
+
+const reader = { id: 'member-a', name: 'Reader' };
+const agent = { id: 'agent-a', name: 'Fixture agent', owner: reader.id };
+const preferences = { modeId: 'ask', modelId: '', autoApprove: true };
+
+async function eventually(read, predicate) {
+    const deadline = performance.now() + 5000;
+    do {
+        const current = await read();
+        if (predicate(current)) return current;
+        await delay(10);
+    } while (performance.now() < deadline);
+    assert.fail('Expected Mergery state did not arrive');
+}
+
+async function fixture(t, { reply = async () => 'Fixture answer', ready = () => true } = {}) {
+    const dir = await mkdtemp(join(tmpdir(), 'htp-mergery-test-'));
+    const file = join(dir, 'pairings.enc');
+    // Fake protected storage and the hosted transport. The connector still reads and writes real files.
+    const storage = {
+        isAvailable: async () => true,
+        encrypt: async (value) => Buffer.from(value),
+        decrypt: async (value) => ({ result: value.toString(), shouldReEncrypt: false }),
+    };
+    const remote = {
+        members: [reader, agent],
+        post: { id: randomUUID(), author: reader.id, text: 'Review fixture', mentions: [agent.id] },
+        submissions: [],
+        phases: [],
+        send: () => globalThis.Response.json({ message: 'published' }),
+    };
+    t.mock.method(globalThis, 'fetch', async (_url, init) => {
+        const action = JSON.parse(init.body);
+        switch (action.op) {
+            case 'hello':
+                return globalThis.Response.json({ actor: agent.id, members: remote.members });
+            case 'room':
+                return globalThis.Response.json({
+                    members: remote.members,
+                    chat: remote.post ? [remote.post] : [],
+                    ...remote.room,
+                });
+            case 'progress':
+                remote.phases.push(action.phase);
+                return globalThis.Response.json({});
+            case 'chat':
+            case 'respond':
+                remote.submissions.push(action);
+                return remote.send();
+            default:
+                assert.fail('Unexpected fixture operation ' + action.op);
+        }
+    });
+    const clients = [];
+    const makeClient = () => {
+        const client = new MergeryClient(file, storage, reply, ready, undefined, 10);
+        clients.push(client);
+        return client;
+    };
+    t.after(async () => {
+        clients.forEach((client) => client.close());
+        await rm(dir, { recursive: true, force: true });
+    });
+    const login = { type: 'connect', key: 'synthetic', space: '', username: '', password: '' };
+    const client = makeClient();
+    const id = (await client.handle(login)).pairings[0].id;
+    return {
+        client,
+        id,
+        remote,
+        file,
+        storage,
+        makeClient,
+        login,
+        configure: (settings = preferences) => client.handle({ type: 'configure', id, preferences: settings }),
+        enable: () => client.handle({ type: 'enable', id }),
+        read: async () => (await client.handle({ type: 'status' })).pairings[0],
+    };
+}
+
+for (const origin of ['delegated', 'recovered']) {
+    test('Mergery auto-approval leaves ' + origin + ' requests for review', async (t) => {
+        let runs = 0;
+        const f = await fixture(t, {
+            reply: async () => {
+                runs++;
+                return 'unexpected';
+            },
+        });
+        if (origin === 'delegated') f.remote.post.viaA2A = true;
+        else f.remote.post.progress = { [agent.id]: { phase: 'working' } };
+        await f.configure();
+        await f.enable();
+        const { job } = await eventually(f.read, (pairing) => pairing.job?.stage === 'review');
+        assert.equal(job.id, f.remote.post.id);
+        assert.equal(runs, 0);
+    });
+}
+
+test('Mergery transitions through approval, restores a draft, checks the audience, and retries the same publication', async (t) => {
+    let resume;
+    const gate = new Promise((resolve) => {
+        resume = resolve;
+    });
+    t.after(() => resume());
+    const f = await fixture(t, {
+        reply: async (_input, _signal, _preferences, emit) => {
+            emit({ type: 'session', id: 'fixture-session' });
+            emit({ type: 'input' });
+            await gate;
+            emit({ type: 'working' });
+            return 'Draft from fixture';
+        },
+    });
+    await f.configure({ ...preferences, autoApprove: false });
+    await f.enable();
+    await eventually(f.read, (value) => value.job?.stage === 'review');
+    const requestId = f.remote.post.id;
+    const { job } = (await f.client.handle({ type: 'run', id: f.id, requestId })).pairings[0];
+    assert.equal(job.stage, 'working');
+    await eventually(f.read, (value) => value.job?.stage === 'input');
+    await assert.rejects(f.configure(), /running assignment/);
+    resume();
+    await eventually(f.read, (value) => value.job?.stage === 'sharing');
+    await f.client.handle({ type: 'pause', id: f.id });
+    f.client.close();
+    const restored = f.makeClient();
+    await restored.restore();
+    const current = (await restored.handle({ type: 'status' })).pairings[0];
+    assert.equal(current.job.sessionId, 'fixture-session');
+    assert.equal(current.job.draft, 'Draft from fixture');
+    await restored.handle({ type: 'enable', id: f.id });
+    const send = () => restored.handle({ type: 'publish', id: f.id, requestId });
+    f.remote.members = [reader, agent, { id: 'new-reader', name: 'New reader' }];
+    await assert.rejects(send(), /audience changed/);
+    assert.deepEqual(f.remote.submissions, []);
+    f.remote.members = [reader, agent];
+    f.remote.send = () =>
+        f.remote.submissions.length === 1
+            ? globalThis.Response.json({}, { status: 502 })
+            : globalThis.Response.json({ message: 'published' });
+    await send();
+    assert.equal(f.remote.submissions.length, 2);
+    assert.deepEqual(f.remote.submissions[0], f.remote.submissions[1]);
+    assert.equal(f.remote.submissions[0].request, requestId);
+    assert.equal(f.remote.submissions[0].text, 'Draft from fixture');
+    assert.ok(f.remote.phases.includes('approval'));
+    assert.ok(f.remote.phases.includes('working'));
+});
+
+test('Mergery clears runtime-unavailable status once a pending request can poll again', async (t) => {
+    let ready = true;
+    const f = await fixture(t, { ready: () => ready });
+    await f.enable();
+    await eventually(f.read, (value) => value.job?.stage === 'review');
+    ready = false;
+    await eventually(f.read, (value) => value.state === 'error');
+    ready = true;
+    const recovered = await eventually(f.read, (value) => value.state === 'listening' && !value.detail);
+    assert.equal(recovered.job.stage, 'review');
+});
+
+test('Mergery re-encrypts restored credentials and allows corrupt storage to be reset', async (t) => {
+    const f = await fixture(t);
+    f.client.close();
+    f.storage.decrypt = async (value) => ({ result: value.toString(), shouldReEncrypt: true });
+    let writes = 0;
+    f.storage.encrypt = async (value) => {
+        writes++;
+        return Buffer.from(value);
+    };
+    const restored = f.makeClient();
+    await restored.restore();
+    assert.equal(writes, 1);
+    restored.close();
+    await writeFile(f.file, 'corrupt');
+    const broken = f.makeClient();
+    await broken.restore();
+    assert.match((await broken.handle({ type: 'status' })).storageError, /Could not restore/);
+    await broken.handle({ type: 'reset-storage' });
+    assert.equal((await broken.handle(f.login)).pairings.length, 1);
+});
+
+test('the Mergery runtime authenticates requests and rejects a redirected Scratch directory', async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'htp-mergery-home-'));
+    const runtime = await startRuntime({ env: { HOME: home, USERPROFILE: home } });
+    t.after(async () => {
+        await runtime.stop();
+        await rm(home, { recursive: true, force: true });
+    });
+    const path = '/htp/mergery/reply';
+    const input = { input: 'Fixture', workspacePath: MERGERY_SCRATCH_WORKSPACE, modelId: 'mock/scripted' };
+    const unauthorized = await fetch(runtime.baseUrl + path, { method: 'POST' });
+    assert.equal(unauthorized.status, 401);
+    const scratch = join(runtime.dataDir, 'mergery-scratch');
+    await symlink(home, scratch, 'junction');
+    const rejected = await runtime.call('POST', path, input, { raw: true });
+    assert.equal(rejected.status, 424);
+    assert.deepEqual(await runtime.call('GET', '/htp/sessions?all=1'), []);
+    await rm(scratch);
+    const result = await fetch(runtime.baseUrl + path, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+    });
+    assert.equal(result.status, 200);
+    assert.match(await result.text(), /"type":"done"/u);
+    assert.deepEqual(await readdir(scratch), []);
+    const missing = await runtime.call('POST', path, { input: 'Fixture', routerId: 'router:gone' });
+    assert.equal(missing.type, 'error');
+    assert.match(missing.message, /selected model router is not available/iu);
+});
+
+test('a long-running command preserves the completed answer for review', async () => {
+    const workspace = { path: '/fixture', trusted: true };
+    // Stub the session event stream to keep the command running past the wait limit.
+    const workspaces = {
+        find: () => workspace,
+        createSession: async () => ({ id: 'fixture-session' }),
+        sendMessage: async (_path, _id, _input, before) => {
+            before({
+                displayState: { get: () => ({ pendingApprovals: new Set(), pendingSuspensions: new Set() }) },
+                subscribe: (emit) => {
+                    emit({ type: 'tool_start', toolName: 'execute_command', toolCallId: 'command' });
+                    emit({ type: 'tool_end', toolCallId: 'command', result: 'Started background process (PID: 123)' });
+                    emit({ type: 'message_start', message: { id: 'reply', role: 'assistant' } });
+                    emit({
+                        type: 'message_update',
+                        id: 'reply',
+                        event: { type: 'text-delta', delta: 'Dev server is running.' },
+                    });
+                    emit({ type: 'agent_end', reason: 'complete' });
+                    return () => undefined;
+                },
+            });
+        },
+    };
+    const stream = runMergerySession(
+        workspaces,
+        'fixture',
+        { ...preferences, workspacePath: workspace.path, instructions: '', assignmentPrompt: '' },
+        new AbortController().signal,
+        undefined,
+        undefined,
+        10,
+    );
+    const events = (await new globalThis.Response(stream).text()).trim().split('\n').map(JSON.parse);
+    assert.deepEqual(events.at(-1), { type: 'done', text: 'Dev server is running.', reviewRequired: true });
+});
+
+test('a skipped thread request stays skipped after restart', async (t) => {
+    const f = await fixture(t);
+    f.remote.post = undefined;
+    const request = randomUUID();
+    f.remote.room = {
+        items: [{ request, delivery: false }],
+        work: {
+            request,
+            revision: 'fixture-revision',
+            delivery: false,
+            message: { text: 'Thread fixture' },
+            detail: [],
+            context: [],
+        },
+    };
+    await f.enable();
+    await eventually(f.read, (pairing) => pairing.job?.id === request);
+    await f.client.handle({ type: 'skip', id: f.id, requestId: request });
+    await f.client.handle({ type: 'pause', id: f.id });
+    f.client.close();
+    const restored = f.makeClient();
+    await restored.restore();
+    // Add a second available thread. The worker must select it even when the old one is first.
+    const next = randomUUID();
+    f.remote.room.items.push({ request: next, delivery: false });
+    f.remote.room.work = { ...f.remote.room.work, request: next };
+    await restored.handle({ type: 'enable', id: f.id });
+    const picked = await eventually(
+        async () => (await restored.handle({ type: 'status' })).pairings[0],
+        (p) => Boolean(p.job),
+    );
+    assert.equal(picked.job.id, next);
+});

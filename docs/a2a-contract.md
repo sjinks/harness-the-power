@@ -3,7 +3,7 @@
 ## Interface Contract
 
 - Boundary: Opt-in A2A facade over HtP workspace sessions. Native Mastra agent execution is not exposed.
-- Consumers: A2A clients, including a future Mergery adapter; local HtP settings UI manages access.
+- Consumers: A2A clients, including a external A2A adapter; local HtP settings UI manages access.
 - Versioning posture: versioned — initial JSON-RPC A2A 0.3 subset; removing methods or changing task ownership, error semantics, or accepted message forms is breaking.
 - Ordering and concurrency: protocol admission and local administration have independent queues; bounded request bodies are read before protocol serialization, with a five-second deadline starting on arrival. Enablement, caller authorization, and publication binding are rechecked after queueing and before accepting new execution. Task writes are serialized per task; message IDs are scoped to caller and published agent. No ordering between unrelated tasks. One initial user message per task; follow-up, streaming, push notifications, and remote approval resolution are not supported initially.
 
