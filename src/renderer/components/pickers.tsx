@@ -138,7 +138,8 @@ interface ModelPickerProps {
     readonly onSelect: (modelId: string) => Promise<void> | void;
     readonly disabled?: boolean;
     readonly emptyLabel?: string;
-    /** Chat-only profile choices; omitted in concrete model settings. */
+    readonly onSelectDefault?: () => void;
+    /** Router choices are omitted in concrete-model-only settings. */
     readonly routers?: ModelRouterDefinition[];
     readonly routerId?: string;
     readonly routerName?: string;
@@ -153,6 +154,7 @@ export function ModelPicker({
     onSelect,
     disabled,
     emptyLabel = 'Default model',
+    onSelectDefault,
     routers,
     routerId,
     routerName,
@@ -246,6 +248,21 @@ export function ModelPicker({
                         autoFocus
                     />
                 </li>,
+                ...(onSelectDefault && !query.trim()
+                    ? [
+                          <DropdownItem
+                              key="default"
+                              active={!value && !routerId}
+                              icon="chip"
+                              onSelect={() => {
+                                  close();
+                                  onSelectDefault();
+                              }}
+                          >
+                              {emptyLabel}
+                          </DropdownItem>,
+                      ]
+                    : []),
                 ...(shownRouters.length && onSelectRouter
                     ? [
                           <DropdownHeader key="routers">Model Routers</DropdownHeader>,

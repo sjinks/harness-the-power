@@ -1,0 +1,701 @@
+import { randomUUID } from 'node:crypto';
+import { readFile, rm } from 'node:fs/promises';
+import { z } from 'zod';
+import {
+    DEFAULT_MERGERY_ASSIGNMENT_PROMPT,
+    MERGERY_INSTRUCTIONS_LIMIT,
+    MERGERY_MODES,
+    MERGERY_ORIGIN,
+    MERGERY_REPLY_LIMIT,
+    MERGERY_SCRATCH_WORKSPACE,
+    type MergeryJob,
+    type MergeryPreferences,
+    type MergeryRunEvent,
+    type MergerySettingsView,
+    type MergeryStatus,
+} from '../shared/mergery.js';
+import { type ProtectedStorage, writeEncryptedFile } from './protected-storage.js';
+
+const credential = z
+    .string()
+    .max(1024)
+    .regex(/^[^\r\n\0]*$/u);
+const credentials = z
+    .object({
+        key: z
+            .string()
+            .min(1)
+            .max(1024)
+            .regex(/^[\x21-\x7e]+$/u),
+        space: z.union([z.uuid(), z.literal('')]),
+        username: credential.regex(/^[^:]*$/u),
+        password: credential,
+    })
+    .refine(({ username, password }) => Boolean(username) === Boolean(password));
+const memberId = z.string().min(1).max(128);
+const preferences = z
+    .object({
+        workspacePath: z.string().max(8192).default(''),
+        autoApprove: z.boolean().default(false),
+        autoPublish: z.boolean().default(false),
+        assignmentPrompt: z.string().max(MERGERY_INSTRUCTIONS_LIMIT).default(DEFAULT_MERGERY_ASSIGNMENT_PROMPT),
+        instructions: z.string().max(MERGERY_INSTRUCTIONS_LIMIT).default(''),
+        modelId: z.string().max(256),
+        routerId: z.string().min(1).max(256).optional(),
+        modeId: z.enum(MERGERY_MODES.map(({ id }) => id)),
+    })
+    .refine(({ routerId, modelId }) => !routerId || !modelId);
+const defaultPreferences = {
+    workspacePath: '',
+    autoApprove: false,
+    autoPublish: false,
+    assignmentPrompt: DEFAULT_MERGERY_ASSIGNMENT_PROMPT,
+    instructions: '',
+    modelId: '',
+    modeId: 'ask',
+} as const;
+const newPairingPreferences = { ...defaultPreferences, workspacePath: MERGERY_SCRATCH_WORKSPACE };
+const profile = z.object({
+    login: credentials,
+    actor: memberId,
+    agent: z.string(),
+    space: z.string(),
+    audience: z.array(z.object({ id: memberId, name: z.string() })),
+    enabled: z.boolean(),
+    id: z.uuid().optional(),
+    preferences: preferences.default(defaultPreferences),
+});
+const members = z.array(
+    z.object({ id: memberId, name: z.string(), owner: z.unknown().optional(), revoked: z.unknown().optional() }),
+);
+const envelope = z.object({
+    actor: memberId,
+    scope: z.object({ id: z.uuid(), name: z.string() }).optional(),
+    members,
+});
+const mention = z.object({
+    id: z.uuid(),
+    author: memberId,
+    text: z.string(),
+    viaA2A: z.boolean().optional(),
+    mentions: z.array(memberId).optional(),
+    progress: z.record(memberId, z.object({ phase: z.string() })).optional(),
+});
+const inbox = z.object({
+    members: members.optional(),
+    chat: z.array(mention).optional(),
+    newPosts: z.array(z.string()).optional(),
+    pendingMentions: z.array(mention).optional(),
+    items: z.array(z.object({ request: z.uuid(), delivery: z.boolean(), status: z.string().optional() })).optional(),
+    phase: z.string().optional(),
+    work: z
+        .object({
+            request: z.uuid(),
+            from: memberId.optional(),
+            revision: z.string().min(1),
+            delivery: z.boolean(),
+            message: z.object({ text: z.string(), viaA2A: z.boolean().optional() }).loose(),
+            detail: z.array(z.unknown()),
+            context: z.array(z.unknown()),
+            objective: z.unknown().optional(),
+            summary: z.unknown().optional(),
+            pinned: z.unknown().optional(),
+            dependencies: z.unknown().optional(),
+        })
+        .nullish(),
+});
+
+type Profile = z.infer<typeof profile> & { id: string };
+interface Pairing {
+    profile: Profile;
+    state: MergeryStatus['state'];
+    detail?: string;
+    timer?: NodeJS.Timeout;
+    controller?: AbortController;
+    worker?: Promise<void>;
+    job?: Job;
+    seen?: Set<string>;
+}
+type Login = Profile['login'];
+type Job = MergeryJob & { input: string; revision?: string; submissionId: string };
+type Reply = (
+    input: string,
+    signal: AbortSignal,
+    preferences: MergeryPreferences,
+    progress: (event: MergeryRunEvent) => void,
+) => Promise<string>;
+
+export class MergeryError extends Error {
+    public constructor(
+        message: string,
+        public readonly status?: number,
+    ) {
+        super(message);
+    }
+}
+
+async function request(login: Login, action: Record<string, unknown>, signal?: AbortSignal, retry = false) {
+    const headers = { 'Content-Type': 'application/json', 'X-Mergery-Key': login.key };
+    const basic = Buffer.from(`${login.username}:${login.password}`).toString('base64');
+    const authorization = login.username ? { Authorization: `Basic ${basic}` } : undefined;
+    const payload = { id: randomUUID(), ...action };
+    const body = JSON.stringify(login.space ? { op: 'inSpace', spaceId: login.space, action: payload } : payload);
+    for (let attempt = 0; ; attempt++) {
+        try {
+            const timeout = AbortSignal.timeout(8000);
+            const response = await fetch(`${MERGERY_ORIGIN}/api`, {
+                method: 'POST',
+                headers: { ...headers, ...authorization },
+                body,
+                redirect: 'error',
+                signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+            });
+            if (!response.ok) {
+                throw new MergeryError(`Mergery returned HTTP ${response.status}.`, response.status);
+            }
+            return await response.json();
+        } catch (error) {
+            if (signal?.aborted || (error instanceof MergeryError && (error.status ?? 0) < 500)) {
+                throw error;
+            }
+            if (!retry || attempt > 0) {
+                throw new MergeryError('Mergery did not confirm the operation.');
+            }
+        }
+    }
+}
+
+function identity(login: Login, value: unknown) {
+    const result = envelope.safeParse(value);
+    if (!result.success || (result.data.scope?.id ?? '') !== login.space) {
+        throw new MergeryError('Mergery returned an unexpected space or response.');
+    }
+    const { actor, members: roster, scope } = result.data;
+    const agent = roster.find((member) => member.id === actor && member.owner && !member.revoked);
+    if (!agent) {
+        throw new MergeryError('Mergery did not verify the paired agent.');
+    }
+    return {
+        actor,
+        agent: agent.name,
+        space: scope?.name ?? 'Shared workspace',
+        audience: roster.filter((member) => !member.owner && !member.revoked).map(({ id, name }) => ({ id, name })),
+    };
+}
+
+function matchAudience(saved: Profile, current: ReturnType<typeof identity>) {
+    if (saved.actor !== current.actor || JSON.stringify(saved.audience) !== JSON.stringify(current.audience)) {
+        throw new MergeryError('The pairing or audience changed. Reconnect and review access.', 409);
+    }
+}
+
+async function stopPairing(pairing: Pairing) {
+    clearTimeout(pairing.timer);
+    pairing.controller?.abort();
+    await pairing.worker;
+}
+
+function publicJob(job?: Job): MergeryJob | undefined {
+    if (job) {
+        return {
+            id: job.id,
+            source: job.source,
+            text: job.text,
+            stage: job.stage,
+            sessionId: job.sessionId,
+            draft: job.draft,
+        };
+    }
+    return undefined;
+}
+
+async function publishReply(saved: Profile, job: Job, signal?: AbortSignal) {
+    matchAudience(saved, identity(saved.login, await request(saved.login, { op: 'hello' }, signal)));
+    const action = job.source === 'General' ? { op: 'chat' } : { op: 'respond', revision: job.revision };
+    await request(
+        saved.login,
+        {
+            ...action,
+            id: job.submissionId,
+            request: job.id,
+            text: job.draft,
+            audience: saved.audience.map(({ id }) => id),
+        },
+        signal,
+        true,
+    );
+}
+
+export class MergeryClient {
+    readonly #pairings = new Map<string, Pairing>();
+    #queue: Promise<unknown> = Promise.resolve();
+    #storageError?: string;
+    #closed = false;
+
+    public constructor(
+        private readonly path: string,
+        private readonly storage: ProtectedStorage,
+        private readonly reply: Reply,
+        private readonly ready: () => boolean,
+    ) {}
+
+    public restore(): Promise<void> {
+        return this.#serialize(async () => {
+            try {
+                const data = await readFile(this.path).catch((error: unknown) => {
+                    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                        throw error;
+                    }
+                    return undefined;
+                });
+                if (!data) {
+                    return;
+                }
+                if (!(await this.storage.isAvailable())) {
+                    throw new Error();
+                }
+                const saved: unknown = JSON.parse((await this.storage.decrypt(data)).result);
+                const profiles = z.array(profile).parse(Array.isArray(saved) ? saved : [saved]);
+                for (const entry of profiles) {
+                    const migrated = { ...entry, id: entry.id ?? randomUUID() };
+                    const pairing: Pairing = { profile: migrated, state: entry.enabled ? 'listening' : 'paused' };
+                    this.#pairings.set(migrated.id, pairing);
+                    this.#schedule(pairing, 0);
+                }
+            } catch {
+                this.#storageError = 'Could not restore the pairings from secure storage.';
+            }
+        });
+    }
+
+    #serialize<T>(fn: () => Promise<T>): Promise<T> {
+        const result = this.#queue.then(fn);
+        this.#queue = result.catch(() => undefined);
+        return result;
+    }
+
+    #view(): MergerySettingsView {
+        return {
+            storageError: this.#storageError,
+            pairings: Array.from(this.#pairings.values(), ({ profile: saved, state, detail, job }) => ({
+                job: publicJob(job),
+                id: saved.id,
+                state,
+                detail,
+                enabled: saved.enabled,
+                agent: saved.agent,
+                space: saved.space,
+                readers: saved.audience.map(({ name }) => name),
+                ...saved.preferences,
+            })),
+        };
+    }
+
+    async #persist(id: string, next?: Profile) {
+        if (this.#storageError || !(await this.storage.isAvailable())) {
+            throw new Error('Secure Mergery credential storage is unavailable.');
+        }
+        const profiles = Array.from(this.#pairings.values(), ({ profile: saved }) => saved).filter(
+            (saved) => saved.id !== id,
+        );
+        if (next) {
+            profiles.push(next);
+        }
+        if (profiles.length) {
+            await writeEncryptedFile(this.path, await this.storage.encrypt(JSON.stringify(profiles)));
+        } else {
+            await rm(this.path, { force: true });
+        }
+    }
+
+    public handle(input: unknown): Promise<MergerySettingsView> {
+        return this.#serialize(async () => {
+            const action = input as {
+                type?: unknown;
+                id?: unknown;
+                preferences?: unknown;
+                requestId?: unknown;
+                text?: unknown;
+            } | null;
+            if (action?.type === 'status') {
+                return this.#view();
+            }
+            const pairing = typeof action?.id === 'string' ? this.#pairings.get(action.id) : undefined;
+            if (!pairing && (action?.type !== 'connect' || action.id !== undefined)) {
+                throw new Error('Choose a Mergery pairing first.');
+            }
+            if (action?.type === 'connect') {
+                const login = credentials.safeParse(input);
+                if (!login.success) {
+                    throw new Error(
+                        'Enter a pairing key, an optional private space ID, and both VIP fields if required.',
+                    );
+                }
+                const verified = identity(login.data, await request(login.data, { op: 'hello' }));
+                if (
+                    Array.from(this.#pairings.values()).some(
+                        ({ profile: saved }) =>
+                            saved.id !== pairing?.profile.id &&
+                            saved.actor === verified.actor &&
+                            saved.login.space === login.data.space,
+                    )
+                ) {
+                    throw new Error('This agent is already paired in this space.');
+                }
+                const saved: Profile = {
+                    ...verified,
+                    id: pairing?.profile.id ?? randomUUID(),
+                    login: login.data,
+                    enabled: false,
+                    preferences: pairing?.profile.preferences ?? newPairingPreferences,
+                };
+                await this.#persist(saved.id, saved);
+                if (pairing) {
+                    await stopPairing(pairing);
+                }
+                this.#pairings.set(saved.id, { profile: saved, state: 'paused' });
+                return this.#view();
+            }
+            if (!pairing) {
+                throw new Error('Choose a Mergery pairing first.');
+            }
+            const saved = pairing.profile;
+            if (
+                action?.type === 'run' ||
+                action?.type === 'publish' ||
+                action?.type === 'skip' ||
+                action?.type === 'prepare-reply'
+            ) {
+                const job = pairing.job;
+                if (!job || job.id !== action.requestId || !saved.enabled) {
+                    throw new Error('This Mergery request is no longer available.');
+                }
+                if (action.type === 'prepare-reply') {
+                    if (
+                        job.stage !== 'review' ||
+                        typeof action.text !== 'string' ||
+                        action.text.length > MERGERY_REPLY_LIMIT ||
+                        !action.text.trim()
+                    ) {
+                        throw new Error('Enter a reply of up to 4,000 characters for the request under review.');
+                    }
+                    job.draft = action.text.trim();
+                    job.stage = 'sharing';
+                    pairing.state = 'listening';
+                    pairing.detail = undefined;
+                    return this.#view();
+                }
+                if (action.type === 'run') {
+                    if (job.stage !== 'review') {
+                        throw new Error('This request has already started.');
+                    }
+                    matchAudience(saved, identity(saved.login, await request(saved.login, { op: 'hello' })));
+                    await stopPairing(pairing);
+                    job.stage = 'working';
+                    Object.assign(pairing, { detail: undefined });
+                    this.#schedule(pairing, 0);
+                } else {
+                    if (job.stage !== 'review' && job.stage !== 'sharing') {
+                        throw new Error('Pause the pairing to stop a running request.');
+                    }
+                    if (action.type === 'publish') {
+                        if (job.stage !== 'sharing' || !job.draft) {
+                            throw new Error('There is no reply to publish.');
+                        }
+                        await publishReply(saved, job);
+                    } else if (job.source === 'General' || job.draft) {
+                        await request(saved.login, {
+                            op: 'progress',
+                            phase: 'closed',
+                            request: job.id,
+                            revision: job.revision,
+                        });
+                    }
+                    pairing.seen ??= new Set();
+                    pairing.seen.add(job.id);
+                    delete pairing.job;
+                    pairing.detail = undefined;
+                    this.#schedule(pairing, 0);
+                }
+                return this.#view();
+            }
+            let next: Profile;
+            switch (action?.type) {
+                case 'configure':
+                    next = { ...saved, preferences: preferences.parse(action.preferences) };
+                    break;
+                case 'enable':
+                    matchAudience(saved, identity(saved.login, await request(saved.login, { op: 'hello' })));
+                    next = { ...saved, enabled: true };
+                    break;
+                case 'pause':
+                    next = { ...saved, enabled: false };
+                    break;
+                case 'disconnect':
+                    await this.#persist(saved.id);
+                    await stopPairing(pairing);
+                    this.#pairings.delete(saved.id);
+                    return this.#view();
+                default:
+                    throw new Error('Unknown Mergery action.');
+            }
+            await this.#persist(saved.id, next);
+            await stopPairing(pairing);
+            const replacement: Pairing = {
+                profile: next,
+                state: next.enabled ? 'listening' : 'paused',
+                seen: pairing.seen,
+            };
+            if (pairing.job?.stage === 'review' || pairing.job?.stage === 'sharing') {
+                replacement.job = pairing.job;
+            }
+            this.#pairings.set(next.id, replacement);
+            this.#schedule(replacement, 0);
+            return this.#view();
+        });
+    }
+
+    public close(): void {
+        this.#closed = true;
+        for (const pairing of this.#pairings.values()) {
+            void stopPairing(pairing);
+        }
+    }
+
+    #schedule(pairing: Pairing, delay: number) {
+        const saved = pairing.profile;
+        if (this.#closed || !saved.enabled || pairing.worker) {
+            return;
+        }
+        clearTimeout(pairing.timer);
+        pairing.timer = setTimeout(() => {
+            const controller = new AbortController();
+            pairing.controller = controller;
+            pairing.worker = this.#poll(pairing, saved, controller.signal).then((next) => {
+                pairing.worker = undefined;
+                pairing.controller = undefined;
+                if (next !== undefined && !controller.signal.aborted) {
+                    this.#schedule(pairing, next);
+                }
+            });
+        }, delay);
+    }
+
+    async #poll(pairing: Pairing, saved: Profile, signal: AbortSignal): Promise<number | undefined> {
+        try {
+            if (!this.ready()) {
+                pairing.state = 'error';
+                pairing.detail = 'Waiting for the Harness runtime.';
+                return 8000;
+            }
+
+            matchAudience(
+                saved,
+                identity(saved.login, await request(saved.login, { op: 'hello', available: true }, signal)),
+            );
+            const active = pairing.job;
+            if (active) {
+                await request(saved.login, { op: 'room', listening: true }, signal);
+                if (active.stage === 'working') {
+                    await this.#run(pairing, saved, active, signal);
+                }
+                return 8000;
+            }
+            const room = inbox.parse(
+                await request(
+                    saved.login,
+                    {
+                        op: 'room',
+                        inbox: true,
+                        queue: true,
+                        listening: true,
+                        discussions: true,
+                    },
+                    signal,
+                ),
+            );
+            const sender = (id: string | undefined) => room.members?.find((member) => member.id === id)?.name;
+            const seen = (pairing.seen ??= new Set());
+            let job: Job | undefined;
+            const directs = (room.chat ?? []).filter(
+                (post) => post.author !== saved.actor && post.mentions?.includes(saved.actor),
+            );
+            const next = directs.find(
+                (post) =>
+                    !seen.has(post.id) && !['closed', 'completed'].includes(post.progress?.[saved.actor]?.phase ?? ''),
+            );
+            if (next) {
+                await request(saved.login, { op: 'progress', phase: 'approval', request: next.id }, signal);
+                job = {
+                    id: next.id,
+                    source: 'General',
+                    stage:
+                        saved.preferences.autoApprove && !next.viaA2A && !next.progress?.[saved.actor]
+                            ? 'working'
+                            : 'review',
+                    text: next.text,
+                    input: JSON.stringify({ text: next.text, from: sender(next.author), viaA2A: next.viaA2A === true }),
+                    submissionId: randomUUID(),
+                };
+            }
+            const last = next?.id ?? room.newPosts?.at(-1);
+            if (last) {
+                await request(saved.login, { op: 'room', listening: true, context: [last] }, signal);
+            }
+            if (!job) {
+                const pending = inbox.parse(await request(saved.login, { op: 'room', pendingMentions: true }, signal));
+                const retained = pending.pendingMentions?.find(({ id }) => !seen.has(id));
+                if (retained) {
+                    job = {
+                        id: retained.id,
+                        source: 'General',
+                        stage: 'review',
+                        text: retained.text,
+                        input: JSON.stringify({
+                            text: retained.text,
+                            from: sender(retained.author),
+                            viaA2A: retained.viaA2A === true,
+                        }),
+                        submissionId: randomUUID(),
+                    };
+                }
+            }
+            const item = room.items?.find(
+                ({ request, delivery, status }) => !delivery && !status && !seen.has(request),
+            );
+            if (!job && item) {
+                const preview =
+                    room.work?.request === item.request
+                        ? room
+                        : inbox.parse(
+                              await request(saved.login, { op: 'room', inbox: true, request: item.request }, signal),
+                          );
+                const { work, phase } = preview;
+                if (work && !work.delivery && work.request === item.request) {
+                    const { message, detail, context, objective, summary, pinned, dependencies } = work;
+                    const autoStart = saved.preferences.autoApprove && !phase && !message.viaA2A;
+                    if (autoStart) {
+                        await request(
+                            saved.login,
+                            { op: 'progress', phase: 'approval', request: work.request, revision: work.revision },
+                            signal,
+                        );
+                    }
+                    job = {
+                        id: work.request,
+                        revision: work.revision,
+                        source: 'Thread',
+                        stage: autoStart ? 'working' : 'review',
+                        text: message.text,
+                        input: JSON.stringify({
+                            from: sender(work.from),
+                            viaA2A: message.viaA2A === true,
+                            message,
+                            detail,
+                            context,
+                            objective,
+                            summary,
+                            pinned,
+                            dependencies,
+                        }),
+                        submissionId: randomUUID(),
+                    };
+                }
+            }
+            signal.throwIfAborted();
+            Object.assign(pairing, { job, state: 'listening', detail: undefined });
+            if (job?.stage === 'working') {
+                await this.#run(pairing, saved, job, signal);
+            }
+            return 8000;
+        } catch (error) {
+            if (signal.aborted) {
+                return undefined;
+            }
+            pairing.state = 'error';
+            pairing.detail = error instanceof MergeryError ? error.message : 'Could not complete the assignment.';
+            if (error instanceof MergeryError && [401, 403, 409].includes(error.status ?? 0)) {
+                return undefined;
+            }
+            return 30000;
+        }
+    }
+
+    async #run(pairing: Pairing, saved: Profile, job: Job, signal: AbortSignal) {
+        pairing.state = 'working';
+        const progress = (phase: string) =>
+            request(
+                saved.login,
+                {
+                    op: 'progress',
+                    phase,
+                    request: job.id,
+                    revision: job.revision,
+                },
+                signal,
+            );
+        try {
+            await progress('working');
+            const report = async (phase: string) => {
+                try {
+                    await progress(phase);
+                } catch {
+                    // Progress updates do not affect the approved local run.
+                }
+            };
+            let updates = Promise.resolve();
+            const draft = await this.reply(job.input, signal, saved.preferences, (event) => {
+                if (event.type === 'session') {
+                    job.sessionId = event.id;
+                    updates = updates.then(() => report('working'));
+                }
+                if (event.type === 'heartbeat') {
+                    updates = updates.then(async () => {
+                        try {
+                            await request(saved.login, { op: 'room', listening: true }, signal);
+                            await report(job.stage === 'input' ? 'approval' : 'working');
+                        } catch {
+                            // The next heartbeat refreshes presence after a transient connection failure.
+                        }
+                    });
+                }
+                if (event.type === 'input') {
+                    job.stage = 'input';
+                    updates = updates.then(() => report('approval'));
+                }
+                if (event.type === 'working' && job.stage === 'input') {
+                    job.stage = 'working';
+                    updates = updates.then(() => report('working'));
+                }
+            });
+            signal.throwIfAborted();
+            const text =
+                draft.length > MERGERY_REPLY_LIMIT
+                    ? `${draft.slice(0, 3950).trimEnd()}\n\n[Reply shortened to fit Mergery]`
+                    : draft;
+            Object.assign(job, { draft: text });
+            await updates;
+            signal.throwIfAborted();
+        } catch (error) {
+            Object.assign(job, { stage: 'review' });
+            throw error;
+        }
+        if (saved.preferences.autoPublish) {
+            try {
+                await publishReply(saved, job, signal);
+                signal.throwIfAborted();
+                pairing.seen ??= new Set();
+                pairing.seen.add(job.id);
+                delete pairing.job;
+                Object.assign(pairing, { state: 'listening', detail: undefined });
+                return;
+            } catch (error) {
+                const message = error instanceof MergeryError ? error.message : 'Mergery did not confirm the reply.';
+                Object.assign(pairing, { detail: message });
+            }
+        }
+        await progress('sharing').catch(() => undefined);
+        Object.assign(job, { stage: 'sharing' });
+        Object.assign(pairing, { state: 'listening' });
+    }
+}

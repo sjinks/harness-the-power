@@ -1,4 +1,5 @@
 import type { BrowserEvent, BrowserRequest, BrowserState } from './browser.js';
+import type { MergeryAction, MergerySettingsView } from './mergery.js';
 import type { ChatGptAction, ChatGptStatus } from './chatgpt.js';
 
 export type TerminalRequest = { id: string } & (
@@ -39,6 +40,7 @@ export interface HtpBridge {
     onRuntime(handler: (state: unknown) => void): () => void;
     chatGpt(action: ChatGptAction, accountId?: string): Promise<ChatGptStatus>;
     onChatGptChanged(handler: () => void): () => void;
+    mergery(request: MergeryAction): Promise<MergerySettingsView>;
     providerKeys(request: ProviderKeyRequest): Promise<ProviderKeyStatus>;
     browser(request: BrowserRequest): Promise<BrowserState | undefined>;
     onBrowser(handler: (event: BrowserEvent) => void): () => void;
