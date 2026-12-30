@@ -139,6 +139,7 @@ interface ModelPickerProps {
     readonly disabled?: boolean;
     readonly emptyLabel?: string;
     readonly onSelectDefault?: () => void;
+    readonly defaultOptionLabel?: string;
     /** Router choices are omitted in concrete-model-only settings. */
     readonly routers?: ModelRouterDefinition[];
     readonly routerId?: string;
@@ -155,6 +156,7 @@ export function ModelPicker({
     disabled,
     emptyLabel = 'Default model',
     onSelectDefault,
+    defaultOptionLabel,
     routers,
     routerId,
     routerName,
@@ -259,7 +261,7 @@ export function ModelPicker({
                                   onSelectDefault();
                               }}
                           >
-                              {emptyLabel}
+                              {defaultOptionLabel ?? emptyLabel}
                           </DropdownItem>,
                       ]
                     : []),

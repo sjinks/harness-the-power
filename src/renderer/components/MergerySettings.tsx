@@ -24,6 +24,7 @@ const STATUS = {
 } satisfies Record<MergeryStatus['state'], { label: string; tone: string }>;
 
 const PENDING = {
+    'reset-storage': 'Resetting stored pairings…',
     status: 'Checking connection…',
     connect: 'Verifying pairing…',
     enable: 'Enabling replies…',
@@ -282,9 +283,25 @@ export function MergerySettings({
                     </p>
                 )}
                 {view?.storageError && (
-                    <p className="cyber-alert cyber-alert--warning" role="alert">
-                        {view.storageError}
-                    </p>
+                    <div className="cyber-alert cyber-alert--warning">
+                        <p role="alert">{view.storageError}</p>
+                        <details>
+                            <summary>Reset saved Mergery pairings</summary>
+                            <p>
+                                Reset removes stored pairings and reply drafts. You’ll need to connect each agent again.
+                            </p>
+                            <button
+                                type="button"
+                                className="cyber-btn cyber-btn--sm"
+                                disabled={busy}
+                                onClick={() => {
+                                    void send({ type: 'reset-storage' });
+                                }}
+                            >
+                                Delete stored Mergery pairings
+                            </button>
+                        </details>
+                    </div>
                 )}
                 {view && view.pairings.length > 0 && (
                     <div className="htp-mergery-fields">
@@ -454,7 +471,12 @@ export function MergerySettings({
                             }
                         }}
                     >
-                        <fieldset className="htp-mergery-form" disabled={busy || editing}>
+                        <fieldset
+                            className="htp-mergery-form"
+                            disabled={
+                                busy || editing || status.job?.stage === 'working' || status.job?.stage === 'input'
+                            }
+                        >
                             <div className="htp-mergery-fields">
                                 <label>
                                     Workspace
@@ -492,6 +514,7 @@ export function MergerySettings({
                                         routerId={selection?.routerId}
                                         defaultModelId={app.state.defaultModelId}
                                         emptyLabel={missingModel ? 'Model unavailable' : 'Harness default'}
+                                        defaultOptionLabel="Harness default"
                                         onSelectDefault={() => setModelDraft({ pairingId: status.id, modelId: '' })}
                                         onSelect={(modelId) => setModelDraft({ pairingId: status.id, modelId })}
                                         onSelectRouter={(routerId) =>

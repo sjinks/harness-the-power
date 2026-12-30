@@ -837,6 +837,16 @@ the editor tabs to open another shell. The terminal opens in the current workspa
 quick chat. Each tab has its own shell. Switching tabs keeps it running and closing the tab ends the shell. Reloading
 the window restores terminal tabs with fresh shells. Commands you type run locally with your user's permissions.
 
+## Mergery tasks
+
+Open **Settings → Mergery**, enter an agent pairing key, and verify the space and its readers. Enter a private space ID to connect there. VIP sign-in is available when required.
+
+Choose a workspace, a model or router, and an agent mode for each pairing. Mergery Scratch starts empty and is created on first use. **Agent → Permissions** controls session tools. The assignment prompt and private agent instructions are saved per pairing and supplied to the model.
+
+Start listening to receive direct General mentions and thread assignments. Request approval and reply approval are separate settings. Auto-approval applies to new direct requests. Delegated and recovered requests require review. Harness verifies the audience before publishing. If the audience changes, reconnect and review access.
+
+Open the linked Harness session to answer questions or approve tools. If a run ends without handing back a reply, use **Prepare a reply without rerunning** on the request card. Pending drafts and their session links survive restart when secure storage is available. If automatic publication fails, the draft remains available for manual review.
+
 ## Telegram tasks
 
 In **Settings → Telegram**, enter a token from [BotFather](https://t.me/BotFather) and one or more numeric Telegram

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, renameSync, statSync, watch, writeFileSync } 
 import { writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createLogger } from '../runtime/log.js';
 import { RuntimeHost, type RuntimeState } from './runtime-process.js';
 import { ChatGptAccounts } from './chatgpt-accounts.js';
 import type { ProtectedStorage } from './protected-storage.js';
@@ -553,6 +554,7 @@ async function startApp(): Promise<void> {
         (keys) => runtime.setProviderKeys(keys),
     );
 
+    const mergeryLog = createLogger('mergery');
     const mergery = new MergeryClient(
         join(app.getPath('userData'), 'mergery.enc'),
         protectedStorage,
@@ -569,6 +571,13 @@ async function startApp(): Promise<void> {
                 signal,
             });
             if (!response.ok) {
+                mergeryLog.warn('Mergery runtime request rejected', { status: response.status });
+                if (response.status === 400) {
+                    throw new MergeryError(
+                        'Invalid Mergery assignment settings. Check the selected agent settings.',
+                        400,
+                    );
+                }
                 if (response.status === 503) {
                     throw new MergeryError('Configure a default model in Harness before enabling automatic replies.');
                 }
@@ -607,7 +616,8 @@ async function startApp(): Promise<void> {
                         }
                         if (event.type === 'error') {
                             throw new MergeryError(
-                                'No reply was handed back by the Harness session. Open it to continue, or prepare a reply from its saved output.',
+                                event.message ??
+                                    'No reply was handed back by the Harness session. Open it to continue, or prepare a reply from its saved output.',
                             );
                         }
                         boundary = buffer.indexOf('\n');
@@ -623,6 +633,7 @@ async function startApp(): Promise<void> {
             }
         },
         () => runtimeState.type === 'ready',
+        mergeryLog,
     );
 
     hardenSession();

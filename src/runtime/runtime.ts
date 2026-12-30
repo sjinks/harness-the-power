@@ -214,7 +214,10 @@ async function startInitializedRuntime(
             .refine(({ routerId, modelId }) => !routerId || !modelId)
             .safeParse(await c.req.json().catch(() => undefined));
         if (!payload.success) {
-            return c.json({ error: 'Invalid assignment' }, 400);
+            log.warn('Invalid Mergery assignment', {
+                issues: payload.error.issues.map(({ path, code }) => ({ path: path.map(String).join('.'), code })),
+            });
+            return c.json({ error: 'Invalid Mergery assignment settings.' }, 400);
         }
         let modelId = '';
         const { routerId } = payload.data;
@@ -262,6 +265,7 @@ async function startInitializedRuntime(
                 },
                 c.req.raw.signal,
                 scratch,
+                log,
             ),
             { headers: { 'Content-Type': 'application/x-ndjson' } },
         );

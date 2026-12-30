@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import { z } from 'zod';
+import type { Logger } from '../runtime/log.js';
 import {
     DEFAULT_MERGERY_ASSIGNMENT_PROMPT,
     MERGERY_INSTRUCTIONS_LIMIT,
@@ -55,6 +56,17 @@ const defaultPreferences = {
     modeId: 'ask',
 } as const;
 const newPairingPreferences = { ...defaultPreferences, workspacePath: MERGERY_SCRATCH_WORKSPACE };
+const checkpoint = z.object({
+    id: z.uuid(),
+    source: z.enum(['General', 'Thread']),
+    text: z.string(),
+    input: z.string(),
+    stage: z.enum(['review', 'working', 'input', 'sharing']),
+    revision: z.string().optional(),
+    sessionId: z.string().optional(),
+    draft: z.string().optional(),
+    submissionId: z.uuid(),
+});
 const profile = z.object({
     login: credentials,
     actor: memberId,
@@ -64,6 +76,8 @@ const profile = z.object({
     enabled: z.boolean(),
     id: z.uuid().optional(),
     preferences: preferences.default(defaultPreferences),
+    job: checkpoint.optional(),
+    seen: z.array(z.uuid()).max(500).optional(),
 });
 const members = z.array(
     z.object({ id: memberId, name: z.string(), owner: z.unknown().optional(), revoked: z.unknown().optional() }),
@@ -129,12 +143,14 @@ export class MergeryError extends Error {
     public constructor(
         message: string,
         public readonly status?: number,
+        public readonly operation?: string,
     ) {
         super(message);
     }
 }
 
 async function request(login: Login, action: Record<string, unknown>, signal?: AbortSignal, retry = false) {
+    const operation = typeof action.op === 'string' ? action.op : undefined;
     const headers = { 'Content-Type': 'application/json', 'X-Mergery-Key': login.key };
     const basic = Buffer.from(`${login.username}:${login.password}`).toString('base64');
     const authorization = login.username ? { Authorization: `Basic ${basic}` } : undefined;
@@ -151,7 +167,7 @@ async function request(login: Login, action: Record<string, unknown>, signal?: A
                 signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
             });
             if (!response.ok) {
-                throw new MergeryError(`Mergery returned HTTP ${response.status}.`, response.status);
+                throw new MergeryError(`Mergery returned HTTP ${response.status}.`, response.status, operation);
             }
             return await response.json();
         } catch (error) {
@@ -159,7 +175,11 @@ async function request(login: Login, action: Record<string, unknown>, signal?: A
                 throw error;
             }
             if (!retry || attempt > 0) {
-                throw new MergeryError('Mergery did not confirm the operation.');
+                if (error instanceof MergeryError) {
+                    throw error;
+                }
+                const kind = error instanceof Error ? error.name : 'unknown';
+                throw new MergeryError(`Mergery did not confirm the operation (${kind}).`, undefined, operation);
             }
         }
     }
@@ -167,7 +187,10 @@ async function request(login: Login, action: Record<string, unknown>, signal?: A
 
 function identity(login: Login, value: unknown) {
     const result = envelope.safeParse(value);
-    if (!result.success || (result.data.scope?.id ?? '') !== login.space) {
+    if (!result.success) {
+        throw result.error;
+    }
+    if ((result.data.scope?.id ?? '') !== login.space) {
         throw new MergeryError('Mergery returned an unexpected space or response.');
     }
     const { actor, members: roster, scope } = result.data;
@@ -229,6 +252,8 @@ async function publishReply(saved: Profile, job: Job, signal?: AbortSignal) {
 export class MergeryClient {
     readonly #pairings = new Map<string, Pairing>();
     #queue: Promise<unknown> = Promise.resolve();
+    #writes: Promise<unknown> = Promise.resolve();
+    readonly #stored = new Map<string, Profile>();
     #storageError?: string;
     #closed = false;
 
@@ -237,6 +262,8 @@ export class MergeryClient {
         private readonly storage: ProtectedStorage,
         private readonly reply: Reply,
         private readonly ready: () => boolean,
+        private readonly log?: Pick<Logger, 'warn'>,
+        private readonly pollInterval = 8000,
     ) {}
 
     public restore(): Promise<void> {
@@ -254,15 +281,32 @@ export class MergeryClient {
                 if (!(await this.storage.isAvailable())) {
                     throw new Error();
                 }
-                const saved: unknown = JSON.parse((await this.storage.decrypt(data)).result);
+                const { result, shouldReEncrypt } = await this.storage.decrypt(data);
+                const saved: unknown = JSON.parse(result);
                 const profiles = z.array(profile).parse(Array.isArray(saved) ? saved : [saved]);
                 for (const entry of profiles) {
                     const migrated = { ...entry, id: entry.id ?? randomUUID() };
-                    const pairing: Pairing = { profile: migrated, state: entry.enabled ? 'listening' : 'paused' };
+                    this.#stored.set(migrated.id, migrated);
+                    const job: Job | undefined = entry.job && {
+                        ...entry.job,
+                        stage: entry.job.draft ? 'sharing' : 'review',
+                    };
+                    const pairing: Pairing = {
+                        profile: migrated,
+                        state: entry.enabled ? 'listening' : 'paused',
+                        job,
+                        seen: new Set(entry.seen),
+                    };
                     this.#pairings.set(migrated.id, pairing);
                     this.#schedule(pairing, 0);
                 }
-            } catch {
+                if (shouldReEncrypt) {
+                    await this.#write(() => undefined).catch((error: unknown) =>
+                        this.#warn('Could not re-encrypt Mergery storage', error),
+                    );
+                }
+            } catch (error) {
+                this.#warn('Could not restore Mergery storage', error);
                 this.#storageError = 'Could not restore the pairings from secure storage.';
             }
         });
@@ -291,21 +335,61 @@ export class MergeryClient {
         };
     }
 
-    async #persist(id: string, next?: Profile) {
-        if (this.#storageError || !(await this.storage.isAvailable())) {
-            throw new Error('Secure Mergery credential storage is unavailable.');
-        }
-        const profiles = Array.from(this.#pairings.values(), ({ profile: saved }) => saved).filter(
-            (saved) => saved.id !== id,
-        );
-        if (next) {
-            profiles.push(next);
-        }
-        if (profiles.length) {
-            await writeEncryptedFile(this.path, await this.storage.encrypt(JSON.stringify(profiles)));
-        } else {
-            await rm(this.path, { force: true });
-        }
+    #warn(message: string, error: unknown, pairingId?: string) {
+        this.log?.warn(message, {
+            pairingId,
+            kind: error instanceof Error ? error.name : 'unknown',
+            status: error instanceof MergeryError ? error.status : undefined,
+            operation: error instanceof MergeryError ? error.operation : undefined,
+            issues:
+                error instanceof z.ZodError
+                    ? error.issues.map(({ path, code }) => ({ path: path.map(String).join('.'), code }))
+                    : undefined,
+        });
+    }
+
+    #write(change: (profiles: Map<string, Profile>) => void): Promise<void> {
+        const task = this.#writes.then(async () => {
+            if (this.#storageError || !(await this.storage.isAvailable())) {
+                throw new Error('Secure Mergery credential storage is unavailable.');
+            }
+            const profiles = new Map(this.#stored);
+            change(profiles);
+            if (profiles.size) {
+                await writeEncryptedFile(this.path, await this.storage.encrypt(JSON.stringify([...profiles.values()])));
+            } else {
+                await rm(this.path, { force: true });
+            }
+            this.#stored.clear();
+            for (const [id, value] of profiles) {
+                this.#stored.set(id, value);
+            }
+        });
+        this.#writes = task.catch(() => undefined);
+        return task;
+    }
+
+    #persist(id: string, next?: Profile, replace = false) {
+        return this.#write((profiles) => {
+            if (next) {
+                const saved = replace ? undefined : profiles.get(id);
+                profiles.set(id, { ...next, job: saved?.job, seen: saved?.seen });
+            } else {
+                profiles.delete(id);
+            }
+        });
+    }
+
+    #checkpoint(pairing: Pairing) {
+        const id = pairing.profile.id;
+        const job = pairing.job && { ...pairing.job };
+        const seen = [...(pairing.seen ?? [])].slice(-500);
+        return this.#write((profiles) => {
+            const saved = profiles.get(id);
+            if (saved) {
+                profiles.set(id, { ...saved, job, seen });
+            }
+        });
     }
 
     public handle(input: unknown): Promise<MergerySettingsView> {
@@ -317,6 +401,14 @@ export class MergeryClient {
                 requestId?: unknown;
                 text?: unknown;
             } | null;
+            if (action?.type === 'reset-storage' && this.#storageError) {
+                if (!(await this.storage.isAvailable())) {
+                    throw new Error('Unlock secure storage before resetting Mergery pairings.');
+                }
+                await rm(this.path, { force: true });
+                this.#storageError = undefined;
+                return this.#view();
+            }
             if (action?.type === 'status') {
                 return this.#view();
             }
@@ -349,10 +441,10 @@ export class MergeryClient {
                     enabled: false,
                     preferences: pairing?.profile.preferences ?? newPairingPreferences,
                 };
-                await this.#persist(saved.id, saved);
                 if (pairing) {
                     await stopPairing(pairing);
                 }
+                await this.#persist(saved.id, saved, true);
                 this.#pairings.set(saved.id, { profile: saved, state: 'paused' });
                 return this.#view();
             }
@@ -383,6 +475,7 @@ export class MergeryClient {
                     job.stage = 'sharing';
                     pairing.state = 'listening';
                     pairing.detail = undefined;
+                    await this.#checkpoint(pairing);
                     return this.#view();
                 }
                 if (action.type === 'run') {
@@ -393,6 +486,7 @@ export class MergeryClient {
                     await stopPairing(pairing);
                     job.stage = 'working';
                     Object.assign(pairing, { detail: undefined });
+                    await this.#checkpoint(pairing);
                     this.#schedule(pairing, 0);
                 } else {
                     if (job.stage !== 'review' && job.stage !== 'sharing') {
@@ -415,6 +509,7 @@ export class MergeryClient {
                     pairing.seen.add(job.id);
                     delete pairing.job;
                     pairing.detail = undefined;
+                    await this.#checkpoint(pairing);
                     this.#schedule(pairing, 0);
                 }
                 return this.#view();
@@ -422,6 +517,11 @@ export class MergeryClient {
             let next: Profile;
             switch (action?.type) {
                 case 'configure':
+                    if (pairing.job?.stage === 'working' || pairing.job?.stage === 'input') {
+                        throw new Error(
+                            'Wait for the running assignment or pause the pairing before changing settings.',
+                        );
+                    }
                     next = { ...saved, preferences: preferences.parse(action.preferences) };
                     break;
                 case 'enable':
@@ -439,8 +539,13 @@ export class MergeryClient {
                 default:
                     throw new Error('Unknown Mergery action.');
             }
-            await this.#persist(saved.id, next);
             await stopPairing(pairing);
+            try {
+                await this.#persist(saved.id, next);
+            } catch (error) {
+                this.#schedule(pairing, 0);
+                throw error;
+            }
             const replacement: Pairing = {
                 profile: next,
                 state: next.enabled ? 'listening' : 'paused',
@@ -486,7 +591,7 @@ export class MergeryClient {
             if (!this.ready()) {
                 pairing.state = 'error';
                 pairing.detail = 'Waiting for the Harness runtime.';
-                return 8000;
+                return this.pollInterval;
             }
 
             matchAudience(
@@ -496,10 +601,14 @@ export class MergeryClient {
             const active = pairing.job;
             if (active) {
                 await request(saved.login, { op: 'room', listening: true }, signal);
+                Object.assign(pairing, {
+                    state: active.stage === 'working' || active.stage === 'input' ? 'working' : 'listening',
+                    detail: active.stage === 'sharing' && pairing.state !== 'error' ? pairing.detail : undefined,
+                });
                 if (active.stage === 'working') {
                     await this.#run(pairing, saved, active, signal);
                 }
-                return 8000;
+                return this.pollInterval;
             }
             const room = inbox.parse(
                 await request(
@@ -604,16 +713,26 @@ export class MergeryClient {
             }
             signal.throwIfAborted();
             Object.assign(pairing, { job, state: 'listening', detail: undefined });
+            if (job) {
+                await this.#checkpoint(pairing);
+            }
             if (job?.stage === 'working') {
                 await this.#run(pairing, saved, job, signal);
             }
-            return 8000;
+            return this.pollInterval;
         } catch (error) {
             if (signal.aborted) {
                 return undefined;
             }
+            this.#warn('Mergery poll failed', error, saved.id);
             pairing.state = 'error';
-            pairing.detail = error instanceof MergeryError ? error.message : 'Could not complete the assignment.';
+            if (error instanceof MergeryError) {
+                pairing.detail = error.message;
+            } else if (error instanceof z.ZodError) {
+                pairing.detail = 'Mergery returned an invalid response. See the application log for details.';
+            } else {
+                pairing.detail = 'Could not complete the assignment. See the application log for details.';
+            }
             if (error instanceof MergeryError && [401, 403, 409].includes(error.status ?? 0)) {
                 return undefined;
             }
@@ -634,6 +753,7 @@ export class MergeryClient {
                 },
                 signal,
             );
+        const completion = { reviewRequired: false };
         try {
             await progress('working');
             const report = async (phase: string) => {
@@ -645,9 +765,19 @@ export class MergeryClient {
             };
             let updates = Promise.resolve();
             const draft = await this.reply(job.input, signal, saved.preferences, (event) => {
+                if (event.type === 'done' && event.reviewRequired) {
+                    completion.reviewRequired = true;
+                }
                 if (event.type === 'session') {
                     job.sessionId = event.id;
-                    updates = updates.then(() => report('working'));
+                    updates = updates.then(async () => {
+                        try {
+                            await this.#checkpoint(pairing);
+                        } catch (error) {
+                            this.#warn('Could not checkpoint Mergery session ID', error, saved.id);
+                        }
+                        await report('working');
+                    });
                 }
                 if (event.type === 'heartbeat') {
                     updates = updates.then(async () => {
@@ -675,27 +805,41 @@ export class MergeryClient {
                     : draft;
             Object.assign(job, { draft: text });
             await updates;
+            await this.#checkpoint(pairing);
             signal.throwIfAborted();
         } catch (error) {
-            Object.assign(job, { stage: 'review' });
+            Object.assign(job, { stage: job.draft ? 'sharing' : 'review' });
+            await this.#checkpoint(pairing).catch((failure: unknown) =>
+                this.#warn('Could not save interrupted request', failure, saved.id),
+            );
             throw error;
         }
-        if (saved.preferences.autoPublish) {
+        if (saved.preferences.autoPublish && !completion.reviewRequired) {
             try {
                 await publishReply(saved, job, signal);
                 signal.throwIfAborted();
                 pairing.seen ??= new Set();
                 pairing.seen.add(job.id);
                 delete pairing.job;
+                await this.#checkpoint(pairing).catch((error: unknown) =>
+                    this.#warn('Could not record confirmed Mergery publication', error, saved.id),
+                );
                 Object.assign(pairing, { state: 'listening', detail: undefined });
                 return;
             } catch (error) {
+                this.#warn('Automatic Mergery publication failed', error, saved.id);
                 const message = error instanceof MergeryError ? error.message : 'Mergery did not confirm the reply.';
                 Object.assign(pairing, { detail: message });
             }
         }
         await progress('sharing').catch(() => undefined);
         Object.assign(job, { stage: 'sharing' });
-        Object.assign(pairing, { state: 'listening' });
+        Object.assign(pairing, {
+            state: 'listening',
+            ...(completion.reviewRequired
+                ? { detail: 'Background commands are still running. Review the draft before publishing.' }
+                : {}),
+        });
+        await this.#checkpoint(pairing);
     }
 }
