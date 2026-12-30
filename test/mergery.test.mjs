@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { MergeryClient } from '../dist/electron/mergery.js';
 import { runMergerySession } from '../dist/runtime/mergery-session.js';
 import { MERGERY_SCRATCH_WORKSPACE } from '../dist/shared/mergery.js';
-import { startRuntime } from './helpers/runtime.mjs';
+import { observe, startRuntime } from './helpers/runtime.mjs';
 
 const reader = { id: 'member-a', name: 'Reader' };
 const agent = { id: 'agent-a', name: 'Fixture agent', owner: reader.id };
@@ -412,4 +412,82 @@ test('a Mergery follow-up leaves a suspended conversation parked', async () => {
     assert.deepEqual(events, [
         { type: 'error', message: 'Finish the current turn in this Mergery session before starting a follow-up.' },
     ]);
+});
+
+test('Mergery saves global instructions independently of pairings and supplies them to each assignment', async (t) => {
+    const sent = [];
+    const f = await fixture(t, {
+        reply: async (_input, _signal, prefs, _event, _conversation, globalInstructions) => {
+            sent.push({ globalInstructions, local: prefs.instructions });
+            return 'Fixture response';
+        },
+    });
+    await f.client.handle({ type: 'configure-global', instructions: 'Global fixture notes.' });
+    await f.client.handle({ type: 'disconnect', id: f.id });
+    f.client.close();
+    const restored = f.makeClient();
+    await restored.restore();
+    const view = await restored.handle({ type: 'status' });
+    assert.equal(view.globalInstructions, 'Global fixture notes.');
+    assert.deepEqual(view.pairings, []);
+    const { id } = (await restored.handle(f.login)).pairings[0];
+    await restored.handle({
+        type: 'configure',
+        id,
+        preferences: { ...preferences, instructions: 'Pairing fixture notes.' },
+    });
+    await restored.handle({ type: 'enable', id });
+    await eventually(
+        async () => (await restored.handle({ type: 'status' })).pairings[0],
+        (pairing) => pairing.job?.stage === 'sharing',
+    );
+    assert.deepEqual(sent, [{ globalInstructions: 'Global fixture notes.', local: 'Pairing fixture notes.' }]);
+});
+
+test('global Mergery instructions reach a Mergery turn and never an ordinary Harness chat', async (t) => {
+    const runtime = await startRuntime();
+    t.after(() => runtime.stop());
+    const content = '[mock:prompt] "global-blue-heron" "pairing-cedar"';
+    const res = await fetch(runtime.baseUrl + '/htp/mergery/reply', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            input: content,
+            modelId: 'mock/scripted',
+            globalInstructions: 'global-blue-heron',
+            instructions: 'pairing-cedar',
+        }),
+    });
+    assert.equal(res.status, 200);
+    const events = (await res.text()).trim().split('\n').map(JSON.parse);
+    const answer = events.find(({ type }) => type === 'done')?.text;
+    assert.match(answer, /"global-blue-heron": present/u);
+    assert.match(answer, /"pairing-cedar": present/u);
+
+    const session = await runtime.call('POST', '/htp/sessions', { modelId: 'mock/scripted', modeId: 'ask' });
+    const observed = observe(runtime.client, 'quick', session.id);
+    t.after(observed.close);
+    const terminal = observed.waitFor((event) => event.type === 'agent_end');
+    const sent = await runtime.call('POST', '/htp/sessions/' + session.id + '/messages', { content }, { raw: true });
+    assert.equal(sent.status, 200);
+    await terminal;
+    const reply = observed.events
+        .flatMap((item) =>
+            item.type === 'message_update' && item.event.type === 'text-delta' ? [item.event.delta] : [],
+        )
+        .join('');
+    assert.match(reply, /"global-blue-heron": absent/u);
+    assert.match(reply, /"pairing-cedar": absent/u);
+});
+
+test('Mergery restores legacy pairing records with blank global instructions', async (t) => {
+    const f = await fixture(t);
+    f.client.close();
+    const stored = JSON.parse(await readFile(f.file, 'utf8'));
+    await writeFile(f.file, JSON.stringify(stored.profiles));
+    const restored = f.makeClient();
+    await restored.restore();
+    const view = await restored.handle({ type: 'status' });
+    assert.equal(view.globalInstructions, '');
+    assert.equal(view.pairings[0].id, f.id);
 });

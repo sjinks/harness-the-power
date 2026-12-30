@@ -80,6 +80,11 @@ const profile = z.object({
     job: checkpoint.optional(),
     seen: z.array(z.uuid()).max(500).optional(),
 });
+const persistedSettings = z.object({
+    profiles: z.array(profile),
+    globalInstructions: z.string().max(MERGERY_INSTRUCTIONS_LIMIT).default(''),
+});
+
 const members = z.array(
     z.object({ id: memberId, name: z.string(), owner: z.unknown().optional(), revoked: z.unknown().optional() }),
 );
@@ -140,6 +145,7 @@ type Reply = (
     preferences: MergeryPreferences,
     progress: (event: MergeryRunEvent) => void,
     conversationKey?: string,
+    globalInstructions?: string,
 ) => Promise<string>;
 
 export class MergeryError extends Error {
@@ -257,6 +263,7 @@ export class MergeryClient {
     #queue: Promise<unknown> = Promise.resolve();
     #writes: Promise<unknown> = Promise.resolve();
     readonly #stored = new Map<string, Profile>();
+    #globalInstructions = '';
     #storageError?: string;
     #closed = false;
 
@@ -286,7 +293,12 @@ export class MergeryClient {
                 }
                 const { result, shouldReEncrypt } = await this.storage.decrypt(data);
                 const saved: unknown = JSON.parse(result);
-                const profiles = z.array(profile).parse(Array.isArray(saved) ? saved : [saved]);
+                const { profiles, globalInstructions } = persistedSettings.parse(
+                    saved && typeof saved === 'object' && 'profiles' in saved
+                        ? saved
+                        : { profiles: Array.isArray(saved) ? saved : [saved] },
+                );
+                this.#globalInstructions = globalInstructions;
                 for (const entry of profiles) {
                     const migrated = { ...entry, id: entry.id ?? randomUUID() };
                     this.#stored.set(migrated.id, migrated);
@@ -324,6 +336,7 @@ export class MergeryClient {
     #view(): MergerySettingsView {
         return {
             storageError: this.#storageError,
+            globalInstructions: this.#globalInstructions,
             pairings: Array.from(this.#pairings.values(), ({ profile: saved, state, detail, job }) => ({
                 job: publicJob(job),
                 id: saved.id,
@@ -351,18 +364,21 @@ export class MergeryClient {
         });
     }
 
-    #write(change: (profiles: Map<string, Profile>) => void): Promise<void> {
+    #write(change: (profiles: Map<string, Profile>) => void, instructions?: string): Promise<void> {
         const task = this.#writes.then(async () => {
             if (this.#storageError || !(await this.storage.isAvailable())) {
                 throw new Error('Secure Mergery credential storage is unavailable.');
             }
             const profiles = new Map(this.#stored);
             change(profiles);
-            if (profiles.size) {
-                await writeEncryptedFile(this.path, await this.storage.encrypt(JSON.stringify([...profiles.values()])));
+            const globalInstructions = instructions ?? this.#globalInstructions;
+            if (profiles.size || globalInstructions) {
+                const settings = { profiles: [...profiles.values()], globalInstructions };
+                await writeEncryptedFile(this.path, await this.storage.encrypt(JSON.stringify(settings)));
             } else {
                 await rm(this.path, { force: true });
             }
+            this.#globalInstructions = globalInstructions;
             this.#stored.clear();
             for (const [id, value] of profiles) {
                 this.#stored.set(id, value);
@@ -401,6 +417,7 @@ export class MergeryClient {
                 type?: unknown;
                 id?: unknown;
                 preferences?: unknown;
+                instructions?: unknown;
                 requestId?: unknown;
                 text?: unknown;
             } | null;
@@ -410,6 +427,11 @@ export class MergeryClient {
                 }
                 await rm(this.path, { force: true });
                 this.#storageError = undefined;
+                return this.#view();
+            }
+            if (action?.type === 'configure-global') {
+                const instructions = z.string().max(MERGERY_INSTRUCTIONS_LIMIT).parse(action.instructions);
+                await this.#write(() => undefined, instructions);
                 return this.#view();
             }
             if (action?.type === 'status') {
@@ -825,6 +847,7 @@ export class MergeryClient {
                     }
                 },
                 conversationKey,
+                this.#globalInstructions,
             );
             signal.throwIfAborted();
             const text =

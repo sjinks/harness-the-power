@@ -24,6 +24,7 @@ const STATUS = {
 } satisfies Record<MergeryStatus['state'], { label: string; tone: string }>;
 
 const PENDING = {
+    'configure-global': 'Saving global instructions…',
     'reset-storage': 'Resetting stored pairings…',
     status: 'Checking connection…',
     connect: 'Verifying pairing…',
@@ -257,6 +258,39 @@ export function MergerySettings({
 
     return (
         <div className="htp-mergery-settings">
+            {view && !view.storageError && (
+                <section className="htp-mergery-card" aria-label="Global Mergery instructions">
+                    <h3 className="htp-settings__title">Global Mergery instructions</h3>
+                    <p className="htp-text-muted">Apply to every Mergery pairing alongside its private instructions.</p>
+                    <form
+                        className="htp-mergery-form"
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            const instructions = new FormData(event.currentTarget).get('globalInstructions');
+                            if (typeof instructions === 'string') {
+                                void send({ type: 'configure-global', instructions });
+                            }
+                        }}
+                    >
+                        <label className="htp-mergery-instructions">
+                            Instructions for all Mergery agents
+                            <textarea
+                                className="cyber-input cyber-input--sm"
+                                name="globalInstructions"
+                                rows={5}
+                                maxLength={MERGERY_INSTRUCTIONS_LIMIT}
+                                defaultValue={view.globalInstructions}
+                                disabled={busy}
+                            />
+                        </label>
+                        <div>
+                            <button type="submit" className="cyber-btn cyber-btn--sm" disabled={busy}>
+                                Save global instructions
+                            </button>
+                        </div>
+                    </form>
+                </section>
+            )}
             <section className="htp-mergery-card" aria-label="Mergery connection">
                 <header className="htp-mergery-heading">
                     <div>
