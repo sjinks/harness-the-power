@@ -263,6 +263,12 @@ export function runMergerySession(
                                 },
                                 false,
                                 Boolean(preferences.routerId),
+                                false,
+                                undefined,
+                                false,
+                                undefined,
+                                undefined,
+                                preferences,
                             );
                             const result = await finished;
                             if (!signal.aborted) {

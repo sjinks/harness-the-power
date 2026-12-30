@@ -26,6 +26,7 @@ const STATUS = {
 const PENDING = {
     'configure-global': 'Saving global instructions…',
     'reset-storage': 'Resetting stored pairings…',
+    'retry-storage': 'Retrying secure storage…',
     status: 'Checking connection…',
     connect: 'Verifying pairing…',
     enable: 'Enabling replies…',
@@ -168,6 +169,7 @@ export function MergerySettings({
     const [modelDraft, setModelDraft] = useState<{ pairingId: string; modelId: string; routerId?: string }>();
     const [pending, setPending] = useState<MergeryAction['type']>();
     const [loadError, setLoadError] = useState(false);
+    const [resetConfirmation, setResetConfirmation] = useState('');
     const [error, setError] = useState('');
     useEffect(() => {
         if (!bridge || pending) {
@@ -319,17 +321,38 @@ export function MergerySettings({
                 {view?.storageError && (
                     <div className="cyber-alert cyber-alert--warning">
                         <p role="alert">{view.storageError}</p>
+                        <button
+                            type="button"
+                            className="cyber-btn cyber-btn--sm"
+                            disabled={busy}
+                            onClick={() => {
+                                setResetConfirmation('');
+                                void send({ type: 'retry-storage' });
+                            }}
+                        >
+                            Retry secure storage
+                        </button>
                         <details>
                             <summary>Reset saved Mergery pairings</summary>
                             <p>
                                 Reset removes stored pairings and reply drafts. You’ll need to connect each agent again.
                             </p>
+                            <label>
+                                Type RESET to confirm
+                                <input
+                                    className="cyber-input"
+                                    value={resetConfirmation}
+                                    disabled={busy}
+                                    onChange={(event) => setResetConfirmation(event.currentTarget.value)}
+                                />
+                            </label>
                             <button
                                 type="button"
                                 className="cyber-btn cyber-btn--sm"
-                                disabled={busy}
+                                disabled={busy || resetConfirmation !== 'RESET'}
                                 onClick={() => {
-                                    void send({ type: 'reset-storage' });
+                                    setResetConfirmation('');
+                                    void send({ type: 'reset-storage', text: resetConfirmation });
                                 }}
                             >
                                 Delete stored Mergery pairings

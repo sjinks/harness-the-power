@@ -24,7 +24,8 @@ export interface MergeryPreferences {
 }
 
 export type MergeryAction =
-    | { type: 'status' | 'reset-storage' }
+    | { type: 'status' | 'retry-storage' }
+    | { type: 'reset-storage'; text: string }
     | { type: 'configure-global'; instructions: string }
     | { type: 'enable' | 'pause' | 'disconnect'; id: string }
     | { type: 'run' | 'publish' | 'skip'; id: string; requestId: string }

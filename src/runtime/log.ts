@@ -1,5 +1,7 @@
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
+type LogSink = (line: string) => void;
+
 let minimumLevel: LogLevel = process.env.HTP_LOG_LEVEL === 'debug' ? 'debug' : 'info';
 
 const ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
@@ -30,24 +32,30 @@ function safeStringify(value: unknown): string {
     }
 }
 
-function write(level: LogLevel, scope: string, message: string, details?: Record<string, unknown>): void {
+function write(level: LogLevel, scope: string, message: string, details: Record<string, unknown>, sink: LogSink): void {
     if (ORDER[level] < ORDER[minimumLevel]) {
         return;
     }
     const line = [`[${new Date().toISOString()}] ${level.toUpperCase().padEnd(5)} ${scope} ${message}`];
-    if (details && Object.keys(details).length > 0) {
+    if (Object.keys(details).length > 0) {
         line.push(safeStringify(details));
     }
-    process.stdout.write(`${line.join(' ')}\n`);
+    sink(`${line.join(' ')}\n`);
 }
 
-export function createLogger(scope: string, bindings: Record<string, unknown> = {}): Logger {
+export function createLogger(
+    scope: string,
+    bindings: Record<string, unknown> = {},
+    sink: LogSink = (line) => {
+        process.stdout.write(line);
+    },
+): Logger {
     return {
-        debug: (message, details) => write('debug', scope, message, { ...bindings, ...details }),
-        info: (message, details) => write('info', scope, message, { ...bindings, ...details }),
-        warn: (message, details) => write('warn', scope, message, { ...bindings, ...details }),
-        error: (message, details) => write('error', scope, message, { ...bindings, ...details }),
-        child: (next) => createLogger(scope, { ...bindings, ...next }),
+        debug: (message, details) => write('debug', scope, message, { ...bindings, ...details }, sink),
+        info: (message, details) => write('info', scope, message, { ...bindings, ...details }, sink),
+        warn: (message, details) => write('warn', scope, message, { ...bindings, ...details }, sink),
+        error: (message, details) => write('error', scope, message, { ...bindings, ...details }, sink),
+        child: (next) => createLogger(scope, { ...bindings, ...next }, sink),
     };
 }
 

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MergeryClient } from '../dist/electron/mergery.js';
+import { MergeryClient, MergeryError } from '../dist/electron/mergery.js';
 import { runMergerySession } from '../dist/runtime/mergery-session.js';
 import { MERGERY_SCRATCH_WORKSPACE } from '../dist/shared/mergery.js';
 import { observe, startRuntime } from './helpers/runtime.mjs';
@@ -38,6 +38,7 @@ async function fixture(t, { reply = async () => 'Fixture answer', ready = () => 
         post: { id: randomUUID(), author: reader.id, text: 'Review fixture', mentions: [agent.id] },
         submissions: [],
         phases: [],
+        roomReads: 0,
         send: () => globalThis.Response.json({ message: 'published' }),
     };
     t.mock.method(globalThis, 'fetch', async (_url, init) => {
@@ -46,6 +47,7 @@ async function fixture(t, { reply = async () => 'Fixture answer', ready = () => 
             case 'hello':
                 return globalThis.Response.json({ actor: agent.id, members: remote.members });
             case 'room':
+                remote.roomReads++;
                 return globalThis.Response.json({
                     members: remote.members,
                     chat: remote.post ? [remote.post] : [],
@@ -171,6 +173,73 @@ test('Mergery clears runtime-unavailable status once a pending request can poll 
     assert.equal(recovered.job.stage, 'review');
 });
 
+test('a failed Mergery run keeps its reason through successful room polls', async (t) => {
+    const reason = 'Trust the selected workspace before running Mergery assignments.';
+    const f = await fixture(t, {
+        reply: async () => {
+            throw new MergeryError(reason);
+        },
+    });
+    await f.enable();
+    await eventually(f.read, ({ job }) => job?.stage === 'review');
+    await f.client.handle({ type: 'run', id: f.id, requestId: f.remote.post.id });
+    await eventually(f.read, ({ detail }) => detail === reason);
+    const reads = f.remote.roomReads;
+    await eventually(
+        async () => f.remote.roomReads,
+        (count) => count > reads,
+    );
+    const status = await f.read();
+    assert.equal(status.job.stage, 'review');
+    assert.equal(status.state, 'listening');
+    assert.equal(status.detail, reason);
+});
+
+test('failed Mergery writes leave the current pairing polling and its approval pending', async (t) => {
+    let runs = 0;
+    const f = await fixture(t, {
+        reply: async () => {
+            runs++;
+            return 'Response';
+        },
+    });
+    await f.enable();
+    await eventually(f.read, ({ job }) => job?.stage === 'review');
+    f.storage.isAvailable = async () => false;
+    const run = { type: 'run', id: f.id, requestId: f.remote.post.id };
+    for (const action of [{ ...f.login, id: f.id, key: 'replacement' }, run]) {
+        await assert.rejects(f.client.handle(action), /credential storage is unavailable/);
+        const reads = f.remote.roomReads;
+        await eventually(
+            async () => f.remote.roomReads,
+            (count) => count > reads,
+        );
+        assert.equal((await f.read()).job.stage, 'review');
+        assert.equal(runs, 0);
+    }
+    f.storage.isAvailable = async () => true;
+    await f.client.handle(run);
+    await eventually(f.read, ({ job }) => job?.stage === 'sharing');
+    assert.equal(runs, 1);
+});
+
+test('Mergery retries a locked store without deleting its pairing', async (t) => {
+    const f = await fixture(t);
+    f.client.close();
+    f.storage.isAvailable = async () => false;
+    const recovered = f.makeClient();
+    await recovered.restore();
+    const locked = await recovered.handle({ type: 'retry-storage' });
+    assert.match(locked.storageError, /Could not restore/);
+    f.storage.isAvailable = async () => true;
+    const unlocked = await recovered.handle({ type: 'retry-storage' });
+    assert.equal(unlocked.storageError, undefined);
+    assert.deepEqual(
+        unlocked.pairings.map(({ id }) => id),
+        [f.id],
+    );
+});
+
 test('Mergery re-encrypts restored credentials and allows corrupt storage to be reset', async (t) => {
     const f = await fixture(t);
     f.client.close();
@@ -188,7 +257,9 @@ test('Mergery re-encrypts restored credentials and allows corrupt storage to be 
     const broken = f.makeClient();
     await broken.restore();
     assert.match((await broken.handle({ type: 'status' })).storageError, /Could not restore/);
-    await broken.handle({ type: 'reset-storage' });
+    await assert.rejects(broken.handle({ type: 'reset-storage' }), /Type RESET/);
+    assert.equal(await readFile(f.file, 'utf8'), 'corrupt');
+    await broken.handle({ type: 'reset-storage', text: 'RESET' });
     assert.equal((await broken.handle(f.login)).pairings.length, 1);
 });
 
@@ -415,6 +486,11 @@ test('Mergery follow-ups see saved conversation history after runtime restart', 
     const followup = await ask(key, '[mock:prompt] "purple-elm"');
     assert.equal(followup.sessionId, first.sessionId);
     assert.match(followup.text, /"purple-elm": present/u);
+    const sdk = runtime.client.getAgentController('quick').session(first.sessionId);
+    await sdk.switchMode('build');
+    const tools = await ask(key, '[mock:tools]');
+    assert.equal(tools.sessionId, first.sessionId);
+    assert.deepEqual(tools.text.split('\n').sort(), ['ask_user', 'read_memory', 'recall']);
     const isolated = await ask('2'.repeat(64), '[mock:prompt] "purple-elm"');
     assert.notEqual(isolated.sessionId, first.sessionId);
     assert.match(isolated.text, /"purple-elm": absent/u);
@@ -485,8 +561,12 @@ test('Mergery saves global instructions independently of pairings and supplies t
 });
 
 test('global Mergery instructions reach a Mergery turn and never an ordinary Harness chat', async (t) => {
-    const runtime = await startRuntime();
-    t.after(() => runtime.stop());
+    const home = await mkdtemp(join(tmpdir(), 'htp-mergery-home-'));
+    const runtime = await startRuntime({ env: { HOME: home, USERPROFILE: home } });
+    t.after(async () => {
+        await runtime.stop();
+        await rm(home, { recursive: true, force: true });
+    });
     const content = '[mock:prompt] "global-blue-heron" "pairing-cedar"';
     const res = await fetch(runtime.baseUrl + '/htp/mergery/reply', {
         method: 'POST',
