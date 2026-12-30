@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 process.env.MASTRA_SUSPENDED_RUN_TTL_MS = '25';
 const { startRuntime } = await import('../dist/runtime/runtime.js');
 
-test('a question protects its workspace even when the shared run index omits it', { timeout: 30000 }, async (t) => {
+async function fixture(t) {
     const directory = await mkdtemp(join(tmpdir(), 'htp-workspace-suspension-'));
     const path = join(directory, 'workspace');
     await mkdir(path);
@@ -41,6 +41,22 @@ test('a question protects its workspace even when the shared run index omits it'
     });
     const manager = runtime.services.workspaces;
     const workspace = await manager.open(path, { trusted: true });
+    const saveSandboxes = (dockerSandboxes) =>
+        request(`${runtime.url}/htp/settings`, {
+            method: 'PUT',
+            headers: { Authorization: 'Bearer workspace-suspension-fixture', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ dockerSandboxes }),
+        });
+    return { runtime, manager, workspace, path, saveSandboxes };
+}
+
+test('a question protects its workspace even when the shared run index omits it', { timeout: 30000 }, async (t) => {
+    const { runtime, manager, workspace, path, saveSandboxes } = await fixture(t);
+    const profileId = 'acc23837-bbc5-4101-82be-cb1788811498';
+    const profile = { id: profileId, name: 'Development', image: 'node:24-bookworm-slim', mounts: [], env: {} };
+    const originalSandboxes = { profiles: [profile], assignments: [] };
+    assert.equal((await saveSandboxes(originalSandboxes)).status, 200);
+    const assignedSandboxes = { profiles: [profile], assignments: [{ workspacePath: workspace.path, profileId }] };
     const created = await manager.createSession({ workspacePath: path, modelId: 'mock/scripted' });
     const controller = workspace.built.controller;
     const session = await controller.getSession(created.id);
@@ -77,14 +93,9 @@ test('a question protects its workspace even when the shared run index omits it'
         assert.equal(workspace.built.controller, controller);
         await assert.rejects(manager.setTrusted(path, false), { status: 409 });
         assert.equal(workspace.trusted, true);
-        const sandboxSettings = { profiles: [], assignments: [] };
-        const settingsResponse = await request(`${runtime.url}/htp/settings`, {
-            method: 'PUT',
-            headers: { Authorization: 'Bearer workspace-suspension-fixture', 'Content-Type': 'application/json' },
-            body: JSON.stringify({ dockerSandboxes: sandboxSettings }),
-        });
-        assert.equal(settingsResponse.status, 409);
-        assert.equal(runtime.services.settings.get().dockerSandboxes, undefined);
+        assert.equal((await saveSandboxes(assignedSandboxes)).status, 409);
+        assert.equal((await saveSandboxes({ profiles: [], assignments: [] })).status, 409);
+        assert.deepEqual(runtime.services.settings.get().dockerSandboxes, originalSandboxes);
         await assert.rejects(manager.createSession({ workspacePath: path, modelId: 'mock/scripted' }), {
             status: 409,
             message: /pending questions/u,
@@ -118,7 +129,51 @@ test('a question protects its workspace even when the shared run index omits it'
         assert.equal(await manager.refresh(workspace, { force: true }), true, 'a settled question permits rebuilding');
         assert.notEqual(workspace.built.controller, controller);
         assert.equal(workspace.liveSessions.size, 0);
+        assert.equal((await manager.setTrusted(path, false)).trusted, false);
+        assert.equal((await saveSandboxes(assignedSandboxes)).status, 200);
+        assert.deepEqual(runtime.services.settings.get().dockerSandboxes, assignedSandboxes);
     } finally {
         unsubscribe();
     }
 });
+
+test(
+    'an armed permission prompt protects its workspace independently of run tracking',
+    { timeout: 30000 },
+    async (t) => {
+        const { manager, workspace, path } = await fixture(t);
+        const created = await manager.createSession({
+            workspacePath: path,
+            modelId: 'mock/scripted',
+            permissions: 'manual',
+        });
+        const controller = workspace.built.controller;
+        const session = await controller.getSession(created.id);
+        assert.ok(session);
+        const approval = Promise.withResolvers();
+        const unsubscribe = session.subscribe((event) => {
+            if (event.type === 'tool_approval_required') approval.resolve();
+        });
+        const running = session.sendMessage({ content: 'Wait for approval [mock:command]' });
+        try {
+            await Promise.race([approval.promise, running]);
+            assert.equal(session.approval.isArmed(), true);
+            assert.equal(session.suspensions.hasPending(), false);
+            // Suppress the competing run signals only while checking the independent approval guard.
+            const run = t.mock.method(session.run, 'isRunning', () => false);
+            const index = t.mock.method(controller, 'listActiveThreadRuns', () => []);
+            try {
+                assert.equal(await manager.refresh(workspace, { force: true }), false);
+                assert.equal(workspace.built.controller, controller);
+            } finally {
+                run.mock.restore();
+                index.mock.restore();
+            }
+        } finally {
+            unsubscribe();
+            await session.abort();
+            await running;
+        }
+        assert.equal(await manager.refresh(workspace, { force: true }), true);
+    },
+);
