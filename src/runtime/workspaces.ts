@@ -29,6 +29,7 @@ import { DISABLED_REQUEST_TOOLS, disabledRequestTools } from './request-tools.js
 import { guardSessionStartup, steerSession } from './steering.js';
 import { goalMaxRunsFromNative, nativeGoalMaxRuns } from '../shared/execution-limits.js';
 import type { ModelRouterDecision, ModelRouterDefinition, ModelSelection } from '../shared/model-router.js';
+import type { DockerSandboxSettings } from '../shared/docker-sandboxes.js';
 import type {
     ConversationGoal,
     CreateSessionRequest,
@@ -1269,6 +1270,46 @@ export class WorkspaceManager {
         );
     }
 
+    #workspaceActivity(
+        workspace: OpenWorkspace,
+    ): 'pending question or permission prompt' | 'active session' | undefined {
+        // A suspension can outlive the shared run index. Resume arms the session before consuming the suspension.
+        let running = false;
+        for (const session of workspace.liveSessions) {
+            if (session.suspensions.hasPending() || session.approval.isArmed()) {
+                return 'pending question or permission prompt';
+            }
+            running ||= session.run.isRunning();
+        }
+        if (
+            running ||
+            this.#mutatingWorkspaces.has(workspace) ||
+            [...this.#dispatchedTurns.values()].some((entry) => entry.workspace === workspace) ||
+            workspace.built.controller.listActiveThreadRuns().some((run) => run.resourceId === workspace.resourceId)
+        ) {
+            return 'active session';
+        }
+        return undefined;
+    }
+
+    public assertSandboxSettingsCanChange(settings: DockerSandboxSettings): void {
+        const current = this.#options.settings.get().dockerSandboxes;
+        const profilesChanged = JSON.stringify(current?.profiles) !== JSON.stringify(settings.profiles);
+        for (const workspace of this.#all()) {
+            if (!workspace.path) {
+                continue;
+            }
+            const previous = current?.assignments.find((entry) => entry.workspacePath === workspace.path);
+            const next = settings.assignments.find((entry) => entry.workspacePath === workspace.path);
+            if ((profilesChanged || previous?.profileId !== next?.profileId) && this.#workspaceActivity(workspace)) {
+                throw new RouteError(
+                    'Finish active runs or answer or cancel pending questions and permission prompts before changing sandbox settings.',
+                    409,
+                );
+            }
+        }
+    }
+
     /** A deferred rebuild must not start another run with outdated customizations. */
     #requireCurrentController(workspace: OpenWorkspace, activeThreadId?: string): void {
         if (!workspace.stale) {
@@ -1283,12 +1324,12 @@ export class WorkspaceManager {
         ) {
             return;
         }
-        throw new RouteError(
-            this.#sandboxChanged(workspace)
-                ? 'Workspace sandbox settings have changed. Wait for active sessions to finish and try again.'
-                : 'Workspace customizations have changed. Wait for active sessions to finish and try again.',
-            409,
-        );
+        const changed = this.#sandboxChanged(workspace) ? 'sandbox settings' : 'customizations';
+        const nextStep =
+            this.#workspaceActivity(workspace) === 'pending question or permission prompt'
+                ? 'Answer or cancel pending questions and permission prompts, then try again.'
+                : 'Wait for active sessions to finish and try again.';
+        throw new RouteError(`Workspace ${changed} have changed. ${nextStep}`, 409);
     }
 
     async #refresh(workspace: OpenWorkspace, options: { force?: boolean }): Promise<boolean> {
@@ -1316,27 +1357,34 @@ export class WorkspaceManager {
         }
         // Mastra's run registry is shared by controllers using the same pubsub. Only this
         // workspace's resource can prevent replacing its controller.
-        if (
-            this.#mutatingWorkspaces.has(workspace) ||
-            [...this.#dispatchedTurns.values()].some((entry) => entry.workspace === workspace) ||
-            // A parked question belongs to the session even if it is absent from the shared run index.
-            // Once its answer is claimed, the session arms the resumed run before removing the suspension.
-            [...workspace.liveSessions].some(
-                (session) => session.suspensions.hasPending() || session.run.isRunning(),
-            ) ||
-            workspace.built.controller.listActiveThreadRuns().some((run) => run.resourceId === workspace.resourceId)
-        ) {
+        const activity = this.#workspaceActivity(workspace);
+        if (activity) {
             // Never interrupt a running agent; the next send or periodic refresh picks the change up.
+            if (!workspace.stale) {
+                this.#options.log.info('Deferred workspace controller rebuild', {
+                    workspacePath: workspace.path,
+                    reason: activity,
+                });
+            }
             workspace.stale = true;
             return false;
         }
         workspace.stale = true;
+        const previousGeneration = workspace.generation;
         this.#options.log.info('Rebuilding workspace controller', {
             workspacePath: workspace.path,
-            generation: workspace.generation,
+            previousGeneration,
         });
-        await this.#dispose(workspace);
-        await this.#build(workspace);
+        try {
+            await this.#dispose(workspace);
+            await this.#build(workspace);
+        } catch (error) {
+            this.#options.log.warn('Workspace controller rebuild failed', {
+                workspacePath: workspace.path,
+                previousGeneration,
+            });
+            throw error;
+        }
         runtimeEvents.emit({ type: 'customizations-changed', workspacePath: workspace.path ?? '' });
         runtimeEvents.emit({ type: 'workspaces-changed' });
         return true;
@@ -1497,6 +1545,12 @@ export class WorkspaceManager {
         const workspace = this.find(path);
         if (!workspace?.path) {
             throw new Error('Workspace is not open');
+        }
+        if (workspace.trusted && !trusted && this.#workspaceActivity(workspace)) {
+            throw new RouteError(
+                'Finish active runs or answer or cancel pending questions and permission prompts before revoking workspace trust.',
+                409,
+            );
         }
         const others = this.#options.settings.get().trustedWorkspaces.filter((entry) => entry !== workspace.path);
         this.#options.settings.update({ trustedWorkspaces: trusted ? [...others, workspace.path] : others });

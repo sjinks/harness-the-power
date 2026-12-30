@@ -21,6 +21,7 @@ import type {
     ToolListing,
 } from '../shared/protocol.js';
 import { collectFileContext } from './file-context.js';
+import { dockerSandboxSettingsSchema } from './docker-sandboxes.js';
 import { readMessageImages } from './chat-images.js';
 import { createEntry, listDirectory, readFileContent, writeFileContent } from './files.js';
 import { mutateEntry } from './file-mutations.js';
@@ -380,6 +381,10 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             const { expectedTemporaryDirectory, ...patch } = await body<
                 Partial<AppSettings> & { expectedTemporaryDirectory?: string }
             >(c);
+            const sandboxes = dockerSandboxSettingsSchema.safeParse(patch.dockerSandboxes);
+            if (sandboxes.success) {
+                services.workspaces.assertSandboxSettingsCanChange(sandboxes.data);
+            }
             return c.json(services.settings.update(patch, expectedTemporaryDirectory));
         }),
         route('/htp/a2a', 'GET', async (c) => c.json(await services.a2a.status())),
