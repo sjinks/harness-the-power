@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -291,4 +291,125 @@ test('a skipped thread request stays skipped after restart', async (t) => {
         (p) => Boolean(p.job),
     );
     assert.equal(picked.job.id, next);
+});
+
+test('Mergery uses a stable key for a General sender and separates other senders and thread assignments', async (t) => {
+    const keys = [];
+    const f = await fixture(t, {
+        reply: async (_input, _signal, _preferences, _emit, conversationKey) => {
+            keys.push(conversationKey);
+            return 'Fixture reply';
+        },
+    });
+    await f.configure({ ...preferences, autoPublish: true });
+    await f.enable();
+    const waitForSend = (count) =>
+        eventually(
+            async () => f.remote.submissions.length,
+            (size) => size === count,
+        );
+    await waitForSend(1);
+    f.remote.post = { ...f.remote.post, id: randomUUID(), text: 'General follow-up' };
+    await waitForSend(2);
+    f.remote.post = { ...f.remote.post, id: randomUUID(), author: 'member-b' };
+    await waitForSend(3);
+    f.remote.post = undefined;
+    const thread = randomUUID();
+    const threadRequest = () => {
+        const request = randomUUID();
+        f.remote.room = {
+            items: [{ request, delivery: false }],
+            work: {
+                request,
+                thread,
+                revision: 'fixture-revision',
+                delivery: false,
+                message: { text: 'Thread follow-up' },
+                detail: [],
+                context: [],
+            },
+        };
+    };
+    threadRequest();
+    await waitForSend(4);
+    threadRequest();
+    await waitForSend(5);
+    assert.ok(keys.every((key) => /^[a-f0-9]{64}$/u.test(key)));
+    assert.equal(keys[0], keys[1]);
+    assert.equal(keys[3], keys[4]);
+    assert.equal(new Set([keys[0], keys[2], keys[3]]).size, 3);
+});
+
+test('Mergery follow-ups see saved conversation history after runtime restart', async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'htp-mergery-history-'));
+    const data = join(home, 'data');
+    await mkdir(data);
+    let runtime;
+    t.after(async () => {
+        await runtime?.stop();
+        await rm(home, { recursive: true, force: true });
+    });
+    const start = () => startRuntime({ env: { HOME: home, USERPROFILE: home, HTP_DATA_DIR: data } });
+    runtime = await start();
+    async function ask(conversationKey, input) {
+        const res = await fetch(runtime.baseUrl + '/htp/mergery/reply', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ input, conversationKey, modelId: 'mock/scripted', modeId: 'ask' }),
+        });
+        assert.equal(res.status, 200);
+        const events = (await res.text()).trim().split('\n').map(JSON.parse);
+        assert.ok(
+            events.some(({ type }) => type === 'done'),
+            JSON.stringify(events),
+        );
+        return {
+            sessionId: events.find(({ type }) => type === 'session').id,
+            text: events.find(({ type }) => type === 'done').text,
+        };
+    }
+    const key = '1'.repeat(64);
+    const first = await ask(key, 'The fixture codeword is purple-elm.');
+    await runtime.stop();
+    runtime = await start();
+    const followup = await ask(key, '[mock:prompt] "purple-elm"');
+    assert.equal(followup.sessionId, first.sessionId);
+    assert.match(followup.text, /"purple-elm": present/u);
+    const isolated = await ask('2'.repeat(64), '[mock:prompt] "purple-elm"');
+    assert.notEqual(isolated.sessionId, first.sessionId);
+    assert.match(isolated.text, /"purple-elm": absent/u);
+});
+
+test('a Mergery follow-up leaves a suspended conversation parked', async () => {
+    const workspace = {
+        path: '/fixture',
+        trusted: true,
+        resourceId: 'fixture-workspace',
+        built: { controller: { queryThreads: async () => [{ id: 'fixture-session', createdAt: new Date(0) }] } },
+    };
+    const workspaces = {
+        find: () => workspace,
+        refresh: async () => undefined,
+        runStatus: async () => ({ current: { state: 'suspended' } }),
+        createSession: () => assert.fail('A follow-up should not create a replacement session'),
+        sendMessage: () => assert.fail('A follow-up should not interrupt the parked session'),
+        abortSession: () => assert.fail('A follow-up should not cancel the parked session'),
+    };
+    const stream = runMergerySession(
+        workspaces,
+        'Follow-up',
+        {
+            workspacePath: workspace.path,
+            modeId: 'ask',
+            modelId: 'mock/scripted',
+            instructions: '',
+            assignmentPrompt: '',
+            conversationKey: '3'.repeat(64),
+        },
+        new AbortController().signal,
+    );
+    const events = (await new globalThis.Response(stream).text()).trim().split('\n').map(JSON.parse);
+    assert.deepEqual(events, [
+        { type: 'error', message: 'Finish the current turn in this Mergery session before starting a follow-up.' },
+    ]);
 });

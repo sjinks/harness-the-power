@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import { z } from 'zod';
 import type { Logger } from '../runtime/log.js';
@@ -63,6 +63,7 @@ const checkpoint = z.object({
     input: z.string(),
     stage: z.enum(['review', 'working', 'input', 'sharing']),
     revision: z.string().optional(),
+    conversation: z.string().max(256).optional(),
     sessionId: z.string().optional(),
     draft: z.string().optional(),
     submissionId: z.uuid(),
@@ -106,6 +107,7 @@ const inbox = z.object({
         .object({
             request: z.uuid(),
             from: memberId.optional(),
+            thread: z.uuid().optional(),
             revision: z.string().min(1),
             delivery: z.boolean(),
             message: z.object({ text: z.string(), viaA2A: z.boolean().optional() }).loose(),
@@ -131,12 +133,13 @@ interface Pairing {
     seen?: Set<string>;
 }
 type Login = Profile['login'];
-type Job = MergeryJob & { input: string; revision?: string; submissionId: string };
+type Job = MergeryJob & { input: string; revision?: string; submissionId: string; conversation?: string };
 type Reply = (
     input: string,
     signal: AbortSignal,
     preferences: MergeryPreferences,
     progress: (event: MergeryRunEvent) => void,
+    conversationKey?: string,
 ) => Promise<string>;
 
 export class MergeryError extends Error {
@@ -637,6 +640,7 @@ export class MergeryClient {
                 await request(saved.login, { op: 'progress', phase: 'approval', request: next.id }, signal);
                 job = {
                     id: next.id,
+                    conversation: JSON.stringify(['general', next.author, next.viaA2A === true]),
                     source: 'General',
                     stage:
                         saved.preferences.autoApprove && !next.viaA2A && !next.progress?.[saved.actor]
@@ -657,6 +661,7 @@ export class MergeryClient {
                 if (retained) {
                     job = {
                         id: retained.id,
+                        conversation: JSON.stringify(['general', retained.author, retained.viaA2A === true]),
                         source: 'General',
                         stage: 'review',
                         text: retained.text,
@@ -693,6 +698,7 @@ export class MergeryClient {
                     job = {
                         id: work.request,
                         revision: work.revision,
+                        conversation: work.thread ? JSON.stringify(['thread', work.thread]) : undefined,
                         source: 'Thread',
                         stage: autoStart ? 'working' : 'review',
                         text: message.text,
@@ -764,40 +770,62 @@ export class MergeryClient {
                 }
             };
             let updates = Promise.resolve();
-            const draft = await this.reply(job.input, signal, saved.preferences, (event) => {
-                if (event.type === 'done' && event.reviewRequired) {
-                    completion.reviewRequired = true;
-                }
-                if (event.type === 'session') {
-                    job.sessionId = event.id;
-                    updates = updates.then(async () => {
-                        try {
-                            await this.#checkpoint(pairing);
-                        } catch (error) {
-                            this.#warn('Could not checkpoint Mergery session ID', error, saved.id);
-                        }
-                        await report('working');
-                    });
-                }
-                if (event.type === 'heartbeat') {
-                    updates = updates.then(async () => {
-                        try {
-                            await request(saved.login, { op: 'room', listening: true }, signal);
-                            await report(job.stage === 'input' ? 'approval' : 'working');
-                        } catch {
-                            // The next heartbeat refreshes presence after a transient connection failure.
-                        }
-                    });
-                }
-                if (event.type === 'input') {
-                    job.stage = 'input';
-                    updates = updates.then(() => report('approval'));
-                }
-                if (event.type === 'working' && job.stage === 'input') {
-                    job.stage = 'working';
-                    updates = updates.then(() => report('working'));
-                }
-            });
+            const conversationKey =
+                job.conversation &&
+                createHash('sha256')
+                    .update(
+                        JSON.stringify([
+                            saved.id,
+                            saved.actor,
+                            saved.login.space,
+                            saved.audience.map(({ id }) => id).sort((left, right) => left.localeCompare(right)),
+                            job.conversation,
+                            saved.preferences.modeId,
+                            saved.preferences.modelId,
+                            saved.preferences.routerId,
+                        ]),
+                    )
+                    .digest('hex');
+            const draft = await this.reply(
+                job.input,
+                signal,
+                saved.preferences,
+                (event) => {
+                    if (event.type === 'done' && event.reviewRequired) {
+                        completion.reviewRequired = true;
+                    }
+                    if (event.type === 'session') {
+                        job.sessionId = event.id;
+                        updates = updates.then(async () => {
+                            try {
+                                await this.#checkpoint(pairing);
+                            } catch (error) {
+                                this.#warn('Could not checkpoint Mergery session ID', error, saved.id);
+                            }
+                            await report('working');
+                        });
+                    }
+                    if (event.type === 'heartbeat') {
+                        updates = updates.then(async () => {
+                            try {
+                                await request(saved.login, { op: 'room', listening: true }, signal);
+                                await report(job.stage === 'input' ? 'approval' : 'working');
+                            } catch {
+                                // The next heartbeat refreshes presence after a transient connection failure.
+                            }
+                        });
+                    }
+                    if (event.type === 'input') {
+                        job.stage = 'input';
+                        updates = updates.then(() => report('approval'));
+                    }
+                    if (event.type === 'working' && job.stage === 'input') {
+                        job.stage = 'working';
+                        updates = updates.then(() => report('working'));
+                    }
+                },
+                conversationKey,
+            );
             signal.throwIfAborted();
             const text =
                 draft.length > MERGERY_REPLY_LIMIT
