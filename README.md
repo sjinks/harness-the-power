@@ -843,7 +843,7 @@ Open **Settings → Mergery**, enter an agent pairing key, and verify the space 
 
 Choose a workspace, a model or router, and an agent mode for each pairing. Mergery Scratch starts empty and is created on first use. **Agent → Permissions** controls session tools. The assignment prompt and private agent instructions are saved per pairing and supplied to the model.
 
-Start listening to receive direct General mentions and thread assignments. Request approval and reply approval are separate settings. Auto-approval applies to new direct requests. Delegated and recovered requests require review. Harness verifies the audience before publishing. If the audience changes, reconnect and review access.
+Start listening to receive direct General mentions and thread assignments. Follow-ups reuse the Harness conversation for the same Mergery thread. General mentions share history with earlier mentions from the same sender on that pairing. History survives restart, and changes to the audience or assigned workspace, model, or mode start a separate conversation. Request approval and reply approval are separate settings. Auto-approval applies to new direct requests. Delegated and recovered requests require review. Harness verifies the audience before publishing. If the audience changes, reconnect and review access.
 
 Open the linked Harness session to answer questions or approve tools. If a run ends without handing back a reply, use **Prepare a reply without rerunning** on the request card. Pending drafts and their session links survive restart when secure storage is available. If automatic publication fails, the draft remains available for manual review.
 

@@ -204,6 +204,10 @@ async function startInitializedRuntime(
         const payload = z
             .object({
                 input: z.string().min(1).max(200000),
+                conversationKey: z
+                    .string()
+                    .regex(/^[a-f0-9]{64}$/u)
+                    .optional(),
                 workspacePath: z.string().max(8192).default(''),
                 instructions: z.string().max(MERGERY_INSTRUCTIONS_LIMIT).default(''),
                 assignmentPrompt: z.string().max(MERGERY_INSTRUCTIONS_LIMIT).default(DEFAULT_MERGERY_ASSIGNMENT_PROMPT),
@@ -262,6 +266,7 @@ async function startInitializedRuntime(
                     assignmentPrompt: payload.data.assignmentPrompt,
                     modelId,
                     routerId,
+                    conversationKey: payload.data.conversationKey,
                 },
                 c.req.raw.signal,
                 scratch,
