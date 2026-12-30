@@ -841,7 +841,7 @@ the window restores terminal tabs with fresh shells. Commands you type run local
 
 Open **Settings → Mergery**, enter an agent pairing key, and verify the space and its readers. Enter a private space ID to connect there. VIP sign-in is available when required.
 
-Choose a workspace, a model or router, and an agent mode for each pairing. Mergery Scratch starts empty and is created on first use. **Agent → Permissions** controls session tools. The assignment prompt and private agent instructions are saved per pairing and supplied to the model.
+Choose a workspace, a model or router, and an agent mode for each pairing. Mergery Scratch starts empty and is created on first use. **Agent → Permissions** controls session tools. The assignment prompt and private agent instructions are saved per pairing and supplied to the model. Global Mergery instructions apply to every pairing, exclusively during Mergery assignments.
 
 Start listening to receive direct General mentions and thread assignments. Follow-ups reuse the Harness conversation for the same Mergery thread. General mentions share history with earlier mentions from the same sender on that pairing. History survives restart, and changes to the audience or assigned workspace, model, or mode start a separate conversation. Request approval and reply approval are separate settings. Auto-approval applies to new direct requests. Delegated and recovered requests require review. Harness verifies the audience before publishing. If the audience changes, reconnect and review access.
 

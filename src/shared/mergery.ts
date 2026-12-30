@@ -25,6 +25,7 @@ export interface MergeryPreferences {
 
 export type MergeryAction =
     | { type: 'status' | 'reset-storage' }
+    | { type: 'configure-global'; instructions: string }
     | { type: 'enable' | 'pause' | 'disconnect'; id: string }
     | { type: 'run' | 'publish' | 'skip'; id: string; requestId: string }
     | { type: 'prepare-reply'; id: string; requestId: string; text: string }
@@ -58,6 +59,7 @@ export interface MergeryStatus extends MergeryPreferences {
 }
 
 export interface MergerySettingsView {
+    globalInstructions: string;
     pairings: MergeryStatus[];
     storageError?: string;
 }
