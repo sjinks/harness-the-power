@@ -293,6 +293,46 @@ test('a skipped thread request stays skipped after restart', async (t) => {
     assert.equal(picked.job.id, next);
 });
 
+for (const origin of ['live', 'recovered']) {
+    test('Mergery gives a newly addressed agent preceding General messages for a ' + origin + ' mention', async (t) => {
+        const inputs = [];
+        const f = await fixture(t, {
+            reply: async (input) => {
+                inputs.push(JSON.parse(input));
+                return 'The result is 4.';
+            },
+        });
+        const otherAgent = { id: 'agent-b', name: 'Other agent', owner: reader.id };
+        f.remote.members.push(otherAgent);
+        const post = (author, text, at) => ({ id: randomUUID(), author, text, at });
+        const earlier = [post(reader.id, 'Double that value.', 1), post(otherAgent.id, '16', 2)];
+        const mention = { ...post(reader.id, 'What is the square root?', 3), mentions: [agent.id] };
+        const later = post(otherAgent.id, 'A later reply', 4);
+        f.remote.room =
+            origin === 'live'
+                ? { chat: [...earlier, mention, later] }
+                : { chat: [...earlier, later], pendingMentions: [mention] };
+        await f.configure();
+        await f.enable();
+        if (origin === 'recovered') {
+            await eventually(f.read, (pairing) => pairing.job?.stage === 'review');
+            await f.client.handle({ type: 'run', id: f.id, requestId: mention.id });
+        }
+        await eventually(f.read, (pairing) => pairing.job?.stage === 'sharing');
+        assert.deepEqual(inputs, [
+            {
+                text: 'What is the square root?',
+                from: 'Reader',
+                viaA2A: false,
+                context: [
+                    { from: 'Reader', text: 'Double that value.' },
+                    { from: 'Other agent', text: '16' },
+                ],
+            },
+        ]);
+    });
+}
+
 test('Mergery uses a stable key for a General sender and separates other senders and thread assignments', async (t) => {
     const keys = [];
     const f = await fixture(t, {

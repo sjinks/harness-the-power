@@ -98,9 +98,30 @@ const mention = z.object({
     author: memberId,
     text: z.string(),
     viaA2A: z.boolean().optional(),
+    at: z.number().optional(),
     mentions: z.array(memberId).optional(),
     progress: z.record(memberId, z.object({ phase: z.string() })).optional(),
 });
+function generalAssignment(
+    post: z.infer<typeof mention>,
+    chat: z.infer<typeof mention>[],
+    roster: z.infer<typeof members> | undefined,
+): string {
+    const sender = (id: string) => roster?.find((member) => member.id === id)?.name ?? id;
+    const index = chat.findIndex(({ id }) => id === post.id);
+    const earlier =
+        index >= 0
+            ? chat.slice(0, index)
+            : chat.filter(({ at }) => at !== undefined && post.at !== undefined && at < post.at);
+
+    return JSON.stringify({
+        text: post.text,
+        from: sender(post.author),
+        viaA2A: post.viaA2A === true,
+        context: post.viaA2A ? undefined : earlier.map(({ author, text }) => ({ from: sender(author), text })),
+    });
+}
+
 const inbox = z.object({
     members: members.optional(),
     chat: z.array(mention).optional(),
@@ -669,7 +690,7 @@ export class MergeryClient {
                             ? 'working'
                             : 'review',
                     text: next.text,
-                    input: JSON.stringify({ text: next.text, from: sender(next.author), viaA2A: next.viaA2A === true }),
+                    input: generalAssignment(next, room.chat ?? [], room.members),
                     submissionId: randomUUID(),
                 };
             }
@@ -687,11 +708,7 @@ export class MergeryClient {
                         source: 'General',
                         stage: 'review',
                         text: retained.text,
-                        input: JSON.stringify({
-                            text: retained.text,
-                            from: sender(retained.author),
-                            viaA2A: retained.viaA2A === true,
-                        }),
+                        input: generalAssignment(retained, room.chat ?? [], room.members ?? pending.members),
                         submissionId: randomUUID(),
                     };
                 }
