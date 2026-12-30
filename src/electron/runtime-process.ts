@@ -103,14 +103,22 @@ export class RuntimeHost {
         }
     }
 
+    public writeLog(line: string | Buffer): void {
+        if (!this.#log) {
+            mkdirSync(dirname(this.#logFile), { recursive: true });
+            this.#log = createWriteStream(this.#logFile, { flags: 'a' });
+            this.#log.on('error', () => this.#logger.warn('Could not write the runtime log'));
+        }
+        if (!this.#log.writableEnded) {
+            this.#log.write(line);
+        }
+    }
+
     #spawn(): void {
         const token = randomBytes(24).toString('hex');
         this.#generation += 1;
         const generation = this.#generation;
-        mkdirSync(dirname(this.#logFile), { recursive: true });
-        this.#log ??= createWriteStream(this.#logFile, { flags: 'a' });
-        const log = this.#log;
-        log.write(`\n===== runtime start ${new Date().toISOString()} =====\n`);
+        this.writeLog(`\n===== runtime start ${new Date().toISOString()} =====\n`);
         this.#logger.info('Starting runtime', { generation });
         const env: NodeJS.ProcessEnv = { ...this.#env, HTP_TOKEN: token, HTP_PORT: '0' };
         // A utility process inherits flags meant for the main process otherwise.
@@ -122,8 +130,9 @@ export class RuntimeHost {
         });
         this.#child = child;
         this.#emit({ type: this.#restarts > 0 ? 'restarting' : 'starting', reason: 'restart' });
+        const log = this.#log;
         const pipe = (chunk: Buffer | string): void => {
-            if (!log.writableEnded) {
+            if (log && !log.writableEnded) {
                 log.write(chunk);
             }
         };

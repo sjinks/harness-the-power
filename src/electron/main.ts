@@ -554,7 +554,7 @@ async function startApp(): Promise<void> {
         (keys) => runtime.setProviderKeys(keys),
     );
 
-    const mergeryLog = createLogger('mergery');
+    const mergeryLog = createLogger('mergery', {}, (line) => runtime.writeLog(line));
     const mergery = new MergeryClient(
         join(app.getPath('userData'), 'mergery.enc'),
         protectedStorage,

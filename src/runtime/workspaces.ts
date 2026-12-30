@@ -2495,6 +2495,47 @@ export class WorkspaceManager {
         }
     }
 
+    async #applyMergeryPolicy(
+        workspace: OpenWorkspace,
+        session: Session,
+        { modeId, modelId, routerId }: { modeId: string; modelId: string; routerId?: string },
+    ): Promise<void> {
+        const mode = workspace.built.modes.find(({ id }) => id === modeId);
+        if (!mode) {
+            throw new RouteError('The configured Mergery agent mode is unavailable.', 400);
+        }
+        if (session.mode.get() !== modeId) {
+            await session.mode.switch({ modeId });
+        }
+        const previous = selectionValue(await session.thread.getSetting({ key: MODEL_SELECTION }));
+        if (routerId) {
+            const router = WorkspaceManager.#selectedRouter(workspace, routerId);
+            if (previous?.kind !== 'router' || previous.routerId !== routerId) {
+                await session.thread.deleteSetting({ key: ROUTER_DECISION });
+                await session.thread.setSetting({ key: MODEL_SELECTION, value: { kind: 'router', routerId } });
+                await session.thread.setSetting({ key: REASONING_SETTING, value: null });
+            }
+            await session.thread.setSetting({ key: ROUTER_SNAPSHOT, value: router });
+        } else {
+            const configuredModel =
+                (modelId ? undefined : mode.defaultModelId) ?? this.#sessionModel(modelId || undefined);
+            if (session.model.get() !== configuredModel) {
+                await session.model.switch(configuredModel);
+                await session.thread.setSetting({ key: REASONING_SETTING, value: null });
+            }
+            if (previous?.kind === 'router') {
+                await session.thread.deleteSetting({ key: ROUTER_DECISION });
+                await session.thread.deleteSetting({ key: ROUTER_SNAPSHOT });
+            }
+            if (modelId) {
+                await session.thread.setSetting({ key: MODEL_SELECTION, value: { kind: 'model', modelId } });
+            } else if (previous) {
+                await session.thread.deleteSetting({ key: MODEL_SELECTION });
+            }
+        }
+        await session.state.set({ permissionRules: permissionRulesFor(this.#options.settings.get().permissionPreset) });
+    }
+
     public async sendMessage(
         workspacePath: string | undefined,
         threadId: string,
@@ -2507,6 +2548,7 @@ export class WorkspaceManager {
         interactive = false,
         disabledTools?: readonly string[],
         images?: ChatImage[],
+        mergeryPolicy?: { modeId: string; modelId: string; routerId?: string },
     ): Promise<void> {
         if (this.#conversationCommands.has(threadId)) {
             throw new RouteError('Wait for the current conversation command to finish.', 409);
@@ -2535,6 +2577,15 @@ export class WorkspaceManager {
                     const session = await WorkspaceManager.resume(workspace, threadId);
                     if (!session) {
                         throw new RouteError('Session not found', 404);
+                    }
+                    if (mergeryPolicy) {
+                        if (this.#hasActiveTurn(session, threadId)) {
+                            throw new RouteError(
+                                'Finish the current turn in this Mergery session before starting a follow-up.',
+                                409,
+                            );
+                        }
+                        await this.#applyMergeryPolicy(workspace, session, mergeryPolicy);
                     }
                     const requestContext =
                         interactive || disabledTools?.length ? new RequestContext<unknown>() : undefined;
