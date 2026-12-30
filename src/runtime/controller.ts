@@ -60,6 +60,7 @@ import { ExecutionProgressProcessor, GOAL_MAX_RUNS, NATIVE_EXECUTION_MAX_STEPS }
 import { GoalProgress, GoalProgressProcessor } from './goal-progress.js';
 import { CompletionEvidence } from './completion-evidence.js';
 import type { CompactionMemory } from './compaction.js';
+import { mergerySessionPrompt } from './mergery-session.js';
 import type { ModelCapabilitiesStore } from './model-capabilities.js';
 import { createCodeModeTools } from './code-mode.js';
 import { readAgentInstructions } from './customizations/agents.js';
@@ -1156,7 +1157,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const personality = promptSettings?.personalityId
                 ? customizations.personalities.find(({ info }) => info.id === promptSettings.personalityId)
                 : undefined;
-            return buildAgentPrompt({
+            const basePrompt = buildAgentPrompt({
                 instructions: renderInstructionContext(customizations.instructions),
                 toolGuidance: guidance,
                 gitCoAuthor: inputs.gitCoAuthor(),
@@ -1166,6 +1167,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 disabledSections,
                 sectionText,
             });
+            const mergeryPrompt = mergerySessionPrompt(sessionId);
+            return mergeryPrompt ? [basePrompt, mergeryPrompt].join('\n\n') : basePrompt;
         },
         workspace: undefined,
         skills: userSkillDirs,

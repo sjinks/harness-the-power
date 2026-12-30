@@ -33,6 +33,7 @@ import {
 import { loadTheme, saveTheme } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
+import { MergerySettings } from './MergerySettings';
 import { A2aSettings } from './A2aSettings';
 import { ChatGptSettings } from './ChatGptSettings';
 import { DockerSandboxSettings } from './DockerSandboxSettings';
@@ -86,6 +87,7 @@ const SETTINGS_TABS = [
     { id: 'models', label: 'Models' },
     { id: 'telegram', label: 'Telegram' },
     { id: 'a2a', label: 'A2A' },
+    { id: 'mergery', label: 'Mergery' },
     { id: 'workspace', label: 'Workspace & data' },
     { id: 'sandboxes', label: 'Sandboxes' },
     { id: 'interface', label: 'Interface' },
@@ -1374,6 +1376,16 @@ export function SettingsView({ app }: { readonly app: AppController }): React.Re
             </SettingsPanel>
             <SettingsPanel id={`${tabsId}-a2a`} active={activeTab === 'a2a'}>
                 {state.runtime && activeTab === 'a2a' && <A2aSettings app={app} workspaces={state.workspaces} />}
+            </SettingsPanel>
+            <SettingsPanel id={`${tabsId}-mergery`} active={activeTab === 'mergery'}>
+                {activeTab === 'mergery' && (
+                    <MergerySettings
+                        app={app}
+                        workspaces={state.workspaces}
+                        models={state.models}
+                        routers={state.modelRouters}
+                    />
+                )}
             </SettingsPanel>
             <SettingsPanel id={`${tabsId}-workspace`} active={activeTab === 'workspace'}>
                 <Section title="External folders">

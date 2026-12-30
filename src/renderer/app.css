@@ -3018,6 +3018,112 @@ button {
     background: var(--htp-panel-deep);
 }
 
+.htp-mergery-settings {
+    display: grid;
+    max-inline-size: 42rem;
+    gap: var(--space-md);
+    overflow-wrap: anywhere;
+}
+
+.htp-mergery-card {
+    display: grid;
+    gap: var(--space-md);
+    padding: var(--space-md);
+    border: 1px solid var(--htp-line);
+    border-radius: var(--radius-sm);
+    background: var(--htp-panel);
+}
+
+.htp-mergery-card :is(h3, p, dl, dd) {
+    margin: 0;
+}
+
+.htp-mergery-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: start;
+    justify-content: space-between;
+    gap: var(--space-xs);
+}
+
+.htp-mergery-heading h3 {
+    margin-block-end: var(--space-2xs);
+}
+
+.htp-mergery-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    gap: var(--space-sm);
+}
+
+.htp-mergery-add {
+    align-self: end;
+}
+
+.htp-mergery-form {
+    display: grid;
+    min-inline-size: 0;
+    gap: var(--space-md);
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.htp-mergery-fields label,
+.htp-mergery-model,
+.htp-mergery-instructions {
+    display: grid;
+    gap: var(--space-2xs);
+    min-inline-size: 0;
+}
+
+.htp-mergery-fields :is(input, select) {
+    inline-size: 100%;
+    min-inline-size: 0;
+}
+
+.htp-mergery-instructions textarea {
+    inline-size: 100%;
+    min-block-size: 6rem;
+    resize: vertical;
+}
+
+.htp-mergery-vip {
+    padding-block: var(--space-xs);
+    border-block: 1px solid var(--htp-line);
+}
+
+.htp-mergery-vip summary {
+    cursor: pointer;
+}
+
+.htp-mergery-vip[open] summary {
+    margin-block-end: var(--space-sm);
+}
+
+.htp-mergery-message {
+    white-space: pre-wrap;
+    max-block-size: 16rem;
+    overflow: auto;
+    user-select: text;
+}
+
+.htp-mergery-readers ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2xs);
+    margin: var(--space-2xs) 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.htp-mergery-readers li {
+    padding: var(--space-2xs) var(--space-xs);
+    border: 1px solid var(--htp-line);
+    border-radius: var(--radius-sm);
+    font-size: var(--text-sm);
+}
+
 .htp-telegram-reply {
     white-space: pre-wrap;
     overflow-wrap: anywhere;

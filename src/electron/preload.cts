@@ -2,6 +2,8 @@ import type { IpcRendererEvent } from 'electron';
 import type { BrowserEvent, BrowserRequest, BrowserState } from '../shared/browser.js';
 import type { ProviderKeyRequest, TerminalEvent, TerminalRequest } from '../shared/bridge.js';
 
+import type { MergeryAction } from '../shared/mergery.js';
+
 const { contextBridge, ipcRenderer } = require('electron') as typeof import('electron');
 
 function subscribe(channel: string, handler: (payload: unknown) => void): () => void {
@@ -27,6 +29,7 @@ contextBridge.exposeInMainWorld('htp', {
     onRuntime: (handler: (state: unknown) => void): (() => void) => subscribe('htp:runtime', handler),
     chatGpt: (action: string, id?: string): Promise<unknown> => ipcRenderer.invoke('htp:chatgpt', action, id),
     onChatGptChanged: (handler: () => void): (() => void) => subscribe('htp:chatgpt-changed', handler),
+    mergery: (request: MergeryAction): Promise<unknown> => ipcRenderer.invoke('htp:mergery', request),
     providerKeys: (request: ProviderKeyRequest): Promise<unknown> => ipcRenderer.invoke('htp:provider-keys', request),
     browser: (request: BrowserRequest): Promise<BrowserState | undefined> => ipcRenderer.invoke('htp:browser', request),
     onBrowser: (handler: (event: BrowserEvent) => void): (() => void) =>

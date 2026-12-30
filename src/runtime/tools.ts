@@ -4,6 +4,7 @@ import { EXTERNAL_FILE_TOOL } from '../shared/external-file-tools.js';
 import type { PermissionPreset } from '../shared/protocol.js';
 import { REQUEST_AGENT_HANDOFF } from '../shared/handoff.js';
 import { MCP_SKILL_TOOL } from '../shared/mcp-skills.js';
+import { recordMergeryBackgroundExit } from './mergery-session.js';
 
 export const EXPLORER_SUBAGENT_ID = 'explore';
 export const GENERIC_SUBAGENT_ID = 'generic';
@@ -155,6 +156,7 @@ export function workspaceToolsConfig(): WorkspaceToolsConfig {
         config[canonical] = {
             ...config[canonical],
             name,
+            ...(name === TOOL.executeCommand ? { backgroundProcesses: { onExit: recordMergeryBackgroundExit } } : {}),
             ...(OUTPUT_LIMITED_TOOLS.has(name) ? { maxOutputTokens: WORKSPACE_PREVIEW_TOKENS } : {}),
         };
     }
