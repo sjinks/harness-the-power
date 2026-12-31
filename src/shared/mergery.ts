@@ -26,6 +26,8 @@ export interface MergeryPreferences {
 export type MergeryAction =
     | { type: 'status' | 'retry-storage' }
     | { type: 'reset-storage'; text: string }
+    | { type: 'review-audiences' }
+    | { type: 'confirm-audiences'; token: string }
     | { type: 'configure-global'; instructions: string }
     | { type: 'enable' | 'pause' | 'disconnect'; id: string }
     | { type: 'run' | 'publish' | 'skip'; id: string; requestId: string }
@@ -63,4 +65,9 @@ export interface MergerySettingsView {
     globalInstructions: string;
     pairings: MergeryStatus[];
     storageError?: string;
+    audienceReview?: {
+        token: string;
+        changes: { id: string; agent: string; space: string; before: string[]; after: string[] }[];
+        unavailable: { id: string; agent: string; space: string; reason: string }[];
+    };
 }

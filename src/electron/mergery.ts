@@ -240,7 +240,7 @@ function identity(login: Login, value: unknown) {
 
 function matchAudience(saved: Profile, current: ReturnType<typeof identity>) {
     if (saved.actor !== current.actor || JSON.stringify(saved.audience) !== JSON.stringify(current.audience)) {
-        throw new MergeryError('The pairing or audience changed. Reconnect and review access.', 409);
+        throw new MergeryError('The pairing or audience changed. Review reader changes in Mergery settings.', 409);
     }
 }
 
@@ -289,6 +289,10 @@ export class MergeryClient {
     #globalInstructions = '';
     #storageError?: string;
     #closed = false;
+    #audienceReview?: {
+        token: string;
+        entries: { saved: Profile; current: ReturnType<typeof identity> }[];
+    };
 
     public constructor(
         private readonly path: string,
@@ -438,6 +442,95 @@ export class MergeryClient {
         });
     }
 
+    async #reviewAudiences(): Promise<MergerySettingsView> {
+        this.#audienceReview = undefined;
+        const entries: { saved: Profile; current: ReturnType<typeof identity> }[] = [];
+        const unavailable: NonNullable<MergerySettingsView['audienceReview']>['unavailable'] = [];
+        for (const { profile: saved } of this.#pairings.values()) {
+            const { id, agent, space } = saved;
+            try {
+                const current = identity(saved.login, await request(saved.login, { op: 'hello' }));
+                if (saved.actor !== current.actor) {
+                    unavailable.push({
+                        id,
+                        agent,
+                        space,
+                        reason: 'The agent identity changed. Reconnect this pairing.',
+                    });
+                } else if (JSON.stringify(saved.audience) !== JSON.stringify(current.audience)) {
+                    entries.push({ saved, current });
+                }
+            } catch (error) {
+                this.#warn('Could not review Mergery readers', error, id);
+                unavailable.push({ id, agent, space, reason: 'Could not verify access with the saved pairing.' });
+            }
+        }
+        const token = randomUUID();
+        this.#audienceReview = { token, entries };
+        return {
+            ...this.#view(),
+            audienceReview: {
+                token,
+                changes: entries.map(({ saved, current }) => ({
+                    id: saved.id,
+                    agent: saved.agent,
+                    space: saved.space,
+                    before: saved.audience.map(({ name }) => name),
+                    after: current.audience.map(({ name }) => name),
+                })),
+                unavailable,
+            },
+        };
+    }
+
+    async #confirmAudiences(token: unknown): Promise<MergerySettingsView> {
+        const review = this.#audienceReview;
+        if (!review || review.token !== token || !review.entries.length) {
+            throw new Error('Check reader changes again before confirming.');
+        }
+        this.#audienceReview = undefined;
+        const updates = await Promise.all(
+            review.entries.map(async ({ saved, current }) => {
+                const pairing = this.#pairings.get(saved.id);
+                if (pairing?.profile !== saved) {
+                    throw new Error('The pairings changed. Check reader changes again.');
+                }
+                const fresh = identity(saved.login, await request(saved.login, { op: 'hello' }));
+                if (
+                    fresh.actor !== saved.actor ||
+                    JSON.stringify(fresh.audience) !== JSON.stringify(current.audience)
+                ) {
+                    throw new Error('The readers changed again. Check reader changes before confirming.');
+                }
+                return { pairing, next: { ...saved, ...fresh } };
+            }),
+        );
+        if (updates.some(({ pairing }) => pairing.job?.stage === 'working' || pairing.job?.stage === 'input')) {
+            throw new Error('Wait for the affected assignments to finish or pause their pairings before confirming.');
+        }
+        await Promise.all(updates.map(({ pairing }) => stopPairing(pairing)));
+        try {
+            await this.#write((profiles) => {
+                for (const { next } of updates) {
+                    const previous = profiles.get(next.id);
+                    profiles.set(next.id, { ...next, job: previous?.job, seen: previous?.seen });
+                }
+            });
+            for (const { pairing, next } of updates) {
+                Object.assign(pairing, {
+                    profile: next,
+                    state: next.enabled ? 'listening' : 'paused',
+                    detail: undefined,
+                });
+            }
+        } finally {
+            for (const { pairing } of updates) {
+                this.#schedule(pairing, 0);
+            }
+        }
+        return this.#view();
+    }
+
     public handle(input: unknown): Promise<MergerySettingsView> {
         return this.#serialize(async () => {
             const action = input as {
@@ -447,7 +540,14 @@ export class MergeryClient {
                 instructions?: unknown;
                 requestId?: unknown;
                 text?: unknown;
+                token?: unknown;
             } | null;
+            if (action?.type === 'review-audiences') {
+                return this.#reviewAudiences();
+            }
+            if (action?.type === 'confirm-audiences') {
+                return this.#confirmAudiences(action.token);
+            }
             if (action?.type === 'retry-storage' && this.#storageError) {
                 await this.#restore();
                 return this.#view();

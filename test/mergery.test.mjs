@@ -45,7 +45,10 @@ async function fixture(t, { reply = async () => 'Fixture answer', ready = () => 
         const action = JSON.parse(init.body);
         switch (action.op) {
             case 'hello':
-                return globalThis.Response.json({ actor: agent.id, members: remote.members });
+                return globalThis.Response.json({
+                    actor: remote.actors?.[init.headers['X-Mergery-Key']] ?? agent.id,
+                    members: remote.members,
+                });
             case 'room':
                 remote.roomReads++;
                 return globalThis.Response.json({
@@ -268,6 +271,56 @@ test('a confirmed Mergery publication retries only its local checkpoint', async 
     await restored.restore();
     const [{ job }] = (await restored.handle({ type: 'status' })).pairings;
     assert.equal(job, undefined);
+});
+
+test('Mergery refreshes both saved pairings only after reviewing the current readers', async (t) => {
+    const f = await fixture(t);
+    const secondAgent = { ...agent, id: 'agent-b', name: 'Second agent' };
+    f.remote.members.push(secondAgent);
+    f.remote.actors = { 'second-key': secondAgent.id };
+    const secondId = (await f.client.handle({ ...f.login, key: 'second-key' })).pairings[1].id;
+    await f.enable();
+    await eventually(f.read, ({ job }) => job?.stage === 'review');
+    const requestId = f.remote.post.id;
+    await f.client.handle({ type: 'prepare-reply', id: f.id, requestId, text: 'Keep this draft' });
+    const newReader = { id: 'new-reader', name: 'New reader' };
+    f.remote.members.push(newReader);
+    const check = () => f.client.handle({ type: 'review-audiences' });
+    const confirm = ({ token }) => f.client.handle({ type: 'confirm-audiences', token });
+    const preview = await check();
+    assert.deepEqual(
+        preview.audienceReview.changes.map(({ id, after }) => ({ id, after })),
+        [
+            { id: f.id, after: ['Reader', 'New reader'] },
+            { id: secondId, after: ['Reader', 'New reader'] },
+        ],
+    );
+    assert.deepEqual((await f.read()).readers, ['Reader']);
+    f.remote.members.push({ id: 'later-reader', name: 'Later reader' });
+    await assert.rejects(confirm(preview.audienceReview), /readers changed again/);
+    assert.deepEqual((await f.read()).readers, ['Reader']);
+    const updated = await confirm((await check()).audienceReview);
+    assert.deepEqual(
+        updated.pairings.map(({ readers }) => readers),
+        [
+            ['Reader', 'New reader', 'Later reader'],
+            ['Reader', 'New reader', 'Later reader'],
+        ],
+    );
+    assert.deepEqual(
+        updated.pairings.map(({ enabled }) => enabled),
+        [true, false],
+    );
+    assert.equal(updated.pairings[0].job.draft, 'Keep this draft');
+    assert.equal(f.remote.submissions.length, 0);
+    f.client.close();
+    const restored = f.makeClient();
+    await restored.restore();
+    const restoredPairings = (await restored.handle({ type: 'status' })).pairings;
+    assert.deepEqual(
+        restoredPairings.map(({ readers }) => readers),
+        updated.pairings.map(({ readers }) => readers),
+    );
 });
 
 test('Mergery retries a locked store without deleting its pairing', async (t) => {
