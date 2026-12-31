@@ -683,8 +683,7 @@ export class A2aService {
                         this.#watch(task, workspace, live, generation);
                     },
                 },
-                false,
-                true,
+                { routeUserTurn: true },
             );
             await this.#writes.get(task.id);
         } catch (error) {

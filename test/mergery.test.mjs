@@ -193,6 +193,7 @@ test('a failed Mergery run keeps its reason through successful room polls', asyn
     assert.equal(status.job.stage, 'review');
     assert.equal(status.state, 'listening');
     assert.equal(status.detail, reason);
+    assert.deepEqual(f.remote.phases.slice(-2), ['working', 'approval']);
 });
 
 test('failed Mergery writes leave the current pairing polling and its approval pending', async (t) => {
@@ -221,6 +222,52 @@ test('failed Mergery writes leave the current pairing polling and its approval p
     await f.client.handle(run);
     await eventually(f.read, ({ job }) => job?.stage === 'sharing');
     assert.equal(runs, 1);
+});
+
+for (const type of ['publish', 'skip']) {
+    test('Mergery ' + type + ' waits for secure storage before changing the remote request', async (t) => {
+        const f = await fixture(t);
+        await f.enable();
+        await eventually(f.read, ({ job }) => job?.stage === 'review');
+        const requestId = f.remote.post.id;
+        if (type === 'publish') {
+            await f.client.handle({ type: 'prepare-reply', id: f.id, requestId, text: 'Reply fixture' });
+        }
+        f.storage.isAvailable = async () => false;
+        const action = { type, id: f.id, requestId };
+        await assert.rejects(f.client.handle(action), /credential storage is unavailable/);
+        assert.equal((await f.read()).job.id, requestId);
+        assert.deepEqual(f.remote.submissions, []);
+        assert.equal(f.remote.phases.includes('closed'), false);
+        f.storage.isAvailable = async () => true;
+        await f.client.handle(action);
+        assert.equal((await f.read()).job, undefined);
+        assert.equal(f.remote.submissions.length, type === 'publish' ? 1 : 0);
+        assert.equal(f.remote.phases.includes('closed'), type === 'skip');
+    });
+}
+
+test('a confirmed Mergery publication retries only its local checkpoint', async (t) => {
+    const f = await fixture(t);
+    await f.enable();
+    await eventually(f.read, ({ job }) => job?.stage === 'review');
+    const requestId = f.remote.post.id;
+    await f.client.handle({ type: 'prepare-reply', id: f.id, requestId, text: 'Reply fixture' });
+    f.remote.send = () => {
+        f.storage.isAvailable = async () => false;
+        return globalThis.Response.json({ message: 'published' });
+    };
+    await f.client.handle({ type: 'publish', id: f.id, requestId });
+    assert.equal((await f.read()).job, undefined);
+    assert.match((await f.read()).detail, /Request completed/);
+    f.storage.isAvailable = async () => true;
+    await eventually(f.read, ({ detail }) => detail === undefined);
+    assert.equal(f.remote.submissions.length, 1);
+    f.client.close();
+    const restored = f.makeClient();
+    await restored.restore();
+    const [{ job }] = (await restored.handle({ type: 'status' })).pairings;
+    assert.equal(job, undefined);
 });
 
 test('Mergery retries a locked store without deleting its pairing', async (t) => {
@@ -265,7 +312,7 @@ test('Mergery re-encrypts restored credentials and allows corrupt storage to be 
 
 test('the Mergery runtime authenticates requests and rejects a redirected Scratch directory', async (t) => {
     const home = await mkdtemp(join(tmpdir(), 'htp-mergery-home-'));
-    const runtime = await startRuntime({ env: { HOME: home, USERPROFILE: home } });
+    const runtime = await startRuntime({ env: { HOME: home, USERPROFILE: home, COPILOT_HOME: join(home, 'copilot') } });
     t.after(async () => {
         await runtime.stop();
         await rm(home, { recursive: true, force: true });
@@ -460,7 +507,10 @@ test('Mergery follow-ups see saved conversation history after runtime restart', 
         await runtime?.stop();
         await rm(home, { recursive: true, force: true });
     });
-    const start = () => startRuntime({ env: { HOME: home, USERPROFILE: home, HTP_DATA_DIR: data } });
+    const start = () =>
+        startRuntime({
+            env: { HOME: home, USERPROFILE: home, COPILOT_HOME: join(home, 'copilot'), HTP_DATA_DIR: data },
+        });
     runtime = await start();
     async function ask(conversationKey, input) {
         const res = await fetch(runtime.baseUrl + '/htp/mergery/reply', {
@@ -562,7 +612,7 @@ test('Mergery saves global instructions independently of pairings and supplies t
 
 test('global Mergery instructions reach a Mergery turn and never an ordinary Harness chat', async (t) => {
     const home = await mkdtemp(join(tmpdir(), 'htp-mergery-home-'));
-    const runtime = await startRuntime({ env: { HOME: home, USERPROFILE: home } });
+    const runtime = await startRuntime({ env: { HOME: home, USERPROFILE: home, COPILOT_HOME: join(home, 'copilot') } });
     t.after(async () => {
         await runtime.stop();
         await rm(home, { recursive: true, force: true });

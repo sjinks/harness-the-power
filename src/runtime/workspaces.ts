@@ -2235,7 +2235,7 @@ export class WorkspaceManager {
             current = await agent.getObjective(options);
         }
         if (prompt) {
-            await this.sendMessage(workspace.path, threadId, prompt, undefined, false, false);
+            await this.sendMessage(workspace.path, threadId, prompt, undefined, { routeUserTurn: false });
         }
         if (!current) {
             return null;
@@ -2541,15 +2541,27 @@ export class WorkspaceManager {
         threadId: string,
         input: string | HandoffDecision,
         beforeSend?: ((session: Session) => void | Promise<void>) | SessionDispatchGuard,
-        steer = false,
-        routeUserTurn = typeof beforeSend !== 'function',
-        queue = false,
-        queuedMessageId?: string,
-        interactive = false,
-        disabledTools?: readonly string[],
-        images?: ChatImage[],
-        mergeryPolicy?: { modeId: string; modelId: string; routerId?: string },
+        options: {
+            steer?: boolean;
+            routeUserTurn?: boolean;
+            queue?: boolean;
+            queuedMessageId?: string;
+            interactive?: boolean;
+            disabledTools?: readonly string[];
+            images?: ChatImage[];
+            mergeryPolicy?: { modeId: string; modelId: string; routerId?: string };
+        } = {},
     ): Promise<void> {
+        const {
+            steer = false,
+            routeUserTurn = typeof beforeSend !== 'function',
+            queue = false,
+            queuedMessageId,
+            interactive = false,
+            disabledTools,
+            images,
+            mergeryPolicy,
+        } = options;
         if (this.#conversationCommands.has(threadId)) {
             throw new RouteError('Wait for the current conversation command to finish.', 409);
         }
