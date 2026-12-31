@@ -153,6 +153,7 @@ interface Pairing {
     state: MergeryStatus['state'];
     detail?: string;
     runFailure?: string;
+    completionPending?: boolean;
     timer?: NodeJS.Timeout;
     controller?: AbortController;
     worker?: Promise<void>;
@@ -566,10 +567,12 @@ export class MergeryClient {
                     if (job.stage !== 'review' && job.stage !== 'sharing') {
                         throw new Error('Pause the pairing to stop a running request.');
                     }
+                    if (action.type === 'publish' && (job.stage !== 'sharing' || !job.draft)) {
+                        throw new Error('There is no reply to publish.');
+                    }
+                    // Verify the pending request and its submission ID are durable before changing Mergery.
+                    await this.#checkpoint(pairing);
                     if (action.type === 'publish') {
-                        if (job.stage !== 'sharing' || !job.draft) {
-                            throw new Error('There is no reply to publish.');
-                        }
                         await publishReply(saved, job);
                     } else if (job.source === 'General' || job.draft) {
                         await request(saved.login, {
@@ -579,12 +582,7 @@ export class MergeryClient {
                             revision: job.revision,
                         });
                     }
-                    pairing.seen ??= new Set();
-                    pairing.seen.add(job.id);
-                    delete pairing.job;
-                    pairing.runFailure = undefined;
-                    pairing.detail = undefined;
-                    await this.#checkpoint(pairing);
+                    await this.#finishJob(pairing, job);
                     this.#schedule(pairing, 0);
                 }
                 return this.#view();
@@ -625,6 +623,7 @@ export class MergeryClient {
                 profile: next,
                 state: next.enabled ? 'listening' : 'paused',
                 seen: pairing.seen,
+                completionPending: pairing.completionPending,
             };
             if (pairing.job?.stage === 'review' || pairing.job?.stage === 'sharing') {
                 replacement.job = pairing.job;
@@ -664,9 +663,11 @@ export class MergeryClient {
 
     async #poll(pairing: Pairing, saved: Profile, signal: AbortSignal): Promise<number | undefined> {
         try {
+            if (pairing.completionPending && !(await this.#saveCompletion(pairing))) {
+                return this.pollInterval;
+            }
             if (!this.ready()) {
-                pairing.state = 'error';
-                pairing.detail = 'Waiting for the Harness runtime.';
+                Object.assign(pairing, { state: 'error', detail: 'Waiting for the Harness runtime.' });
                 return this.pollInterval;
             }
 
@@ -820,6 +821,33 @@ export class MergeryClient {
         }
     }
 
+    async #saveCompletion(pairing: Pairing): Promise<boolean> {
+        try {
+            await this.#checkpoint(pairing);
+            Object.assign(pairing, { completionPending: false, detail: undefined });
+            return true;
+        } catch (error) {
+            this.#warn('Could not checkpoint completed Mergery request', error, pairing.profile.id);
+            Object.assign(pairing, {
+                detail: 'Request completed. Unlock secure storage so Harness can save its completion.',
+            });
+            return false;
+        }
+    }
+
+    async #finishJob(pairing: Pairing, job: Job): Promise<void> {
+        pairing.seen ??= new Set();
+        pairing.seen.add(job.id);
+        Object.assign(pairing, {
+            job: undefined,
+            detail: undefined,
+            runFailure: undefined,
+            state: 'listening',
+            completionPending: true,
+        });
+        await this.#saveCompletion(pairing);
+    }
+
     async #run(pairing: Pairing, saved: Profile, job: Job, signal: AbortSignal) {
         pairing.state = 'working';
         const progress = (phase: string) =>
@@ -834,6 +862,7 @@ export class MergeryClient {
                 signal,
             );
         const completion = { reviewRequired: false };
+        let updates = Promise.resolve();
         try {
             await progress('working');
             const report = async (phase: string) => {
@@ -843,7 +872,6 @@ export class MergeryClient {
                     // Progress updates do not affect the approved local run.
                 }
             };
-            let updates = Promise.resolve();
             const conversationKey =
                 job.conversation &&
                 createHash('sha256')
@@ -926,6 +954,10 @@ export class MergeryClient {
             if (signal.aborted) {
                 throw error;
             }
+            await updates;
+            await progress(job.draft ? 'sharing' : 'approval').catch((failure: unknown) =>
+                this.#warn('Could not report interrupted Mergery request', failure, saved.id),
+            );
             this.#warn('Mergery assignment failed', error, saved.id);
             Object.assign(pairing, { state: 'listening' });
             return;
@@ -933,14 +965,7 @@ export class MergeryClient {
         if (saved.preferences.autoPublish && !completion.reviewRequired) {
             try {
                 await publishReply(saved, job, signal);
-                signal.throwIfAborted();
-                pairing.seen ??= new Set();
-                pairing.seen.add(job.id);
-                delete pairing.job;
-                await this.#checkpoint(pairing).catch((error: unknown) =>
-                    this.#warn('Could not record confirmed Mergery publication', error, saved.id),
-                );
-                Object.assign(pairing, { state: 'listening', detail: undefined });
+                await this.#finishJob(pairing, job);
                 return;
             } catch (error) {
                 this.#warn('Automatic Mergery publication failed', error, saved.id);

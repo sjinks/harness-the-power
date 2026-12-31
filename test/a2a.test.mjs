@@ -92,7 +92,7 @@ async function fixture(t, { enabled = true, anonymous = false } = {}) {
             sessions.set(id, session);
             return { id, workspacePath };
         },
-        sendMessage: async (path, id, content, beforeSend, steer, routeUserTurn) => {
+        sendMessage: async (path, id, content, beforeSend, { steer = false, routeUserTurn } = {}) => {
             const session = sessions.get(id);
             f.beforeDispatch(session);
             session.dispatchGeneration = (session.dispatchGeneration ?? 0) + 1;

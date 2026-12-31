@@ -261,14 +261,7 @@ export function runMergerySession(
                                     unsubscribe?.();
                                     unsubscribe = observeMergeryTurn(live, pending, signal, emit, completion.resolve);
                                 },
-                                false,
-                                Boolean(preferences.routerId),
-                                false,
-                                undefined,
-                                false,
-                                undefined,
-                                undefined,
-                                preferences,
+                                { routeUserTurn: Boolean(preferences.routerId), mergeryPolicy: preferences },
                             );
                             const result = await finished;
                             if (!signal.aborted) {

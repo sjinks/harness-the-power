@@ -112,10 +112,11 @@ test('final dispatch rejection settles the real workspace run journal without we
                             throw rejection;
                         },
                     },
-                    false,
-                    false,
-                    queued,
-                    queued ? 'queued-fixture-message' : undefined,
+                    {
+                        routeUserTurn: false,
+                        queue: queued,
+                        queuedMessageId: queued ? 'queued-fixture-message' : undefined,
+                    },
                 ),
                 scenario === 'cancellation after begin' ? /dispatch was cancelled/u : (error) => error === rejection,
             );
@@ -166,8 +167,7 @@ test('final dispatch rejection settles the real workspace run journal without we
                         });
                     },
                 },
-                false,
-                false,
+                { routeUserTurn: false },
             );
             const next = await manager.runStatus(workspace, created.id);
             assert.equal(nativeCalls, 1);

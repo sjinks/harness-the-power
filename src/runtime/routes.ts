@@ -559,19 +559,14 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             if (steer && queuedMessageId && attachments?.length) {
                 throw new RouteError('A queued message keeps its original images when steered', 400);
             }
-            await services.workspaces.sendMessage(
-                workspacePath,
-                c.req.param('threadId'),
-                content,
-                undefined,
+            await services.workspaces.sendMessage(workspacePath, c.req.param('threadId'), content, undefined, {
                 steer,
-                true,
                 queue,
                 queuedMessageId,
-                true,
+                interactive: true,
                 disabledTools,
-                attachments,
-            );
+                images: attachments,
+            });
             return c.json({ ok: true });
         }),
         route('/htp/sessions/:threadId/handoff', 'POST', async (c) => {
@@ -580,17 +575,10 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 throw new RouteError('Invalid handoff response.', 400);
             }
             const workspace = workspaceOf(services, c);
-            await services.workspaces.sendMessage(
-                workspace.path,
-                c.req.param('threadId'),
-                parsed.data,
-                undefined,
-                false,
-                false,
-                false,
-                undefined,
-                true,
-            );
+            await services.workspaces.sendMessage(workspace.path, c.req.param('threadId'), parsed.data, undefined, {
+                routeUserTurn: false,
+                interactive: true,
+            });
             return c.json({ ok: true });
         }),
         route('/htp/sessions/:threadId/queued-messages/:messageId', 'DELETE', async (c) => {
