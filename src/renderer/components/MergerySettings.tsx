@@ -25,6 +25,8 @@ const STATUS = {
 
 const PENDING = {
     'configure-global': 'Saving global instructions…',
+    'review-audiences': 'Checking readers…',
+    'confirm-audiences': 'Saving reviewed readers…',
     'reset-storage': 'Resetting stored pairings…',
     'retry-storage': 'Retrying secure storage…',
     status: 'Checking connection…',
@@ -164,6 +166,7 @@ export function MergerySettings({
 }) {
     const bridge = window.htp;
     const [view, setView] = useState<MergerySettingsView>();
+    const [audienceReview, setAudienceReview] = useState<MergerySettingsView['audienceReview']>();
     const [selected, setSelected] = useState<string>();
     const [editor, setEditor] = useState<'add' | 'change'>();
     const [modelDraft, setModelDraft] = useState<{ pairingId: string; modelId: string; routerId?: string }>();
@@ -207,10 +210,12 @@ export function MergerySettings({
     async function send(action: MergeryAction) {
         setPending(action.type);
         setError('');
+        setAudienceReview(undefined);
         try {
             if (bridge) {
                 const next = await bridge.mergery(action);
                 setView(next);
+                setAudienceReview(next.audienceReview);
                 if (action.type === 'connect') {
                     setSelected(action.id ?? next.pairings.at(-1)?.id);
                 }
@@ -358,6 +363,51 @@ export function MergerySettings({
                                 Delete stored Mergery pairings
                             </button>
                         </details>
+                    </div>
+                )}
+                {view && view.pairings.length > 0 && (
+                    <div className="htp-mergery-fields">
+                        <button
+                            type="button"
+                            className="cyber-btn cyber-btn--sm"
+                            disabled={busy}
+                            onClick={() => {
+                                void send({ type: 'review-audiences' });
+                            }}
+                        >
+                            Check reader changes for all pairings
+                        </button>
+                        {audienceReview && (
+                            <div className="cyber-alert" role="status">
+                                {audienceReview.changes.length === 0 && <p>No reader changes found.</p>}
+                                {audienceReview.changes.map(({ id, agent, space, before, after }) => (
+                                    <div key={id}>
+                                        <strong>
+                                            {agent} · {space}
+                                        </strong>
+                                        <p>Previously approved readers: {before.join(', ') || 'None'}</p>
+                                        <p>Current readers: {after.join(', ') || 'None'}</p>
+                                    </div>
+                                ))}
+                                {audienceReview.unavailable.map(({ id, agent, space, reason }) => (
+                                    <p key={id}>
+                                        {agent} · {space}. {reason}
+                                    </p>
+                                ))}
+                                {audienceReview.changes.length > 0 && (
+                                    <button
+                                        type="button"
+                                        className="cyber-btn cyber-btn--sm"
+                                        disabled={busy}
+                                        onClick={() => {
+                                            void send({ type: 'confirm-audiences', token: audienceReview.token });
+                                        }}
+                                    >
+                                        Confirm reader changes
+                                    </button>
+                                )}
+                            </div>
+                        )}
                     </div>
                 )}
                 {view && view.pairings.length > 0 && (
