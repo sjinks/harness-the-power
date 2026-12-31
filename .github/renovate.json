@@ -15,6 +15,13 @@
             "groupName": "AI SDK",
             "groupSlug": "ai-sdk",
             "separateMajorMinor": false
+        },
+        {
+            "matchManagers": ["npm"],
+            "matchPackageNames": ["@fontsource/*"],
+            "groupName": "Fontsource",
+            "groupSlug": "fontsource",
+            "separateMajorMinor": false
         }
     ]
 }
