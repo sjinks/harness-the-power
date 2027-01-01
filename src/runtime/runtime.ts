@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Hono } from 'hono';
@@ -107,17 +108,18 @@ async function startInitializedRuntime(
         !testProviderCatalogEnabled,
     );
     const appVersion = readAppVersion(paths.appRoot);
-    // The routes close over this object before Mastra exists; the manager is attached right after.
-    const services = {
-        appVersion,
-        paths,
-        settings,
-        modelCapabilities,
-        ollama,
-        log,
-        providerApiKey: options.providerApiKey,
-        agentMemory: new AgentMemory(storage, join(paths.dataDir, 'htp.db')),
-    } as unknown as RuntimeServices;
+    const agentMemory = new AgentMemory(storage, join(paths.dataDir, 'htp.db'));
+    // Routes are registered before the controller registry exists. Publish a complete, typed service
+    // object only after startup, and make it unavailable again before shutdown begins.
+    let readyServices: RuntimeServices | undefined;
+    const getServices = (): RuntimeServices => {
+        if (!readyServices) {
+            throw new RouteError('Runtime is starting or stopping.', 503);
+        }
+
+        return readyServices;
+    };
+    const started: Partial<Pick<RuntimeServices, 'workspaces' | 'a2a' | 'telegram'>> = {};
 
     const mastra = new Mastra({
         storage,
@@ -141,7 +143,7 @@ async function startInitializedRuntime(
                 tokens: { [options.token]: { id: 'local-user', name: 'Local user' } },
                 protected: ['/api/', '/htp/'],
             }),
-            apiRoutes: createRoutes(services),
+            apiRoutes: createRoutes(getServices),
             handleShutdownSignals: false,
         },
     });
@@ -185,6 +187,15 @@ async function startInitializedRuntime(
 
         return next();
     });
+    // The listener must bind before MCP can compute its OAuth redirect URL. Do not serve
+    // native or application routes against a partially constructed runtime.
+    app.use('*', async (c, next) => {
+        if (!readyServices) {
+            return c.json({ error: 'Runtime is starting or stopping.' }, 503);
+        }
+
+        return next();
+    });
     app.post(
         '/htp/mergery/reply',
         createMergeryReplyHandler({
@@ -192,7 +203,7 @@ async function startInitializedRuntime(
             token: options.token,
             dataDir: paths.dataDir,
             log,
-            getWorkspaces: () => services.workspaces,
+            getWorkspaces: () => getServices().workspaces,
         }),
     );
     // Keep SDK model switches on the same serialized path as the chat picker.
@@ -212,6 +223,7 @@ async function startInitializedRuntime(
         }
 
         try {
+            const services = getServices();
             const controllerId = c.req.param('controllerId');
             const info = services.workspaces.list().find((item) => item.controllerId === controllerId);
             const workspace = info ? services.workspaces.find(info.path) : services.workspaces.quick();
@@ -294,18 +306,24 @@ async function startInitializedRuntime(
         }
     });
     const server = new MastraServer({ app, mastra });
-    await server.init();
-    const http: ServerType = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: options.port ?? 0 });
-
-    if (!http.listening) {
-        await new Promise<void>((resolve) => {
-            http.once('listening', resolve);
-        });
-    }
-
-    const port = (http.address() as { port: number }).port;
+    let http: ServerType | undefined;
 
     try {
+        await server.init();
+        const listener = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: options.port ?? 0 });
+        http = listener;
+
+        if (!listener.listening) {
+            await once(listener, 'listening');
+        }
+
+        const address = listener.address();
+
+        if (!address || typeof address === 'string') {
+            throw new Error('Runtime HTTP listener did not bind a TCP port.');
+        }
+
+        const port = address.port;
         const mcp = new McpManager({
             oauthRedirectUrl: `http://127.0.0.1:${port}/oauth/callback`,
             tokenDir: join(paths.dataDir, 'mcp-oauth'),
@@ -346,9 +364,7 @@ async function startInitializedRuntime(
                 });
             },
         });
-        const initializedServices = services;
-        initializedServices.mcp = mcp;
-        services.workspaces = new WorkspaceManager({
+        const workspaces = new WorkspaceManager({
             mastra,
             channelSessionHooks: {
                 promptForSession: (sessionId) => mergery.promptForSession(sessionId),
@@ -357,7 +373,7 @@ async function startInitializedRuntime(
             storage,
             memory,
             modelCapabilities,
-            agentMemory: services.agentMemory,
+            agentMemory,
             mcp,
             ollama,
             gateways,
@@ -375,25 +391,44 @@ async function startInitializedRuntime(
             appVersion,
             log,
         });
-        await services.workspaces.open(undefined, { backgroundMcp: true });
+
+        started.workspaces = workspaces;
+        await workspaces.open(undefined, { backgroundMcp: true });
         const a2a = await A2aListener.createRecoverable({
             dataDir: paths.dataDir,
-            workspaces: services.workspaces,
+            workspaces,
             log: log.child({ source: 'a2a' }),
         });
 
-        initializedServices.a2a = a2a;
-        services.telegram = new TelegramService(
+        started.a2a = a2a;
+        const telegram = new TelegramService(
             join(paths.dataDir, 'telegram.json'),
-            services.workspaces,
+            workspaces,
             log.child({ source: 'telegram' }),
             options.telegramApiUrl,
         );
-        void services.telegram.start();
-        services.automations = new AutomationService(mastra, services.workspaces, log.child({ source: 'automations' }));
-        services.automations.register();
+
+        started.telegram = telegram;
+        void telegram.start();
+        const automations = new AutomationService(mastra, workspaces, log.child({ source: 'automations' }));
+        automations.register();
         // Schedules only fire in a process whose background workers run.
         await mastra.startWorkers();
+        const services: RuntimeServices = {
+            appVersion,
+            paths,
+            settings,
+            modelCapabilities,
+            mcp,
+            ollama,
+            log,
+            providerApiKey: options.providerApiKey,
+            workspaces,
+            automations,
+            agentMemory,
+            telegram,
+            a2a,
+        };
 
         const traceRetentionAbort = new AbortController();
         let tracePrune: Promise<void> | undefined;
@@ -430,6 +465,8 @@ async function startInitializedRuntime(
         let closing: Promise<void> | undefined;
         const shutdown = (): Promise<void> => {
             closing ??= (async () => {
+                readyServices = undefined;
+
                 try {
                     clearTimeout(initialTracePrune);
                     clearInterval(tracePruneInterval);
@@ -442,11 +479,11 @@ async function startInitializedRuntime(
                     await services.workspaces.shutdown().catch(() => undefined);
                     await mastra.shutdown().catch(() => undefined);
                     await new Promise<void>((resolve) => {
-                        http.close(() => resolve());
+                        listener.close(() => resolve());
 
                         // Services are already stopped; active SSE/keep-alive clients must not prevent exit.
-                        if ('closeAllConnections' in http) {
-                            http.closeAllConnections();
+                        if ('closeAllConnections' in listener) {
+                            listener.closeAllConnections();
                         }
                     });
                     log.info('Runtime stopped');
@@ -462,6 +499,7 @@ async function startInitializedRuntime(
             return closing;
         };
 
+        readyServices = services;
         log.info('Runtime listening', { port, dataDir: paths.dataDir });
 
         const refreshProviderModels = (): void => {
@@ -492,21 +530,26 @@ async function startInitializedRuntime(
                 failures.push(cleanupError);
             }
         };
-        const started = services as Partial<RuntimeServices>;
+
+        readyServices = undefined;
         await cleanup(async () => started.a2a?.close());
         await cleanup(async () => started.telegram?.shutdown());
         await cleanup(async () => started.workspaces?.shutdown());
         await cleanup(() => mastra.shutdown());
-        await cleanup(
-            () =>
-                new Promise<void>((resolve, reject) => {
-                    http.close((closeError) => (closeError ? reject(closeError) : resolve()));
+        const listener = http;
 
-                    if ('closeAllConnections' in http) {
-                        http.closeAllConnections();
-                    }
-                }),
-        );
+        if (listener?.listening) {
+            await cleanup(
+                () =>
+                    new Promise<void>((resolve, reject) => {
+                        listener.close((closeError) => (closeError ? reject(closeError) : resolve()));
+
+                        if ('closeAllConnections' in listener) {
+                            listener.closeAllConnections();
+                        }
+                    }),
+            );
+        }
 
         if (failures.length > 1) {
             throw new AggregateError(failures, 'Runtime startup and cleanup failed.', { cause: error });
