@@ -67,19 +67,19 @@ export class WorkspaceModelCatalog {
     }
 
     public get hasLoad(): boolean {
-        return Boolean(this.#catalogLoad);
+        return this.#catalogLoad !== undefined;
     }
 
     /** Discovery starts only once a controller exists, except for explicit refresh. */
     public start(refresh = false): void {
-        if (refresh || (!this.#catalogLoad && this.#options.source())) {
+        if (refresh || (this.#catalogLoad === undefined && this.#options.source())) {
             this.#catalogLoad = this.#loadCatalog(refresh);
         }
     }
 
     public async waitForToolListing(): Promise<void> {
         this.start();
-        if (this.#catalogLoad) {
+        if (this.#catalogLoad !== undefined) {
             await Promise.race([
                 this.#catalogLoad.catch(() => undefined),
                 new Promise<void>((resolve) => {
@@ -154,7 +154,7 @@ export class WorkspaceModelCatalog {
      */
     public async models({ timeoutMs = Infinity, refresh = false } = {}): Promise<CatalogModel[]> {
         this.start(refresh);
-        if (this.#catalogLoad) {
+        if (this.#catalogLoad !== undefined) {
             await (Number.isFinite(timeoutMs)
                 ? Promise.race([
                       this.#catalogLoad,
