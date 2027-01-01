@@ -24,12 +24,14 @@ function entriesOf(context: unknown): Record<string, unknown> {
     if (context instanceof RequestContext) {
         return Object.fromEntries(context.entries());
     }
+
     return typeof context === 'object' && context !== null ? (context as Record<string, unknown>) : {};
 }
 
 /** The subagents started on the way to a run, outermost first. Mastra starts the first itself, which leaves no link. */
 export function subagentChain(context: unknown): ChainLink[] {
     const chain = entriesOf(context)[SUBAGENT_CHAIN];
+
     return Array.isArray(chain) ? (chain as ChainLink[]) : [];
 }
 

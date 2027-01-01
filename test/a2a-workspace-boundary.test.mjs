@@ -30,6 +30,7 @@ async function runtimeFixture(t) {
     t.after(async () => {
         await runtime?.shutdown();
         await rm(directory, { recursive: true, force: true });
+
         for (const [key, value] of Object.entries(previous)) {
             if (value === undefined) {
                 delete process.env[key];
@@ -42,6 +43,7 @@ async function runtimeFixture(t) {
     const originalFetch = globalThis.fetch;
     t.mock.method(globalThis, 'fetch', (url, init) => {
         const hostname = new URL(typeof url === 'string' || url instanceof URL ? url : url.url).hostname;
+
         return hostname === '127.0.0.1' || hostname === 'localhost'
             ? originalFetch(url, init)
             : Promise.resolve(globalThis.Response.json({ providers: {} }));
@@ -54,6 +56,7 @@ async function runtimeFixture(t) {
     });
     const manager = runtime.services.workspaces;
     const workspace = await manager.open(workspacePath, { trusted: true });
+
     return { directory, runtime, manager, workspace, workspacePath };
 }
 
@@ -76,6 +79,7 @@ async function serviceFixture(t, f) {
         live = await f.workspace.built.controller.getSession(created.id);
         // Isolate the native handoff: no provider/tool execution, but all manager preparation runs for real.
         t.mock.method(live, 'sendMessage', async (input) => sends.push(input.content));
+
         return created;
     });
     const rpc = async (method, params, token) =>
@@ -91,6 +95,7 @@ async function serviceFixture(t, f) {
                 }),
             )
         ).json();
+
     return {
         service,
         rpc,
@@ -103,6 +108,7 @@ async function serviceFixture(t, f) {
 
 test('WorkspaceManager final dispatch and cancellation preserve A2A ownership', async (t) => {
     const f = await runtimeFixture(t);
+
     for (const change of ['publication', 'trust', 'agent availability', 'agent selection']) {
         await t.test(`final dispatch rejects changed ${change} after the final journal await`, async (t) => {
             const s = await serviceFixture(t, f);
@@ -116,6 +122,7 @@ test('WorkspaceManager final dispatch and cancellation preserve A2A ownership', 
             t.after(() => release.resolve());
             const sending = s.rpc('message/send', message);
             await entered.promise;
+
             if (change === 'publication') {
                 await s.service.unpublish('fixture');
             } else if (change === 'trust') {
@@ -132,6 +139,7 @@ test('WorkspaceManager final dispatch and cancellation preserve A2A ownership', 
             } else {
                 t.mock.method(s.live.mode, 'get', () => 'ask');
             }
+
             release.resolve();
             const rejected = await sending;
             assert.equal(rejected.error.code, -32003);
@@ -184,6 +192,7 @@ test('WorkspaceManager final dispatch and cancellation preserve A2A ownership', 
         t.mock.method(f.manager, 'abortSessionIf', async (...args) => {
             entered.resolve();
             await release.promise;
+
             return abortSessionIf(...args);
         });
         t.after(() => release.resolve());
@@ -204,6 +213,7 @@ test('WorkspaceManager final dispatch and cancellation preserve A2A ownership', 
             entered.resolve();
             await release.promise;
         });
+
         t.after(() => release.resolve());
         const cancellation = s.rpc('tasks/cancel', { id: accepted.result.id });
         await entered.promise;

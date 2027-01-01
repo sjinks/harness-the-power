@@ -12,6 +12,7 @@ function stopTitle(stop: RunStop, current: boolean): string {
     if (!current) {
         return `Earlier run ${stop.kind}`;
     }
+
     return stop.kind === 'cancelled' ? 'The run was cancelled' : 'The run stopped';
 }
 
@@ -32,6 +33,7 @@ export function RunStopNotice({
 }): React.ReactNode {
     const active = current && !view.running;
     const tone = stop.kind === 'failed' ? 'error' : 'warning';
+
     return (
         <div key={stop.id} className="htp-run-stop" data-stop-id={stop.id}>
             <Alert tone={stop.kind === 'cancelled' ? 'info' : tone} title={stopTitle(stop, current)}>
@@ -60,6 +62,7 @@ export function RunStopNotice({
                             if (sessionAction?.isPending()) {
                                 return;
                             }
+
                             // The connection retains failures inline for retry; do not also throw an unhandled event promise.
                             void connection.continueRun(stop.id).catch(() => undefined);
                         }}
@@ -102,6 +105,7 @@ export function RunStops({
     const showTransientError = Boolean(
         view.runError && !view.running && !current && view.runStatus?.current?.state !== 'complete',
     );
+
     return (
         <section aria-label="Run stop history" className="htp-run-stops">
             {view.runStatusError && (

@@ -14,6 +14,7 @@ export function ChatGptSettings({ app }: { readonly app: AppController }): React
         if (!bridge) {
             return undefined;
         }
+
         let mounted = true;
         const refresh = (): void => {
             void bridge.chatGpt('status').then(
@@ -29,8 +30,10 @@ export function ChatGptSettings({ app }: { readonly app: AppController }): React
                 },
             );
         };
+
         refresh();
         const unsubscribe = bridge.onChatGptChanged(refresh);
+
         return () => {
             mounted = false;
             unsubscribe();
@@ -45,9 +48,11 @@ export function ChatGptSettings({ app }: { readonly app: AppController }): React
         setBusy(action);
         setError('');
         cancellation.current = { requested: false };
+
         try {
             const next = await bridge.chatGpt(action, id);
             setStatus(next);
+
             if (action === 'sign-in' && next.notice === 'plan-enabled') {
                 void app.confirm({
                     title: 'You’re using your ChatGPT plan',

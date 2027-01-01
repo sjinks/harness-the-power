@@ -89,12 +89,15 @@ async function withThreadLock<T>(key: string, run: () => Promise<T>): Promise<T>
     const current = new Promise<void>((resolve) => {
         release = resolve;
     });
+
     threadLocks.set(key, current);
     await previous;
+
     try {
         return await run();
     } finally {
         release();
+
         if (threadLocks.get(key) === current) {
             threadLocks.delete(key);
         }
@@ -107,10 +110,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function controllerEmitter(requestContext?: RequestContext): ((event: AgentControllerEvent) => void) | undefined {
     const link: unknown = requestContext?.get('controller');
+
     if (typeof link !== 'object' || link === null) {
         return undefined;
     }
+
     const controller = link as AgentControllerRequestContext;
+
     return (event) => controller.emitEvent?.(event);
 }
 
@@ -118,11 +124,15 @@ function checkpointFor(threadMetadata: unknown, strategy: RollingCompactionStrat
     if (!isRecord(threadMetadata)) {
         return undefined;
     }
+
     const checkpoints = threadMetadata[CHECKPOINTS_KEY];
+
     if (!isRecord(checkpoints)) {
         return undefined;
     }
+
     const value = checkpoints[strategy];
+
     if (
         !isRecord(value) ||
         value.version !== 1 ||
@@ -138,6 +148,7 @@ function checkpointFor(threadMetadata: unknown, strategy: RollingCompactionStrat
     ) {
         return undefined;
     }
+
     return value as unknown as CompactionCheckpoint;
 }
 
@@ -145,25 +156,33 @@ function isUserTurn(message: MastraDBMessage): boolean {
     if (message.role === 'user') {
         return true;
     }
+
     if (message.role !== 'signal') {
         return false;
     }
+
     const signal = isRecord(message.content.metadata) ? message.content.metadata.signal : undefined;
+
     return isRecord(signal) && (signal.type === 'user' || signal.type === 'user-message');
 }
 
 function isPinnedState(message: MastraDBMessage): boolean {
     const metadata = message.content.metadata;
+
     if (!isRecord(metadata)) {
         return false;
     }
+
     if (metadata.pinned === true || metadata.htpPinnedContext === true) {
         return true;
     }
+
     const signal = metadata.signal;
+
     if (!isRecord(signal)) {
         return false;
     }
+
     return signal.pinned === true || signal.retain === true;
 }
 
@@ -171,13 +190,17 @@ function stateSignal(message: MastraDBMessage): { id?: string; mode?: string } |
     if (message.role !== 'signal') {
         return undefined;
     }
+
     const metadata = message.content.metadata;
+
     if (!isRecord(metadata) || !isRecord(metadata.signal) || metadata.signal.type !== 'state') {
         return undefined;
     }
+
     const signal = metadata.signal;
     const nestedMetadata = isRecord(signal.metadata) ? signal.metadata : undefined;
     let state;
+
     if (isRecord(nestedMetadata?.state)) {
         state = nestedMetadata.state;
     } else if (isRecord(signal.state)) {
@@ -185,6 +208,7 @@ function stateSignal(message: MastraDBMessage): { id?: string; mode?: string } |
     } else {
         state = undefined;
     }
+
     return {
         id: typeof state?.id === 'string' ? state.id : undefined,
         mode: typeof state?.mode === 'string' ? state.mode : undefined,
@@ -195,22 +219,29 @@ function stateSignal(message: MastraDBMessage): { id?: string; mode?: string } |
 function requiredStateSignalIds(messages: MastraDBMessage[]): Set<string> {
     const latestSnapshots = new Map<string, number>();
     const signals = messages.map((message, index) => ({ message, index, state: stateSignal(message) }));
+
     for (const item of signals) {
         if (item.state?.id && item.state.mode === 'snapshot') {
             latestSnapshots.set(item.state.id, item.index);
         }
     }
+
     const required = new Set<string>();
+
     for (const item of signals) {
         const state = item.state;
+
         if (!state) {
             continue;
         }
+
         if (!state.id) {
             required.add(item.message.id);
             continue;
         }
+
         const latestSnapshot = latestSnapshots.get(state.id);
+
         if (state.mode === 'snapshot') {
             if (latestSnapshot === item.index) {
                 required.add(item.message.id);
@@ -219,6 +250,7 @@ function requiredStateSignalIds(messages: MastraDBMessage[]): Set<string> {
             required.add(item.message.id);
         }
     }
+
     return required;
 }
 
@@ -238,49 +270,64 @@ function messageGroups(messages: MastraDBMessage[]): MessageGroup[] {
         if (group.parent) {
             group.parent = root(group.parent);
         }
+
         return group.parent ?? group;
     };
     const merge = (left: Group, right: Group): Group => {
         left = root(left);
         right = root(right);
+
         if (left === right) {
             return left;
         }
+
         if (left.indices.length + left.pendingIds.size < right.indices.length + right.pendingIds.size) {
             [left, right] = [right, left];
         }
+
         for (const index of right.indices) {
             left.indices.push(index);
         }
+
         for (const id of right.pendingIds) {
             left.pendingIds.add(id);
         }
+
         left.hasToolInvocation ||= right.hasToolInvocation;
         right.parent = left;
+
         return left;
     };
     let active: Group | undefined;
+
     for (let i = 0; i < messages.length; i++) {
         if (!active || isUserTurn(messages[i])) {
             active = { indices: [], pendingIds: new Set(), hasToolInvocation: false };
             groups.push(active);
         }
+
         active = root(active);
         active.indices.push(i);
         const parts = messages[i].content.parts as unknown[];
+
         for (const value of parts) {
             if (!isRecord(value) || value.type !== 'tool-invocation' || !isRecord(value.toolInvocation)) {
                 continue;
             }
+
             const invocation = value.toolInvocation;
+
             if (typeof invocation.toolCallId !== 'string') {
                 continue;
             }
+
             active.hasToolInvocation = true;
             const origin = pending.get(invocation.toolCallId);
+
             if (origin) {
                 active = merge(active, origin);
             }
+
             if (['result', 'output-error', 'output-denied'].includes(String(invocation.state))) {
                 active.pendingIds.delete(invocation.toolCallId);
                 pending.delete(invocation.toolCallId);
@@ -289,16 +336,20 @@ function messageGroups(messages: MastraDBMessage[]): MessageGroup[] {
                 pending.set(invocation.toolCallId, active);
             }
         }
+
         if (!isUserTurn(messages[i]) && active.pendingIds.size === 0) {
             active = undefined;
         }
     }
+
     const unfinished = new Set([...pending.values()].map(root));
+
     return groups
         .filter((group) => !group.parent)
         .map((group) => {
             const indices = group.indices;
             indices.sort((a, b) => a - b);
+
             return {
                 latestIndex: indices[indices.length - 1],
                 messages: indices.map((index) => messages[index]),
@@ -332,10 +383,13 @@ function transcriptMetadata(value: unknown): unknown {
     if (!isRecord(value)) {
         return value;
     }
+
     const metadata = { ...value };
+
     if (isRecord(metadata.mastra)) {
         const mastra = { ...metadata.mastra };
         const cache = mastra.tokenEstimate;
+
         if (isDerivedEstimate(cache)) {
             delete mastra.tokenEstimate;
         } else if (isRecord(cache)) {
@@ -344,18 +398,21 @@ function transcriptMetadata(value: unknown): unknown {
             const retained = Object.fromEntries(
                 Object.entries(entries).filter(([, entry]) => !isDerivedEstimate(entry)),
             );
+
             if (Object.keys(retained).length > 0) {
                 mastra.tokenEstimate = retained;
             } else {
                 delete mastra.tokenEstimate;
             }
         }
+
         if (Object.keys(mastra).length > 0) {
             metadata.mastra = mastra;
         } else {
             delete metadata.mastra;
         }
     }
+
     return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
 
@@ -363,6 +420,7 @@ function digestMessages(messages: MastraDBMessage[], digestVersion: 2 | undefine
     if (digestVersion === undefined) {
         return createHash('sha256').update(JSON.stringify(messages)).digest('hex');
     }
+
     const transcript = messages.map((message) => ({
         ...message,
         metadata: transcriptMetadata((message as unknown as Record<string, unknown>).metadata),
@@ -384,6 +442,7 @@ function digestMessages(messages: MastraDBMessage[], digestVersion: 2 | undefine
               )
             : value,
     );
+
     return createHash('sha256').update(serialized).digest('hex');
 }
 
@@ -391,12 +450,15 @@ function sanitizeSummaryValue(value: unknown): unknown {
     if (value instanceof ArrayBuffer) {
         return `[binary attachment omitted; ${value.byteLength} bytes; original remains in history]`;
     }
+
     if (ArrayBuffer.isView(value)) {
         return `[binary attachment omitted; ${value.byteLength} bytes; original remains in history]`;
     }
+
     if (Array.isArray(value)) {
         return value.map(sanitizeSummaryValue);
     }
+
     if (!isRecord(value)) {
         return value;
     }
@@ -408,6 +470,7 @@ function sanitizeSummaryValue(value: unknown): unknown {
     );
     const typedAttachment = ['image', 'file', 'audio', 'video', 'document', 'attachment'].includes(type);
     const mediaMime = mimeType !== undefined && /^(image|audio|video)\//iu.test(mimeType);
+
     if (hasPayload && (typedAttachment || mediaMime)) {
         return {
             attachment: 'omitted from plain-text summary; original remains in history',
@@ -420,6 +483,7 @@ function sanitizeSummaryValue(value: unknown): unknown {
             ...(typeof value.height === 'number' ? { height: value.height } : {}),
         };
     }
+
     return Object.fromEntries(Object.entries(value).map(([key, nested]) => [key, sanitizeSummaryValue(nested)]));
 }
 
@@ -430,18 +494,23 @@ function summarizedMessages(
     if (!checkpoint || checkpoint.summarizedMessageIds.length === 0) {
         return undefined;
     }
+
     const wanted = new Set(checkpoint.summarizedMessageIds);
     const summarized = messages.filter((message) => wanted.has(message.id));
+
     if (
         summarized.length !== wanted.size ||
         digestMessages(summarized, checkpoint.digestVersion) !== checkpoint.summaryDigest
     ) {
         return undefined;
     }
+
     const boundaryIndex = messages.findIndex((message) => message.id === checkpoint.boundaryMessageId);
+
     if (boundaryIndex < 0 || wanted.has(checkpoint.boundaryMessageId)) {
         return undefined;
     }
+
     return summarized;
 }
 
@@ -460,11 +529,13 @@ function summaryMessage(
     // Anchor to immutable source history, rather than the newest request. Moving
     // an unchanged checkpoint past a prior turn would invalidate that prefix.
     let timestamp = new Date(checkpoint.updatedAt).getTime();
+
     for (const messages of [history, activeInput]) {
         for (const message of messages) {
             timestamp = Math.min(timestamp, message.createdAt.getTime() - 1);
         }
     }
+
     return {
         id,
         threadId,
@@ -540,15 +611,19 @@ export class RollingMemory extends ContextMemory {
                 if (stepNumber > 0 && messageId) {
                     rotateResponseMessageId?.();
                 }
+
                 const responseMessages = messageList.get.response.db();
+
                 if (stepNumber > 0 && responseMessages.length > 0 && !this.#isReadOnly(requestContext)) {
                     const first = responseMessages[0];
                     const threadId = first.threadId;
                     const resourceId = first.resourceId;
+
                     if (threadId && resourceId) {
                         if (!this.#historyProcessor) {
                             throw new Error('Rolling compaction requires the message-history persistence processor.');
                         }
+
                         const persistence = messageList.cloneForPersistence();
                         const transformed = persistence.transformMessagesForTranscript(persistence.get.response.db());
                         const saved = this.#persistedResponses.get(messageList) ?? new Map<string, string>();
@@ -559,6 +634,7 @@ export class RollingMemory extends ContextMemory {
                         const changed = transformed
                             .map((message) => ({ message, digest: digestMessages([message], 2) }))
                             .filter(({ message, digest }) => saved.get(message.id) !== digest);
+
                         if (changed.length > 0) {
                             await this.#historyProcessor.persistMessages({
                                 messages: changed.map(({ message }) => message),
@@ -566,17 +642,21 @@ export class RollingMemory extends ContextMemory {
                                 threadId,
                                 resourceId,
                             });
+
                             // A failed write remains eligible for retry; later edits to a
                             // sealed row also differ from its acknowledged transcript hash.
                             for (const { message, digest } of changed) {
                                 saved.set(message.id, digest);
                             }
+
                             this.#persistedResponses.set(messageList, saved);
                         }
+
                         // A sealed response row is the complete active exchange for this
                         // inference step; do not split its tool call/result parts.
                         const activeMessageIds =
                             responseMessages.length > 0 ? [responseMessages[responseMessages.length - 1].id] : [];
+
                         return this.#projectMessageList(messageList.get.all.db(), messageList, {
                             requestContext,
                             runId,
@@ -587,6 +667,7 @@ export class RollingMemory extends ContextMemory {
                         });
                     }
                 }
+
                 return this.#projectMessageList(messageList.get.all.db(), messageList, {
                     requestContext,
                     runId,
@@ -610,6 +691,7 @@ export class RollingMemory extends ContextMemory {
             const summary = context.continuationMessage;
             const observationTokens = summary ? this.#counter.countMessages([summary]) : 0;
             const retained = summary ? [...messages, summary] : messages;
+
             return {
                 messageTokens,
                 observationTokens,
@@ -627,9 +709,11 @@ export class RollingMemory extends ContextMemory {
         const processors = await super.getInputProcessors(configuredProcessors, context);
         this.#historyProcessor = processors.find((processor) => processor.id === 'message-history') as
             MessageHistory | undefined;
+
         if (processors.some((processor) => processor.id === this.#checkpointInputProcessor.id)) {
             return processors;
         }
+
         return [...processors, this.#checkpointInputProcessor];
     }
 
@@ -659,13 +743,16 @@ export class RollingMemory extends ContextMemory {
                 // Diagnostics must not change copy or checkpoint semantics.
             }
         };
+
         try {
             if (!source || candidates.length === 0 || !result.messageIdMap) {
                 for (const checkpoint of candidates) {
                     skipped(checkpoint, 'missing message ID map');
                 }
+
                 return result;
             }
+
             const messageIdMap = result.messageIdMap;
             const transferable = candidates.filter((checkpoint) => {
                 const sourceIds = [...checkpoint.summarizedMessageIds, checkpoint.boundaryMessageId];
@@ -675,9 +762,11 @@ export class RollingMemory extends ContextMemory {
                     new Set(sourceIds).size === sourceIds.length &&
                     ids.every((id) => typeof id === 'string' && id.length > 0) &&
                     new Set(ids).size === ids.length;
+
                 if (!valid) {
                     skipped(checkpoint, 'incomplete or ambiguous message ID map');
                 }
+
                 return valid;
             });
             const wanted = [
@@ -692,24 +781,31 @@ export class RollingMemory extends ContextMemory {
             const store = await this.getMemoryStore();
             const copiedById = new Map<string, MastraDBMessage>();
             const duplicateIds = new Set<string>();
+
             // The public bulk read has no ordering guarantee. Bound each request to
             // avoid backend parameter limits, and never load the uncaptured tail.
             for (let offset = 0; offset < wanted.length; offset += 500) {
                 const { messages } = await store.listMessagesById({ messageIds: wanted.slice(offset, offset + 500) });
+
                 for (const message of messages) {
                     if (copiedById.has(message.id)) {
                         duplicateIds.add(message.id);
                     }
+
                     copiedById.set(message.id, message);
                 }
             }
+
             const checkpoints: CheckpointMap = {};
+
             for (const checkpoint of transferable) {
                 const ids = checkpoint.summarizedMessageIds.map((id) => messageIdMap[id]);
                 const boundary = messageIdMap[checkpoint.boundaryMessageId];
+
                 if (
                     [...ids, boundary].some((id) => {
                         const message = copiedById.get(id);
+
                         return (
                             !message ||
                             duplicateIds.has(id) ||
@@ -721,12 +817,14 @@ export class RollingMemory extends ContextMemory {
                     skipped(checkpoint, 'missing, duplicate or foreign destination row');
                     continue;
                 }
+
                 const originalIds = new Map(ids.map((id, index) => [id, checkpoint.summarizedMessageIds[index]]));
                 // Bulk-read order is not transcript order. Timestamp edits must
                 // still alter the source digest instead of being hidden by lookup.
                 const covered = ids
                     .map((id) => copiedById.get(id)!)
                     .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
+
                 // Storage exposes no stable tie order across bulk and history
                 // reads. Keep the raw copy rather than persist an unusable digest.
                 if (
@@ -738,6 +836,7 @@ export class RollingMemory extends ContextMemory {
                     skipped(checkpoint, 'ambiguous covered timestamp order');
                     continue;
                 }
+
                 // Validate the actual copy against the source summary, including edits
                 // racing the copy. Digest v2 includes identity and ownership fields.
                 const sourceIdentity = covered.map((message) => ({
@@ -746,10 +845,12 @@ export class RollingMemory extends ContextMemory {
                     threadId: args.sourceThreadId,
                     resourceId: source.resourceId,
                 }));
+
                 if (digestMessages(sourceIdentity, checkpoint.digestVersion) !== checkpoint.summaryDigest) {
                     skipped(checkpoint, 'source digest mismatch');
                     continue;
                 }
+
                 checkpoints[checkpoint.strategy] = {
                     ...checkpoint,
                     digestVersion: 2,
@@ -758,17 +859,21 @@ export class RollingMemory extends ContextMemory {
                     summaryDigest: digestMessages(covered, 2),
                 };
             }
+
             if (Object.keys(checkpoints).length === 0) {
                 return result;
             }
+
             const saved = await this.updateThreadMetadata({
                 threadId: result.thread.id,
                 resourceId: result.thread.resourceId,
                 update: () => ({ [CHECKPOINTS_KEY]: checkpoints }),
             });
+
             if (!saved) {
                 throw new Error('The copied thread could not retain its compaction checkpoint.');
             }
+
             return { ...result, thread: saved };
         } catch (error) {
             try {
@@ -780,19 +885,24 @@ export class RollingMemory extends ContextMemory {
                     { cause: cleanupError },
                 );
             }
+
             throw error;
         }
     }
 
     public override async getContext(args: Parameters<Memory['getContext']>[0]): Promise<MemoryContext> {
         const context = await super.getContext(args);
+
         if (!args.threadId) {
             return context;
         }
+
         const checkpoint = await this.#getValidCheckpoint(args.threadId, args.resourceId, context.messages);
+
         if (!checkpoint) {
             return context;
         }
+
         const hiddenIds = new Set(checkpoint.summarizedMessageIds);
         const message = summaryMessage(
             checkpoint,
@@ -801,6 +911,7 @@ export class RollingMemory extends ContextMemory {
             summaryId(checkpoint),
             context.messages,
         );
+
         return {
             ...context,
             messages: context.messages.filter((item) => !hiddenIds.has(item.id)),
@@ -818,15 +929,20 @@ export class RollingMemory extends ContextMemory {
         if (this.#isReadOnly(options.requestContext) || options.signal?.aborted) {
             return false;
         }
+
         const lockKey = `${resourceId}\u0000${threadId}`;
+
         return withThreadLock(lockKey, async () => {
             if (options.signal?.aborted) {
                 return false;
             }
+
             const thread = await this.getThreadById({ threadId, resourceId });
+
             if (!thread) {
                 return false;
             }
+
             const raw = await super.getContext({ threadId, resourceId });
             const messages = raw.messages;
             const storedCheckpoint = checkpointFor(thread.metadata, this.#config.strategy);
@@ -835,13 +951,17 @@ export class RollingMemory extends ContextMemory {
             const candidates = messages.filter((message) => !priorSummarized.has(message.id));
             const active = new Set(options.activeMessageIds ?? []);
             const retained = this.#selectRetained(candidates, active, options.referenceMessages);
+
             if (candidates.every((message) => retained.has(message.id))) {
                 return false;
             }
+
             const newlySummarized = candidates.filter((message) => !retained.has(message.id));
+
             if (newlySummarized.length === 0) {
                 return false;
             }
+
             const retainedUserReferences = candidates.filter(
                 (message) => retained.has(message.id) && isUserTurn(message),
             );
@@ -855,6 +975,7 @@ export class RollingMemory extends ContextMemory {
                 if (!terminalEventEmitted) {
                     terminalEventEmitted = true;
                     const cancelled = options.signal?.aborted === true;
+
                     try {
                         const context = {
                             strategy: this.#config.strategy,
@@ -865,6 +986,7 @@ export class RollingMemory extends ContextMemory {
                             reason,
                             ...(error === undefined ? {} : { error }),
                         };
+
                         if (cancelled) {
                             this.logger.debug('Conversation compaction cancelled', context);
                         } else {
@@ -873,6 +995,7 @@ export class RollingMemory extends ContextMemory {
                     } catch {
                         // Diagnostics must not change checkpoint commit semantics.
                     }
+
                     try {
                         emit?.({
                             type: 'om_observation_failed',
@@ -886,8 +1009,10 @@ export class RollingMemory extends ContextMemory {
                         // Telemetry failure must not turn a safe no-commit outcome into a rejected run.
                     }
                 }
+
                 return false;
             };
+
             try {
                 emit?.({ type: 'om_observation_start', cycleId, operationType: 'observation', tokensToObserve });
                 const summary = await this.#summarize(
@@ -897,6 +1022,7 @@ export class RollingMemory extends ContextMemory {
                     resourceId,
                     summaryOptions,
                 );
+
                 if (!summary || options.signal?.aborted) {
                     return emitFailed(options.signal?.aborted ? 'sampling aborted' : 'summary rejected');
                 }
@@ -909,15 +1035,19 @@ export class RollingMemory extends ContextMemory {
                 const latest = await super.getContext({ threadId, resourceId });
                 const latestById = new Map(latest.messages.map((message) => [message.id, message]));
                 const summarized = summarizedIds.map((id) => latestById.get(id));
+
                 if (!latestThread || summarized.some((message) => !message) || options.signal?.aborted) {
                     return emitFailed('source history or thread disappeared during summarization');
                 }
+
                 const currentSummarized = summarized as MastraDBMessage[];
                 const kept = latest.messages.filter((message) => !coveredIds.has(message.id));
                 const boundaryMessage = kept.at(0);
+
                 if (!boundaryMessage?.id) {
                     return emitFailed('no retained raw-history boundary');
                 }
+
                 const nextCheckpoint: CompactionCheckpoint = {
                     version: 1,
                     digestVersion: 2,
@@ -930,9 +1060,11 @@ export class RollingMemory extends ContextMemory {
                 };
                 // Reject a concurrent edit to any source covered while the model was running.
                 const originalSummarized = messages.filter((message) => coveredIds.has(message.id));
+
                 if (digestMessages(originalSummarized, 2) !== nextCheckpoint.summaryDigest || options.signal?.aborted) {
                     return emitFailed('covered transcript changed during summarization');
                 }
+
                 const observationTokens = this.countMessages(
                     [summaryMessage(nextCheckpoint, threadId, resourceId, summaryId(nextCheckpoint), latest.messages)],
                     this.#config.modelId,
@@ -945,13 +1077,17 @@ export class RollingMemory extends ContextMemory {
                         const checkpoints = isRecord(metadata[CHECKPOINTS_KEY])
                             ? (metadata[CHECKPOINTS_KEY] as CheckpointMap)
                             : {};
+
                         return { [CHECKPOINTS_KEY]: { ...checkpoints, [this.#config.strategy]: nextCheckpoint } };
                     },
                 });
+
                 if (!saved) {
                     return emitFailed('checkpoint metadata write was not acknowledged');
                 }
+
                 terminalEventEmitted = true;
+
                 try {
                     emit?.({
                         type: 'om_observation_end',
@@ -963,6 +1099,7 @@ export class RollingMemory extends ContextMemory {
                 } catch {
                     // The checkpoint is committed; a telemetry failure cannot undo it.
                 }
+
                 return true;
             } catch (error) {
                 return emitFailed('summarization or persistence threw', error);
@@ -972,6 +1109,7 @@ export class RollingMemory extends ContextMemory {
 
     #isReadOnly(requestContext?: RequestContext): boolean {
         const perCall = requestContext ? parseMemoryRequestContext(requestContext)?.memoryConfig?.readOnly : false;
+
         return perCall === true || this.#config.readOnly === true || this.getMergedThreadConfig().readOnly === true;
     }
 
@@ -981,14 +1119,17 @@ export class RollingMemory extends ContextMemory {
         referenceMessages: MastraDBMessage[] = [],
     ): Set<string> {
         const retained = new Set<string>(activeIds);
+
         for (const message of messages) {
             if (isPinnedState(message)) {
                 retained.add(message.id);
             }
         }
+
         for (const id of requiredStateSignalIds(messages)) {
             retained.add(id);
         }
+
         // Group before filtering active rows: a retained result may complete a call
         // stored in an older row, and an unfinished call survives every tail budget.
         const exchanges = messageGroups(messages);
@@ -1001,6 +1142,7 @@ export class RollingMemory extends ContextMemory {
                 }
             }
         };
+
         retainExchanges();
         const activeMessages = messages.filter((message) => activeIds.has(message.id));
         const candidates = messages.filter((message) => !activeIds.has(message.id));
@@ -1028,30 +1170,37 @@ export class RollingMemory extends ContextMemory {
             const exchangeById = new Map(
                 exchanges.flatMap((group) => group.messages.map((message) => [message.id, group] as const)),
             );
+
             if (target > 0) {
                 for (const message of candidates.toReversed()) {
                     if (!isUserTurn(message) || retained.has(message.id)) {
                         continue;
                     }
+
                     const group = exchangeById.get(message.id);
                     const addition = group?.hasToolInvocation
                         ? group.messages.filter((row) => !retained.has(row.id))
                         : [message];
                     const userCost = this.countMessages(addition.filter(isUserTurn), this.#config.modelId);
                     const contextCost = this.countMessages(addition, this.#config.modelId);
+
                     if (userTokens + userCost > target || retainedTokens + contextCost > recentAllowance) {
                         break;
                     }
+
                     for (const row of addition) {
                         retained.add(row.id);
                     }
+
                     userTokens += userCost;
                     retainedTokens += contextCost;
+
                     if (userTokens >= target) {
                         break;
                     }
                 }
             }
+
             if (activeIds.size === 0 && candidates.every((message) => !retained.has(message.id))) {
                 // A checkpoint needs a visible raw-history boundary. Prefer the latest
                 // non-user exchange so an ordinary turn does not retain its historical
@@ -1060,6 +1209,7 @@ export class RollingMemory extends ContextMemory {
                 const latestExchange = groups.findLast((group) =>
                     group.messages.some((message) => !isUserTurn(message)),
                 );
+
                 if (latestExchange) {
                     for (const message of latestExchange.messages) {
                         if (!isUserTurn(message)) {
@@ -1070,31 +1220,39 @@ export class RollingMemory extends ContextMemory {
                     // An all-user history still needs one raw boundary; retain only its
                     // newest request as a structural anchor, not as the configured tail.
                     const latestUser = candidates.findLast(isUserTurn);
+
                     if (latestUser) {
                         retained.add(latestUser.id);
                     }
                 }
             }
+
             retainExchanges();
+
             return retained;
         }
 
         if (activeIds.size === 0) {
             const groups = messageGroups(candidates);
             let tokens = 0;
+
             for (let i = groups.length - 1; i >= 0; i--) {
                 const group = groups[i];
                 const cost = this.countMessages(
                     group.messages.filter((message) => !retained.has(message.id)),
                     this.#config.modelId,
                 );
+
                 if (i < groups.length - 1 && tokens + cost > target) {
                     break;
                 }
+
                 for (const message of group.messages) {
                     retained.add(message.id);
                 }
+
                 tokens += cost;
+
                 if (tokens >= target) {
                     break;
                 }
@@ -1102,25 +1260,32 @@ export class RollingMemory extends ContextMemory {
         } else {
             const units = messageGroups(candidates);
             let tokens = 0;
+
             for (let i = units.length - 1; i >= 0; i--) {
                 const unit = units[i];
                 const cost = this.countMessages(
                     unit.messages.filter((message) => !retained.has(message.id)),
                     this.#config.modelId,
                 );
+
                 if (tokens + cost > target) {
                     break;
                 }
+
                 for (const message of unit.messages) {
                     retained.add(message.id);
                 }
+
                 tokens += cost;
             }
+
             for (const message of activeMessages) {
                 retained.add(message.id);
             }
         }
+
         retainExchanges();
+
         return retained;
     }
 
@@ -1136,23 +1301,28 @@ export class RollingMemory extends ContextMemory {
             stored.length > 0 ? stored : messages.filter((message) => source.getSource(message) === 'response');
         const threadId = scopedMessages[0]?.threadId ?? priorProjection?.threadId;
         const resourceId = scopedMessages[0]?.resourceId ?? priorProjection?.resourceId;
+
         if (!threadId || !resourceId) {
             return messageList;
         }
+
         const projection = priorProjection ?? {
             threadId,
             resourceId,
             hidden: new Map<string, 'memory' | 'response'>(),
         };
+
         this.#liveProjections.set(messageList, projection);
         const rawBefore = await super.getContext({ threadId, resourceId });
         const threadBefore = await this.getThreadById({ threadId, resourceId });
         const priorCheckpoint = checkpointFor(threadBefore?.metadata, this.#config.strategy);
         const validPrior = checkpointIsValid(rawBefore.messages, priorCheckpoint) ? priorCheckpoint : undefined;
+
         if (!validPrior) {
             this.#removeCheckpointContext(messageList);
             RollingMemory.#restoreHiddenMessages(messageList, rawBefore.messages, projection);
         }
+
         const hiddenBefore = new Set(validPrior?.summarizedMessageIds ?? []);
         const projectedMessages = messageList.get.all
             .db()
@@ -1161,6 +1331,7 @@ export class RollingMemory extends ContextMemory {
                     (!hiddenBefore.has(message.id) || source.input.has(message.id)) &&
                     message.content.metadata?.htpCompactionCheckpoint !== true,
             );
+
         if (validPrior && !projectedMessages.some((message) => message.id === summaryId(validPrior))) {
             projectedMessages.push(
                 summaryMessage(
@@ -1173,10 +1344,12 @@ export class RollingMemory extends ContextMemory {
                 ),
             );
         }
+
         const projectedTokens = this.countMessages(projectedMessages, this.#config.modelId);
         let raw = rawBefore;
         let thread = threadBefore;
         let checkpoint = validPrior;
+
         if (!this.#isReadOnly(options.requestContext) && projectedTokens >= this.#config.threshold) {
             await this.compact(threadId, resourceId, options.emit, {
                 ...options,
@@ -1189,26 +1362,32 @@ export class RollingMemory extends ContextMemory {
             const candidate = checkpointFor(thread?.metadata, this.#config.strategy);
             checkpoint = checkpointIsValid(raw.messages, candidate) ? candidate : undefined;
         }
+
         if (!thread || !checkpoint) {
             this.#removeCheckpointContext(messageList);
             RollingMemory.#restoreHiddenMessages(messageList, raw.messages, projection);
+
             return messageList;
         }
+
         const hiddenIds = new Set(checkpoint.summarizedMessageIds);
         RollingMemory.#restoreHiddenMessages(messageList, raw.messages, projection, hiddenIds);
         source = messageList.makeMessageSourceChecker();
         const toRemove = messageList.get.all.db().filter((message) => {
             const messageSource = source.getSource(message);
+
             return (
                 !source.input.has(message.id) &&
                 hiddenIds.has(message.id) &&
                 (messageSource === 'memory' || messageSource === 'response')
             );
         });
+
         if (toRemove.length) {
             for (const message of toRemove) {
                 projection.hidden.set(message.id, source.output.has(message.id) ? 'response' : 'memory');
             }
+
             messageList.removeByIds(
                 toRemove.map((message) => message.id),
                 { pruned: true },
@@ -1217,6 +1396,7 @@ export class RollingMemory extends ContextMemory {
 
         this.#removeCheckpointContext(messageList);
         const id = summaryId(checkpoint);
+
         if (!messageList.get.all.db().some((message) => message.id === id)) {
             const checkpointContext = summaryMessage(
                 checkpoint,
@@ -1226,8 +1406,10 @@ export class RollingMemory extends ContextMemory {
                 raw.messages,
                 messageList.get.input.db(),
             );
+
             messageList.add([checkpointContext], 'context');
         }
+
         return messageList;
     }
 
@@ -1241,6 +1423,7 @@ export class RollingMemory extends ContextMemory {
                     message.content.metadata.strategy === this.#config.strategy &&
                     source.context.has(message.id),
             );
+
         if (summaries.length > 0) {
             messageList.removeByIds(
                 summaries.map((message) => message.id),
@@ -1258,28 +1441,36 @@ export class RollingMemory extends ContextMemory {
         if (projection.hidden.size === 0) {
             return;
         }
+
         const authoritative = new Map(history.map((message) => [message.id, message]));
         const visibleIds = new Set(messageList.get.all.db().map((message) => message.id));
+
         for (const [id, source] of projection.hidden) {
             if (stillCovered.has(id)) {
                 continue;
             }
+
             const message = authoritative.get(id);
+
             // Never replace a live input/response or resurrect a row another
             // processor removed: only this projection's missing rows are ours.
             if (message && !visibleIds.has(id)) {
                 messageList.add([message], source, { merge: false });
             }
+
             projection.hidden.delete(id);
         }
     }
 
     async #getValidCheckpoint(threadId: string, resourceId: string | undefined, messages: MastraDBMessage[]) {
         const thread = await this.getThreadById({ threadId, resourceId });
+
         if (!thread) {
             return undefined;
         }
+
         const checkpoint = checkpointFor(thread.metadata, this.#config.strategy);
+
         return checkpointIsValid(messages, checkpoint) ? checkpoint : undefined;
     }
 
@@ -1300,30 +1491,38 @@ export class RollingMemory extends ContextMemory {
         // References remain in live context, so only a bounded excerpt belongs
         // in the summary request. A large current paste must not block compaction.
         const referenceBudget = Math.floor(inputBudget * 0.2);
+
         if (this.#counter.countString(activeReferenceContext) > referenceBudget) {
             const reference = Array.from(
                 activeReferences.map((message) => RollingMemory.#serializeMessage(message)).join('\n'),
             );
             let length = reference.length;
+
             do {
                 length = Math.floor(length / 2);
                 activeReferenceContext = `<active-user-request-retained-in-live-context>\n${reference.slice(0, length).join('')}\n[Reference truncated; the full request remains in live context.]\n</active-user-request-retained-in-live-context>`;
             } while (length > 0 && this.#counter.countString(activeReferenceContext) > referenceBudget);
+
             if (this.#counter.countString(activeReferenceContext) > referenceBudget) {
                 activeReferenceContext = '';
             }
         }
+
         const activeReferenceTokens = this.#counter.countString(activeReferenceContext);
         let retainedReferenceAllowance = Math.max(0, referenceBudget - activeReferenceTokens);
         const retainedReferences: MastraDBMessage[] = [];
+
         for (const message of (options.retainedUserReferences ?? []).toReversed()) {
             const cost = this.#counter.countString(RollingMemory.#serializeMessage(message));
+
             if (cost > retainedReferenceAllowance) {
                 continue;
             }
+
             retainedReferences.push(message);
             retainedReferenceAllowance -= cost;
         }
+
         retainedReferences.reverse();
         const retainedReferenceContext = retainedReferences.length
             ? `<retained-user-requests>\n${retainedReferences.map((message) => RollingMemory.#serializeMessage(message)).join('\n')}\n</retained-user-requests>`
@@ -1349,15 +1548,18 @@ export class RollingMemory extends ContextMemory {
                 .join('\n\n');
         let cursor = { message: 0, offset: 0, segment: 1 };
         let codepoints = messages.length ? Array.from(RollingMemory.#serializeMessage(messages[0])) : [];
+
         while (cursor.message < messages.length) {
             const batch: string[] = [];
             const batchCursors: (typeof cursor)[] = [];
             let batchTokens = this.#counter.countString(`${strategyInstructions}\n${promptFor([])}`);
             const separatorTokens = this.#counter.countString('\n\n');
+
             while (cursor.message < messages.length) {
                 if (options.signal?.aborted) {
                     return undefined;
                 }
+
                 const message = messages[cursor.message];
                 // Measure each candidate independently instead of recounting the
                 // growing batch. The complete request is verified before sending.
@@ -1365,6 +1567,7 @@ export class RollingMemory extends ContextMemory {
                 let chunk: string;
                 let chunkTokens: number;
                 let fits = false;
+
                 while (true) {
                     chunk = `<conversation-segment index="${index + 1}">\n[Message ${message.id} (${message.role}), text segment ${cursor.segment}]\n${codepoints.slice(cursor.offset, cursor.offset + length).join('')}\n</conversation-segment>`;
                     chunkTokens = this.#counter.countString(chunk) + separatorTokens;
@@ -1372,45 +1575,55 @@ export class RollingMemory extends ContextMemory {
                         batch.length === 0
                             ? this.#counter.countString(`${strategyInstructions}\n${promptFor([chunk])}`)
                             : batchTokens + chunkTokens;
+
                     if (candidateTokens <= inputBudget) {
                         fits = true;
                         break;
                     }
+
                     if (batch.length > 0) {
                         // Flush fitting consecutive messages before splitting the
                         // next one against a fresh, fully measured prompt budget.
                         break;
                     }
+
                     if (length === 1) {
                         throw new Error(
                             'Compaction summary instructions, references, and prior checkpoint exceed the input budget.',
                         );
                     }
+
                     length = Math.max(1, Math.floor(length / 2));
                     // Reuse measured density across chunks rather than probing
                     // the same oversized prefix again. The complete prompt is
                     // still checked above as the running checkpoint changes.
                     measuredSegmentLength = length;
                 }
+
                 if (!fits) {
                     break;
                 }
+
                 batchCursors.push({ ...cursor });
                 batch.push(chunk);
                 batchTokens += chunkTokens;
                 cursor.offset += length;
                 index += 1;
+
                 if (cursor.offset < codepoints.length) {
                     cursor.segment += 1;
                     break;
                 }
+
                 cursor = { message: cursor.message + 1, offset: 0, segment: 1 };
                 codepoints =
                     cursor.message < messages.length
                         ? Array.from(RollingMemory.#serializeMessage(messages[cursor.message]))
                         : [];
             }
+
             let prompt = promptFor(batch);
+
             // Token estimates need not be additive across string boundaries. If
             // the complete batch overflows, halve it and replay the unused tail.
             // Halving bounds total remeasurement work by a geometric series.
@@ -1422,38 +1635,50 @@ export class RollingMemory extends ContextMemory {
                 codepoints = Array.from(RollingMemory.#serializeMessage(messages[cursor.message]));
                 prompt = promptFor(batch);
             }
+
             if (options.signal?.aborted) {
                 return undefined;
             }
+
             const retryPrompt = (): string => {
                 const retry = promptFor(batch, Math.floor(targetTokens / 2));
+
                 if (this.#counter.countString(`${strategyInstructions}\n${retry}`) > inputBudget) {
                     throw new Error('Compaction summary retry exceeds the input budget.');
                 }
+
                 return retry;
             };
             const text = await this.#runSummaryAgent([prompt, retryPrompt], threadId, resourceId, options);
+
             if (options.signal?.aborted) {
                 return undefined;
             }
+
             if (!text || this.#counter.countString(text) > inputBudget) {
                 throw new Error('Compaction summary output is empty or exceeds the input budget.');
             }
+
             summary = text;
         }
+
         const trimmedSummary = summary?.trim();
+
         if (!trimmedSummary) {
             return undefined;
         }
+
         return trimmedSummary;
     }
 
     static #serializeMessage(message: MastraDBMessage): string {
         const parts: string[] = [];
+
         for (const rawPart of message.content.parts as unknown[]) {
             if (!isRecord(rawPart)) {
                 continue;
             }
+
             if (rawPart.type === 'text' && typeof rawPart.text === 'string') {
                 parts.push(rawPart.text);
             } else if (rawPart.type === 'tool-invocation' && isRecord(rawPart.toolInvocation)) {
@@ -1477,11 +1702,13 @@ export class RollingMemory extends ContextMemory {
                 );
             }
         }
+
         return JSON.stringify({ id: message.id, role: message.role, content: parts });
     }
 
     #summaryInstructions(): string {
         const instructions = this.#config.strategy === 'pi' ? PI_SUMMARY_INSTRUCTIONS : CODEX_SUMMARY_INSTRUCTIONS;
+
         return `${instructions} ${SUMMARY_INSTRUCTIONS_SUFFIX}`;
     }
 
@@ -1511,13 +1738,16 @@ export class RollingMemory extends ContextMemory {
             ? new RequestContext(options.requestContext.entries())
             : undefined;
         const parentThreadId = requestContext?.get(MASTRA_THREAD_ID_KEY);
+
         if (typeof parentThreadId === 'string' && parentThreadId) {
             requestContext?.set(MASTRA_THREAD_ID_KEY, `${parentThreadId}-${summarizer.id}`);
         }
+
         for (const [attempt, candidate] of prompts.entries()) {
             if (options.signal?.aborted) {
                 return undefined;
             }
+
             const prompt = typeof candidate === 'string' ? candidate : candidate();
             const output = await summarizer.stream(prompt, {
                 maxSteps: 1,
@@ -1538,15 +1768,18 @@ export class RollingMemory extends ContextMemory {
                     },
                 },
             });
+
             await output.consumeStream();
             const [text, finishReason, toolCalls] = await Promise.all([
                 output.text,
                 output.finishReason,
                 output.toolCalls,
             ]);
+
             if (options.signal?.aborted) {
                 return undefined;
             }
+
             if (finishReason === 'length' && toolCalls.length === 0 && attempt === 0) {
                 try {
                     this.logger.debug('Retrying truncated compaction summary with a smaller target', {
@@ -1557,15 +1790,19 @@ export class RollingMemory extends ContextMemory {
                 } catch {
                     // A failed diagnostic must not prevent the bounded retry.
                 }
+
                 continue;
             }
+
             if (finishReason !== 'stop' || toolCalls.length > 0 || !text.trim()) {
                 throw new Error(
                     `Compaction summary rejected: finishReason=${finishReason}, toolCalls=${toolCalls.length}, empty=${!text.trim()}.`,
                 );
             }
+
             return text.trim();
         }
+
         return undefined;
     }
 }

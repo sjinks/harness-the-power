@@ -27,6 +27,7 @@ export function createAutomationWorkflow(post: (input: z.infer<typeof automation
         outputSchema: automationOutputSchema,
         execute: async ({ inputData }) => ({ started: await post(inputData) }),
     });
+
     return createWorkflow({
         id: AUTOMATION_WORKFLOW_ID,
         description: 'Posts a scheduled prompt into a harness session.',
@@ -59,7 +60,9 @@ function iso(value: Date | string | number | null | undefined): string | undefin
     if (value === null || value === undefined || value === '') {
         return undefined;
     }
+
     const date = value instanceof Date ? value : new Date(value);
+
     return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
@@ -80,25 +83,35 @@ export class AutomationService {
             const workspace = input.workspacePath
                 ? this.#workspaces.find(input.workspacePath)
                 : this.#workspaces.quick();
+
             if (!workspace) {
                 this.#log.warn('Automation fired for a workspace that is not open', {
                     workspacePath: input.workspacePath,
                 });
+
                 return false;
             }
+
             const session = await WorkspaceManager.resume(workspace, input.threadId);
+
             if (!session) {
                 this.#log.warn('Automation fired for a session that no longer exists', { threadId: input.threadId });
+
                 return false;
             }
+
             if (session.run.isRunning()) {
                 this.#log.info('Automation skipped because its session is still running', { threadId: input.threadId });
+
                 return false;
             }
+
             await this.#workspaces.announce(input.workspacePath, session, input.prompt);
             await session.sendMessage({ content: input.prompt });
+
             return true;
         });
+
         this.#mastra.addWorkflow(workflow);
     }
 
@@ -111,6 +124,7 @@ export class AutomationService {
             workflowId: AUTOMATION_WORKFLOW_ID,
             status: 'paused',
         })) as unknown as ScheduleRow[];
+
         return [...rows, ...paused]
             .map((row) => AutomationService.#view(row))
             .sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
@@ -120,11 +134,13 @@ export class AutomationService {
     static #lastRun(row: ScheduleRow): string | undefined {
         const manual = typeof row.metadata?.lastManualRunAt === 'number' ? row.metadata.lastManualRunAt : undefined;
         const times = [row.lastFireAt, manual].filter((time): time is number => typeof time === 'number' && time > 0);
+
         return times.length > 0 ? iso(Math.max(...times)) : undefined;
     }
 
     static #view(row: ScheduleRow): ScheduleInfo {
         const input = row.inputData ?? {};
+
         return {
             id: row.id,
             name: typeof row.metadata?.name === 'string' && row.metadata.name !== '' ? row.metadata.name : 'Automation',
@@ -150,14 +166,17 @@ export class AutomationService {
         const workspace = request.workspacePath
             ? this.#workspaces.find(request.workspacePath)
             : this.#workspaces.quick();
+
         if (workspace) {
             const live = await workspace.built.controller.getSession(session.id);
+
             if (live) {
                 await live.thread.rename({ title: request.name });
                 await live.thread.setSetting({ key: 'htpSnippet', value: true });
                 await live.thread.setSetting({ key: 'htpTitled', value: true });
             }
         }
+
         const timing = request.runAt ? { runAt: new Date(request.runAt) } : { cron: request.cron };
         const row = (await this.#mastra.schedules.create({
             workflowId: AUTOMATION_WORKFLOW_ID,
@@ -165,6 +184,7 @@ export class AutomationService {
             inputData: { workspacePath: request.workspacePath, threadId: session.id, prompt: request.prompt },
             metadata: { name: request.name },
         })) as unknown as ScheduleRow;
+
         return AutomationService.#view(row);
     }
 
@@ -180,6 +200,7 @@ export class AutomationService {
         await this.#mastra.schedules.run(id);
         // A run on demand bypasses the scheduler, which is the only thing that records when a schedule last fired.
         const row = (await this.#mastra.schedules.get(id)) as unknown as ScheduleRow | null;
+
         if (row) {
             await this.#mastra.schedules.update(id, { metadata: { ...row.metadata, lastManualRunAt: Date.now() } });
         }
@@ -189,6 +210,7 @@ export class AutomationService {
         const row = (await this.#mastra.schedules.get(id)) as unknown as ScheduleRow | undefined;
         await this.#mastra.schedules.delete(id);
         const threadId = row?.inputData?.threadId;
+
         if (threadId) {
             await this.#workspaces.markDone(row.inputData?.workspacePath, threadId, true).catch(() => undefined);
         }

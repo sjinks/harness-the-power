@@ -106,8 +106,10 @@ async function run() {
                     server.middlewares.use((req, res, next) => {
                         if (req.url !== '/') {
                             next();
+
                             return;
                         }
+
                         res.setHeader('Content-Type', 'text/html');
                         res.end('<div id="root"></div><script type="module" src="/__fixture.js"></script>');
                     });
@@ -117,6 +119,7 @@ async function run() {
     });
     const window = new BrowserWindow({ show: false, width: 1000, height: 800 });
     window.webContents.on('console-message', (event) => console.error(event.message));
+
     try {
         await server.listen();
         await window.loadURL(server.resolvedUrls.local[0]);
@@ -320,6 +323,7 @@ async function run() {
             await wait(() => fixture.aborts === 1);
             return retried;
         })()`);
+
         assert.equal(result.threadId, 'created');
         assert.equal(result.workspacePath, '/repo');
         assert.ok(result.content.startsWith('Retry this source\n\n## Selected file context'));

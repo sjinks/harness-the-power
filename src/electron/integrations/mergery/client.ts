@@ -81,6 +81,7 @@ export class MergeryClient {
 
             if (!settings) {
                 this.#storageError = undefined;
+
                 return;
             }
 
@@ -88,6 +89,7 @@ export class MergeryClient {
 
             this.#storageError = undefined;
             this.#globalInstructions = globalInstructions;
+
             for (const entry of profiles) {
                 const migrated = { ...entry, id: entry.id ?? randomUUID() };
 
@@ -122,6 +124,7 @@ export class MergeryClient {
         const result = this.#queue.then(fn);
 
         this.#queue = result.catch(() => undefined);
+
         return result;
     }
 
@@ -170,12 +173,14 @@ export class MergeryClient {
             await writeSettings(this.path, this.storage, profiles, globalInstructions);
             this.#globalInstructions = globalInstructions;
             this.#stored.clear();
+
             for (const [id, value] of profiles) {
                 this.#stored.set(id, value);
             }
         });
 
         this.#writes = task.catch(() => undefined);
+
         return task;
     }
 
@@ -225,6 +230,7 @@ export class MergeryClient {
                         return {};
                     } catch (error) {
                         this.#warn('Could not review Mergery readers', error, id);
+
                         return {
                             unavailable: {
                                 id,
@@ -305,6 +311,7 @@ export class MergeryClient {
         }
 
         await Promise.all(updates.map(({ pairing }) => stopPairing(pairing)));
+
         try {
             await this.#write((profiles) => {
                 for (const { next } of updates) {
@@ -313,6 +320,7 @@ export class MergeryClient {
                     profiles.set(next.id, { ...next, job: previous?.job, seen: previous?.seen });
                 }
             });
+
             for (const { pairing, next } of updates) {
                 const enabledState = pairing.completionPending ? 'saving' : 'listening';
 
@@ -330,6 +338,7 @@ export class MergeryClient {
 
         if (this.#audienceReview === review) {
             review.entries = review.entries.filter(({ saved }) => !selected.has(saved.id));
+
             if (review.entries.length || review.unavailable.length) {
                 return this.#reviewView(review);
             }
@@ -369,6 +378,7 @@ export class MergeryClient {
 
             if (action?.type === 'retry-storage' && this.#storageError) {
                 await this.#restore();
+
                 return this.#view();
             }
 
@@ -383,6 +393,7 @@ export class MergeryClient {
 
                 await rm(this.path, { force: true });
                 this.#storageError = undefined;
+
                 return this.#view();
             }
 
@@ -390,6 +401,7 @@ export class MergeryClient {
                 const instructions = z.string().max(MERGERY_INSTRUCTIONS_LIMIT).parse(action.instructions);
 
                 await this.#write(() => undefined, instructions);
+
                 return this.#view();
             }
 
@@ -479,6 +491,7 @@ export class MergeryClient {
                           }
                         : { profile: saved, state: 'paused' },
                 );
+
                 return this.#view();
             }
 
@@ -519,6 +532,7 @@ export class MergeryClient {
                         detail: undefined,
                         runFailure: undefined,
                     });
+
                     return this.#view();
                 }
 
@@ -530,11 +544,13 @@ export class MergeryClient {
                     matchAudience(saved, identity(saved.login, await request(saved.login, { op: 'hello' })));
                     await stopPairing(pairing);
                     job.stage = 'working';
+
                     try {
                         await this.#checkpoint(pairing);
                     } catch (error) {
                         job.stage = 'review';
                         this.#schedule(pairing, 0);
+
                         throw error;
                     }
 
@@ -551,6 +567,7 @@ export class MergeryClient {
 
                     // Verify the pending request and its submission ID are durable before changing Mergery.
                     await this.#checkpoint(pairing);
+
                     if (action.type === 'publish') {
                         await publishReply(saved, job);
                     } else if (job.source === 'General' || job.draft) {
@@ -589,6 +606,7 @@ export class MergeryClient {
                     });
                     await stopPairing(pairing);
                     this.#pairings.delete(saved.id);
+
                     return this.#view();
                 default:
                     throw new Error('Unknown Mergery action.');
@@ -604,6 +622,7 @@ export class MergeryClient {
                 );
             } catch (error) {
                 this.#schedule(pairing, 0);
+
                 throw error;
             }
 
@@ -617,12 +636,14 @@ export class MergeryClient {
 
             this.#pairings.set(next.id, replacement);
             this.#schedule(replacement, 0);
+
             return this.#view();
         });
     }
 
     public close(): void {
         this.#closed = true;
+
         for (const pairing of this.#pairings.values()) {
             void stopPairing(pairing);
         }
@@ -643,6 +664,7 @@ export class MergeryClient {
             pairing.worker = this.#poll(pairing, saved, controller.signal).then((next) => {
                 pairing.worker = undefined;
                 pairing.controller = undefined;
+
                 if (next !== undefined && !controller.signal.aborted) {
                     this.#schedule(pairing, next);
                 }
@@ -658,6 +680,7 @@ export class MergeryClient {
 
             if (!this.ready()) {
                 Object.assign(pairing, { state: 'error', detail: 'Waiting for the Harness runtime.' });
+
                 return this.pollInterval;
             }
 
@@ -673,6 +696,7 @@ export class MergeryClient {
                     state: active.stage === 'working' || active.stage === 'input' ? 'working' : 'listening',
                     detail: active.stage === 'sharing' && pairing.state !== 'error' ? pairing.detail : undefined,
                 });
+
                 if (active.stage === 'working') {
                     await this.#run(pairing, saved, active, signal);
                 }
@@ -698,11 +722,13 @@ export class MergeryClient {
 
             signal.throwIfAborted();
             Object.assign(pairing, { job, state: 'listening', detail: undefined });
+
             if (job) {
                 try {
                     await this.#checkpoint(pairing);
                 } catch (error) {
                     job.stage = 'review';
+
                     throw error;
                 }
             }
@@ -719,6 +745,7 @@ export class MergeryClient {
 
             this.#warn('Mergery poll failed', error, saved.id);
             pairing.state = 'error';
+
             if (error instanceof MergeryError) {
                 pairing.detail = error.message;
             } else if (error instanceof z.ZodError) {
@@ -739,6 +766,7 @@ export class MergeryClient {
         try {
             await this.#checkpoint(pairing);
             Object.assign(pairing, { completionPending: false, state: 'listening', detail: undefined });
+
             return true;
         } catch (error) {
             this.#warn('Could not checkpoint completed Mergery request', error, pairing.profile.id);
@@ -746,6 +774,7 @@ export class MergeryClient {
                 state: 'saving',
                 detail: 'Request completed. Unlock secure storage so Harness can save its completion.',
             });
+
             return false;
         }
     }
@@ -781,6 +810,7 @@ export class MergeryClient {
 
         try {
             await progress('working');
+
             const report = async (phase: string) => {
                 try {
                     await progress(phase);
@@ -880,6 +910,7 @@ export class MergeryClient {
             signal.throwIfAborted();
         } catch (error) {
             Object.assign(job, { stage: job.draft ? 'sharing' : 'review' });
+
             if (!signal.aborted) {
                 Object.assign(pairing, {
                     runFailure:
@@ -892,6 +923,7 @@ export class MergeryClient {
             await this.#checkpoint(pairing).catch((failure: unknown) =>
                 this.#warn('Could not save interrupted request', failure, saved.id),
             );
+
             if (signal.aborted) {
                 throw error;
             }
@@ -902,6 +934,7 @@ export class MergeryClient {
             );
             this.#warn('Mergery assignment failed', error, saved.id);
             Object.assign(pairing, { state: 'listening' });
+
             return;
         }
 
@@ -909,6 +942,7 @@ export class MergeryClient {
             try {
                 await publishReply(saved, job, signal);
                 await this.#finishJob(pairing, job);
+
                 return;
             } catch (error) {
                 this.#warn('Automatic Mergery publication failed', error, saved.id);

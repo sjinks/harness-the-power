@@ -81,6 +81,7 @@ async function fixture(t, { enabled = true, anonymous = false } = {}) {
                 suspensions: { hasPending: () => session.suspensionPending },
                 subscribe: (listener) => {
                     listeners.add(listener);
+
                     return () => listeners.delete(listener);
                 },
                 emit: (event) => {
@@ -89,7 +90,9 @@ async function fixture(t, { enabled = true, anonymous = false } = {}) {
                     }
                 },
             };
+
             sessions.set(id, session);
+
             return { id, workspacePath };
         },
         sendMessage: async (path, id, content, beforeSend, { steer = false, routeUserTurn } = {}) => {
@@ -108,11 +111,14 @@ async function fixture(t, { enabled = true, anonymous = false } = {}) {
             if (!ownsSession(sessions.get(id))) {
                 return false;
             }
+
             aborts.push(id);
             await f.onAbort(sessions.get(id));
+
             return true;
         },
     };
+
     f.workspaces = workspaces;
     f.service = await A2aService.create({ workspaces, dataDir: dir, log: { error: (entry) => logs.push(entry) } });
     t.after(async () => {
@@ -125,9 +131,11 @@ async function fixture(t, { enabled = true, anonymous = false } = {}) {
     });
     await f.service.publish({ id: 'agent', workspacePath, name: 'Public fixture' });
     f.caller = await f.service.issueCaller({ name: 'Caller', agentIds: ['agent'] });
+
     if (enabled) {
         await f.service.configure({ enabled: true, requireAuthentication: !anonymous });
     }
+
     f.request = (method, params, { token = f.caller.token, agent = 'agent', id = 1, headers = {} } = {}) => {
         return f.service.handle(
             new Request(`${base}/api/a2a/${agent}`, {
@@ -141,6 +149,7 @@ async function fixture(t, { enabled = true, anonymous = false } = {}) {
             }),
         );
     };
+
     f.rpc = async (method, params, options) => (await f.request(method, params, options)).json();
     f.card = async (token = f.caller.token, agent = 'agent') =>
         f.service.handle(
@@ -150,14 +159,17 @@ async function fixture(t, { enabled = true, anonymous = false } = {}) {
         );
     f.rows = async () => (await db.execute('SELECT value FROM a2a_tasks')).rows.map((row) => JSON.parse(row.value));
     f.send = async (id, text, options) => f.rpc('message/send', message(id, text), options);
+
     return f;
 }
 
 test('publication capacity counts active entries across replacement, reactivation and restart', async (t) => {
     const f = await fixture(t);
+
     for (let index = 1; index < 64; index++) {
         await f.service.publish({ id: `agent-${index}`, workspacePath, name: 'Capacity fixture' });
     }
+
     const replacement = { id: 'replacement', workspacePath, name: 'Replacement' };
     await assert.rejects(f.service.publish(replacement), /publication capacity/u);
     await f.service.publish({ id: 'agent', workspacePath, name: 'Updated at capacity' });
@@ -189,9 +201,11 @@ test('publication capacity counts active entries across replacement, reactivatio
 test('caller capacity counts non-revoked credentials across rotation and restart', async (t) => {
     const f = await fixture(t);
     const input = { name: 'Capacity caller', agentIds: ['agent'] };
+
     for (let index = 1; index < 256; index++) {
         await f.service.issueCaller(input);
     }
+
     await assert.rejects(f.service.issueCaller(input), /caller capacity/u);
     await f.service.revokeCaller(f.caller.id);
     await f.service.revokeCaller(f.caller.id);
@@ -234,9 +248,11 @@ test('A2A is disabled by default and exposes no protocol or management routes', 
     assert.equal((await f.card()).status, 404);
     assert.equal((await f.request('message/send', message())).status, 404);
     await f.service.configure({ enabled: true, requireAuthentication: true });
+
     for (const path of ['/api/a2a', '/api/settings', '/a2a/agent', '/api/a2a/agent/extra']) {
         assert.equal((await f.service.handle(new Request(`${base}${path}`))).status, 404);
     }
+
     assert.equal(f.creates.length, 0);
 });
 
@@ -275,12 +291,14 @@ test('publication allowlists and caller ownership isolate discovery, deduplicati
     const third = await f.send('shared', undefined, { token: other.token, agent: 'other' });
     assert.notEqual(first.result.id, second.result.id);
     assert.notEqual(second.result.id, third.result.id);
+
     for (const method of ['tasks/get', 'tasks/cancel']) {
         const denied = await f.rpc(method, { id: first.result.id }, { token: other.token });
         const missing = await f.rpc(method, { id: 'nonexistent' }, { token: other.token });
         assert.deepEqual(denied.error, { code: -32001, message: 'Agent or task is inaccessible.' });
         assert.deepEqual(missing.error, denied.error);
     }
+
     assert.equal(f.aborts.length, 0);
 });
 
@@ -326,18 +344,21 @@ test('only open named trusted workspaces can be published or execute, and IDs ca
 
 test('reservation and session association commit before dispatch; synchronous completion is retained', async (t) => {
     const f = await fixture(t);
+
     f.onCreate = async () => {
         const [row] = await f.rows();
         assert.equal(row.state, 'submitted');
         assert.equal(row.sessionId, null);
         assert.equal(row.callerId, f.caller.id);
     };
+
     f.onSend = async (session) => {
         const [row] = await f.rows();
         assert.equal(row.sessionId, session.id);
         assert.equal(row.workspacePath, workspacePath);
         complete(session, 'Independent expected result.');
     };
+
     const response = await f.send();
     assert.equal(response.result.kind, 'task');
     assert.equal(response.result.status.state, 'completed');
@@ -379,10 +400,12 @@ for (const blocked of ['busy', 'approval', 'suspension']) {
 
 test('immediate approval/suspension remains input-required until local resolution and confirmed completion', async (t) => {
     const f = await fixture(t);
+
     f.onSend = async (session) => {
         session.approvalPending = true;
         session.emit({ type: 'tool_approval_required', toolCallId: 'tool', toolName: 'edit', args: {} });
     };
+
     const accepted = await f.send();
     assert.equal(accepted.result.status.state, 'input-required');
     assert.equal(accepted.result.artifacts, undefined);
@@ -450,9 +473,11 @@ test('cancel calls HtP abort, is idempotent, and does not replace completion arr
 test('abort failure is not acknowledged and workspace disappearance does not silently cancel', async (t) => {
     const f = await fixture(t);
     const accepted = await f.send();
+
     f.onAbort = async () => {
         throw new Error('private failure details');
     };
+
     assert.equal((await f.rpc('tasks/cancel', { id: accepted.result.id })).error.code, -32003);
     assert.equal((await f.rpc('tasks/get', { id: accepted.result.id })).result.status.state, 'working');
     f.find = false;
@@ -463,9 +488,11 @@ test('abort failure is not acknowledged and workspace disappearance does not sil
 
 test('failed session creation is reserved durably and never repeated by an identical send', async (t) => {
     const f = await fixture(t);
+
     f.onCreate = async () => {
         throw new Error('uncertain hook failure');
     };
+
     assert.equal((await f.send()).error.code, -32003);
     assert.equal((await f.send()).result.status.state, 'failed');
     assert.equal(f.creates.length, 1);
@@ -552,12 +579,15 @@ test('strict text-only params reject session/context selection, remote approval 
         { message: { ...message().message, messageId: '' } },
         message('empty', '   '),
     ];
+
     for (const params of invalid) {
         assert.equal((await f.rpc('message/send', params)).error.code, -32602);
     }
+
     for (const method of ['message/stream', 'tasks/resubscribe', 'tools/approve', 'tasks/pushNotificationConfig/set']) {
         assert.equal((await f.rpc(method, {})).error.code, -32601);
     }
+
     const malformed = await f.service.handle(
         new Request(`${base}/api/a2a/agent`, {
             method: 'POST',
@@ -565,6 +595,7 @@ test('strict text-only params reject session/context selection, remote approval 
             body: '{',
         }),
     );
+
     assert.equal((await malformed.json()).error.code, -32700);
     assert.equal(f.creates.length, 0);
 });
@@ -584,6 +615,7 @@ test('loopback origin enforcement rejects remote hosts and browser cross-origin 
             headers: { 'x-forwarded-host': 'remote.example', 'x-forwarded-proto': 'https' },
         }),
     );
+
     assert.equal((await forwarded.json()).url, `${base}/api/a2a/agent`);
     assert.equal(f.creates.length, 0);
 });
@@ -597,9 +629,11 @@ test('documented input/output and active-task bounds are enforced, but existing 
     assert.equal((await f.rpc('message/send', parts)).error.code, -32602);
     const accepted = await f.send('a'.repeat(128), 'x'.repeat(32768));
     assert.equal(accepted.result.status.state, 'working');
+
     for (let index = 1; index < 16; index++) {
         assert.equal((await f.send(`capacity-${index}`)).result.status.state, 'working');
     }
+
     assert.equal((await f.send('capacity-exceeded')).error.code, -32003);
     assert.equal((await f.send('capacity-1')).result.status.state, 'working');
     const session = f.sessions.get(f.sends[0].id);
@@ -650,16 +684,19 @@ test('legacy persisted publication omission retains default session behavior', a
 
 test('invalid and unavailable agent bindings are rejected before publication or session creation', async (t) => {
     const f = await fixture(t);
+
     for (const internalAgentId of ['', null, 42, 'x'.repeat(257)]) {
         await assert.rejects(f.service.publish({ id: 'agent', workspacePath, name: 'Invalid', internalAgentId }), {
             status: 400,
         });
     }
+
     for (const internalAgentId of ['missing', 'build', 'agent:deleted']) {
         await assert.rejects(f.service.publish({ id: 'agent', workspacePath, name: 'Unavailable', internalAgentId }), {
             status: 404,
         });
     }
+
     for (const patch of [{ disabledByUser: true }, { error: 'Invalid agent definition' }]) {
         Object.assign(f.workspace.customizations.agents[0], patch);
         await assert.rejects(
@@ -669,6 +706,7 @@ test('invalid and unavailable agent bindings are rejected before publication or 
         delete f.workspace.customizations.agents[0].disabledByUser;
         delete f.workspace.customizations.agents[0].error;
     }
+
     assert.equal(f.creates.length, 0);
     assert.equal(f.sends.length, 0);
     assert.equal(Object.hasOwn(f.service.status().publications[0], 'internalAgentId'), false);
@@ -684,6 +722,7 @@ test('deleted, disabled, invalid or unbuilt bound agents fail closed without dis
                 name: 'Reviewer',
                 internalAgentId: 'agent:reviewer',
             });
+
             if (state === 'deleted') {
                 f.workspace.customizations.agents = [];
             } else if (state === 'disabled') {
@@ -695,6 +734,7 @@ test('deleted, disabled, invalid or unbuilt bound agents fail closed without dis
             } else {
                 f.workspace.built.modes[0].metadata.kind = 'builtin';
             }
+
             assert.equal(f.service.status().publications[0].available, false);
             assert.equal((await f.card()).status, 404);
             assert.equal((await f.send(`unavailable-${state}`)).error.code, -32003);
@@ -708,13 +748,17 @@ test('deleted, disabled, invalid or unbuilt bound agents fail closed without dis
 test('refresh detects deletion before creation and refresh failures never dispatch', async (t) => {
     const f = await fixture(t);
     await f.service.publish({ id: 'agent', workspacePath, name: 'Reviewer', internalAgentId: 'agent:reviewer' });
+
     f.onRefresh = async () => {
         f.workspace.customizations.agents = [];
     };
+
     assert.equal((await f.send('deleted-on-refresh')).error.code, -32003);
+
     f.onRefresh = async () => {
         throw new Error('Refresh unavailable');
     };
+
     assert.equal((await f.send('failed-refresh')).error.code, -32603);
     assert.equal(f.creates.length, 0);
     assert.equal(f.sends.length, 0);
@@ -730,6 +774,7 @@ test('agent deletion during creation and live fallback modes cannot dispatch, an
                 name: 'Reviewer',
                 internalAgentId: 'agent:reviewer',
             });
+
             if (state === 'deleted-during-creation') {
                 f.onCreate = async () => {
                     f.workspace.customizations.agents = [];
@@ -741,6 +786,7 @@ test('agent deletion during creation and live fallback modes cannot dispatch, an
                     f.workspace.customizations.agents = [];
                 };
             }
+
             assert.equal((await f.send('raced')).error.code, -32003);
             const retry = await f.send('raced');
             assert.equal(retry.result.status.state, 'failed');

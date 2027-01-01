@@ -13,6 +13,7 @@ const task = (status = 'in_progress') => ({
     activeForm: 'Implementing the fix',
     status,
 });
+
 function fixture() {
     const processor = new TaskCompletionProcessor();
     const requestContext = new RequestContext();
@@ -38,7 +39,9 @@ function fixture() {
     };
     const stop = (extra = {}) =>
         processor.processOutputStep({ ...args, finishReason: 'stop', toolCalls: [], ...extra });
+
     processor.processInputStep(args);
+
     return { processor, args, write, stop };
 }
 
@@ -53,6 +56,7 @@ test('a normal stop with fresh open tasks gets one completion review, then a blo
             assert.match(error.message, /Implement the requested fix/);
             assert.match(error.message, /genuinely blocked/);
             assert.match(error.message, /does not renew execution budgets/);
+
             return true;
         },
     );
@@ -79,17 +83,20 @@ test('tool execution, nonnormal finishes, cancellation, nested contexts and goal
         { retryCount: 1 },
         { abortSignal: AbortSignal.abort() },
     ];
+
     for (const extra of cases) {
         const f = fixture();
         f.write();
         assert.equal(f.stop(extra), f.args.messageList);
     }
+
     for (const key of [GOAL_RECOVERY_CONTEXT, FORKED_SUBAGENT]) {
         const f = fixture();
         f.write();
         f.args.requestContext.set(key, true);
         assert.equal(f.stop(), f.args.messageList);
     }
+
     const nested = fixture();
     nested.write();
     nested.args.requestContext.set(SUBAGENT_KEY, { type: 'custom' });

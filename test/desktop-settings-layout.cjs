@@ -111,6 +111,7 @@ async function run() {
     const evaluate = (code) => window.webContents.executeJavaScript(code);
     const wait = async (code, label) => {
         const start = performance.now();
+
         while (!(await evaluate(`Boolean(${code})`))) {
             if (performance.now() - start > 10000) throw new Error('Timed out waiting for ' + label);
             await delay(10);
@@ -127,6 +128,7 @@ async function run() {
             border:getComputedStyle(tab).borderBottomColor,
             pseudo:getComputedStyle(tab,'::after').content
         }))`);
+
         assert.equal(indicators.filter(({ selected }) => selected).length, 1);
         assert.ok(
             indicators.every(({ pseudo }) => pseudo === 'none'),
@@ -420,6 +422,7 @@ async function run() {
             return {display:getComputedStyle(menu).display, width:menu.getBoundingClientRect().width,
                 height:menu.getBoundingClientRect().height};
         })()`);
+
         console.log('menu', menu);
         await capture('menu');
         assert.ok(

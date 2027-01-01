@@ -5,6 +5,7 @@ function selectedHtml(range: Range, transcript: HTMLElement): string {
     const container = transcript.ownerDocument.createElement('div');
     let selected: Node = range.cloneContents();
     const common = range.commonAncestorContainer;
+
     // A range entirely inside a link, emphasis, or code block omits its enclosing markup.
     for (
         let parent = common instanceof Element ? common : common.parentElement;
@@ -15,6 +16,7 @@ function selectedHtml(range: Range, transcript: HTMLElement): string {
         wrapper.appendChild(selected);
         selected = wrapper;
     }
+
     container.appendChild(selected);
     container
         .querySelectorAll('button, .md-code__bar, .htp-msg__avatar, .htp-msg__time, .htp-msg__meta, [hidden]')
@@ -26,19 +28,24 @@ function selectedHtml(range: Range, transcript: HTMLElement): string {
         FORBID_TAGS: ['style'],
         ALLOW_DATA_ATTR: false,
     });
+
     if (!sanitized) {
         return '';
     }
+
     container.replaceChildren(sanitized);
+
     // Restore only validated transcript file links. Keep the default URI policy for all other attributes.
     for (const link of container.querySelectorAll('a[href^="#htp-file="]')) {
         const location = fileLinkLocation(link.getAttribute('href') ?? '');
+
         if (location && parseFileLink(location)) {
             link.setAttribute('href', location);
         } else {
             link.removeAttribute('href');
         }
     }
+
     return container.innerHTML;
 }
 
@@ -49,28 +56,40 @@ export function installChatCopy(transcript: HTMLElement): () => void {
         if (event.defaultPrevented || !event.clipboardData) {
             return;
         }
+
         if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]')) {
             return;
         }
+
         const selection = document.getSelection();
+
         if (selection?.rangeCount !== 1) {
             return;
         }
+
         const range = selection.getRangeAt(0);
+
         if (!transcript.contains(range.startContainer) || !transcript.contains(range.endContainer)) {
             return;
         }
+
         const text = selection.toString();
+
         if (!text.trim()) {
             return;
         }
+
         const html = selectedHtml(range, transcript);
         event.clipboardData.setData('text/plain', text);
+
         if (html) {
             event.clipboardData.setData('text/html', html);
         }
+
         event.preventDefault();
     };
+
     document.addEventListener('copy', copy);
+
     return () => document.removeEventListener('copy', copy);
 }

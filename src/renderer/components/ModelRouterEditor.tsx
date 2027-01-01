@@ -17,6 +17,7 @@ export function routerDocument(router: ModelRouterDefinition): ModelRouterDocume
 
 function formText(data: FormData, name: string): string {
     const value = data.get(name);
+
     return typeof value === 'string' ? value.trim() : '';
 }
 
@@ -29,16 +30,19 @@ export function routerDocumentFromForm(data: FormData, routeIds: number[]): unkn
             .split('\n')
             .map((line) => line.trim())
             .filter(Boolean);
+
     function examples(name: string): unknown {
         if (!text(name)) {
             return undefined;
         }
+
         try {
             return JSON.parse(text(name));
         } catch {
             return text(name);
         }
     }
+
     return {
         version: 1,
         'display-name': text('display-name'),
@@ -102,28 +106,36 @@ export function ModelRouterEditor({
         setRouteIds((current) => {
             const moved = [...current];
             [moved[index], moved[index + direction]] = [moved[index + direction], moved[index]];
+
             return moved;
         });
     }
 
     async function save(event: SubmitEvent<HTMLFormElement>): Promise<void> {
         event.preventDefault();
+
         if (saving) {
             return;
         }
+
         const data = new FormData(event.currentTarget);
         const parsed = modelRouterDocumentSchema.safeParse(routerDocumentFromForm(data, routeIds));
+
         if (!parsed.success) {
             setIssues(parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`));
+
             return;
         }
+
         setSaving(true);
         setIssues([]);
+
         try {
             const saved = await app.api.saveModelRouter({
                 ...(router ? { path: router.path, expected: initial } : { name: formText(data, 'filename') }),
                 document: parsed.data,
             });
+
             onSaved(saved.path);
         } catch (error) {
             setIssues([error instanceof Error ? error.message : String(error)]);
@@ -171,6 +183,7 @@ export function ModelRouterEditor({
                     const route = initial?.routes[id];
                     const modelIds = route?.model;
                     const models = typeof modelIds === 'string' ? modelIds : modelIds?.join('\n');
+
                     return (
                         <fieldset key={id} className="htp-router-editor__route htp-stack">
                             <legend>Route {index + 1}</legend>

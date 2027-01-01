@@ -94,10 +94,12 @@ async function run() {
         height: 900,
         webPreferences: { backgroundThrottling: false },
     });
+
     window.webContents.on('console-message', (event) => console.error(event.message));
     const evaluate = (code) => window.webContents.executeJavaScript(code);
     const wait = async (code, label) => {
         const start = performance.now();
+
         while (!(await evaluate(code))) {
             if (performance.now() - start > 10000) throw new Error('Timed out waiting for ' + label);
             await delay(10);
@@ -458,6 +460,7 @@ async function run() {
             evaluate(
                 `Array.from(document.querySelectorAll('[role="tab"]')).find((tab) => tab.textContent.trim() === ${JSON.stringify(label)}).click()`,
             );
+
         await evaluate(`fixture.hold = false; ${tempSwitch}.click()`);
         await wait(`!${tempSwitch}.checked && !${tempSwitch}.disabled`, 'temporary access disabled');
         await openTab('System Prompt');
@@ -484,6 +487,7 @@ async function run() {
             details.open = false;
             return result;
         })()`);
+
         assert.deepEqual(promptLayout, {
             separatesSections: true,
             emphasizesLabel: true,
@@ -504,6 +508,7 @@ async function run() {
             explorer.click();
             return true;
         })()`);
+
         assert.equal(grouped, true);
         await evaluate(`{
             const progress = document.querySelector('[aria-label="Progress guidance text"]');
@@ -622,6 +627,7 @@ async function run() {
         await evaluate(`${titlePicker}.click()`);
         const titleChoice = `[...document.querySelectorAll('[role="menuitem"]')]
             .find((item) => item.textContent.includes('Fixture title model'))`;
+
         await wait(`!!(${titleChoice})`, 'title model option');
         await evaluate(`${titleChoice}.click()`);
         await wait(`${titlePicker}?.textContent.includes('Fixture title model')`, 'selected title model');

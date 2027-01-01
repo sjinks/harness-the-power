@@ -13,6 +13,7 @@ export function StatusBar({ app, state }: { readonly app: AppController; readonl
         : 'Ollama offline';
     let connectionTitle: string | undefined;
     let connectionLabel: string;
+
     if (state.phase === 'ready') {
         connectionTitle = 'Agent runtime connected';
         connectionLabel = state.eventStream === 'open' ? 'Runtime online' : 'Reconnecting';
@@ -23,6 +24,7 @@ export function StatusBar({ app, state }: { readonly app: AppController; readonl
         connectionTitle = 'Connecting to the agent runtime';
         connectionLabel = 'Starting runtime';
     }
+
     return (
         <footer className="htp-statusbar">
             <span className={`cyber-status ${connected ? '' : 'cyber-status--offline'}`} title={connectionTitle}>

@@ -53,21 +53,28 @@ async function fixture(t) {
             sql: `SELECT count(*) AS count FROM "${TABLE_SPANS}" WHERE traceId = ?`,
             args: [id],
         });
+
         return rows[0].count;
     };
+
     return { directory, path, primaryUrl, telemetry, storage, enqueue, queued, seed, spanCount };
 }
 
 async function waitForFirstBatch(f, id, total) {
     const deadline = performance.now() + 5000;
+
     while (performance.now() < deadline) {
         const remaining = await f.spanCount(id);
+
         if (remaining < total) {
             assert.ok(remaining > 0, 'the worker should still have batches to drain');
+
             return;
         }
+
         await delay(5);
     }
+
     assert.fail('the worker did not commit a span batch');
 }
 
@@ -100,6 +107,7 @@ test('the telemetry worker leaves the queue and a missing database intact', asyn
             spansTable: TABLE_SPANS,
         },
     });
+
     await assert.rejects(once(worker, 'exit'), { code: 'ENOENT' });
     await assert.rejects(stat(missing), { code: 'ENOENT' });
     assert.deepEqual(await f.queued(), ['pending']);
@@ -110,11 +118,13 @@ test('a telemetry lock timeout keeps the queue available for a later flush', { t
     await f.seed('pending', 1);
     await f.enqueue('pending');
     const lock = await f.telemetry.transaction('write');
+
     try {
         await assert.rejects(f.storage.flushDeletedTelemetry(), /SQLITE_BUSY/);
     } finally {
         await lock.rollback();
     }
+
     assert.deepEqual(await f.queued(), ['pending']);
     assert.equal(await f.spanCount('pending'), 1);
     await f.storage.flushDeletedTelemetry();
@@ -135,6 +145,7 @@ test('closing interrupts an active drain and reopening completes its durable wor
     assert.ok((await f.spanCount('interrupted')) > 0);
 
     const reopened = new RuntimeStorage({ id: 'reopened-deletion-test', path: f.path });
+
     try {
         await reopened.init();
         await reopened.flushDeletedTelemetry();

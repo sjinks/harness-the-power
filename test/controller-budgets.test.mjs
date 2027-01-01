@@ -43,12 +43,14 @@ for (const suspend of [false, true]) {
                     },
                     doStream: async () => {
                         const index = ++calls;
+
                         if (suspend && index === 4) {
                             assert.ok(
                                 events.some((event) => event.type === 'tool_suspended'),
                                 'The next model request must follow a real controller suspension.',
                             );
                         }
+
                         return {
                             stream: new ReadableStream({
                                 start(stream) {
@@ -109,7 +111,9 @@ for (const suspend of [false, true]) {
                             if (suspend && index === 3 && context.agent.resumeData?.approved !== true) {
                                 return context.agent.suspend({ question: 'Continue inspecting?' });
                             }
+
                             executions += 1;
+
                             return `New evidence ${index}`;
                         },
                     }),
@@ -141,12 +145,16 @@ for (const suspend of [false, true]) {
             const streamCalls = t.mock.method(built.agent, method, function (data, options) {
                 return originalStream.call(this, data, options);
             });
+
             t.after(async () => {
                 await built.controller.destroy();
+
                 try {
                     const workflows = await storage.getStore('workflows');
+
                     for (const runId of runIds) {
                         const deadline = performance.now() + 5000;
+
                         while (await workflows.getWorkflowRunById({ workflowName: 'agentic-loop', runId })) {
                             assert.ok(performance.now() < deadline, 'terminal workflow cleanup must settle');
                             await delay(10);
@@ -166,8 +174,10 @@ for (const suspend of [false, true]) {
                 const runId = session.run.getRunId();
                 if (runId) runIds.add(runId);
             });
+
             t.after(unsubscribe);
             await session.sendMessage({ content: 'Inspect all required items.', untilIdle: true });
+
             if (suspend) {
                 const suspended = events.find((event) => event.type === 'tool_suspended');
                 assert.ok(suspended, 'the third tool must suspend through the controller after two completed steps');
@@ -177,10 +187,13 @@ for (const suspend of [false, true]) {
                     resumeData: { approved: true },
                 });
             }
+
             assert.ok(streamCalls.mock.callCount() > 0, 'the controller must invoke the SDK');
+
             for (const call of streamCalls.mock.calls) {
                 assert.ok(call.arguments[1].maxSteps > 1000, 'run must exceed the old ceiling');
             }
+
             // Native resume starts a fresh processor execution: three calls precede it, then it spends its allowance.
             const expectedCalls = suspend ? 3 + budget : budget;
             assert.equal(

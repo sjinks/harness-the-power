@@ -19,17 +19,22 @@ const newProfile = (): DockerSandboxProfile => ({
 
 function parseEnvironment(text: string): Record<string, string> {
     const variables = new Map<string, string>();
+
     for (const line of text.split('\n')) {
         if (!line.trim()) {
             continue;
         }
+
         const separator = line.indexOf('=');
         const name = line.slice(0, separator);
+
         if (separator < 1 || !/^[a-zA-Z_]\w*$/u.test(name) || variables.has(name)) {
             throw new Error('Enter one unique NAME=value per line.');
         }
+
         variables.set(name, line.slice(separator + 1));
     }
+
     return Object.fromEntries(variables);
 }
 
@@ -73,13 +78,16 @@ export function DockerSandboxSettings({
     ): Promise<boolean> => {
         setSaving(target);
         setStatus(undefined);
+
         try {
             await onSave(next);
             // A successful unassign removes its row, so announce it at the chooser.
             setStatus({ target: target.startsWith('row:') ? 'assignment' : target, message });
+
             return true;
         } catch (error) {
             setStatus({ target, message: error instanceof Error ? error.message : String(error), error: true });
+
             return false;
         } finally {
             setSaving(undefined);
@@ -119,6 +127,7 @@ export function DockerSandboxSettings({
                 <form
                     onSubmit={(event) => {
                         event.preventDefault();
+
                         try {
                             const profile = { ...draft, env: parseEnvironment(environment) };
                             void save('profile', {

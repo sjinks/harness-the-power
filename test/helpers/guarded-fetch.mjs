@@ -15,11 +15,13 @@ export function guardFetch(fetchImpl, report) {
             // Report origin only: never print credentials, query parameters or the request body.
             const message = `${EXTERNAL_FETCH_MARKER} ${url.origin}`;
             report(message);
+
             throw new Error(message);
         }
 
         // A permitted loopback endpoint must not redirect the underlying fetch to a live host.
         const redirect = init?.redirect ?? (input instanceof Request ? input.redirect : 'follow');
+
         return fetchImpl(input, { ...init, redirect: redirect === 'follow' ? 'error' : redirect });
     };
 }

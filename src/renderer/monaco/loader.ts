@@ -23,10 +23,13 @@ let themeObserver: MutationObserver | undefined;
 function accentColor(): string {
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d');
+
     if (!context) {
         throw new Error('Canvas 2D is unavailable, so Monaco cannot resolve the selected theme accent.');
     }
+
     context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--htp-accent-500').trim();
+
     return context.fillStyle;
 }
 
@@ -95,6 +98,7 @@ export function loadMonaco(): Promise<typeof Monaco> {
     loading ??= new Promise((resolve, reject) => {
         const base = new URL(`./${MONACO_URL_PREFIX}/vs/`, document.baseURI).href;
         window.MonacoEnvironment = { getWorkerUrl: () => new URL('base/browser/worker/workerMain.js', base).href };
+
         const boot = (): void => {
             try {
                 window.require.config({ paths: { vs: base } });
@@ -107,10 +111,13 @@ export function loadMonaco(): Promise<typeof Monaco> {
             }
         };
         const browserWindow: Window = window;
+
         if (typeof browserWindow.require?.config === 'function') {
             boot();
+
             return;
         }
+
         const script = document.createElement('script');
         script.src = new URL('loader.js', base).href;
         script.dataset.htpMonaco = '';
@@ -118,6 +125,7 @@ export function loadMonaco(): Promise<typeof Monaco> {
         script.onerror = () => reject(new Error('Could not load the Monaco editor loader'));
         document.head.appendChild(script);
     });
+
     return loading;
 }
 
@@ -165,5 +173,6 @@ const LANGUAGE_BY_EXTENSION: Record<string, string> = {
 export function languageForPath(path: string): string {
     const name = path.split(/[\\/]/u).at(-1)?.toLowerCase() ?? '';
     const extension = name.slice(name.lastIndexOf('.') + 1);
+
     return LANGUAGE_BY_EXTENSION[extension] ?? (name.startsWith('dockerfile.') ? 'dockerfile' : 'plaintext');
 }

@@ -16,6 +16,7 @@ test('runtime fetch guard blocks external destinations and unsafe redirect follo
     const fetch = guardFetch(
         async (input, init) => {
             calls.push({ input, init });
+
             return new Response(null, { status: 200 });
         },
         (message) => reports.push(message),
@@ -82,6 +83,7 @@ test('the SDK offline preload overrides inherited development settings before en
         ['--import', preload, '--input-type=module', '-e', 'process.stdout.write(process.env.MASTRA_OFFLINE)'],
         { env: { ...process.env, MASTRA_DEV: '1', MASTRA_OFFLINE: '0' }, encoding: 'utf8' },
     );
+
     assert.equal(child.status, 0, child.stderr);
     assert.equal(child.stdout, '1');
 });

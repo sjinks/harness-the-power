@@ -58,17 +58,21 @@ function ReplyRecovery({
     const [text, setText] = useState('');
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
+
     async function loadReply(sessionId: string) {
         setLoading(true);
         setError('');
+
         try {
             const session = app.state.sessions.find(({ id }) => id === sessionId);
             const controllerId = session?.workspacePath
                 ? workspaces.find(({ path }) => path === session.workspacePath)?.controllerId
                 : session && 'quick';
+
             if (!controllerId) {
                 throw new Error('Open the Harness session first, or paste its reply below.');
             }
+
             const { messages } = await app.api.mastra
                 .getAgentController(controllerId)
                 .session(sessionId)
@@ -85,9 +89,11 @@ function ReplyRecovery({
                         .trim(),
                 )
                 .find(Boolean);
+
             if (!reply) {
                 throw new Error('The session has no saved assistant reply yet.');
             }
+
             setText(reply);
         } catch (failure) {
             setError(failure instanceof Error ? failure.message : 'Could not load the session reply.');
@@ -180,6 +186,7 @@ export function MergerySettings({
         if (!bridge || (pending && pending !== 'review-audiences')) {
             return undefined;
         }
+
         let current = true;
         const refresh = () => {
             void bridge.mergery({ type: 'status' }).then(
@@ -196,8 +203,10 @@ export function MergerySettings({
                 },
             );
         };
+
         refresh();
         const timer = setInterval(refresh, 2000);
+
         return () => {
             current = false;
             clearInterval(timer);
@@ -213,6 +222,7 @@ export function MergerySettings({
         setPending(action.type);
         setError('');
         setAudienceReview(undefined);
+
         try {
             if (bridge) {
                 const next = await bridge.mergery(action);
@@ -221,11 +231,14 @@ export function MergerySettings({
                 setSelectedAudiences(
                     action.type === 'review-audiences' ? (next.audienceReview?.changes.map(({ id }) => id) ?? []) : [],
                 );
+
                 if (action.type === 'connect') {
                     setSelected(next.pairings.find(({ id }) => id === action.id)?.id ?? next.pairings.at(-1)?.id);
                 }
             }
+
             setEditor(undefined);
+
             if (action.type === 'configure' || action.type === 'connect' || action.type === 'disconnect') {
                 setModelDraft(undefined);
             }
@@ -256,8 +269,10 @@ export function MergerySettings({
         const fields = new FormData(event.currentTarget);
         const field = (name: string) => {
             const value = fields.get(name);
+
             return typeof value === 'string' ? value : '';
         };
+
         void send({
             type: 'connect',
             id: editor === 'change' ? status?.id : undefined,
@@ -279,6 +294,7 @@ export function MergerySettings({
                         onSubmit={(event) => {
                             event.preventDefault();
                             const instructions = new FormData(event.currentTarget).get('globalInstructions');
+
                             if (typeof instructions === 'string') {
                                 void send({ type: 'configure-global', instructions });
                             }
@@ -578,12 +594,16 @@ export function MergerySettings({
                             const fields = new FormData(event.currentTarget);
                             const instructions = fields.get('instructions');
                             const assignmentPrompt = fields.get('assignmentPrompt');
+
                             if (missingModel || missingRouter) {
                                 setError('Choose an available model or router, or use the Harness default.');
+
                                 return;
                             }
+
                             const workspacePath = fields.get('workspace');
                             const modeId = MERGERY_MODES.find(({ id }) => id === fields.get('mode'))?.id;
+
                             if (
                                 typeof workspacePath === 'string' &&
                                 typeof instructions === 'string' &&
@@ -600,6 +620,7 @@ export function MergerySettings({
                                     assignmentPrompt,
                                     instructions,
                                 };
+
                                 void send({ type: 'configure', id: status.id, preferences });
                             }
                         }}

@@ -14,19 +14,23 @@ import { DEFAULT_EXECUTION_SETTINGS } from '../dist/shared/execution-limits.js';
 for (const mode of ['hidden', 'body', 'index', 'page']) {
     const hidden = mode === 'hidden';
     let kind = 'visible';
+
     if (mode === 'index') {
         kind = 'indexed';
     } else if (mode === 'page') {
         kind = 'paged';
     }
+
     const description = hidden
         ? 'admits a first delivery of hidden Code Mode lines'
         : `still pauses a reread of ${kind} Code Mode lines`;
+
     test(`native progress ${description}`, async (t) => {
         const directory = await mkdtemp(join(tmpdir(), 'htp-visible-progress-'));
         t.after(() => rm(directory, { recursive: true, force: true }));
         const fact = 'FIRST_HIDDEN_DELIVERY_FACT: preserve the deployment cooldown.';
         const visible = 'FIRST_VISIBLE_DELIVERY_FACT';
+
         for (const name of ['lead-a.ts', 'lead-b.ts']) {
             await writeFile(
                 join(directory, name),
@@ -39,6 +43,7 @@ for (const mode of ['hidden', 'body', 'index', 'page']) {
                 ].join('\n'),
             );
         }
+
         await writeFile(
             join(directory, 'hidden.ts'),
             Array.from({ length: 50 }, (_, i) => (i === 41 ? fact : `const hidden${i} = ${i};`)).join('\n'),
@@ -79,6 +84,7 @@ for (const mode of ['hidden', 'body', 'index', 'page']) {
                       },
             ],
         ];
+
         if (mode === 'page') steps.splice(2, 0, ['execute_typescript', undefined]);
         let calls = 0;
         const prompts = [];
@@ -104,6 +110,7 @@ for (const mode of ['hidden', 'body', 'index', 'page']) {
                     prompts.push(JSON.stringify(prompt));
                     const index = calls++;
                     const step = steps[index];
+
                     if (mode === 'page' && index === 2) {
                         const batch = events.find((event) => event.type === 'tool_end' && event.result?.resultId);
                         assert.ok(batch);
@@ -112,10 +119,12 @@ for (const mode of ['hidden', 'body', 'index', 'page']) {
                         assert.ok(line > 0);
                         step[1] = { resultId: batch.result.resultId, offset: serialized.lastIndexOf('\\n', line) + 2 };
                     }
+
                     return {
                         stream: new ReadableStream({
                             start(stream) {
                                 stream.enqueue({ type: 'stream-start', warnings: [] });
+
                                 if (step) {
                                     stream.enqueue({
                                         type: 'tool-call',
@@ -132,6 +141,7 @@ for (const mode of ['hidden', 'body', 'index', 'page']) {
                                     });
                                     stream.enqueue({ type: 'text-end', id: 'answer' });
                                 }
+
                                 stream.enqueue({
                                     type: 'finish',
                                     finishReason: step ? 'tool-calls' : 'stop',
@@ -194,6 +204,7 @@ for (const mode of ['hidden', 'body', 'index', 'page']) {
             agents: { worker: built.agent },
             agentControllers: { controller: built.controller },
         });
+
         t.after(async () => {
             await built.controller.destroy();
             await mastra.shutdown();
@@ -212,9 +223,11 @@ for (const mode of ['hidden', 'body', 'index', 'page']) {
             new RegExp(visible),
             'the first source fact is actually delivered in the native prompt',
         );
+
         if (mode === 'index') {
             assert.match(prompts[2], /1→const hidden0 = 0;/, 'the indexed source line was already delivered');
         }
+
         for (const prompt of prompts.slice(0, mode === 'page' ? 3 : 5))
             assert.equal(
                 prompt.includes(fact),
@@ -231,6 +244,7 @@ for (const mode of ['hidden', 'body', 'index', 'page']) {
             false,
             'all native task and read operations must succeed',
         );
+
         if (hidden) {
             assert.equal(
                 calls,

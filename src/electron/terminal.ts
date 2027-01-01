@@ -33,13 +33,16 @@ export class TerminalSessions {
     public handle(sender: WebContents, payload: unknown): void {
         const request = terminalRequest.parse(payload);
         const session = this.#sessions.get(request.id);
+
         if (request.type === 'start') {
             if (session) {
                 throw new Error('This terminal is already open.');
             }
+
             this.#start(sender, request);
         } else if (session?.owner === sender.id) {
             const { pty } = session;
+
             if (request.type === 'input') {
                 pty.write(request.data);
             } else if (request.type === 'resize') {
@@ -62,15 +65,18 @@ export class TerminalSessions {
 
     #start(sender: WebContents, request: Extract<TerminalRequest, { type: 'start' }>): void {
         const cwd = request.cwd ?? homedir();
+
         if (!isAbsolute(cwd) || !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
             throw new Error('The terminal working directory is unavailable.');
         }
 
         const env: NodeJS.ProcessEnv = request.inheritEnvironment === false ? {} : { ...process.env };
+
         // Windows requires this OS location even when application environment inheritance is disabled.
         if (process.platform === 'win32' && process.env.SystemRoot) {
             env.SystemRoot = process.env.SystemRoot;
         }
+
         env.COLORTERM = 'truecolor';
         env.TERM_PROGRAM = 'Harness the Power';
         delete env.ELECTRON_RUN_AS_NODE;
@@ -88,6 +94,7 @@ export class TerminalSessions {
                 sender.send('htp:terminal-event', event);
             }
         };
+
         pty.onData((data) => {
             if (this.#sessions.get(id)?.pty === pty) {
                 send({ id, type: 'data', data });

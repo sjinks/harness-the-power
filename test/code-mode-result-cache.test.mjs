@@ -56,6 +56,7 @@ async function makeTool(storage) {
     });
     const tool = code.toolFor(undefined);
     assert.equal(await code.prepare(), true);
+
     return tool;
 }
 
@@ -66,6 +67,7 @@ function assertPage(response, serialized, offset = 0) {
     assert.equal(page.totalCharacters, serialized.length);
     assert.equal(page.text, serialized.slice(offset, offset + page.text.length));
     const available = Math.min(6000, serialized.length - offset);
+
     if (page.text.length !== available) {
         assert.equal(page.text.length, available - 1);
         assert.match(
@@ -73,6 +75,7 @@ function assertPage(response, serialized, offset = 0) {
             /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/,
         );
     }
+
     assert.equal(
         page.nextOffset,
         offset + page.text.length < serialized.length ? offset + page.text.length : undefined,
@@ -89,8 +92,10 @@ function countSerializations(t, ids) {
         const value = args[0];
         if (ids.includes(value?.resultId) && !value.page)
             counts.set(value.resultId, (counts.get(value.resultId) ?? 0) + 1);
+
         return stringify(...args);
     });
+
     return counts;
 }
 
@@ -119,15 +124,18 @@ test('sequential pages serialize once and avoid repeating native persisted loads
     let loads = 0;
     t.mock.method(memory, 'listMessages', (...args) => {
         loads++;
+
         return listMessages(...args);
     });
     const serializations = countSerializations(t, [active.resultId, persisted.resultId]);
     const operations = [];
+
     for (const result of [active, persisted]) {
         const previousLoads = loads;
         const expected = serialized.get(result.resultId);
         const pages = [];
         let offset = 0;
+
         while (offset < expected.length) {
             // The first result initially appears in live messages, but subsequent
             // requests have only durable history; the second is already compacted.
@@ -137,10 +145,12 @@ test('sequential pages serialize once and avoid repeating native persisted loads
                 context(scoped('origin', 'workspace'), result === active && offset === 0 ? [activeMessage] : []),
                 offset,
             );
+
             assertPage(response, expected, offset);
             pages.push(response.page.text);
             offset += response.page.text.length;
         }
+
         assert.deepEqual(JSON.parse(pages.join('')), result);
         const counts = { serializations: serializations.get(result.resultId), loads: loads - previousLoads };
         operations.push(counts);
@@ -148,6 +158,7 @@ test('sequential pages serialize once and avoid repeating native persisted loads
             `${result === active ? 'Live then compacted' : 'Cold persisted'}: ${counts.serializations} full serializations, ${counts.loads} durable page loads.`,
         );
     }
+
     assert.deepEqual(
         operations,
         [
@@ -167,6 +178,7 @@ function storageFixture(messages = [], list = undefined) {
         listMessages: async (request) => {
             reads.push(request);
             if (list) return list(request);
+
             return {
                 messages: messages.filter(
                     (entry) => entry.threadId === request.threadId && entry.resourceId === request.resourceId,
@@ -175,6 +187,7 @@ function storageFixture(messages = [], list = undefined) {
             };
         },
     };
+
     return { storage: { getStore: async (name) => (name === 'memory' ? memory : undefined) }, reads };
 }
 
@@ -192,6 +205,7 @@ test('cached scoped results remain isolated by thread, resource and tool-factory
     const c = { ...a, result: 'Workspace C '.repeat(1200) };
     const scopedPage = (value, thread, resource, live = false) =>
         read(tool, value, context(scoped(thread, resource), live ? [message(value, thread, resource)] : []));
+
     assertPage(await scopedPage(a, 'thread-a', 'workspace-a', true), JSON.stringify(a));
     assertUnavailable(await scopedPage(a, 'thread-b', 'workspace-a'));
     assertUnavailable(await scopedPage(a, 'thread-a', 'workspace-b'));
@@ -223,6 +237,7 @@ test('memoryless result caches are specific to a RequestContext; absent context 
     assertUnavailable(await read(tool, a, context(undefined)));
     assertPage(await read(tool, a, context(undefined, [message(a)])), JSON.stringify(a));
     assertUnavailable(await read(tool, a, context(undefined)));
+
     for (const partial of [
         new RequestContext([[MASTRA_THREAD_ID_KEY, 'thread-a']]),
         new RequestContext([[MASTRA_RESOURCE_ID_KEY, 'workspace-a']]),
@@ -230,6 +245,7 @@ test('memoryless result caches are specific to a RequestContext; absent context 
         assertPage(await read(tool, a, context(partial, [message(a)])), JSON.stringify(a));
         assertUnavailable(await read(tool, a, context(partial)));
     }
+
     assert.equal(fixture.reads.length, 0, 'No memoryless read may query durable conversation history.');
 });
 
@@ -260,6 +276,7 @@ test('the 17th cached result evicts the least recently read entry, not the first
     const requestContexts = values.map((_, index) => (memoryless(index) ? new RequestContext() : requestContext));
     const page = (index, live = false) =>
         read(tool, values[index], context(requestContexts[index], live ? [messages[index]] : []));
+
     for (let index = 0; index < 16; index++) assertPage(await page(index, true), JSON.stringify(values[index]));
     assertPage(await page(0), JSON.stringify(values[0]));
     assertPage(await page(16, true), JSON.stringify(values[16]));
@@ -299,6 +316,7 @@ test('the character budget is measured in UTF-16 and evicts the least recently r
             values[index],
             context(index === 0 ? memorylessContext : requestContext, live ? [messages[index]] : []),
         );
+
     assertPage(await page(0, true), serialized[0]);
     assertPage(await page(1, true), serialized[1]);
     assertPage(await page(1), serialized[1]);
@@ -351,6 +369,7 @@ test('missing and failed durable lookups are not cached and a later retry succee
         attempts++;
         if (attempts === 1) return { messages: [], hasMore: false };
         if (attempts === 2) throw new Error('Temporary history read failure');
+
         return { messages: [message(value, 'origin', 'workspace')], hasMore: false };
     });
     const tool = await makeTool(fixture.storage);
@@ -374,6 +393,7 @@ test(
         const fixture = storageFixture([], () => {
             const index = requests++;
             started[index].resolve();
+
             return completions[index].promise;
         });
         const tool = await makeTool(fixture.storage);
@@ -405,6 +425,7 @@ test('cancellation during durable I/O prevents returning a newly warmed cached p
     const entry = message(value, 'origin', 'workspace');
     const fixture = storageFixture([], () => {
         started.resolve();
+
         return completion.promise;
     });
     const tool = await makeTool(fixture.storage);

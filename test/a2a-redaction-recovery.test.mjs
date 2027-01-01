@@ -41,6 +41,7 @@ async function fixture(t) {
             f.db = createClient({ url: pathToFileURL(join(dir, 'a2a.db')).href });
         },
     };
+
     t.after(async () => {
         try {
             f.close();
@@ -49,6 +50,7 @@ async function fixture(t) {
         }
     });
     await f.open();
+
     return f;
 }
 
@@ -136,6 +138,7 @@ test('successful session redaction removes only matching output and preserves me
         workspacePath: '/fixture/other-workspace',
         output: 'Retained workspace answer.',
     });
+
     await f.ledger.reserve(task());
     await f.ledger.reserve(otherSession);
     await f.ledger.reserve(otherWorkspace);

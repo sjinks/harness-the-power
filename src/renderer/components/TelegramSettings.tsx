@@ -47,6 +47,7 @@ export function TelegramSettingsForm({
                 }
             },
         );
+
         return () => {
             current = false;
         };
@@ -55,10 +56,12 @@ export function TelegramSettingsForm({
         if (target === undefined || !targetOpen) {
             return undefined;
         }
+
         let current = true;
         const availableModes = useScratch
             ? app.api.telegramScratchModes()
             : app.api.models(target || undefined).then((result) => result.modes);
+
         void availableModes.then(
             (loaded) => {
                 if (current) {
@@ -71,6 +74,7 @@ export function TelegramSettingsForm({
                 }
             },
         );
+
         return () => {
             current = false;
         };
@@ -79,10 +83,12 @@ export function TelegramSettingsForm({
     if (!settings) {
         return null;
     }
+
     const { enabled, workspacePath, scratchWorkspacePath, modeId, status, error, tokenConfigured, deliveryFailures } =
         settings;
     const save = async (token?: string): Promise<void> => {
         setSaving(true);
+
         try {
             const saved = await app.api.updateTelegramSettings({
                 enabled: token === '' ? false : enabled,
@@ -91,6 +97,7 @@ export function TelegramSettingsForm({
                 modeId,
                 botToken: token,
             });
+
             setSettings(saved);
             setSenderText(saved.senderIds.join(', '));
             setBotToken('');
@@ -102,6 +109,7 @@ export function TelegramSettingsForm({
     };
     const refreshFailures = async (): Promise<void> => {
         setRefreshing(true);
+
         try {
             const loaded = await app.api.telegramSettings();
             setSettings((current) => current && { ...current, deliveryFailures: loaded.deliveryFailures });
@@ -119,6 +127,7 @@ export function TelegramSettingsForm({
             app.fail(failure, 'Copying the Telegram reply');
         }
     };
+
     return (
         <form
             onSubmit={(event) => {

@@ -27,13 +27,16 @@ export default function TerminalView({
     useEffect(() => {
         const desktop = window.htp;
         const element = host.current;
+
         if (!desktop || !element) {
             return undefined;
         }
+
         // Each mount owns a fresh PTY, including a remount after React's development cleanup.
         const id = crypto.randomUUID();
         const terminalTheme = (): NonNullable<Terminal['options']['theme']> => {
             const style = getComputedStyle(element);
+
             return {
                 background: style.backgroundColor,
                 foreground: style.color,
@@ -51,13 +54,16 @@ export default function TerminalView({
             theme: terminalTheme(),
         });
         const fit = new FitAddon();
+
         try {
             terminal.loadAddon(fit);
             terminal.open(element);
         } catch (error) {
             terminal.dispose();
+
             throw error;
         }
+
         currentTerminal.current = terminal;
 
         let disposed = false;
@@ -85,6 +91,7 @@ export default function TerminalView({
         });
         const selection = terminal.onSelectionChange(() => {
             const text = terminal.getSelection();
+
             if (preferences.current.terminalCopyOnSelection && text) {
                 void desktop.copyText(text).catch(fail);
             }
@@ -98,6 +105,7 @@ export default function TerminalView({
             if (event.id !== id) {
                 return;
             }
+
             if (event.type === 'data') {
                 terminal.write(event.data);
             } else {
@@ -112,6 +120,7 @@ export default function TerminalView({
         const themeObserver = new MutationObserver(() => {
             terminal.options.theme = terminalTheme();
         });
+
         themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
         resize();
         const { cols, rows } = terminal;
@@ -129,10 +138,12 @@ export default function TerminalView({
                 if (!disposed && !exited) {
                     ready = true;
                     terminal.options.disableStdin = false;
+
                     if (terminal.cols !== cols || terminal.rows !== rows) {
                         return desktop.terminal({ type: 'resize', id, cols: terminal.cols, rows: terminal.rows });
                     }
                 }
+
                 return undefined;
             })
             .catch(fail);

@@ -12,6 +12,7 @@ const server = await createServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
 });
+
 after(() => server.close());
 const { AppController } = await server.ssrLoadModule('/src/renderer/state/controller.ts');
 
@@ -65,11 +66,15 @@ test(
             rmSync(root, { recursive: true, force: true });
         });
         runtime = await startRuntime({ env });
+
         const counts = async () => {
             const { models } = await runtime.call('GET', '/htp/models');
+
             return ['mock/scripted', 'mock/alternate'].map((id) => models.find((model) => model.id === id).useCount);
         };
+
         assert.deepEqual(await counts(), [0, 0]);
+
         for (let pick = 0; pick < 2; pick++) {
             const response = await runtime.call(
                 'POST',
@@ -77,8 +82,10 @@ test(
                 { modelId: 'mock/alternate' },
                 { raw: true },
             );
+
             assert.equal(response.status, 200);
         }
+
         assert.deepEqual(await counts(), [0, 2], 'draft reselects count before a chat exists');
         const session = await runtime.call('POST', '/htp/sessions', { modelId: 'mock/alternate' });
         assert.ok(session.id);
@@ -93,6 +100,7 @@ test(
                 },
                 { raw: true },
             );
+
         assert.equal((await select('mock/alternate')).status, 200);
         assert.deepEqual(await counts(), [0, 3], 'same-model explicit picks count');
         assert.equal((await select('mock/scripted')).status, 200);
@@ -110,15 +118,18 @@ test(
             },
             { raw: true },
         );
+
         assert.equal(adopted.status, 200);
         assert.deepEqual(await counts(), [1, 3], 'automatic adoption switches without adding selections');
         // The SDK model endpoint is an explicit user/API action and is intercepted by the harness.
         await runtime.client.getAgentController('quick').session(session.id).switchModel('mock/alternate');
         assert.deepEqual(await counts(), [1, 4]);
+
         for (const modelId of ['', 42, 'not-a-model']) {
             const rejected = await runtime.call('POST', '/htp/models/selections', { modelId }, { raw: true });
             assert.equal(rejected.status, 400);
         }
+
         assert.equal((await select('not-a-model')).status, 400);
         assert.deepEqual(await counts(), [1, 4], 'rejected choices do not change totals');
         assert.deepEqual(JSON.parse(readFileSync(join(data, 'model-usage.json'), 'utf8')), {
@@ -188,6 +199,7 @@ test(
             const catalog = await runtime.call('GET', '/htp/models');
             assert.equal(catalog.defaultModelId, expectedDefault);
         }
+
         const current = await runtime.call('GET', '/htp/models');
         assert.deepEqual(
             [first, second].map((id) => current.models.find((model) => model.id === id).useCount),

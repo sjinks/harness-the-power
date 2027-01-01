@@ -70,9 +70,11 @@ async function run() {
             '<main class="htp-main__pane"></main><script src="recovery.js"></script>',
     );
     const window = new BrowserWindow({ show: false, width: 1400, height: 600 });
+
     try {
         await window.loadFile(fixturePage);
         await window.webContents.executeJavaScript('document.fonts.ready.then(() => true)');
+
         for (const [width, height] of [
             [1280, 500],
             [320, 180],
@@ -106,6 +108,7 @@ async function run() {
             assert.ok(layout.textFits, `the long title and path wrap within the pane at ${context}`);
             assert.ok(layout.titleReachable && layout.retryReachable, `the whole stack is reachable at ${context}`);
         }
+
         console.log('PASS: workspace recovery content wraps and remains reachable');
     } finally {
         window.destroy();

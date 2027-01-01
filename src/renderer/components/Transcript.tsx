@@ -76,9 +76,11 @@ function toolCallIdOf(invocation: Partial<Invocation>): string {
 
 function delegationArgs(invocation: Invocation): { agentType: string; task: string } | undefined {
     const args = invocation.args as { agentType?: unknown; task?: unknown } | undefined;
+
     if (invocation.toolName === 'subagent' && typeof args?.agentType === 'string') {
         return { agentType: args.agentType, task: typeof args.task === 'string' ? args.task : '' };
     }
+
     return undefined;
 }
 
@@ -89,6 +91,7 @@ function tokenSummary(usage?: TokenBreakdown): string {
         [usage?.cachedInputTokens, 'cached input'],
         [usage?.totalTokens, 'total'],
     ];
+
     return counts
         .filter(([count]) => typeof count === 'number')
         .map(([count, label]) => `${count?.toLocaleString()} ${label}`)
@@ -103,44 +106,55 @@ function textOf(value: unknown): string {
     if (value === undefined || value === null) {
         return '';
     }
+
     if (typeof value === 'string') {
         return value;
     }
+
     if (typeof value === 'object') {
         const record = value as Record<string, unknown>;
+
         for (const key of ['content', 'output', 'text', 'message', 'stdout', 'error']) {
             if (typeof record[key] === 'string') {
                 return record[key];
             }
         }
     }
+
     return JSON.stringify(value, null, 2);
 }
 
 /** One-line summary of a tool call: the path, command or query it is about. */
 function toolSummary(toolName: string, args: unknown): string {
     const record = typeof args === 'object' && args !== null ? (args as Record<string, unknown>) : {};
+
     if (typeof record.command === 'string') {
         return truncate(record.command, 140);
     }
+
     if (typeof record.patch === 'string') {
         const files = record.patch
             .split('\n')
             .filter((line) => line.startsWith('*** '))
             .slice(0, 4);
+
         return files.map((line) => line.replace(/^\*\*\* (Add|Update|Delete) File: /u, '$1 ')).join(', ');
     }
+
     for (const key of ['path', 'file', 'filePath', 'name', 'skillName', 'agentType', 'pattern', 'query', 'question']) {
         if (typeof record[key] === 'string') {
             return truncate(record[key], 140);
         }
     }
+
     if (Array.isArray(record.paths)) {
         return truncate(record.paths.join(', '), 140);
     }
+
     if (typeof record.task === 'string') {
         return truncate(record.task, 140);
     }
+
     return '';
 }
 
@@ -178,6 +192,7 @@ function Collapsible({
     readonly defaultOpen?: boolean;
 }): React.ReactNode {
     const [open, setOpen] = useState(defaultOpen);
+
     return (
         <div className={`htp-collapsible ${open ? 'htp-collapsible--open' : ''} ${className ?? ''}`}>
             <button
@@ -240,6 +255,7 @@ function ToolCard({
     const summary = toolSummary(invocation.toolName, invocation.args);
     const result = useMemo(() => {
         const text = shellOutput ?? textOf(invocation.result);
+
         return text.length > RESULT_LIMIT
             ? `${text.slice(0, RESULT_LIMIT)}\n… (${text.length - RESULT_LIMIT} more characters)`
             : text;
@@ -250,18 +266,23 @@ function ToolCard({
             : undefined;
     const knownPath =
         path && (path.startsWith('/') || app.state.workspaces.some((workspace) => workspace.path)) ? path : undefined;
+
     function statusIcon(): React.ReactNode {
         if (suspended) {
             return <Icon name="help" size={14} className="cyber-text-yellow" />;
         }
+
         if (running) {
             return <Spinner size={13} />;
         }
+
         if (awaitingBatch) {
             return <Icon name="clock" size={14} />;
         }
+
         return <Icon name={failed ? 'error' : 'check'} size={14} />;
     }
+
     return (
         <Collapsible
             className={`htp-tool ${failed ? 'htp-tool--failed' : ''}`}
@@ -314,6 +335,7 @@ function MessageTimestamp({ createdAt }: { readonly createdAt: Date }): React.Re
     if (!Number.isFinite(createdAt.getTime())) {
         return null;
     }
+
     return (
         <time
             className="htp-msg__time"
@@ -362,6 +384,7 @@ function SubagentCard({
     const modelId = liveModelId?.length ? liveModelId : stats?.modelId;
     const result = state.result ?? state.textDelta;
     const tokens = tokenSummary(stats?.usage);
+
     return (
         <Collapsible
             className="htp-subagent"
@@ -433,6 +456,7 @@ function CopyMessageButton({
             app.fail(error, `Copying the ${kind}`);
         }
     }
+
     return (
         <IconButton
             icon="clipboard"
@@ -464,6 +488,7 @@ function AssistantMessage({
     const markdown = streaming
         ? ''
         : message.content.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n\n');
+
     return (
         <div className="htp-msg htp-msg--assistant">
             <div className="htp-msg__avatar" aria-hidden="true">
@@ -474,11 +499,14 @@ function AssistantMessage({
                     if (part.type === 'text') {
                         return part.text.trim() ? <Markdown key={index} text={part.text} /> : null;
                     }
+
                     if (part.type === 'reasoning') {
                         const reasoning = reasoningText(part);
+
                         if (!reasoning?.trim()) {
                             return null;
                         }
+
                         return (
                             <Collapsible
                                 key={index}
@@ -494,10 +522,12 @@ function AssistantMessage({
                             </Collapsible>
                         );
                     }
+
                     if (part.type === 'tool-invocation') {
                         const invocation = part.toolInvocation;
                         const callId = toolCallIdOf(invocation);
                         const args = delegationArgs(invocation);
+
                         if (args && !suspended.has(callId)) {
                             const active = subagentFor(callId);
                             const toolResult = invocation.result as
@@ -507,28 +537,34 @@ function AssistantMessage({
                                 invocation.isError === true || toolResult?.isError === true,
                             );
                             let fallbackStatus = 'completed';
+
                             if (status.running) {
                                 fallbackStatus = 'running';
                             } else if (status.failed) {
                                 fallbackStatus = 'error';
                             }
+
                             // The tool result includes any subagentStop rewrite made after the subagent's last event.
                             const finalized = invocation.state === 'result' || invocation.state === 'output-error';
                             let result = active?.result;
+
                             if (invocation.state === 'output-error') {
                                 const errorText = invocation.errorText?.trim()
                                     ? invocation.errorText
                                     : textOf(invocation.result);
+
                                 result = errorText.length > 0 ? errorText : result;
                             } else if (finalized || !active) {
                                 result = textOf(invocation.result);
                             }
+
                             const state = {
                                 ...args,
                                 ...active,
                                 status: finalized ? fallbackStatus : (active?.status ?? fallbackStatus),
                                 result,
                             };
+
                             return (
                                 <SubagentCard
                                     key={invocation.toolCallId || index}
@@ -538,6 +574,7 @@ function AssistantMessage({
                                 />
                             );
                         }
+
                         return (
                             <ToolCard
                                 key={part.toolInvocation.toolCallId || index}
@@ -548,6 +585,7 @@ function AssistantMessage({
                             />
                         );
                     }
+
                     return null;
                 })}
                 <div className="htp-msg__actions">
@@ -605,13 +643,16 @@ function ApprovalCard({
         if (busy || sessionAction.isPending()) {
             return;
         }
+
         setBusy(true);
+
         if (reject) {
             onReject();
         } else {
             onApprove(always);
         }
     };
+
     return (
         <div className="cyber-card htp-interaction" role="region" aria-label="Approval required">
             <div className="cyber-card__header">
@@ -691,9 +732,11 @@ function HandoffCard({
         if (disabled || submitting.current) {
             return;
         }
+
         submitting.current = true;
         setPending(true);
         setFailure(undefined);
+
         try {
             await onDecision(choice);
         } catch (error) {
@@ -705,6 +748,7 @@ function HandoffCard({
             setPending(false);
         }
     };
+
     return (
         <section className="cyber-card htp-interaction" aria-label="Agent handoff">
             <div className="cyber-card__header">
@@ -778,8 +822,10 @@ function QuestionCard({
         if (locked || sessionAction.isPending() || answer.length === 0) {
             return;
         }
+
         setSubmissionError(undefined);
         setSubmission('sending');
+
         try {
             setSubmission(await onSubmit(answer));
         } catch (error) {
@@ -787,6 +833,7 @@ function QuestionCard({
             setSubmission(undefined);
         }
     };
+
     return (
         <div className="cyber-card htp-interaction" role="form" aria-label="Question from the agent">
             <div className="cyber-card__header">
@@ -816,7 +863,9 @@ function QuestionCard({
                                     if (locked || sessionAction.isPending()) {
                                         return;
                                     }
+
                                     let next;
+
                                     if (multiple) {
                                         if (selected.includes(option.label)) {
                                             next = selected.filter((label) => label !== option.label);
@@ -826,7 +875,9 @@ function QuestionCard({
                                     } else {
                                         next = [option.label];
                                     }
+
                                     setSelected(next);
+
                                     if (!multiple) {
                                         void submit(option.label);
                                     }
@@ -885,8 +936,10 @@ function useSuspensionDecision(app: AppController, sessionAction: SessionActionG
         if (submissionLocked.current || sessionAction.isPending()) {
             return;
         }
+
         submissionLocked.current = true;
         setLocked(true);
+
         try {
             if ((await respond()) === 'unavailable') {
                 app.toast('warning', 'This request is no longer waiting for a response');
@@ -896,6 +949,7 @@ function useSuspensionDecision(app: AppController, sessionAction: SessionActionG
             app.toast('error', 'Could not submit your response', errorMessage(error));
         }
     };
+
     return { locked: locked || sessionAction.pending, submit };
 }
 
@@ -913,6 +967,7 @@ function SuspensionDecisionCard({
     const { locked, submit } = useSuspensionDecision(app, sessionAction);
     const mcpSkill = suspension.toolName === MCP_SKILL_TOOL.read;
     const payload = suspension.suspendPayload as { question?: string } | undefined;
+
     return (
         <Alert tone="warning" title={mcpSkill ? 'Use MCP skill?' : `${suspension.toolName} is waiting for you`}>
             <pre className="htp-pre">
@@ -968,6 +1023,7 @@ function PlanCard({
             (error: unknown) => setPlan(`Could not read the plan file: ${String(error)}`),
         );
     }, [app, threadId, workspacePath, path]);
+
     return (
         <div className="cyber-card htp-interaction htp-plan" role="region" aria-label="Plan review">
             <div className="cyber-card__header">
@@ -1018,6 +1074,7 @@ function TaskList({ tasks }: { readonly tasks: DisplayState['tasks'] }): React.R
     if (tasks.length === 0) {
         return null;
     }
+
     return (
         <Collapsible
             className="htp-tasks"
@@ -1055,6 +1112,7 @@ function FollowUps({
     if (items.length === 0) {
         return null;
     }
+
     return (
         <div className="htp-queued">
             <Icon name="clock" size={14} />
@@ -1120,10 +1178,12 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
     }, [view.messages, view.liveMessages, liveIds]);
     const delegationOwners = useMemo(() => {
         const owners = new Map<string, string>();
+
         for (const message of messages) {
             if (message.role !== 'assistant') {
                 continue;
             }
+
             for (const part of message.content.parts) {
                 if (
                     part.type === 'tool-invocation' &&
@@ -1134,6 +1194,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                 }
             }
         }
+
         return owners;
     }, [messages]);
     const activeSubagents = display?.activeSubagents;
@@ -1142,6 +1203,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
         const standalone = Object.entries(activeSubagents ?? {})
             .filter(([id]) => !delegationOwners.has(id))
             .map(([id, state]) => ({ kind: 'subagent' as const, at: state.startedAt ?? Infinity, id, state }));
+
         return orderRunTimeline(messages, view.runStatus?.stops ?? [], standalone);
     }, [messages, view.runStatus?.stops, activeSubagents, delegationOwners]);
     const approvals = Object.values(display?.pendingApprovals ?? {}) as Approval[];
@@ -1156,9 +1218,11 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
 
     const syncScroll = useCallback((): void => {
         const viewport = transcript.current;
+
         if (!viewport || viewport.clientHeight === 0) {
             return;
         }
+
         const end = viewport.scrollHeight - viewport.clientHeight;
         // A scroll can reach the previous end before growth is observed or the scroll event is delivered.
         // When content shrinks, the browser can clamp that position to the new end.
@@ -1167,6 +1231,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
         const following = scrollTop >= reachableEnd - 2;
         lastScrollEnd.current = end;
         viewport.dataset.followingLatest = String(following);
+
         if (following && scrollTop !== end) {
             viewport.scrollTop = end;
         }
@@ -1177,19 +1242,23 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
 
     useEffect(() => {
         const inner = content.current;
+
         return inner ? installChatCopy(inner) : undefined;
     }, []);
 
     useLayoutEffect(() => {
         const viewport = transcript.current;
         const inner = content.current;
+
         if (!viewport || !inner) {
             return undefined;
         }
+
         // Catch layout changes that occur without a transcript update, such as font loading or resizing the pane.
         const observer = new ResizeObserver(syncScroll);
         observer.observe(viewport);
         observer.observe(inner);
+
         return () => observer.disconnect();
     }, [syncScroll]);
 
@@ -1204,12 +1273,15 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
             onClick={(event) => {
                 const anchor = event.target instanceof Element ? event.target.closest('.htp-md a[href]') : null;
                 const location = fileLinkLocation(anchor?.getAttribute('href') ?? '');
+
                 if (location === undefined) {
                     return;
                 }
+
                 event.preventDefault();
                 const file = parseFileLink(location);
                 const path = file && resolveFileLinkPath(file.path, connection.workspacePath);
+
                 if (path) {
                     void app.revealFile(path, file.position?.line, file.position?.column);
                 } else {
@@ -1240,6 +1312,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                     if (item.kind === 'subagent') {
                         return <SubagentCard key={`subagent:${item.id}`} state={item.state} />;
                     }
+
                     if (item.kind === 'stop') {
                         return (
                             <RunStopNotice
@@ -1253,10 +1326,13 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                             />
                         );
                     }
+
                     const { message } = item;
+
                     if (isUserMessage(message)) {
                         const parts = userMessageTextParts(message);
                         const markdown = parts.join('\n\n');
+
                         return (
                             <div key={message.id} className="htp-msg htp-msg--user">
                                 <div className="htp-msg__bubble">
@@ -1282,6 +1358,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                             </div>
                         );
                     }
+
                     if (message.role === 'assistant') {
                         return (
                             <AssistantMessage
@@ -1298,6 +1375,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                             />
                         );
                     }
+
                     if (message.role === 'signal') {
                         return (
                             <div key={message.id} className="htp-msg htp-msg--signal">
@@ -1306,6 +1384,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                             </div>
                         );
                     }
+
                     return null;
                 })}
                 <RunStops
@@ -1359,6 +1438,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                             />
                         );
                     }
+
                     if (suspension.toolName === 'submit_plan') {
                         return (
                             <PlanCard
@@ -1374,6 +1454,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                             />
                         );
                     }
+
                     return (
                         <SuspensionDecisionCard
                             key={suspension.toolCallId}
@@ -1392,6 +1473,7 @@ export function Transcript({ app, connection, view }: TranscriptProps): React.Re
                         if (sessionAction.isPending()) {
                             return;
                         }
+
                         void connection.actOnQueuedMessage(id, action).catch((error: unknown) => {
                             app.fail(
                                 error,

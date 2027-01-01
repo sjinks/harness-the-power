@@ -33,21 +33,25 @@ export class TaskCompletionProcessor implements Processor {
                     (message.role === 'signal' &&
                         (message.content.metadata?.signal as { type?: string } | undefined)?.type === 'user')),
         );
+
         if (user && current.userId !== user.id) {
             current.userId = user.id;
             current.touched = false;
             current.reviewed = false;
         }
+
         return current;
     }
 
     public processInputStep(args: ProcessInputStepArgs) {
         this.stateOf(args);
+
         return args.messageList;
     }
 
     public processToolResult(args: ProcessToolResultArgs) {
         const state = this.stateOf(args);
+
         if (
             TASK_WRITES.has(args.toolName) &&
             args.result &&
@@ -58,12 +62,14 @@ export class TaskCompletionProcessor implements Processor {
         ) {
             state.touched = true;
         }
+
         return args.messageList;
     }
 
     public processOutputStep(args: OutputStepInput) {
         const state = this.stateOf(args);
         const scope = scopeOf(args.requestContext);
+
         if (
             !state.userId ||
             !state.touched ||
@@ -79,12 +85,16 @@ export class TaskCompletionProcessor implements Processor {
         ) {
             return args.messageList;
         }
+
         const tasks = getTasksFromRequestContext(args.requestContext);
         const incomplete = tasks?.filter((task) => task.status !== 'completed');
+
         if (!incomplete?.length) {
             return args.messageList;
         }
+
         state.reviewed = true;
+
         return args.abort(
             [
                 ...TASK_COMPLETION_GUIDANCE,

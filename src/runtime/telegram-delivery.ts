@@ -11,6 +11,7 @@ const MIN_REQUEST_TIMEOUT_MS = 1_000;
 
 function unconfirmedResponseReason(error: unknown): string {
     const cause = error instanceof Error && 'originalError' in error ? error.originalError : undefined;
+
     switch (cause instanceof Error ? cause.name : undefined) {
         case 'TimeoutError':
             return 'timeout';
@@ -58,12 +59,14 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
             return super.throwTelegramApiError(method, status, data);
         } catch (error) {
             const code = data.error_code ?? status;
+
             if (error instanceof Error && (code === 429 || code >= 500)) {
                 this.#rejections.set(error, {
                     explicit: typeof data.ok === 'boolean' && !data.ok,
                     retryAfter: data.parameters?.retry_after,
                 });
             }
+
             throw error;
         }
     }
@@ -76,32 +79,43 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
         if (method !== 'sendMessage' && method !== 'sendRichMessage' && method !== 'setMessageReaction') {
             return super.telegramFetch<T>(method, payload, request);
         }
+
         const signals = [this.lifetime];
         const local = this.#signals.getStore();
+
         if (local) {
             signals.push(local);
         }
+
         if (request?.signal) {
             signals.push(request.signal);
         }
+
         const signal = AbortSignal.any(signals);
         const deadline = performance.now() + BUDGET_MS;
         let attempt = 0;
+
         try {
             for (;;) {
                 signal.throwIfAborted();
                 const remaining = deadline - performance.now();
+
                 if (remaining < MIN_REQUEST_TIMEOUT_MS) {
                     this.log.warn('Telegram delivery budget exhausted', { method, attempt });
+
                     throw new TelegramDeliveryError('exhausted');
                 }
+
                 attempt++;
+
                 try {
                     const result = await super.telegramFetch<T>(method, payload, {
                         signal,
                         timeoutMs: Math.min(REQUEST_TIMEOUT_MS, remaining),
                     });
+
                     this.log.info('Telegram delivery completed', { method, attempt });
+
                     return result;
                 } catch (error) {
                     signal.throwIfAborted();
@@ -113,11 +127,13 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
                         : error instanceof Error && error.name === 'NetworkError';
                     const retryable = explicitlyRejected || (ambiguous && method === 'setMessageReaction');
                     let classification = 'permanent';
+
                     if (explicitlyRejected) {
                         classification = 'transient-rejection';
                     } else if (ambiguous) {
                         classification = 'ambiguous';
                     }
+
                     const backoff = 250 * 2 ** (attempt - 1) * (0.5 + Math.random() * 0.5);
                     const retryAfter = rejection?.retryAfter ?? 0;
                     const delay = Math.max(backoff, Number.isFinite(retryAfter) ? retryAfter * 1_000 : 0);
@@ -125,6 +141,7 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
                         retryable &&
                         attempt < MAX_ATTEMPTS &&
                         deadline - performance.now() - delay >= MIN_REQUEST_TIMEOUT_MS;
+
                     this.log.warn('Telegram delivery attempt failed', {
                         method,
                         attempt,
@@ -133,21 +150,26 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
                         // Log a category only. The exception may include the token-bearing request URL.
                         ...(ambiguous && { reason: unconfirmedResponseReason(error) }),
                     });
+
                     if (!retry) {
                         // Do not let the adapter's split-send rate-limit loop restart an exhausted chunk.
                         if (retryable || ambiguous) {
                             throw new TelegramDeliveryError(retryable ? 'exhausted' : 'ambiguous');
                         }
+
                         throw error;
                     }
+
                     await setTimeout(delay, undefined, { signal });
                 }
             }
         } catch (error) {
             if (signal.aborted) {
                 this.log.info('Telegram delivery cancelled', { method, attempt });
+
                 throw new TelegramDeliveryError('cancelled');
             }
+
             throw error;
         }
     }

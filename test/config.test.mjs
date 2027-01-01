@@ -20,6 +20,7 @@ const writeIn = (base, relative, content) => {
 const named = (servers, name) => {
     const found = servers.find((entry) => entry.name === name);
     assert.ok(found, `server "${name}" is configured; got ${servers.map((entry) => entry.name).join(', ')}`);
+
     return found;
 };
 
@@ -64,6 +65,7 @@ describe('JSON with comments', () => {
     it('leaves comment markers inside strings alone', () => {
         const text =
             '{ "url": "https://example.com/a?b=//c", "note": "not /* a comment */", "open": "a /* b", "quote": "say \\"//hi\\"" }';
+
         assert.deepEqual(parseJsonc(text), {
             url: 'https://example.com/a?b=//c',
             note: 'not /* a comment */',
@@ -313,6 +315,7 @@ describe('language server configuration', () => {
         assert.equal(tool.command, '/opt/ls/tool');
         assert.deepEqual(tool.args, ['--stdio', '/opt/ls']);
         assert.deepEqual(tool.fileExtensions, { '.ts': 'typescript', '.tsx': 'typescriptreact' });
+
         if (process.platform !== 'win32') {
             writeIn(
                 root,

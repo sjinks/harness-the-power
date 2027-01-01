@@ -30,6 +30,7 @@ async function fixture(t, strategy, tiedCoveredTimestamps = false) {
             },
             async doStream() {
                 summaries++;
+
                 return {
                     stream: new ReadableStream({
                         start(controller) {
@@ -76,10 +77,12 @@ async function fixture(t, strategy, tiedCoveredTimestamps = false) {
             parts: [{ type: 'text', text: i < 2 ? 'OLD_CONTEXT_CANARY '.repeat(30) : 'Recent request.' }],
         },
     }));
+
     await memory.saveMessages({ messages });
     assert.equal(await memory.compact(threadId, resourceId), true);
     const source = await memory.getThreadById({ threadId });
     const checkpoint = source.metadata.htpCompactionCheckpoints[strategy];
+
     return { memory, storage, config, gateway, threadId, resourceId, messages, checkpoint, summaries: () => summaries };
 }
 
@@ -127,6 +130,7 @@ for (const duplicate of [false, true]) {
             id: `batch-${index}`,
             createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)),
         }));
+
         await f.memory.saveMessages({ messages });
         const store = await f.memory.getMemoryStore();
         const stored = await store.listMessages({ threadId: f.threadId, perPage: false });
@@ -149,6 +153,7 @@ for (const duplicate of [false, true]) {
         const bulk = store.listMessagesById.bind(store);
         const reads = [];
         let firstRow;
+
         // Inject a backend duplicate across batches; all actual rows and the copy
         // still come from libsql. The public bulk API has no ordering contract.
         store.listMessagesById = async (args) => {
@@ -156,8 +161,10 @@ for (const duplicate of [false, true]) {
             const result = await bulk(args);
             if (!firstRow) firstRow = result.messages[0];
             else if (duplicate) result.messages.push(firstRow);
+
             return { messages: result.messages.toReversed() };
         };
+
         const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
         store.listMessagesById = bulk;
         assert.deepEqual(
@@ -222,12 +229,15 @@ for (const strategy of ['pi', 'codex']) {
         const bulk = store.listMessagesById.bind(store);
         const reads = [];
         store.listMessages = async () => assert.fail('copy must not load either full history');
+
         store.listMessagesById = async (args) => {
             reads.push([...args.messageIds]);
             const result = await bulk(args);
+
             // The public bulk API does not promise transcript order.
             return { messages: result.messages.toReversed() };
         };
+
         const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
         assert.deepEqual(reads, [
             [
@@ -254,22 +264,26 @@ for (const strategy of ['pi', 'codex']) {
             metadata: { forkedSubagent: true },
         });
         const cloned = await f.memory.cloneThread({ sourceThreadId: f.threadId, metadata: { destinationOnly: true } });
+
         for (const result of [copied, cloned]) {
             const context = await f.memory.getContext({
                 threadId: result.thread.id,
                 resourceId: result.thread.resourceId,
             });
+
             assert.equal(context.hasObservations, true);
             assert.match(JSON.stringify(context.continuationMessage), /Approval is still required/);
             assert.doesNotMatch(JSON.stringify(context.messages), /OLD_CONTEXT_CANARY/);
             const stored = await (
                 await f.memory.getMemoryStore()
             ).listMessages({ threadId: result.thread.id, resourceId: result.thread.resourceId, perPage: false });
+
             assert.equal(stored.messages.length, f.messages.length);
             assert.match(JSON.stringify(stored.messages), /OLD_CONTEXT_CANARY/);
             assert.equal(result.thread.metadata.sourceOnly, undefined);
             for (const original of f.messages) assert.notEqual(result.messageIdMap[original.id], original.id);
         }
+
         assert.equal(copied.thread.title, 'Fork');
         assert.equal(copied.thread.metadata.forkedSubagent, true);
         assert.equal(cloned.thread.metadata.destinationOnly, true);
@@ -279,6 +293,7 @@ for (const strategy of ['pi', 'codex']) {
 
     test(`${strategy} partial copies omit checkpoints when a covered row or boundary is absent`, async (t) => {
         const f = await fixture(t, strategy);
+
         for (const excluded of [f.checkpoint.summarizedMessageIds[0], f.checkpoint.boundaryMessageId]) {
             const copied = await f.memory.copyThread({
                 sourceThreadId: f.threadId,
@@ -291,12 +306,14 @@ for (const strategy of ['pi', 'codex']) {
                     },
                 },
             });
+
             assert.equal(copied.thread.metadata.htpCompactionCheckpoints, undefined);
             assert.equal(copied.thread.metadata.keep, true);
             const context = await f.memory.getContext({
                 threadId: copied.thread.id,
                 resourceId: copied.thread.resourceId,
             });
+
             assert.equal(context.hasObservations, false);
             assert.equal(context.messages.length, f.messages.length - 1);
         }
@@ -321,6 +338,7 @@ for (const strategy of ['pi', 'codex']) {
         const f = await fixture(t, strategy);
         const store = await f.memory.getMemoryStore();
         const copyThread = store.copyThread.bind(store);
+
         // Inject an edit at the storage boundary after checkpoint metadata is read and
         // before the actual copy; the copy itself still runs through libsql.
         store.copyThread = async (args) => {
@@ -330,8 +348,10 @@ for (const strategy of ['pi', 'codex']) {
                     { ...original, content: { format: 2, parts: [{ type: 'text', text: 'RACING_EDIT_CANARY' }] } },
                 ],
             });
+
             return copyThread(args);
         };
+
         const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
         assert.equal(copied.thread.metadata.htpCompactionCheckpoints, undefined);
         const context = await f.memory.getContext({ threadId: copied.thread.id, resourceId: copied.thread.resourceId });
@@ -360,6 +380,7 @@ for (const corruption of [
         const store = await f.memory.getMemoryStore();
         const copy = store.copyThread.bind(store);
         const bulk = store.listMessagesById.bind(store);
+
         if (['duplicate-covered-id', 'empty-covered-ids', 'boundary-overlaps-covered'].includes(corruption)) {
             const checkpoint = structuredClone(f.checkpoint);
             if (corruption === 'duplicate-covered-id')
@@ -373,13 +394,16 @@ for (const corruption of [
                 update: () => ({ htpCompactionCheckpoints: { pi: checkpoint } }),
             });
         }
+
         let copiedIds;
+
         store.copyThread = async (args) => {
             const result = await copy(args);
             copiedIds = f.checkpoint.summarizedMessageIds.map((id) => result.messageIdMap[id]);
             if (corruption === 'missing-map-object') delete result.messageIdMap;
             if (corruption === 'missing-map') delete result.messageIdMap[f.checkpoint.summarizedMessageIds[0]];
             if (corruption === 'duplicate-map') result.messageIdMap[f.checkpoint.boundaryMessageId] = copiedIds[0];
+
             if (corruption === 'deleted-covered' || corruption === 'deleted-boundary') {
                 await f.memory.deleteMessages([
                     corruption === 'deleted-covered'
@@ -387,20 +411,25 @@ for (const corruption of [
                         : result.messageIdMap[f.checkpoint.boundaryMessageId],
                 ]);
             }
+
             return result;
         };
+
         store.listMessagesById = async (args) => {
             const result = await bulk(args);
             if (corruption === 'wrong-owner')
                 result.messages.find((row) => row.id === copiedIds[0]).threadId = f.threadId;
             if (corruption === 'duplicate-row')
                 result.messages.push(result.messages.find((row) => row.id === copiedIds[0]));
+
             if (corruption === 'reordered-covered') {
                 const row = result.messages.find((item) => item.id === copiedIds[0]);
                 row.createdAt = new Date('2027-01-01');
             }
+
             return result;
         };
+
         const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
         assert.equal(copied.thread.metadata.htpCompactionCheckpoints, undefined);
         const expectedReasons = {
@@ -416,6 +445,7 @@ for (const corruption of [
             'empty-covered-ids': 'incomplete or ambiguous message ID map',
             'boundary-overlaps-covered': 'incomplete or ambiguous message ID map',
         };
+
         assert.deepEqual(diagnostics, [
             {
                 strategy: 'pi',
@@ -445,6 +475,7 @@ for (const changed of [false, true]) {
             resourceId: f.resourceId,
             update: () => ({ htpCompactionCheckpoints: { pi: legacy } }),
         });
+
         if (changed) {
             const row = covered[0];
             await f.memory.saveMessages({
@@ -461,6 +492,7 @@ for (const changed of [false, true]) {
                 ],
             });
         }
+
         const copied = await f.memory.copyThread({ sourceThreadId: f.threadId });
         assert.equal(Boolean(copied.thread.metadata.htpCompactionCheckpoints), !changed);
         if (!changed) assert.equal(copied.thread.metadata.htpCompactionCheckpoints.pi.digestVersion, 2);
@@ -472,10 +504,13 @@ test('projection reads one fresh history snapshot and restores an externally edi
     const store = await f.memory.getMemoryStore();
     const listMessages = store.listMessages.bind(store);
     let reads = 0;
+
     store.listMessages = async (...args) => {
         reads++;
+
         return listMessages(...args);
     };
+
     const processor = (await f.memory.getInputProcessors()).find(
         (item) => item.id === 'htp-rolling-compaction-projection',
     );
@@ -504,6 +539,7 @@ for (const failure of ['write-rejected', 'write-missing', 'read-rejected']) {
         const injected = new Error(`Injected ${failure}`);
         const update = f.memory.updateThreadMetadata.bind(f.memory);
         const list = store.listMessagesById.bind(store);
+
         if (failure === 'read-rejected') {
             store.listMessagesById = async () => {
                 throw injected;
@@ -512,9 +548,11 @@ for (const failure of ['write-rejected', 'write-missing', 'read-rejected']) {
             f.memory.updateThreadMetadata = async (args) => {
                 if (args.threadId !== destination) return update(args);
                 if (failure === 'write-rejected') throw injected;
+
                 return null;
             };
         }
+
         await assert.rejects(
             f.memory.copyThread({ sourceThreadId: f.threadId, newThreadId: destination }),
             failure === 'write-missing' ? /could not retain its compaction checkpoint/ : (error) => error === injected,
@@ -550,16 +588,20 @@ test('copy cleanup failure preserves both transfer and cleanup errors', async (t
     const original = new Error('Injected checkpoint write failure');
     const cleanup = new Error('Injected cleanup failure');
     const remove = f.memory.deleteThread.bind(f.memory);
+
     f.memory.updateThreadMetadata = async () => {
         throw original;
     };
+
     f.memory.deleteThread = async () => {
         throw cleanup;
     };
+
     await assert.rejects(f.memory.copyThread({ sourceThreadId: f.threadId, newThreadId: destination }), (error) => {
         assert.ok(error instanceof AggregateError);
         assert.equal(error.cause, cleanup);
         assert.deepEqual(error.errors, [original, cleanup]);
+
         return true;
     });
     await remove(destination);
@@ -570,10 +612,13 @@ test('incremental persistence writes a sealed row once and rewrites an observabl
     const store = await f.memory.getMemoryStore();
     const saveMessages = store.saveMessages.bind(store);
     const writes = [];
+
     store.saveMessages = async (args) => {
         writes.push(args.messages.map((message) => message.id));
+
         return saveMessages(args);
     };
+
     const processor = (await f.memory.getInputProcessors()).find(
         (item) => item.id === 'htp-rolling-compaction-projection',
     );
@@ -607,11 +652,14 @@ test('a rejected incremental write remains eligible for retry until storage ackn
     const saveMessages = store.saveMessages.bind(store);
     const rejected = new Error('Injected one-time persistence rejection');
     let attempts = 0;
+
     store.saveMessages = async (args) => {
         attempts++;
         if (attempts === 1) throw rejected;
+
         return saveMessages(args);
     };
+
     const processor = (await f.memory.getInputProcessors()).find(
         (item) => item.id === 'htp-rolling-compaction-projection',
     );

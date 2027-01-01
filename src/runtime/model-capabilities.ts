@@ -28,29 +28,39 @@ const empty = '{\n    "models": {}\n}\n';
 
 function parse(text: string): Map<string, ModelCapabilities> {
     let value: unknown;
+
     try {
         value = JSON.parse(text);
     } catch {
         throw new RouteError('models.json contains invalid JSON.', 400);
     }
+
     const result = config.safeParse(value);
+
     if (!result.success) {
         const issue = result.error.issues[0];
+
         throw new RouteError(`models.json: ${issue.path.join('.') || 'root'}: ${issue.message}`, 400);
     }
+
     const models = new Map(Object.entries(result.data.models));
+
     for (const [id, model] of models) {
         if (model.reasoningEfforts === undefined) {
             continue;
         }
+
         const supported = reasoningEfforts(id, model.reasoningEfforts);
+
         if (supported === undefined) {
             throw new RouteError(`models.json: ${id}: reasoningEfforts is unsupported for this provider.`, 400);
         }
+
         if (supported.length !== model.reasoningEfforts.length) {
             throw new RouteError(`models.json: ${id}: reasoningEfforts contains unsupported values.`, 400);
         }
     }
+
     return models;
 }
 
@@ -70,12 +80,14 @@ export class ModelCapabilitiesStore {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
                 return empty;
             }
+
             throw new RouteError('Could not read models.json.', 500);
         }
     }
 
     public read(): ModelCapabilitiesFile {
         const text = this.#readText();
+
         if (this.#snapshot?.text !== text) {
             try {
                 this.#models = parse(text);
@@ -85,6 +97,7 @@ export class ModelCapabilitiesStore {
                 this.log?.warn('Ignoring invalid models.json and retaining the last valid overrides');
             }
         }
+
         return this.#snapshot;
     }
 
@@ -94,6 +107,7 @@ export class ModelCapabilitiesStore {
         } catch {
             // A transient read failure leaves the last accepted overrides active.
         }
+
         return this.#models;
     }
 
@@ -101,13 +115,18 @@ export class ModelCapabilitiesStore {
         if (typeof text !== 'string' || typeof expectedText !== 'string') {
             throw new RouteError('Expected the edited JSON and its original contents.', 400);
         }
+
         const current = this.#readText();
+
         if (current !== expectedText && current !== text) {
             throw new RouteError('models.json changed on disk. Reload it before saving.', 409);
         }
+
         const models = parse(text);
+
         if (current !== text) {
             const temporary = `${this.file}.${randomUUID()}.tmp`;
+
             try {
                 writeFileSync(temporary, text, { mode: 0o600, flag: 'wx' });
                 renameSync(temporary, this.file);
@@ -115,8 +134,10 @@ export class ModelCapabilitiesStore {
                 rmSync(temporary, { force: true });
             }
         }
+
         this.#models = models;
         this.#snapshot = { text };
+
         return this.#snapshot;
     }
 }

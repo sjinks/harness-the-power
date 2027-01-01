@@ -11,6 +11,7 @@ function loadBuiltinAgent(id: BuiltinAgentName): {
 } {
     const path = new URL(`./agents/${id}.agent.md`, import.meta.url);
     const { data, content, error } = parseFrontmatter(readFileSync(path, 'utf8'));
+
     if (
         error ||
         typeof data.name !== 'string' ||
@@ -23,8 +24,10 @@ function loadBuiltinAgent(id: BuiltinAgentName): {
                 !data.tools.every((tool: unknown) => typeof tool === 'string' && tool.length > 0)))
     ) {
         const details = error ? `: ${error}` : '';
+
         throw new Error(`Invalid built-in agent definition: ${id}${details}`);
     }
+
     return {
         name: data.name,
         description: data.description,

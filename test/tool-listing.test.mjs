@@ -28,6 +28,7 @@ test('lists assigned tools independently of provider model resolution', async ()
         defaultModeId: 'inventory',
         modes: [{ id: 'inventory', name: 'Inventory' }],
     });
+
     for (const modelId of [undefined, 'unavailable/model']) {
         const listing = await listTools(controller, { modelId, categoryOf: () => null });
         assert.equal(listing.ok, true);

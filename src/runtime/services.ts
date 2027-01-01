@@ -32,6 +32,7 @@ export interface RuntimeServices {
 /** Roots the renderer may read and write: open workspaces and the user's agent configuration folders. */
 export function editableRoots(services: RuntimeServices): string[] {
     const { paths } = services;
+
     return [
         ...services.workspaces.list().map((workspace) => workspace.path!),
         paths.copilotHome,

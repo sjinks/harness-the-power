@@ -77,19 +77,24 @@ async function run() {
                         if (request.url?.startsWith('/vendor/monaco/')) {
                             const pathname = new URL(request.url, 'http://localhost').pathname;
                             const file = resolve(monacoDirectory, pathname.slice('/vendor/monaco/'.length));
+
                             if (
                                 !file.startsWith(monacoDirectory + sep) ||
                                 !existsSync(file) ||
                                 !statSync(file).isFile()
                             ) {
                                 response.writeHead(404).end();
+
                                 return;
                             }
+
                             const types = { '.js': 'application/javascript', '.css': 'text/css', '.ttf': 'font/ttf' };
                             response.setHeader('Content-Type', types[extname(file)] ?? 'application/octet-stream');
                             createReadStream(file).pipe(response);
+
                             return;
                         }
+
                         if (request.url !== '/') return next();
                         response.setHeader('Content-Type', 'text/html');
                         response.end(
@@ -102,6 +107,7 @@ async function run() {
     });
     const window = new BrowserWindow({ show: false, width: 900, height: 600 });
     window.webContents.on('console-message', (event) => console.error(event.message));
+
     try {
         await server.listen();
         await window.loadURL(server.resolvedUrls.local[0]);
@@ -182,6 +188,7 @@ async function run() {
             check(f.monaco.editor.getModelMarkers({resource: model.uri}).every((marker) => marker.message !== 'stale diagnostic'), 'late diagnostics replaced the current result');
             return {tabs: f.app.state.tabs.map(({id, path, relativePath}) => ({id, path, relativePath})), writes: f.writes.length};
         })()`);
+
         assert.equal(result.tabs.length, 2);
         assert.equal(result.tabs[0].path, '/project/pkg/lib/renamed.md');
         assert.equal(result.tabs[0].relativePath, 'pkg/lib/renamed.md');
@@ -199,6 +206,7 @@ function finish(code) {
     rmSync(profile, { recursive: true, force: true });
     app.exit(code);
 }
+
 run().then(
     () => finish(0),
     (error) => {

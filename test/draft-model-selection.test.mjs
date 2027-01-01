@@ -7,6 +7,7 @@ const server = await createServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
 });
+
 after(() => server.close());
 const { AppController } = await server.ssrLoadModule('/src/renderer/state/controller.ts');
 
@@ -39,6 +40,7 @@ function fixture(t, overrides = {}, savedDraft) {
             ...overrides,
         },
     });
+
     return app;
 }
 
@@ -65,12 +67,15 @@ for (const workspacePath of ['/a', undefined]) {
                     if (path === '/a') {
                         return { models, modes: [{ id: 'agent-a' }] };
                     }
+
                     if (path === '/b') {
                         return { models, modes: [{ id: 'agent-b' }] };
                     }
+
                     return { models, modes: [{ id: 'global-agent' }] };
                 },
             });
+
             app.set({
                 workspaces: [{ path: '/a' }, { path: '/b' }],
                 sessions: [{ id: 'chat-b', workspacePath: '/b' }],
@@ -102,9 +107,11 @@ for (const { entry, workspacePath } of [
             recordModelSelection: () => request.promise,
             createSession: async (options) => {
                 created.push(options);
+
                 return { id: 'created', ...options };
             },
         });
+
         app.set({
             workspaces: [{ path: '/a' }, { path: '/b' }],
             draft: { workspacePath: '/a', selection: { kind: 'model', modelId: 'provider/old' } },
@@ -191,6 +198,7 @@ test(
         const app = fixture(t, {
             recordModelSelection: (id) => (id === 'provider/older' ? olderRequest.promise : newerRequest.promise),
         });
+
         app.set({ draft: { selection: initial, modelId: initial.modelId } });
         const older = app.selectDraftModel({ kind: 'model', modelId: 'provider/older' });
         const creating = [app.newSession(), app.newSession()];
@@ -243,6 +251,7 @@ for (const latest of [
         const app = fixture(t, {
             recordModelSelection: (id) => (id === 'provider/older' ? olderRequest.promise : newerRequest.promise),
         });
+
         app.set({ sessions: [{ id: 'existing' }] });
         const older = app.selectDraftModel({ kind: 'model', modelId: 'provider/older' });
         // Navigation remounts Composer, but must not reset selection ordering in the controller.

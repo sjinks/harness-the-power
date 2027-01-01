@@ -41,13 +41,16 @@ export function expandVariables(value: string, variables: ConfigVariables): stri
         let name = expression.trim();
         let fallback: string | undefined;
         const separator = name.indexOf(':-');
+
         if (separator !== -1) {
             fallback = name.slice(separator + 2);
             name = name.slice(0, separator);
         }
+
         if (/^env[:.]/u.test(name)) {
             name = name.replace(/^env[:.]/u, '');
         }
+
         return variables[name] ?? fallback ?? '';
     });
 }
@@ -62,6 +65,7 @@ function asStrings(value: unknown): string[] | undefined {
     if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
         return value;
     }
+
     return undefined;
 }
 
@@ -80,11 +84,13 @@ function toServer(
     const expand = (value: string): string => expandVariables(value, variables);
     const declaredType = typeof raw.type === 'string' ? raw.type.toLowerCase() : undefined;
     let transport: McpTransport;
+
     if (declaredType === 'stdio' || declaredType === 'sse' || declaredType === 'http') {
         transport = declaredType;
     } else {
         transport = raw.command ? 'stdio' : 'http';
     }
+
     const tools = asStrings(raw.tools);
     const server: McpServerConfig = {
         name,
@@ -95,22 +101,28 @@ function toServer(
         enabled: raw.disabled !== true,
     };
     const unsupportedInput = JSON.stringify(raw).includes('${input:') || JSON.stringify(raw).includes('${command:');
+
     if (unsupportedInput) {
         return { ...server, enabled: false, error: 'Uses VS Code input prompts, which are not supported' };
     }
+
     if (transport === 'stdio') {
         if (typeof raw.command !== 'string' || raw.command.trim().length === 0) {
             return { ...server, enabled: false, error: 'Missing "command"' };
         }
+
         server.command = expand(raw.command);
         server.args = (asStrings(raw.args) ?? []).map(expand);
         const env: Record<string, string> = {};
+
         for (const [key, value] of Object.entries(asRecord(raw.env))) {
             if (typeof value === 'string' || typeof value === 'number') {
                 env[key] = expand(String(value));
             }
         }
+
         server.env = env;
+
         if (typeof raw.cwd === 'string') {
             server.cwd = expand(raw.cwd);
         }
@@ -118,24 +130,31 @@ function toServer(
         if (typeof raw.url !== 'string' || raw.url.trim().length === 0) {
             return { ...server, enabled: false, error: 'Missing "url"' };
         }
+
         server.url = expand(raw.url);
         const headers: Record<string, string> = {};
+
         for (const [key, value] of Object.entries(asRecord(raw.headers))) {
             if (typeof value === 'string') {
                 headers[key] = expand(value);
             }
         }
+
         server.headers = headers;
+
         if (typeof raw.oauthClientId === 'string') {
             server.oauthClientId = raw.oauthClientId;
         }
+
         if (typeof raw.clientMetadataUrl === 'string') {
             server.clientMetadataUrl = raw.clientMetadataUrl;
         }
     }
+
     if (scope === 'workspace' && transport === 'stdio' && !trusted) {
         return { ...server, enabled: false, error: WAITING_FOR_TRUST };
     }
+
     return server;
 }
 
@@ -161,26 +180,34 @@ export function loadMcpServers(options: {
     const files: { file: string; scope: CustomizationScope; key: string }[] = [
         { file: join(copilotHome, 'mcp-config.json'), scope: 'user', key: 'mcpServers' },
     ];
+
     if (dataDir && dataDir !== copilotHome) {
         files.push({ file: join(dataDir, 'mcp-config.json'), scope: 'user', key: 'mcpServers' });
     }
+
     if (workspaceRoot) {
         files.push({ file: join(workspaceRoot, '.mcp.json'), scope: 'workspace', key: 'mcpServers' });
         files.push({ file: join(workspaceRoot, '.vscode', 'mcp.json'), scope: 'workspace', key: 'servers' });
     }
+
     for (const { file, scope, key } of files) {
         if (!existsSync(file)) {
             continue;
         }
+
         const parsed = parseJsonc(readFileSync(file, 'utf8'));
+
         if (parsed === undefined) {
             errors.push(`${file}: not valid JSON (comments and trailing commas are allowed)`);
             continue;
         }
+
         const map = asRecord(asRecord(parsed)[key]);
+
         for (const [name, raw] of Object.entries(map)) {
             byName.set(name, toServer(name, asRecord(raw), scope, file, variables, workspaceVariables, trusted));
         }
     }
+
     return { servers: [...byName.entries()].map(([name, server]) => ({ ...server, name })), errors };
 }

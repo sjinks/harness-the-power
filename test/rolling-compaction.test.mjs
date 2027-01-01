@@ -28,10 +28,12 @@ function streamedModel(decide) {
         },
         async doStream(options) {
             const content = await decide(options.prompt);
+
             return {
                 stream: new ReadableStream({
                     start(controller) {
                         controller.enqueue({ type: 'stream-start', warnings: [] });
+
                         for (const part of content) {
                             if (part.type === 'tool-call') {
                                 controller.enqueue({
@@ -52,6 +54,7 @@ function streamedModel(decide) {
                                 controller.enqueue({ type: 'text-end', id: 'text' });
                             }
                         }
+
                         controller.enqueue({
                             type: 'finish',
                             finishReason: content.some((part) => part.type === 'tool-call') ? 'tool-calls' : 'stop',
@@ -63,6 +66,7 @@ function streamedModel(decide) {
             };
         },
     };
+
     return model;
 }
 
@@ -103,6 +107,7 @@ async function checkpointFixture(t, strategy, resolve, options = {}, MemoryType 
         createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, second)),
         content: { format: 2, parts: [text(value)], ...(metadata ? { metadata } : {}) },
     });
+
     return { storage, memory, modelGateway, threadId, resourceId, message, config };
 }
 
@@ -147,12 +152,14 @@ for (const strategy of ['pi', 'codex']) {
         assert(context.messages.some((m) => m.id === open.id));
         assert(!context.messages.some((m) => m.id === 'latest-answer'));
     });
+
     for (const terminal of ['result', 'output-error', 'output-denied']) {
         test(`${strategy} retains unfinished cross-row exchanges until every call reaches ${terminal}`, async (t) => {
             const prompts = [];
             const f = await checkpointFixture(t, strategy, () =>
                 streamedModel(async (prompt) => {
                     prompts.push(JSON.stringify(prompt));
+
                     return [text('Earlier work is complete.')];
                 }),
             );
@@ -171,6 +178,7 @@ for (const strategy of ['pi', 'codex']) {
                         },
                     },
                 ];
+
                 return row;
             };
             const protectedRows = [
@@ -179,6 +187,7 @@ for (const strategy of ['pi', 'codex']) {
                 f.message('unrelated-signal', 'signal', 'UNFINISHED_SIGNAL_CANARY', 4),
                 invocation('closed-a', 'a', 'result', 5),
             ];
+
             await f.memory.saveMessages({
                 messages: [
                     f.message('older-user', 'user', 'Older task.', 0),
@@ -218,6 +227,7 @@ for (const strategy of ['pi', 'codex']) {
             for (const id of [...protectedRows.map((m) => m.id), 'closed-b']) assert(covered.includes(id), id);
         });
     }
+
     for (const retainedSource of ['active', 'pinned']) {
         test(`${strategy} retains the whole cross-row exchange when its result is ${retainedSource}`, async (t) => {
             const f = await checkpointFixture(t, strategy, () => streamedModel(async () => [text('Earlier summary.')]));
@@ -240,6 +250,7 @@ for (const strategy of ['pi', 'codex']) {
                 4,
                 retainedSource === 'pinned' ? { pinned: true } : undefined,
             );
+
             result.content.parts = [
                 {
                     type: 'tool-invocation',
@@ -273,6 +284,7 @@ for (const strategy of ['pi', 'codex']) {
                 true,
             );
             const context = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+
             for (const id of ['exchange-call', 'exchange-signal', 'exchange-result']) {
                 assert(
                     context.messages.some((m) => m.id === id),
@@ -292,10 +304,13 @@ test('incremental compaction persistence honors transcript transforms without re
         (modelId) =>
             streamedModel(async (prompt) => {
                 const serialized = JSON.stringify(prompt);
+
                 if (modelId === 'summary') {
                     summaryPrompts.push(serialized);
+
                     return [text('The inspection has a redacted stored result.')];
                 }
+
                 workerCalls += 1;
                 if (workerCalls <= 2)
                     return [
@@ -309,6 +324,7 @@ test('incremental compaction persistence honors transcript transforms without re
                     /SYNTHETIC_PRIVATE_OUTPUT/,
                     'the current tool result remains available to its worker',
                 );
+
                 return [text('Finished the inspections.')];
             }),
         { threshold: 80, keepRecentTokens: 1 },
@@ -338,13 +354,16 @@ test('incremental compaction persistence honors transcript transforms without re
         memory: { thread: f.threadId, resource: f.resourceId },
         maxSteps: 4,
     });
+
     await output.consumeStream();
     assert.equal(await output.text, 'Finished the inspections.');
     assert(summaryPrompts.length > 0, 'the redacted response becomes eligible for actual compaction');
+
     for (const prompt of summaryPrompts) {
         assert.doesNotMatch(prompt, /SYNTHETIC_PRIVATE_INPUT|SYNTHETIC_PRIVATE_OUTPUT/);
         assert.match(prompt, /STORED_REDACTED_RESULT/);
     }
+
     const stored = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
     assert.doesNotMatch(JSON.stringify(stored.messages), /SYNTHETIC_PRIVATE_INPUT|SYNTHETIC_PRIVATE_OUTPUT/);
     assert.match(JSON.stringify(stored.messages), /STORED_REDACTED_RESULT/);
@@ -368,6 +387,7 @@ for (const strategy of ['pi', 'codex']) {
             2,
             strategy === 'pi' ? stateMetadata : undefined,
         );
+
         if (strategy === 'codex') {
             // Configure enough room for one such request, so later requests
             // can displace it independently of the model's token overhead.
@@ -376,6 +396,7 @@ for (const strategy of ['pi', 'codex']) {
                 keepRecentTokens: f.memory.countMessages([firstRetained], 'fixture/worker'),
             });
         }
+
         await f.memory.saveMessages({
             messages: [
                 f.message('old-user', 'user', 'Original task requirements. '.repeat(40), 0),
@@ -401,6 +422,7 @@ for (const strategy of ['pi', 'codex']) {
                       f.message(`new-user-${i}`, 'user', `NEW_RETAINED_CANARY_${i}`, 5 + i * 2),
                       f.message(`new-answer-${i}`, 'assistant', `New result ${i}.`, 6 + i * 2),
                   ]).flat();
+
         await f.memory.saveMessages({ messages: added });
         assert.equal(
             await f.memory.compact(f.threadId, f.resourceId),
@@ -440,6 +462,7 @@ for (const strategy of ['pi', 'codex']) {
                               ),
                           ],
                       });
+
             class FilteredMemory extends RollingMemory {
                 async getInputProcessors(...args) {
                     const processors = await super.getInputProcessors(...args);
@@ -448,6 +471,7 @@ for (const strategy of ['pi', 'codex']) {
                         id: 'unrelated-pruning-fixture',
                         processInput: ({ messageList }) => {
                             messageList.removeByIds(['other-pruned'], { pruned: true });
+
                             return messageList;
                         },
                     };
@@ -464,14 +488,17 @@ for (const strategy of ['pi', 'codex']) {
                                 const response = messageList.get.response
                                     .db()
                                     .find((m) => JSON.stringify(m).includes('LIVE_TOOL_RESULT_CANARY'));
+
                                 assert(
                                     response && sources.output.has(response.id),
                                     'the current tool response retains response ownership',
                                 );
                             }
+
                             return messageList;
                         },
                     };
+
                     return [
                         ...processors.slice(0, projectionIndex),
                         externalFilter,
@@ -486,20 +513,26 @@ for (const strategy of ['pi', 'codex']) {
                 (modelId) =>
                     streamedModel(async (prompt) => {
                         const serialized = JSON.stringify(prompt);
+
                         if (modelId === 'summary') {
                             summaryCalls += 1;
                             if (workerCalls > 0 && correctionTiming === 'during replacement') await correct();
+
                             return [text('STALE_CHECKPOINT_CANARY: the original requirement was summarized.')];
                         }
+
                         workerCalls += 1;
+
                         if (workerCalls === 1) {
                             assert.match(serialized, /STALE_CHECKPOINT_CANARY/);
                             assert.doesNotMatch(
                                 serialized,
                                 /ORIGINAL_REQUIREMENT_CANARY|OTHER_PROCESSOR_PRUNED_CANARY/,
                             );
+
                             return [toolCall('correction-inspection', { index: 1 })];
                         }
+
                         if (correctionTiming === 'after deletion')
                             assert.doesNotMatch(serialized, /CORRECTED_REQUIREMENT_CANARY/);
                         else assert.match(serialized, /CORRECTED_REQUIREMENT_CANARY/);
@@ -510,6 +543,7 @@ for (const strategy of ['pi', 'codex']) {
                             serialized,
                             /STALE_CHECKPOINT_CANARY|ORIGINAL_REQUIREMENT_CANARY|OTHER_PROCESSOR_PRUNED_CANARY/,
                         );
+
                         return [text('Used the corrected requirement.')];
                     }),
                 {
@@ -547,6 +581,7 @@ for (const strategy of ['pi', 'codex']) {
                         inputSchema: z.object({ index: z.number() }),
                         execute: async () => {
                             if (correctionTiming !== 'during replacement') await correct();
+
                             if (correctionTiming === 'during replacement') {
                                 // Supply newly eligible stored evidence so replacement
                                 // sampling actually runs before the covered row is edited.
@@ -561,6 +596,7 @@ for (const strategy of ['pi', 'codex']) {
                                     ],
                                 });
                             }
+
                             return `LIVE_TOOL_RESULT_CANARY ${correctionTiming === 'during replacement' ? 'detail '.repeat(600) : 'done'}`;
                         },
                     }),
@@ -570,6 +606,7 @@ for (const strategy of ['pi', 'codex']) {
                 memory: { thread: f.threadId, resource: f.resourceId },
                 maxSteps: 2,
             });
+
             await output.consumeStream();
             assert.equal(await output.text, 'Used the corrected requirement.');
             assert.equal(workerCalls, 2);
@@ -605,6 +642,7 @@ test('a corrected response pruned earlier in the same loop retains its response 
                             assert.match(JSON.stringify(restored[0]), /RESTORED_RESPONSE_CORRECTION/);
                             assert(messageList.makeMessageSourceChecker().output.has(editedResponseId));
                         }
+
                         return messageList;
                     },
                 },
@@ -618,16 +656,20 @@ test('a corrected response pruned earlier in the same loop retains its response 
             streamedModel(async (prompt) => {
                 if (modelId === 'summary') return [text(rejectReplacement ? '' : 'PRUNED_RESPONSE_CHECKPOINT')];
                 calls += 1;
+
                 if (calls <= 3) {
                     if (calls === 3) {
                         assert.match(JSON.stringify(prompt), /PRUNED_RESPONSE_CHECKPOINT/);
                         assert.doesNotMatch(JSON.stringify(prompt), /FIRST_RESPONSE_ORIGINAL/);
                     }
+
                     return [toolCall(`restore-response-${calls}`, { index: calls })];
                 }
+
                 assert.match(JSON.stringify(prompt), /RESTORED_RESPONSE_CORRECTION/);
                 assert.match(JSON.stringify(prompt), /CURRENT_RESPONSE_INPUT/);
                 assert.doesNotMatch(JSON.stringify(prompt), /PRUNED_RESPONSE_CHECKPOINT|FIRST_RESPONSE_ORIGINAL/);
+
                 return [text('Recovered the corrected response.')];
             }),
         { threshold: 80, keepRecentTokens: 0 },
@@ -658,6 +700,7 @@ test('a corrected response pruned earlier in the same loop retains its response 
                                     p.toolInvocation.toolCallId === 'restore-response-1',
                             ),
                         );
+
                         assert(earlier);
                         editedResponseId = earlier.id;
                         await f.memory.saveMessages({
@@ -683,6 +726,7 @@ test('a corrected response pruned earlier in the same loop retains its response 
                         });
                         rejectReplacement = true;
                     }
+
                     return `${index === 1 ? 'FIRST_RESPONSE_ORIGINAL' : 'CURRENT_TOOL_RESPONSE'} ${'detail '.repeat(500)}`;
                 },
             }),
@@ -692,6 +736,7 @@ test('a corrected response pruned earlier in the same loop retains its response 
         memory: { thread: f.threadId, resource: f.resourceId },
         maxSteps: 4,
     });
+
     await output.consumeStream();
     assert.equal(await output.text, 'Recovered the corrected response.');
     assert.equal(calls, 4);
@@ -708,9 +753,11 @@ test('an active input also remembered under a covered stored ID remains visible'
         streamedModel(async (prompt) => {
             if (modelId === 'summary') return [text('The historical request was summarized.')];
             assert.match(JSON.stringify(prompt), /REUSED_INPUT_CANARY/);
+
             return [text('Applied the current input.')];
         }),
     );
+
     await f.memory.saveMessages({
         messages: [
             f.message('reused-input', 'user', 'REUSED_INPUT_CANARY', 0),
@@ -730,6 +777,7 @@ test('an active input also remembered under a covered stored ID remains visible'
         memory: { thread: f.threadId, resource: f.resourceId },
         maxSteps: 1,
     });
+
     await output.consumeStream();
     assert.match(await output.text, /Applied the current input\.$/);
 });
@@ -743,16 +791,19 @@ test('one user request with multiple large tool steps checkpoints sealed earlier
         if (modelId === 'summary') {
             return streamedModel(async (prompt) => {
                 summaryCalls.push(JSON.stringify(prompt));
+
                 return [
                     text('Goal: inspect all items. Progress: completed one inspection with exact output retained.'),
                 ];
             });
         }
+
         return streamedModel(async (prompt) => {
             const serialized = JSON.stringify(prompt);
             workerCalls += 1;
             if (workerCalls === 1) return [toolCall('first-inspection', { index: 1 })];
             if (workerCalls === 2) return [toolCall('second-inspection', { index: 2 })];
+
             if (workerCalls === 3) {
                 assert.match(
                     serialized,
@@ -764,8 +815,10 @@ test('one user request with multiple large tool steps checkpoints sealed earlier
                     'the Pi checkpoint appears before the active user request',
                 );
                 assert.match(serialized, /second inspection full result/);
+
                 return [text('Finished both inspections.')];
             }
+
             throw new Error('Unexpected worker inference');
         });
     });
@@ -799,6 +852,7 @@ test('one user request with multiple large tool steps checkpoints sealed earlier
         memory: { thread: threadId, resource: resourceId },
         maxSteps: 5,
     });
+
     await result.consumeStream();
     assert.match(await result.text, /Finished both inspections/);
     assert.ok(workerCalls >= 3);
@@ -836,6 +890,7 @@ test('Pi and Codex select different context projections for the same stored hist
             if (modelId === 'summary' && JSON.stringify(prompt).includes('Strategy: codex')) {
                 codexSummaryPrompts.push(JSON.stringify(prompt));
             }
+
             return [text('Goal: keep the latest request.')];
         }),
     );
@@ -930,6 +985,7 @@ test('Codex zero user target keeps only a necessary boundary and places its summ
         streamedModel(async (prompt) => {
             if (modelId === 'summary') return [text('Historical Codex continuation summary.')];
             workerPrompts.push(JSON.stringify(prompt));
+
             return [text('Current Codex task completed.')];
         }),
     );
@@ -988,6 +1044,7 @@ test('Codex zero user target keeps only a necessary boundary and places its summ
         memory: { thread: threadId, resource: resourceId },
         maxSteps: 2,
     });
+
     await output.consumeStream();
     assert.equal(workerPrompts.length, 1);
     assert.ok(
@@ -1071,9 +1128,12 @@ test('automatic trigger counts the checkpoint and visible tail instead of the hi
         streamedModel(async (prompt) => {
             if (modelId === 'summary') {
                 summaryCalls += 1;
+
                 return [text('Short historical checkpoint.')];
             }
+
             workerPrompts.push(JSON.stringify(prompt));
+
             return [text('Current task completed.')];
         }),
     );
@@ -1096,6 +1156,7 @@ test('automatic trigger counts the checkpoint and visible tail instead of the hi
         createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, second)),
         content: { format: 2, parts: [text(value)] },
     });
+
     await memory.saveMessages({
         messages: [
             storedMessage('old-user', 'user', 'Old request', 0),
@@ -1128,6 +1189,7 @@ test('automatic trigger counts the checkpoint and visible tail instead of the hi
         memory: { thread: threadId, resource: resourceId },
         maxSteps: 2,
     });
+
     await output.consumeStream();
     assert.equal(workerPrompts.length, 1);
     assert.equal(
@@ -1177,6 +1239,7 @@ test('compaction keeps the latest native state snapshot per ID and its later del
             },
         },
     });
+
     await memory.saveMessages({
         messages: [
             {
@@ -1232,6 +1295,7 @@ test('summary serialization replaces nested image and file payloads but keeps li
     const modelGateway = gateway((modelId) =>
         streamedModel(async (prompt) => {
             if (modelId === 'summary') summaryPrompts.push(JSON.stringify(prompt));
+
             return [text('Historical attachment summary.')];
         }),
     );

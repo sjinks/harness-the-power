@@ -81,13 +81,17 @@ function snakeKeys(value: unknown): unknown {
     if (Array.isArray(value)) {
         return value.map(snakeKeys);
     }
+
     if (!isRecord(value)) {
         return value;
     }
+
     const result: Record<string, unknown> = {};
+
     for (const [key, item] of Object.entries(value)) {
         result[snakeCase(key)] = snakeKeys(item);
     }
+
     return result;
 }
 
@@ -103,12 +107,16 @@ export function hookInput(
     if (!hook.vscodeFormat) {
         // The notification payload names `hook_event_name` in both formats.
         const named = hook.event === 'notification' ? { hook_event_name: VSCODE_EVENT.notification } : {};
+
         return { sessionId: common.sessionId, timestamp: Date.now(), cwd: common.cwd, ...named, ...fields };
     }
+
     const renamed: Record<string, unknown> = {};
+
     for (const [key, value] of Object.entries(fields)) {
         renamed[VSCODE_FIELDS[hook.event]?.[key] ?? key] = value;
     }
+
     return {
         hook_event_name: VSCODE_EVENT[hook.event],
         session_id: common.sessionId,
@@ -125,11 +133,14 @@ export function hookInput(
 export function parseHookOutput(stdout: string): { output?: Record<string, unknown>; progress: string[] } {
     const kept: string[] = [];
     const progress: string[] = [];
+
     for (const line of stdout.split('\n')) {
         const trimmed = line.trim();
+
         if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
             try {
                 const value: unknown = JSON.parse(trimmed);
+
                 if (isRecord(value) && value.type === 'progress') {
                     progress.push(typeof value.message === 'string' ? value.message : '');
                     continue;
@@ -138,14 +149,19 @@ export function parseHookOutput(stdout: string): { output?: Record<string, unkno
                 // Not a progress message: an ordinary line.
             }
         }
+
         kept.push(line);
     }
+
     const text = kept.join('\n').trim();
+
     if (text.length === 0) {
         return { progress };
     }
+
     try {
         const value: unknown = JSON.parse(text);
+
         return { output: isRecord(value) ? value : undefined, progress };
     } catch {
         return { progress };
@@ -155,6 +171,7 @@ export function parseHookOutput(stdout: string): { output?: Record<string, unkno
 /** A string field of a hook output. Anything but a string counts as absent, as does an empty or blank string. */
 export function textOf(output: Record<string, unknown> | undefined, field: string): string | undefined {
     const value = output?.[field];
+
     return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
 }
 
@@ -168,6 +185,7 @@ export function hookCommandLine(hook: HookConfig): string {
     if (hook.kind !== 'command') {
         return hook.kind === 'http' ? hook.url : 'prompt';
     }
+
     return hook.field === 'exec' ? [hook.program, ...(hook.args ?? [])].join(' ') : hook.program;
 }
 
@@ -181,32 +199,40 @@ export function httpHookAddress(
     env: NodeJS.ProcessEnv,
 ): { url: string } | { reason: string } {
     let url: URL;
+
     try {
         url = new URL(expandVariables(hook.url, env));
     } catch {
         return { reason: `"${hook.url}" is not a valid address` };
     }
+
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
         return { reason: `"${hook.url}" is not an http or https address` };
     }
+
     if (url.protocol === 'https:') {
         return { url: url.toString() };
     }
+
     const loopback =
         url.hostname === 'localhost' || url.hostname === '[::1]' || /^127(\.\d{1,3}){3}$/u.test(url.hostname);
 
     if (HTTPS_ONLY[hook.event]) {
         return { reason: `${hook.event} hooks must use https, because their answer can grant permissions` };
     }
+
     if ((hook.allowedEnvVars?.length ?? 0) > 0) {
         return { reason: 'hooks that send environment variables must use https' };
     }
+
     if (!loopback) {
         return { reason: 'only https addresses are allowed' };
     }
+
     if (env[ALLOW_LOCALHOST] !== '1') {
         return { reason: `plain http on this machine needs ${ALLOW_LOCALHOST}=1` };
     }
+
     return { url: url.toString() };
 }
 
@@ -216,41 +242,53 @@ export function httpHookHeaders(
     env: NodeJS.ProcessEnv,
 ): Record<string, string> {
     const headers: Record<string, string> = {};
+
     for (const [name, value] of Object.entries(hook.headers ?? {})) {
         headers[name] = value.replace(/\$\{(\w+)\}/gu, (match, variable: string) =>
             hook.allowedEnvVars?.includes(variable) ? (env[variable] ?? '') : match,
         );
     }
+
     return headers;
 }
 
 /** Reads a response body up to the hook output limit. */
 async function boundedBody(response: Response): Promise<string> {
     const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = response.body?.getReader();
+
     if (!reader) {
         return '';
     }
+
     const chunks: Uint8Array[] = [];
     let size = 0;
+
     for (;;) {
         const { done, value } = await reader.read();
+
         if (done) {
             break;
         }
+
         const room = HOOK_OUTPUT_LIMIT - size;
+
         if (room <= 0) {
             await reader.cancel();
             break;
         }
+
         chunks.push(value.subarray(0, room));
         size += Math.min(room, value.byteLength);
     }
+
     const joined = new Uint8Array(size);
     let offset = 0;
+
     for (const chunk of chunks) {
         joined.set(chunk, offset);
         offset += chunk.byteLength;
     }
+
     return new TextDecoder().decode(joined);
 }
 
@@ -261,12 +299,15 @@ async function runHttpHook(
 ): Promise<HookRun> {
     const env = options.env ?? process.env;
     const address = httpHookAddress(hook, env);
+
     if ('reason' in address) {
         return { status: 'refused', message: address.reason };
     }
+
     const timeout = AbortSignal.timeout(hook.timeoutMs);
     const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
     let response: Response;
+
     try {
         response = await fetch(address.url, {
             method: 'POST',
@@ -279,22 +320,29 @@ async function runHttpHook(
         if (options.signal?.aborted) {
             return { status: 'aborted' };
         }
+
         const status = timeout.aborted ? 'timeout' : 'unreachable';
         const url = address.url;
         let detail: string;
+
         if (timeout.aborted) {
             detail = `timed out after ${Math.round(hook.timeoutMs / 1000)} seconds`;
         } else {
             detail = `could not be reached: ${error instanceof Error ? error.message : String(error)}`;
         }
+
         return { status, message: `HTTP hook ${url} ${detail}` };
     }
+
     if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
+
         return { status: 'unreachable', message: `HTTP hook ${address.url} answered ${response.status}` };
     }
+
     const text = await boundedBody(response);
     const { output } = parseHookOutput(text);
+
     return { status: 'ok', output };
 }
 
@@ -309,9 +357,11 @@ function hookLaunchers(hook: Extract<HookConfig, { kind: 'command' }>): SpawnedH
     if (hook.field === 'exec') {
         return [{ shell: hook.program, args: hook.args ?? [] }];
     }
+
     if (process.platform === 'win32' && hook.field !== 'bash') {
         return [{ shell: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', hook.program] }];
     }
+
     // Bash is the shell of command hooks; a machine without it gets the POSIX shell.
     return [
         { shell: 'bash', args: ['-c', hook.program] },
@@ -328,6 +378,7 @@ function spawnHook(
 ): Promise<HookRun> {
     const description = hookCommandLine(hook);
     const shown = description.length > 80 ? `${description.slice(0, 80)}…` : description;
+
     return new Promise((resolve) => {
         let timedOut = false;
         let stdout = '';
@@ -343,6 +394,7 @@ function spawnHook(
             if (!child.pid) {
                 return;
             }
+
             try {
                 if (process.platform === 'win32') {
                     child.kill();
@@ -362,11 +414,13 @@ function spawnHook(
             if (settled) {
                 return;
             }
+
             settled = true;
             clearTimeout(timer);
             options.signal?.removeEventListener('abort', kill);
             resolve(run);
         };
+
         child.once('error', (error) => {
             finish(
                 error.name === 'ENOENT'
@@ -388,11 +442,14 @@ function spawnHook(
             if (settled) {
                 return;
             }
+
             const { output, progress } = parseHookOutput(stdout);
             const seconds = Math.round(hook.timeoutMs / 1000);
+
             for (const message of progress) {
                 options.onProgress(message);
             }
+
             if (timedOut) {
                 finish({
                     status: 'timeout',
@@ -411,6 +468,7 @@ function spawnHook(
                 });
             }
         });
+
         if (options.signal?.aborted) {
             kill();
         }
@@ -425,10 +483,13 @@ async function runCommandHook(
 ): Promise<HookRun> {
     const env = options.env ?? process.env;
     const childEnv: NodeJS.ProcessEnv = { ...env };
+
     for (const [name, value] of Object.entries(hook.env ?? {})) {
         childEnv[name] = expandVariables(value, env);
     }
+
     let last: HookRun = { status: 'failed', message: 'Could not start hook' };
+
     for (const launch of hookLaunchers(hook)) {
         last = await spawnHook(launch, hook, input, {
             ...options,
@@ -436,11 +497,14 @@ async function runCommandHook(
             env: childEnv,
             onProgress,
         });
+
         if (!('missingShell' in last)) {
             return last;
         }
+
         last = { status: 'failed', message: last.message };
     }
+
     return last;
 }
 
@@ -453,10 +517,12 @@ export async function runHook(
     if (hook.kind === 'http') {
         return runHttpHook(hook, input, options);
     }
+
     if (hook.kind === 'prompt') {
         // A prompt hook has nothing to run: its text is submitted as if the user typed it.
         return { status: 'ok' };
     }
+
     return runCommandHook(hook, input, options, (message) =>
         runtimeEvents.emit({ type: 'log', level: 'info', message: `Hook: ${message}` }),
     );

@@ -25,16 +25,21 @@ const require = createRequire(import.meta.url);
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 const options = { shell: false, mock: false, open: true, port: 5173, workspace: root };
+
 for (let index = 2; index < process.argv.length; index += 1) {
     const argument = process.argv[index];
     const value = () => {
         const next = process.argv[index + 1];
+
         if (next === undefined) {
             fail(`${argument} needs a value.`);
         }
+
         index += 1;
+
         return next;
     };
+
     if (argument === '--shell') {
         options.shell = true;
     } else if (argument === '--mock') {
@@ -68,6 +73,7 @@ function start(command, args, env, stdio) {
     const child = spawn(command, args, { cwd: root, env: { ...process.env, ...env }, stdio });
     children.add(child);
     child.once('exit', () => children.delete(child));
+
     return child;
 }
 
@@ -75,14 +81,18 @@ function stop() {
     if (stopping) {
         return;
     }
+
     stopping = true;
+
     for (const child of children) {
         child.kill('SIGTERM');
     }
+
     setTimeout(() => {
         for (const child of children) {
             child.kill('SIGKILL');
         }
+
         process.exit(0);
     }, 1500).unref();
 }
@@ -94,6 +104,7 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 /** Opens a URL in the default browser without waiting for it. */
 function openInBrowser(url) {
     let command;
+
     if (process.platform === 'darwin') {
         command = 'open';
     } else if (process.platform === 'win32') {
@@ -101,7 +112,9 @@ function openInBrowser(url) {
     } else {
         command = 'xdg-open';
     }
+
     const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
+
     try {
         const child = spawn(command, args, { stdio: 'ignore', detached: true });
         child.on('error', () => undefined);
@@ -141,9 +154,11 @@ async function call(url, path, body) {
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
     });
+
     if (!response.ok) {
         throw new Error((await response.json().catch(() => ({}))).error ?? `HTTP ${response.status}`);
     }
+
     return response.json();
 }
 
@@ -151,6 +166,7 @@ function startRuntime() {
     if (runtime.child) {
         runtime.child.kill('SIGTERM');
     }
+
     const child = start(
         process.execPath,
         [runtimeEntry],
@@ -164,19 +180,23 @@ function startRuntime() {
         },
         ['ignore', 'pipe', 'inherit'],
     );
+
     runtime = { child, url: undefined };
     let buffer = '';
     child.stdout.on('data', (chunk) => {
         buffer += String(chunk);
+
         for (let newline = buffer.indexOf('\n'); newline >= 0; newline = buffer.indexOf('\n')) {
             const line = buffer.slice(0, newline);
             buffer = buffer.slice(newline + 1);
             let message;
+
             try {
                 message = JSON.parse(line);
             } catch {
                 continue;
             }
+
             if (message?.type === 'ready' && runtime.child === child) {
                 runtime.url = message.url;
                 void runtimeIsUp(message.url);
@@ -189,7 +209,9 @@ function startRuntime() {
         if (runtime.child !== child) {
             return;
         }
+
         runtime = { child: undefined, url: undefined };
+
         if (!stopping) {
             console.error(`The runtime exited (code ${code}) and starts again in a moment.`);
             setTimeout(startRuntime, 1500);
@@ -203,18 +225,23 @@ async function runtimeIsUp(url) {
     } catch (error) {
         console.warn(`Could not open ${options.workspace}: ${error.message}`);
     }
+
     if (announced) {
         console.log(`The runtime is back at ${url}. An open page reconnects on its own.`);
+
         return;
     }
+
     announced = true;
     const page = `${origin}/?server=${encodeURIComponent(url)}&token=${encodeURIComponent(token)}`;
     console.log(`\n  Harness the Power: ${page}\n`);
+
     if (options.mock) {
         console.log(
             'The scripted model answers a directive in the message, such as [mock:files], [mock:write], [mock:ask] or [mock:plan].\n',
         );
     }
+
     if (options.open) {
         openInBrowser(page);
     }
@@ -227,6 +254,7 @@ function buildForBrowser(summary) {
     if (Number(summary[1]) > 0 || !existsSync(runtimeEntry)) {
         return;
     }
+
     clearTimeout(restartTimer);
     // Give the compiler a moment to finish writing before the runtime reads its files.
     restartTimer = setTimeout(startRuntime, 500);
@@ -239,9 +267,11 @@ function buildForShell(summary) {
     if (shellStarted) {
         return;
     }
+
     if (Number(summary[1]) > 0 && !existsSync(runtimeEntry)) {
         fail('The runtime does not compile, so there is nothing to run. Fix the errors and start again.');
     }
+
     shellStarted = true;
     start(
         require('electron'),
@@ -254,6 +284,7 @@ function buildForShell(summary) {
 compiler.stdout.on('data', (chunk) => {
     // The watcher lists every file on each run; between builds only the summary matters.
     const summary = String(chunk).match(/Found (\d+) errors?\. Watching for file changes\./);
+
     if (summary) {
         console.log(summary[0]);
         (options.shell ? buildForShell : buildForBrowser)(summary);

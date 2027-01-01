@@ -58,15 +58,18 @@ const removeSmokeMcp = () => {
         // There is no such file, or it is the project's own.
     }
 };
+
 removeSmokeMcp();
 // Written before the shell starts, because the workspace is scanned when it is opened.
 let workspaceMcpWritten = false;
+
 if (existsSync(smokeMcp)) {
     console.warn('The project has its own .mcp.json: the workspace MCP server check is skipped.');
 } else {
     writeFileSync(smokeMcp, JSON.stringify(SMOKE_MCP, null, 4) + '\n');
     workspaceMcpWritten = true;
 }
+
 // Workspace hooks for the trust check and the Hooks table, written into the project for the duration of the test:
 // one that is well formed, and one a hook file cannot be read from.
 const smokeHooks = join(projectRoot, '.github', 'hooks');
@@ -76,14 +79,17 @@ const removeSmokeHooks = () => {
     for (const file of smokeHookFiles) {
         rmSync(file, { force: true });
     }
+
     try {
         rmdirSync(smokeHooks);
     } catch {
         // The folder is not empty, so it is the project's own, or it is already gone.
     }
 };
+
 removeSmokeHooks();
 let workspaceHooksWritten = false;
+
 if (existsSync(smokeHooks)) {
     console.warn('The project has its own .github/hooks: the Hooks table check is skipped.');
 } else {
@@ -95,6 +101,7 @@ if (existsSync(smokeHooks)) {
     writeFileSync(smokeHookFiles[1], '{ "version": 2, "hooks": {} }\n');
     workspaceHooksWritten = true;
 }
+
 // A file with a type error, placed in the workspace for the language-server check and removed again.
 const smokeFile = join(projectRoot, '__htp_smoke_lsp__.ts');
 /** Made through the Files context menu; removed again afterwards. */
@@ -105,6 +112,7 @@ rmSync(panelFile, { force: true });
 const smokePlan = join(projectRoot, '.htp', 'plans', 'mock-plan.md');
 const removeSmokePlan = () => {
     rmSync(smokePlan, { force: true });
+
     for (const folder of [join(projectRoot, '.htp', 'plans'), join(projectRoot, '.htp')]) {
         try {
             rmdirSync(folder);
@@ -113,6 +121,7 @@ const removeSmokePlan = () => {
         }
     }
 };
+
 removeSmokePlan();
 // What the scripted model writes into the workspace during the Automations check; removed again afterwards.
 const mockNote = join(projectRoot, 'mock-note.md');
@@ -126,6 +135,7 @@ const removeMockNote = () => {
         // There is no such file.
     }
 };
+
 removeMockNote();
 // Two agents for the nesting check, written into the project for the duration of that step and removed again: one
 // that may start the other.
@@ -139,6 +149,7 @@ const removeSmokeAgents = () => {
         rmSync(file, { force: true });
     }
 };
+
 removeSmokeAgents();
 // The files the `New` menu of Customizations makes, with a name of the test's own; removed again afterwards.
 const createdName = 'smoke-made';
@@ -153,6 +164,7 @@ const removeCreatedCustomizations = () => {
     for (const file of createdCustomizations) {
         rmSync(file, { force: true });
     }
+
     // The folders of the project are left as they were; only empty ones of the test's go.
     for (const folder of [
         join(projectRoot, '.htp', 'skills', createdName),
@@ -169,6 +181,7 @@ const removeCreatedCustomizations = () => {
         }
     }
 };
+
 removeCreatedCustomizations();
 /** Files of fixed name that the `New` menu makes, which the step makes only where the project has none. */
 const fixedCustomizations = [
@@ -182,6 +195,7 @@ const removeFixedCustomizations = () => {
     for (const file of madeFixedCustomizations) {
         rmSync(file, { force: true });
     }
+
     try {
         rmdirSync(join(projectRoot, '.htp'));
     } catch {
@@ -230,23 +244,28 @@ const problems = [];
 process.on('exit', () => {
     cleanupProject();
     cleanupProfile();
+
     try {
         process.kill(-child.pid, 'SIGKILL');
     } catch {
         // The group is already gone.
     }
 });
+
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => process.exit(1));
 }
+
 const finish = async (code) => {
     // The app goes first. Removed while it still runs, a file that is open in a tab is asked for once more before
     // the window is gone, and its being missing counts as a problem of the renderer.
     child.kill('SIGTERM');
     await delay(1500);
+
     if (child.exitCode === null) {
         child.kill('SIGKILL');
     }
+
     cleanupProject();
     // The process ends with this function, so nothing after the call would run: clean up here.
     cleanupProfile();
@@ -256,8 +275,10 @@ const finish = async (code) => {
 
 try {
     let target;
+
     for (let attempt = 0; attempt < 150 && !target; attempt += 1) {
         await delay(200);
+
         try {
             const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json();
             target = targets.find((entry) => entry.type === 'page' && !entry.url.startsWith('devtools'));
@@ -265,9 +286,11 @@ try {
             // DevTools endpoint is not up yet.
         }
     }
+
     if (!target) {
         throw new Error(`Window did not appear.\n${shellLog.slice(-3000)}`);
     }
+
     const socket = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {
         socket.onopen = resolve;
@@ -275,38 +298,48 @@ try {
     });
     let nextId = 0;
     const pending = new Map();
+
     socket.onmessage = (event) => {
         const message = JSON.parse(event.data);
+
         if (message.id && pending.has(message.id)) {
             pending.get(message.id)(message);
             pending.delete(message.id);
+
             return;
         }
+
         if (message.method === 'Runtime.exceptionThrown') {
             const { text, exception } = message.params.exceptionDetails;
             problems.push(`${text} ${exception?.description ?? ''}`);
         }
+
         if (message.method === 'Log.entryAdded' && ['error', 'warning'].includes(message.params.entry.level)) {
             problems.push(`${message.params.entry.level}: ${message.params.entry.text}`);
         }
+
         if (message.method === 'Runtime.consoleAPICalled' && ['error', 'warning'].includes(message.params.type)) {
             problems.push(
                 `console.${message.params.type}: ${message.params.args.map((argument) => argument.value ?? argument.description ?? '').join(' ')}`,
             );
         }
     };
+
     const command = async (method, params = {}) => {
         const id = ++nextId;
         socket.send(JSON.stringify({ id, method, params }));
+
         return new Promise((resolve) => pending.set(id, resolve));
     };
     const evaluate = async (expression) => {
         const message = await command('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+
         if (message.result?.exceptionDetails) {
             throw new Error(
                 message.result.exceptionDetails.exception?.description ?? message.result.exceptionDetails.text,
             );
         }
+
         return message.result?.result?.value;
     };
     /** Page text, lower-cased: cybercore sets headings in uppercase. */
@@ -315,16 +348,19 @@ try {
         if (!shots) {
             return;
         }
+
         const { result } = await command('Page.captureScreenshot', { format: 'png' });
         writeFileSync(join(shots, `${name}.png`), Buffer.from(result.data, 'base64'));
     };
     const waitFor = async (label, predicate, timeoutMs = 30000) => {
         for (const start = performance.now(); performance.now() - start < timeoutMs; await delay(300)) {
             const value = await predicate();
+
             if (value) {
                 return value;
             }
         }
+
         await shot('99-failure');
         const composerFacts = await evaluate(`Array.from(document.querySelectorAll('.htp-composer')).map((composer) => {
             const input = composer.querySelector('.htp-composer__input');
@@ -332,6 +368,7 @@ try {
             return { className: composer.className, visible: composer.getBoundingClientRect().height > 0,
                 value: input?.value, disabled: input?.disabled, focused: document.activeElement === input, sendDisabled: send?.disabled };
         })`);
+
         throw new Error(
             `Timed out waiting for: ${label}\nComposers: ${JSON.stringify(composerFacts)}\nPage text: ${(await text()).slice(0, 1200)}\nProblems: ${problems.join('\n')}`,
         );
@@ -423,15 +460,18 @@ try {
     /** Opens a menu the way a user does, with a pointer click on its trigger, and waits for it. */
     const openMenu = async (triggerSelector) => {
         const trigger = await placeOf(triggerSelector);
+
         if (!trigger) {
             throw new Error(`No trigger for ${triggerSelector}`);
         }
+
         await clickAt(trigger.x, trigger.y);
         const menu = await waitFor(
             `the menu of ${triggerSelector} to open in a layer of its own`,
             async () => (await menuFacts()) ?? false,
             5000,
         );
+
         return { trigger, menu };
     };
     const menuIsClosed = () => evaluate("!document.querySelector('.htp-menu--floating')");
@@ -439,6 +479,7 @@ try {
     const click = (selector, contains) => {
         const selectorJson = JSON.stringify(selector);
         const predicate = contains === undefined ? 'true' : `e.textContent.includes(${JSON.stringify(contains)})`;
+
         return evaluate(
             `(() => { const el = [...document.querySelectorAll(${selectorJson})].find((e) => ${predicate}); if (!el) return false; el.click(); return true; })()`,
         );
@@ -452,19 +493,23 @@ try {
         'the welcome screen with the workspace open',
         async () => {
             const body = await text();
+
             return body.includes("what's the move") && body.includes('runtime online') && !body.includes('opening ')
                 ? body
                 : false;
         },
         60000,
     );
+
     // The shell shows the folder by its name, which is not fixed: a Git worktree, for one, has another.
     if (!(await text()).includes(basename(projectRoot).toLowerCase())) {
         const bootstrap = await evaluate('window.htp.bootstrap()').catch((cause) => String(cause));
+
         throw new Error(
             `The workspace passed on the command line was not opened. Bootstrap: ${JSON.stringify(bootstrap)}\nPage: ${(await text()).slice(0, 900)}`,
         );
     }
+
     await shot('01-welcome');
     console.log('✓ welcome screen with a running runtime and the workspace open');
 
@@ -477,9 +522,11 @@ try {
         const chatsHeader = document.querySelector('${quickChatButton}').parentElement;
         return getComputedStyle(workspaceHeader).backgroundColor !== getComputedStyle(chatsHeader).backgroundColor;
     })()`);
+
     if (!workspaceHeaderHighlighted) {
         throw new Error('Workspace headers are not visually distinguished from the Chats group');
     }
+
     const quickChatCount = () =>
         evaluate(
             `document.querySelector('${quickChatButton}').closest('section').querySelectorAll('[role="treeitem"]').length`,
@@ -523,9 +570,11 @@ try {
             return JSON.stringify(facts);
         })()`),
     );
+
     if (!(labelColours.filledOnAccent >= 4.5 && labelColours.outlinedKeepsAccent && labelColours.accentOnPage >= 4.5)) {
         throw new Error(`A button does not show its label: ${JSON.stringify(labelColours)}`);
     }
+
     console.log('✓ buttons show their labels: a filled one on its accent, an outlined one in the accent');
 
     const newSessionPoint = await placeOf('.htp-new-session');
@@ -539,9 +588,11 @@ try {
         const [hi, lo] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
         return { hovered: button.matches(':hover'), ratio: (hi + 0.05) / (lo + 0.05), foreground, background };
     })()`);
+
     if (!newSessionHoverContrast.hovered || newSessionHoverContrast.ratio < 4.5) {
         throw new Error(`New session is unreadable on hover: ${JSON.stringify(newSessionHoverContrast)}`);
     }
+
     console.log('✓ the New session label remains readable on hover');
 
     // Nothing a folder defines runs before it is trusted. The sidebar says what is waiting, and the tables show the servers.
@@ -551,28 +602,34 @@ try {
         15000,
     );
     const reasons = await evaluate("document.querySelector('.htp-trust')?.title ?? ''");
+
     // The prompt names what the folder holds. Only the server this test wrote is certain to be there: a `.env` in the
     // developer's own checkout is not part of the repository, and a fresh checkout has none.
     if (workspaceMcpWritten && !/1 MCP server/.test(reasons)) {
         throw new Error(`The trust prompt does not name what waits: ${reasons}`);
     }
+
     if (workspaceHooksWritten && !/1 hook defined in this folder/.test(reasons)) {
         throw new Error(`The trust prompt does not name the hooks of the folder: ${reasons}`);
     }
+
     await click('.htp-destination', 'Customizations');
     const customizationTabs = () =>
         evaluate('Boolean(document.querySelector(\'[aria-label="Customization types"] [role="tab"]\'))');
+
     await waitFor('the customizations view', customizationTabs);
     const rowText = (name) =>
         evaluate(
             `[...document.querySelectorAll('table tr')].map((e) => e.textContent).find((value) => value.includes(${JSON.stringify(name)})) ?? ''`,
         );
+
     await click('[role=tab]', 'MCP servers');
     await waitFor(
         "the user's server to connect and the broken one to explain itself",
         async () => {
             const user = await rowText('userServer');
             const broken = await rowText('brokenServer');
+
             return /connected/i.test(user) &&
                 /1 tools?/i.test(user) &&
                 /error/i.test(broken) &&
@@ -582,11 +639,13 @@ try {
         },
         20000,
     );
+
     if (workspaceMcpWritten && !/waiting for trust/i.test(await rowText('htpSmokeWorkspace'))) {
         throw new Error(
             `The workspace server does not show that it waits for trust: ${await rowText('htpSmokeWorkspace')}`,
         );
     }
+
     await shot('01b-mcp-servers');
     console.log(
         '✓ MCP servers table: user servers run, a failing one explains itself, a workspace server waits for trust',
@@ -602,12 +661,15 @@ try {
             rows: document.querySelectorAll('.htp-view__body > table > tbody > tr').length,
         };
     })()`);
+
     if (lspCount.rows === 0 || lspCount.badge !== String(lspCount.rows)) {
         throw new Error(`Language server count should match the table rows: ${JSON.stringify(lspCount)}`);
     }
+
     console.log('✓ language servers table lists the bundled TypeScript server and the badge counts all rows');
     // The row of the workspace hook, as the text of its cells without the space between them.
     const hookRow = async () => (await rowText('htp-smoke.json')).replace(/\s+/g, '').toLowerCase();
+
     if (workspaceHooksWritten) {
         await click('[role=tab]', 'Hooks');
         await waitFor(
@@ -619,12 +681,15 @@ try {
         const problems = await evaluate(
             "[...document.querySelectorAll('.htp-view__body li')].map((item) => item.textContent).join('\\n')",
         );
+
         if (!/htp-smoke-broken\.json.*?"version" must be 1/.test(problems)) {
             throw new Error(`The hook file that cannot be read is not reported: ${problems}`);
         }
+
         await shot('01c-hooks');
         console.log('✓ hooks table: a workspace hook waits for trust, and a file that cannot be read says why');
     }
+
     // The Tools tab lists what each mode is given, taken from the agent rather than from a list of its own. The
     // scripted model is the only one here, and it is enough for the tab to list.
     await click('[role=tab]', 'Tools');
@@ -636,27 +701,34 @@ try {
                 .map((row) => ({ text: row.textContent.replace(/\\s+/g, ''), excluded: row.classList.contains('htp-tools__excluded') }))
                 .find((row) => row.text.startsWith(${JSON.stringify(name)})) ?? null`,
         );
+
     await waitFor(
         'the tools of Agent mode in the table',
         async () => {
             const row = await toolRow('execute_command');
+
             return row && !row.excluded ? row : false;
         },
         20000,
     );
     const runCommands = await toolRow('execute_command');
+
     if (!/workspace/i.test(runCommands.text) || !/runscommands/i.test(runCommands.text)) {
         throw new Error(`Agent mode should be able to run commands: ${JSON.stringify(runCommands)}`);
     }
+
     if ((await toolRow('view'))?.excluded !== false) {
         throw new Error('Agent mode should be able to read files');
     }
+
     const modes = await evaluate(
         `[...document.querySelectorAll('#htp-tools-mode option')].map((option) => option.value).join(',')`,
     );
+
     if (!/^build,ask,plan,review(,|$)/.test(modes)) {
         throw new Error(`The mode filter does not list the modes: ${modes}`);
     }
+
     await evaluate(
         `(() => { const select = document.querySelector('#htp-tools-mode'); select.value = 'ask'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`,
     );
@@ -664,15 +736,19 @@ try {
         'Ask mode to leave the command tool out',
         async () => {
             const row = await toolRow('execute_command');
+
             return row?.excluded === true ? row : false;
         },
         10000,
     );
+
     if ((await toolRow('view'))?.excluded !== false) {
         throw new Error('Ask mode should still be able to read files');
     }
+
     await shot('01d-tools');
     console.log('✓ tools table: a filter by mode, and the tools a mode leaves out are marked as such');
+
     if (workspaceMcpWritten) {
         await evaluate("document.querySelector('.htp-trust')?.click()");
         await click('[role=tab]', 'MCP servers');
@@ -683,6 +759,7 @@ try {
         );
         await waitFor('the trust prompt to disappear', () => evaluate("!document.querySelector('.htp-trust')"));
         console.log('✓ trusting the workspace starts its server');
+
         if (workspaceHooksWritten) {
             await click('[role=tab]', 'Hooks');
             await waitFor(
@@ -693,6 +770,7 @@ try {
             console.log('✓ trusting the workspace lets its hooks run');
         }
     }
+
     // Back to the conversation, which is the first tab.
     await evaluate("document.querySelector('.htp-tabs > button.htp-tab')?.click()");
 
@@ -704,16 +782,20 @@ try {
     const welcomePicker = await openMenu('.htp-composer--welcome .htp-model-picker .cyber-dropdown__trigger');
     welcomePicker.menu = await waitFor('the workspace draft model catalog and its reachable first option', async () => {
         const menu = await menuFacts();
+
         return menu?.firstRowReachable ? menu : false;
     });
+
     if (!(welcomePicker.menu.inside && welcomePicker.menu.firstRowReachable)) {
         throw new Error(`The model menu is not shown where it can be pointed at: ${JSON.stringify(welcomePicker)}`);
     }
+
     await type('scripted');
     const under = await waitFor(
         'the narrowed model menu under its picker',
         async () => {
             const menu = await menuFacts();
+
             // Filtering changes intrinsic width before the placement frame
             // realigns this end-aligned menu. Wait for both axes before clicking.
             return menu &&
@@ -726,9 +808,11 @@ try {
         },
         5000,
     );
+
     if (!(under.inside && under.firstRowReachable)) {
         throw new Error(`The model menu is not inside the window where it can be pointed at: ${JSON.stringify(under)}`);
     }
+
     await shot('02a-model-picker');
     const row = await placeOf('.htp-menu--floating [role=menuitem]');
     await clickAt(row.x, row.y);
@@ -739,6 +823,7 @@ try {
             const label = await evaluate(
                 "document.querySelector('.htp-composer--welcome .htp-model-picker .cyber-dropdown__trigger')?.innerText",
             );
+
             return /scripted/i.test(label ?? '') ? label : false;
         },
         5000,
@@ -762,14 +847,18 @@ try {
     await press('Enter', 'Enter', 13);
     const firstTurn = await waitFor('the scripted tool call and reply', async () => {
         const body = await text();
+
         return body.includes('find_files') && body.includes('package.json') && !body.includes('agent is working')
             ? body
             : false;
     });
+
     console.log('first turn page text:', firstTurn.slice(0, 1500).replaceAll('\n', ' | '));
+
     if (!firstTurn.includes('package.json')) {
         throw new Error('The tool result did not list workspace files');
     }
+
     await shot('03-session');
     console.log('✓ session created, tool call rendered, reply streamed');
 
@@ -782,16 +871,20 @@ try {
         const sessions = await response.json();
         return sessions.find((session) => session.title === 'List the root files [mock:files]')?.id;
     })()`);
+
     if (!storedSessionId) {
         throw new Error('The first conversation has no stored session ID');
     }
+
     await command('Browser.grantPermissions', { permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
     await click('.htp-chat__header [aria-label="Copy session ID"]');
     await waitFor('the session ID copy confirmation', async () => (await text()).includes('session id copied'));
     const copiedSessionId = await evaluate('navigator.clipboard.readText()');
+
     if (copiedSessionId !== storedSessionId) {
         throw new Error(`Copied session ID ${copiedSessionId} does not match stored thread ${storedSessionId}`);
     }
+
     console.log('✓ the chat header copies the full session ID used by Mastra storage');
 
     // In a session the prompt box is at the bottom of the window, with no room under the picker: its menu opens over it.
@@ -809,6 +902,7 @@ try {
         evaluate("document.querySelector('.htp-dialog__message--code')?.textContent"),
     );
     const contextSnapshot = JSON.parse(contextJson);
+
     if (
         contextSnapshot.scope !== 'memory' ||
         contextSnapshot.usage.estimatedTokens <= 0 ||
@@ -821,18 +915,22 @@ try {
             `The context inspector did not report the current stored memory: ${contextJson.slice(0, 1000)}`,
         );
     }
+
     await shot('03-context-inspector');
     await click('.htp-dialog button', 'Copy JSON');
     await waitFor('the context copy confirmation', async () => (await text()).includes('context copied as json'));
     const copiedContext = JSON.parse(await evaluate('navigator.clipboard.readText()'));
+
     if (copiedContext.capturedAt !== contextSnapshot.capturedAt || copiedContext.scope !== 'memory') {
         throw new Error('Copy JSON did not copy the context snapshot shown in the inspector');
     }
+
     console.log(
         '✓ context usage is estimated against the model window and /context inspects and copies retained memory',
     );
     const sessionPicker = await openMenu('.htp-model-picker .cyber-dropdown__trigger');
     const over = sessionPicker.menu;
+
     if (!(
         over.inside &&
         over.firstRowReachable &&
@@ -843,9 +941,11 @@ try {
             `The model menu is not over its picker and inside the window: ${JSON.stringify(sessionPicker)}`,
         );
     }
+
     await shot('03a-model-picker');
     await press('Escape', 'Escape', 27);
     await waitFor('the model menu to close on Escape', menuIsClosed, 5000);
+
     if (
         !(await evaluate(
             "document.activeElement === document.querySelector('.htp-model-picker .cyber-dropdown__trigger')",
@@ -853,6 +953,7 @@ try {
     ) {
         throw new Error('Closing the menu with Escape did not hand the keyboard back to its picker');
     }
+
     // The `/` commands belong to the prompt box as well, and are drawn over the input.
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('/');
@@ -872,9 +973,11 @@ try {
             ),
         5000,
     );
+
     if (!(commands.inside && commands.firstReachable)) {
         throw new Error(`The / commands are not shown where they can be pointed at: ${JSON.stringify(commands)}`);
     }
+
     await shot('03b-slash-commands');
     await press('Backspace', 'Backspace', 8);
     await waitFor('the / commands to go away', () => evaluate("!document.querySelector('.htp-slash')"), 5000);
@@ -886,9 +989,11 @@ try {
     const sandbox = JSON.parse(
         await evaluate('JSON.stringify({ node: typeof window.require, process: typeof window.process })'),
     );
+
     if (sandbox.node !== 'undefined' || sandbox.process !== 'undefined') {
         throw new Error('Node.js is exposed to the renderer');
     }
+
     console.log('✓ renderer is sandboxed');
 
     // The same dialog where a name or a decision is asked elsewhere: renaming and deleting a session, and a new file
@@ -902,9 +1007,11 @@ try {
             evaluate("!!document.querySelector('.htp-menu--floating [role=menuitem]')"),
         );
     };
+
     await openSessionMenu();
     await click('.htp-menu--floating [role=menuitem]', 'Rename');
     const renameDialog = await waitFor('the dialog that renames the session', dialogFacts);
+
     if (!(
         renameDialog.role === 'dialog' &&
         renameDialog.value === renameDialog.selected &&
@@ -914,6 +1021,7 @@ try {
     )) {
         throw new Error(`The rename dialog is not as it should be: ${JSON.stringify(renameDialog)}`);
     }
+
     await shot('03d-rename-dialog');
     await type('Renamed in a dialog');
     await press('Enter', 'Enter', 13);
@@ -924,6 +1032,7 @@ try {
     await openSessionMenu();
     await click('.htp-menu--floating [role=menuitem]', 'Delete');
     const deleteDialog = await waitFor('the dialog that deletes the session', dialogFacts);
+
     if (!(
         deleteDialog.role === 'alertdialog' &&
         deleteDialog.focus === 'cancel' &&
@@ -932,13 +1041,16 @@ try {
     )) {
         throw new Error(`The delete dialog is not as it should be: ${JSON.stringify(deleteDialog)}`);
     }
+
     await shot('03e-delete-dialog');
     await press('Escape', 'Escape', 27);
     await waitFor('the delete dialog to close on Escape', dialogIsClosed, 5000);
     await delay(500);
+
     if (!(await sessionTitle())) {
         throw new Error('Escape in the delete dialog deleted the session');
     }
+
     console.log(
         '✓ renaming a session asks in a dialog of the window, and deleting asks before it; Escape keeps the session',
     );
@@ -990,23 +1102,28 @@ try {
     /** Presses Escape for something that is open, and checks that the agent is still working afterwards. */
     const escapeKeepsAgent = async (label, open) => {
         await open();
+
         if (!(await slowAgentWorks())) {
             throw new Error(`The agent stopped working before Escape for ${label}`);
         }
+
         await press('Escape', 'Escape', 27);
         await waitFor(`${label} to close`, () =>
             evaluate("!document.querySelector('.htp-menu--floating') && !document.querySelector('.htp-slash')"),
         );
         await delay(900);
+
         if (!(await slowAgentWorks())) {
             const transcript = await evaluate(
                 `${conversation}?.querySelector('.htp-transcript__inner')?.innerText.slice(-500) ?? ''`,
             );
+
             throw new Error(
                 `Escape for ${label} stopped the agent as well after ${Date.now() - slowStartedAt} ms: ${transcript}`,
             );
         }
     };
+
     // A running turn locks the current model and mode. Permissions remain available, so their menu exercises the
     // same dropdown Escape handling and must not stop the run.
     await waitFor('the active conversation model and mode selectors to be locked', async () => {
@@ -1043,20 +1160,25 @@ try {
     );
     await press('Escape', 'Escape', 27);
     await delay(900);
+
     if (!(await slowAgentWorks())) {
         throw new Error('Escape on another page stopped the agent of a conversation that is not on screen');
     }
+
     await evaluate("document.querySelector('.htp-tabs > button.htp-tab').click()");
     await waitFor('the conversation back on screen', () => evaluate(`Boolean(${conversation}?.checkVisibility())`));
+
     if (!(await slowAgentWorks())) {
         throw new Error('The agent stopped working before Escape alone was pressed');
     }
+
     await evaluate(`${conversation}.querySelector('.htp-composer__input').focus()`);
     await press('Escape', 'Escape', 27);
     await waitFor(
         'Escape alone to cancel the slow run',
         async () => {
             const { current, stops } = await slowRunStatus();
+
             return (
                 current?.state === 'stopped' &&
                 stops.some(({ id, kind }) => id === current.id && kind === 'cancelled') &&
@@ -1078,6 +1200,7 @@ try {
     await waitFor('the question card', () => evaluate("!!document.querySelector('.htp-interaction')"));
     const needsInput = () =>
         evaluate('Boolean(document.querySelector(\'.htp-sidebar [title="Sessions waiting for your input"]\'))');
+
     await waitFor('the sidebar badge to show an unanswered question', needsInput);
     await shot('04-question');
     await click('.htp-option', 'Magenta');
@@ -1116,6 +1239,7 @@ try {
             })()`),
         );
     };
+
     await checkExplorerHistory();
     await waitFor('the readable Thinking block without an empty block', () =>
         evaluate(`(() => {
@@ -1132,6 +1256,7 @@ try {
     const explorerSessionTitle = await evaluate(
         "document.querySelector('.htp-session--active .htp-session__title')?.textContent.trim()",
     );
+
     await click('.htp-new-session');
     await waitFor('the Explorer chat to close', async () => (await text()).includes("what's the move"));
     await click('.htp-session__title', explorerSessionTitle);
@@ -1144,6 +1269,7 @@ try {
         ? readdirSync(smokeAgents).filter((file) => /^(reviewer|delegator)\.agent\.md$/.test(file))
         : [];
     const madeAgentsFolder = !existsSync(smokeAgents);
+
     if (ownNestingAgents.length > 0) {
         console.warn('The project has an agent named reviewer or delegator: the nesting check is skipped.');
     } else {
@@ -1156,6 +1282,7 @@ try {
             smokeAgentFiles[1],
             "---\nname: delegator\ndescription: May start the reviewer, and nothing else\ntools: ['read', 'Agent(reviewer)']\n---\nDelegate the review.\n",
         );
+
         try {
             // A controller is not replaced while a run is going, and these agents need a new one.
             await waitFor('the run before the nesting to end', async () => !(await agentWorks()), 30000);
@@ -1174,12 +1301,14 @@ try {
                 'one card for each of the two subagents in the conversation',
                 async () => {
                     const names = await subagentNames();
+
                     return names.split(',').length === 2 && /delegator/i.test(names) && /reviewer/i.test(names)
                         ? names
                         : false;
                 },
                 10000,
             );
+
             await shot('04b-nested-subagents');
             await waitFor('the answer of the subagent the subagent started', async () =>
                 (await text()).includes('the reviewer answered: task received'),
@@ -1188,6 +1317,7 @@ try {
             console.log(`✓ a subagent started by a subagent is shown in the conversation (${shown})`);
         } finally {
             removeSmokeAgents();
+
             if (madeAgentsFolder) {
                 rmdirSync(smokeAgents);
             }
@@ -1204,6 +1334,7 @@ try {
         await click('.htp-destination', 'Settings');
         await waitFor('the Code mode switch', () => evaluate(`!!${codeModeSwitch}`), 10000);
     };
+
     // Switching it rebuilds the controllers, which waits for a run to end.
     await waitFor('the run before code mode to end', async () => !(await agentWorks()), 30000);
     await openSettings();
@@ -1216,6 +1347,7 @@ try {
         'the Code mode tool in the table',
         async () => {
             const row = await toolRow('execute_typescript');
+
             return row && !row.excluded ? row : false;
         },
         30000,
@@ -1262,6 +1394,7 @@ try {
             select.value = ${JSON.stringify(value)};
             select.dispatchEvent(new Event('change', { bubbles: true }));
         }`);
+
     await assignSandbox(profileId);
     await waitFor('the saved workspace sandbox assignment', () =>
         evaluate(
@@ -1288,6 +1421,7 @@ try {
             select.value = ${JSON.stringify(value)};
             select.dispatchEvent(new Event('change', { bubbles: true }));
         }`);
+
     await waitFor('the new chat sandbox picker', () => evaluate(`${chatSandbox}?.value === 'workspace'`));
     await selectChatSandbox('local');
     await evaluate("document.querySelector('.htp-composer__input').focus()");
@@ -1298,12 +1432,14 @@ try {
     const runtimeAccess = await evaluate('window.htp.bootstrap()');
     await waitFor('the chat to use its saved local override', async () => {
         const chat = await savedSandboxChat();
+
         if (
             chat?.sandboxProfileId !== null ||
             !(await evaluate(`${chatSandbox}?.value === 'local' && !${chatSandbox}.disabled`))
         ) {
             return false;
         }
+
         // The renderer can see agent_end just before the runtime finishes dispatch. Probe with the saved value.
         const url = new URL(`/htp/sessions/${encodeURIComponent(chat.id)}/sandbox`, runtimeAccess.serverUrl);
         url.searchParams.set('workspace', chat.workspacePath);
@@ -1312,6 +1448,7 @@ try {
             headers: { Authorization: `Bearer ${runtimeAccess.token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({ selection: null }),
         });
+
         return response.ok;
     });
     await selectChatSandbox(profileId);
@@ -1324,6 +1461,7 @@ try {
     await selectChatSandbox('workspace');
     await waitFor('the chat to inherit its workspace default', async () => {
         const chat = await savedSandboxChat();
+
         return (
             chat &&
             chat.sandboxProfileId === undefined &&
@@ -1361,6 +1499,7 @@ try {
         'the plan card with the plan in it',
         async () => {
             const card = await evaluate("document.querySelector('.htp-plan')?.textContent ?? ''");
+
             return /mock plan/i.test(card) && !card.includes('Loading') ? card : false;
         },
         20000,
@@ -1373,9 +1512,11 @@ try {
             "(() => { const pane = document.querySelector('.htp-file--document'); return !!pane && pane.getBoundingClientRect().height > 0 && /scripted mock model/i.test(pane.textContent); })()",
         ),
     );
+
     if (!existsSync(smokePlan)) {
         throw new Error('Plan mode did not write the plan file into the workspace');
     }
+
     // The conversation is the first tab.
     await evaluate("document.querySelector('.htp-tabs > button.htp-tab')?.click()");
     await waitFor('back in the conversation', () =>
@@ -1389,12 +1530,14 @@ try {
         const mode = await evaluate(
             "[...document.querySelectorAll('.htp-composer .cyber-dropdown__trigger')].find((e) => /Agent|Plan|Ask/.test(e.textContent))?.textContent.trim() ?? ''",
         );
+
         return body.includes('plan review answered') && !body.includes('agent is working') && mode === 'Agent'
             ? body
             : false;
     });
     await shot('05b-plan-approved');
     console.log('✓ Plan mode wrote only the plan, the plan opened in a tab, and approval continued in Agent mode');
+
     try {
         removeSmokePlan();
     } catch {
@@ -1421,6 +1564,7 @@ try {
         const diagnostics = await evaluate(
             `JSON.stringify({ host: document.querySelector('.htp-monaco__host')?.getBoundingClientRect().toJSON(), editor: document.querySelector('.monaco-editor')?.getBoundingClientRect().toJSON(), lines: document.querySelectorAll('.view-line').length, require: typeof window.require, monaco: typeof window.monaco, loader: !!document.querySelector('script[data-htp-monaco]'), html: document.querySelector('.htp-monaco')?.innerHTML.slice(0, 400), workers: typeof Worker })`,
         );
+
         throw new Error(`${cause.message.split('\n')[0]}\nMonaco diagnostics: ${diagnostics}`);
     });
     await shot('05-editor');
@@ -1430,10 +1574,13 @@ try {
     await evaluate('document.querySelector(\'[role=tree][aria-label="Workspace files"]\')?.focus()');
     await press('ContextMenu', 'ContextMenu', 93);
     await waitFor('the Files context menu', () => evaluate("!!document.querySelector('[role=menu]')"));
+
     if (!(await click('.htp-menu--floating [role=menuitem]', 'New File'))) {
         throw new Error('The Files context menu has no New File action');
     }
+
     const newFile = await waitFor('the dialog for a new file', dialogFacts);
+
     if (!(
         newFile.role === 'dialog' &&
         newFile.value === '' &&
@@ -1444,6 +1591,7 @@ try {
     )) {
         throw new Error(`The dialog for a new file is not as it should be: ${JSON.stringify(newFile)}`);
     }
+
     await shot('05a-new-file-dialog');
     await type('__htp_smoke_panel__.txt');
     await press('Enter', 'Enter', 13);
@@ -1503,6 +1651,7 @@ try {
         await toggleTerminal();
         await waitFor('the workspace shell prompt and keyboard focus', async () => {
             const focused = await evaluate("Boolean(document.activeElement?.closest('.htp-terminal'))");
+
             return focused && Boolean((await terminalText()).trim());
         });
         await terminalInput('test -t 0 && printf "HTP_TTY:%s:%s\\n" "$PWD" "$$"; HTP_TERMINAL_STATE=retained');
@@ -1511,6 +1660,7 @@ try {
                 .split('\n')
                 .find((value) => value.startsWith(`HTP_TTY:${projectRoot}:`));
             const pid = Number(line?.split(':').at(-1));
+
             return Number.isSafeInteger(pid) && pid > 0 ? pid : false;
         });
 
@@ -1539,6 +1689,7 @@ try {
         await waitFor('the shell process to stop when its tab closes', () => {
             try {
                 process.kill(shellPid, 0);
+
                 return false;
             } catch (error) {
                 return error.code === 'ESRCH';
@@ -1564,30 +1715,39 @@ try {
         await click('.htp-menu--floating [role=menuitem]', entry);
         const opened = await waitFor(`the dialog that asks for a name for ${entry}`, dialogFacts);
         const problemsWithDialog = [];
+
         if (opened.role !== 'dialog') {
             problemsWithDialog.push('the dialog does not have a dialog role');
         }
+
         if (!opened.focus) {
             problemsWithDialog.push('the field does not have the keyboard');
         }
+
         if (opened.buttons.length !== 2 || opened.buttons.some((label) => label.trim().length === 0)) {
             problemsWithDialog.push(`the buttons are not both labelled: ${JSON.stringify(opened.buttons)}`);
         }
+
         if (opened.confirmDisabled !== true) {
             problemsWithDialog.push('an empty name can be confirmed');
         }
+
         if (!opened.title) {
             problemsWithDialog.push('the dialog has no title');
         }
+
         if (problemsWithDialog.length > 0) {
             throw new Error(`For "${entry}", ${problemsWithDialog.join('; ')}: ${JSON.stringify(opened)}`);
         }
+
         await type(createdName);
         await delay(200);
         const typed = await dialogFacts();
+
         if (typed?.confirmDisabled !== false) {
             throw new Error(`For "${entry}", a typed name cannot be confirmed: ${JSON.stringify(typed)}`);
         }
+
         await shot(`06a-new-${file.slice(projectRoot.length + 1).replace(/[^\w]+/g, '-')}`);
         await press('Enter', 'Enter', 13);
         await waitFor(`the dialog for ${entry} to close`, dialogIsClosed, 10000);
@@ -1596,6 +1756,7 @@ try {
             `${file} to open in a tab`,
             async () => {
                 const titles = await tabTitles();
+
                 return titles.some((tabTitle) => tabTitle.startsWith(file.split('/').at(-1))) ? titles : false;
             },
             10000,
@@ -1604,6 +1765,7 @@ try {
         // line of theirs, the skill and the agent by the name they were given.
         await waitFor(`the content of ${file} on screen`, () => visibleEditorHas(onScreen));
     };
+
     // Escape leaves the dialog without making anything.
     await click('.htp-tabs > .htp-tab', 'Customizations');
     await click('.htp-view .cyber-dropdown__trigger', 'New');
@@ -1613,9 +1775,11 @@ try {
     await press('Escape', 'Escape', 27);
     await waitFor('the dialog to close on Escape', dialogIsClosed, 5000);
     await delay(600);
+
     if (existsSync(join(projectRoot, '.htp', 'agents', 'not-made.agent.md'))) {
         throw new Error('Escape in the dialog still made the file');
     }
+
     for (const [entry, file, onScreen] of [
         ['Instruction file', createdCustomizations[0], 'Describewhattheagentshouldkeepinmind'],
         ['Skill', createdCustomizations[1]],
@@ -1624,6 +1788,7 @@ try {
     ]) {
         await create(entry, file, onScreen);
     }
+
     // The new files are picked up: they are listed now.
     await click('.htp-destination', 'Customizations');
     await waitFor(
@@ -1641,6 +1806,7 @@ try {
         select.value = ${JSON.stringify(scope)};
         select.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
+
     await setCreationScope('global');
     await create('Skill', globalSkill);
     await click('.htp-tabs > .htp-tab', 'Customizations');
@@ -1656,6 +1822,7 @@ try {
     // The entries with a fixed name make their file without asking. They go where a project may have its own file,
     // so each is made only where the project has none, and only what was made is removed afterwards.
     const skippedFixed = [];
+
     for (const [entry, file, onScreen] of [
         ['AGENTS.md', fixedCustomizations[0], '#Projectinstructions'],
         ['MCP servers config', fixedCustomizations[1], 'mcpServers'],
@@ -1665,17 +1832,21 @@ try {
             skippedFixed.push(file.slice(projectRoot.length + 1));
             continue;
         }
+
         await click('.htp-tabs > .htp-tab', 'Customizations');
         await click('.htp-view .cyber-dropdown__trigger', 'New');
         await click('.htp-menu--floating [role=menuitem]', entry);
         await waitFor(`${file} to be made`, () => (existsSync(file) ? true : false), 10000);
         madeFixedCustomizations.add(file);
         await waitFor(`the content of ${file} on screen`, () => visibleEditorHas(onScreen), 10000);
+
         // No dialog came up for these, and none is open.
         if (!(await dialogIsClosed())) {
             throw new Error(`"${entry}" asked for a name although its file name is fixed`);
         }
+
         const contents = readFileSync(file, 'utf8');
+
         if (entry === 'AGENTS.md') {
             if (!contents.includes('# Project instructions')) {
                 throw new Error('AGENTS.md is missing the project instructions template');
@@ -1683,15 +1854,19 @@ try {
         } else {
             const config = JSON.parse(contents);
             const key = entry === 'MCP servers config' ? 'mcpServers' : 'lspServers';
+
             if (!config[key] || typeof config[key] !== 'object' || Array.isArray(config[key])) {
                 throw new Error(`${entry} is missing its ${key} object`);
             }
         }
     }
+
     if (skippedFixed.length > 0) {
         console.log(`  (the project has its own ${skippedFixed.join(', ')}; those entries were left alone)`);
     }
+
     console.log('✓ the entries of the New menu with a fixed name make usable files');
+
     // What the New menu made goes before the next step, which needs the workspace as it was: a language server
     // config of the project's own names a server that is not installed here, in place of the built-in one. The tabs
     // of those files close first, or each would ask once more for its file once it is gone and log an error. The
@@ -1699,6 +1874,7 @@ try {
     // The tab of a file carries the path in its title; the tab of the same file that is on screen is the one to go.
     for (const file of [...createdCustomizations, ...madeFixedCustomizations]) {
         const stillOpen = `[...document.querySelectorAll('.htp-tab__select')].some((tab) => tab.getAttribute('title') === ${JSON.stringify(file)})`;
+
         if (await evaluate(stillOpen)) {
             await evaluate(
                 `[...document.querySelectorAll('.htp-tab__select')].find((tab) => tab.getAttribute('title') === ${JSON.stringify(file)}).parentElement.querySelector('.htp-tab__close').click()`,
@@ -1706,6 +1882,7 @@ try {
             await waitFor(`the tab of ${file.slice(projectRoot.length + 1)} to close`, () => evaluate(`!${stillOpen}`));
         }
     }
+
     removeCreatedCustomizations();
     removeFixedCustomizations();
     await evaluate(
@@ -1727,6 +1904,7 @@ try {
         );
     const smokeName = '__htp_smoke_lsp__.ts';
     writeFileSync(smokeFile, "export const smokeValue: number = 'text';\nexport const smokeUsed = smokeValue;\n");
+
     try {
         // The file is new to the repository, so it belongs to the workspace's changes and opens from there as a diff.
         await click('.htp-vtab', 'Changes');
@@ -1757,9 +1935,11 @@ try {
                 "JSON.stringify([...document.querySelectorAll('.monaco-editor .squiggly-error')].map((e) => e.getBoundingClientRect().toJSON()).find((rect) => rect.width > 0) ?? null)",
             ),
         );
+
         if (!box) {
             throw new Error('No visible error marker to hover');
         }
+
         await waitFor(
             'the hover with the diagnostic',
             async () => {
@@ -1772,6 +1952,7 @@ try {
                 const hover = await evaluate(
                     "[...document.querySelectorAll('.monaco-editor .monaco-hover')].map((e) => e.textContent).join(' ')",
                 );
+
                 return /string/i.test(hover) ? hover : false;
             },
             20000,
@@ -1785,9 +1966,11 @@ try {
                 "JSON.stringify([...document.querySelectorAll('.htp-monaco__host')].map((e) => e.getBoundingClientRect().toJSON()).find((rect) => rect.height > 0) ?? null)",
             ),
         );
+
         if (!lines || lines.height < 60) {
             throw new Error('The editor does not show enough space to click below its last line');
         }
+
         await clickAt(lines.x + lines.width - 60, lines.y + lines.height - 24);
         await focusEditor();
         await type('// kept across tabs');
@@ -1828,6 +2011,7 @@ try {
     await click('.htp-automations__form button[type=submit]');
     await waitFor('the automation listed and active', async () => {
         const body = await text();
+
         return !(await evaluate("!!document.querySelector('.htp-automations__form')")) &&
             body.includes('smoke check') &&
             body.includes('every hour') &&
@@ -1844,16 +2028,19 @@ try {
         evaluate(
             `[...document.querySelectorAll('.htp-filerow__name')].some((e) => e.textContent.trim() === ${JSON.stringify(name)})`,
         );
+
     await waitFor(
         'the file tree before the run',
         async () => (await treeHas('package.json')) && !(await treeHas('mock-note.md')),
     );
     // The button sits in a hidden tab; a click on it still reaches the handler.
     await click('.htp-automations__item .cyber-btn', 'Run now');
+
     try {
         await waitFor('the file the agent wrote to appear in the open file tree', () => treeHas('mock-note.md'), 30000);
         await waitFor('the reply of the automation run', async () => {
             const body = await text();
+
             return body.includes('created mock-note.md') && !body.includes('agent is working') ? body : false;
         });
         await shot('09-automation-session');
@@ -1861,6 +2048,7 @@ try {
     } finally {
         removeMockNote();
     }
+
     await click('.htp-tab__select', 'Automations');
     await click('.htp-automations__item [aria-label="Delete automation"]');
     await click('.htp-automations__item .cyber-btn', 'Delete it');
@@ -1887,6 +2075,7 @@ try {
                 resolve(editor?.getPosition()?.lineNumber ?? 0);
             });
         })`);
+
     await click('.htp-msg--assistant .htp-md a', 'README.md:35');
     await waitFor('the Markdown file link to open README.md at line 35', async () => (await editorLine()) === 35);
     await click('.htp-tabs > button.htp-tab', '[mock:markdown-link]');
@@ -1904,6 +2093,7 @@ try {
         .filter((name) => !name.startsWith('.'))
         .slice(0, 60)
         .map((name) => join(projectRoot, 'node_modules', name));
+
     await evaluate(
         `(async () => {
             const { serverUrl, token } = await window.htp.bootstrap();
@@ -1922,6 +2112,7 @@ try {
         'the welcome screen in the small window',
         async () => {
             const body = await text();
+
             return body.includes("what's the move") && body.includes('runtime online') && !body.includes('opening ')
                 ? body
                 : false;
@@ -1930,9 +2121,11 @@ try {
     );
     await delay(1000);
     const long = await openMenu('.htp-composer__context .cyber-dropdown__trigger');
+
     if (!(long.menu.inside && long.menu.scrolls && long.menu.firstRowReachable)) {
         throw new Error(`A long menu does not fit the window and scroll: ${JSON.stringify(long)}`);
     }
+
     await shot('10-long-menu');
     // The mouse wheel scrolls it, up to its last entry, which can then be pointed at.
     const overMenu = await evaluate(
@@ -1941,6 +2134,7 @@ try {
             return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
         })()`,
     );
+
     await command('Input.dispatchMouseEvent', {
         type: 'mouseWheel',
         x: overMenu.x,
@@ -1950,9 +2144,11 @@ try {
     });
     await delay(600);
     const end = await menuFacts();
+
     if (!(end.scrollTop > 0 && end.lastRowReachable && end.inside)) {
         throw new Error(`The mouse wheel does not scroll a long menu: ${JSON.stringify(end)}`);
     }
+
     // The keyboard turns around at both ends of the menu instead of leaving it, and the arrow keys move in it. It
     // ends on the first row, with the menu scrolled back to the top.
     const focusedRow = () =>
@@ -1965,9 +2161,11 @@ try {
     const rowQuery = "document.querySelectorAll('.htp-menu--floating [role=menuitem]')";
     const lastRow = await evaluate(`${rowQuery}.length - 1`);
     await evaluate(`[...${rowQuery}].at(-1).focus()`);
+
     const step = async (key, code, keyCode, modifiers = 0) => {
         await press(key, code, keyCode, modifiers);
         await delay(200);
+
         return focusedRow();
     };
     const keyboard = {
@@ -1977,12 +2175,15 @@ try {
         upFromFirst: await step('ArrowUp', 'ArrowUp', 38),
         downAgain: await step('ArrowDown', 'ArrowDown', 40),
     };
+
     if (!(keyboard.tabFromLast === 0 && keyboard.backFromFirst === lastRow && keyboard.downFromLast === 0)) {
         throw new Error(`The keyboard does not stay in a menu: ${JSON.stringify(keyboard)}`);
     }
+
     if (!(keyboard.upFromFirst === lastRow && keyboard.downAgain === 0)) {
         throw new Error(`The arrow keys do not move in a menu: ${JSON.stringify(keyboard)}`);
     }
+
     // It stays next to its trigger when the window changes size. Now there is more room
     // below the chip than above it, so the menu changes sides.
     await command('Emulation.setDeviceMetricsOverride', { ...small, width: 1100, height: 820 });
@@ -1990,11 +2191,13 @@ try {
     const chip = await placeOf('.htp-composer__context .cyber-dropdown__trigger');
     const moved = await menuFacts();
     const nextToTrigger = Math.abs(moved.bottom - chip.top) <= 12 || Math.abs(moved.top - chip.bottom) <= 12;
+
     if (!(moved.inside && nextToTrigger && moved.scrolls && moved.firstRowReachable)) {
         throw new Error(
             `The menu did not follow its trigger to the new window size: ${JSON.stringify({ chip, moved })}`,
         );
     }
+
     // A change of layout that is neither a scroll nor a resize moves the chip, and the menu with it: text in the
     // prompt box makes it taller, which moves the row of chips above it.
     const setPrompt = (value) =>
@@ -2005,6 +2208,7 @@ try {
                 input.dispatchEvent(new Event('input', { bubbles: true }));
             })()`,
         );
+
     await setPrompt('one\ntwo\nthree\nfour\nfive\nsix\nseven\neight');
     await delay(600);
     const shifted = await placeOf('.htp-composer__context .cyber-dropdown__trigger');
@@ -2015,11 +2219,13 @@ try {
         Math.abs(shifted.y - chip.y) > 20 &&
         Math.abs(followed.top - shifted.bottom) <= 12 &&
         followed.inside;
+
     if (!movedWithIt) {
         throw new Error(
             `The menu did not follow its trigger through a change of layout: ${JSON.stringify({ chip, shifted, moved, followed })}`,
         );
     }
+
     await press('Escape', 'Escape', 27);
     await waitFor('the long menu to close', menuIsClosed, 5000);
     console.log(
@@ -2027,6 +2233,7 @@ try {
     );
 
     const problemsAfterBoot = problems.filter((problem) => !/MESA-LOADER|Vaapi|vaapi|GPU process|dbus/i.test(problem));
+
     if (problemsAfterBoot.length > 0) {
         throw new Error(`Renderer reported problems:\n${problemsAfterBoot.join('\n')}`);
     }
@@ -2062,19 +2269,24 @@ try {
         await click('[aria-label="Close Terminal"]');
         console.log('✓ a failed terminal load leaves chat usable and reload restores the terminal tab');
     }
+
     if (process.platform === 'linux') {
         const exit = once(child, 'exit', { signal: AbortSignal.timeout(20_000) });
         await evaluate('setTimeout(() => window.close(), 0); undefined');
         const [code] = await exit;
         const runtimeLog = readFileSync(join(profile, 'logs', 'runtime.log'), 'utf8');
+
         if (code !== 0 || !runtimeLog.includes('Runtime stopped') || !runtimeLog.includes('runtime exit code=0')) {
             throw new Error('Electron quit before the runtime completed graceful shutdown');
         }
+
         console.log('✓ closing the last window waits for graceful runtime shutdown');
     }
+
     await finish(0);
 } catch (error) {
     console.error(error.message.slice(0, 3000));
+
     try {
         console.error(
             '--- runtime log ---\n' + readFileSync(join(profile, 'logs', 'runtime.log'), 'utf8').slice(-3000),
@@ -2082,5 +2294,6 @@ try {
     } catch {
         // No runtime log was written.
     }
+
     await finish(1);
 }

@@ -46,9 +46,11 @@ test('the guide parser rejects changed table layout, unknown tiers, and duplicat
 test('the generated catalog exposes model compatibility for both OpenAI connections', () => {
     assert.equal(daybreakBlueModels.get('gpt-6.2-sol'), 'red');
     assert.equal(daybreakBlueModels.get('gpt-6-luna'), 'blue-or-red');
+
     for (const provider of ['openai', 'chatgpt']) {
         assert.equal(supportsDaybreakBlue(`${provider}/gpt-6.2-sol`), true);
         assert.equal(supportsDaybreakBlue(`${provider}/gpt-6.2-cyber`), false);
     }
+
     assert.equal(supportsDaybreakBlue('openrouter/gpt-6.2-sol'), false);
 });

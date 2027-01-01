@@ -5,11 +5,13 @@ export function sessionGroups(sessions: SessionSummary[], workspaces: WorkspaceI
     const needle = filter.trim().toLowerCase();
     const visible = sessions.filter((session) => !needle || session.title.toLowerCase().includes(needle));
     const paths = new Set(workspaces.map((workspace) => workspace.path));
+
     for (const session of visible) {
         if (session.workspacePath && !session.done) {
             paths.add(session.workspacePath);
         }
     }
+
     return {
         chats: visible.filter((session) => !session.workspacePath && !session.done),
         workspaces: [...paths].map((path) => ({

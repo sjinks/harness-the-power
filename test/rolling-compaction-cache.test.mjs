@@ -63,6 +63,7 @@ async function fixture(t, strategy, part = text('Earlier result.')) {
     const memory = new RollingMemory(storage, [gateway], config);
     const threadId = randomUUID(),
         resourceId = randomUUID();
+
     await memory.createThread({ threadId, resourceId });
     const message = (id, role, parts, second) => ({
         id,
@@ -72,6 +73,7 @@ async function fixture(t, strategy, part = text('Earlier result.')) {
         createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, second)),
         content: { format: 2, parts },
     });
+
     await memory.saveMessages({
         messages: [
             message('old-request', 'user', [text('Inspect the attachment and retain its requirements.')], 0),
@@ -85,6 +87,7 @@ async function fixture(t, strategy, part = text('Earlier result.')) {
         (await memory.getThreadById({ threadId, resourceId })).metadata.htpCompactionCheckpoints[strategy];
     const contextIds = async (target = memory) =>
         (await target.getContext({ threadId, resourceId })).messages.map((m) => m.id);
+
     return { storage, gateway, config, memory, threadId, resourceId, message, recall, checkpoint, contextIds };
 }
 
@@ -102,6 +105,7 @@ for (const strategy of ['pi', 'codex']) {
                               filename: 'requirements.pdf',
                           };
                 const f = await fixture(t, strategy, part);
+
                 if (switched) {
                     const oldRows = await f.recall();
                     f.memory.countMessages(oldRows, 'fixture/previous-worker');
@@ -114,12 +118,14 @@ for (const strategy of ['pi', 'codex']) {
                     );
                     await f.memory.saveMessages({ messages: oldRows });
                 }
+
                 assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
                 assert.equal((await f.checkpoint()).digestVersion, 2);
                 const reloaded = new RollingMemory(f.storage, [f.gateway], {
                     ...f.config,
                     modelId: 'fixture/next-worker',
                 });
+
                 assert(
                     !(await f.contextIds(reloaded)).includes('old-result'),
                     'the saved checkpoint remains valid after reload/model switch',
@@ -148,6 +154,7 @@ for (const strategy of ['pi', 'codex']) {
             mimeType: 'application/pdf',
             providerMetadata: { mastra: { tokenEstimate: client }, caller: 'keep' },
         });
+
         assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
         let rows = await f.recall();
         let row = rows.find((m) => m.id === 'old-result');

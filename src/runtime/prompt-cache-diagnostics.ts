@@ -23,10 +23,12 @@ const MESSAGE_ROLES = new Set(['system', 'user', 'assistant', 'tool']);
 function recordedMessagePrefix(input: unknown[]): unknown[] {
     const end = input.findIndex((value) => {
         const message = record(value);
+
         return (
             typeof message.role !== 'string' || !MESSAGE_ROLES.has(message.role) || !Object.hasOwn(message, 'content')
         );
     });
+
     return end === -1 ? input : input.slice(0, end);
 }
 
@@ -43,7 +45,9 @@ export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']
         if (value === undefined) {
             return undefined;
         }
+
         const text = JSON.stringify(value);
+
         return { bytes: Buffer.byteLength(text), fingerprint: createHmac('sha256', key).update(text).digest('hex') };
     };
     const inferences = traces.flatMap(({ traceId, spans }) =>
@@ -52,11 +56,13 @@ export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']
             .filter((span) => span.spanType === 'model_inference')
             .map((span) => ({ traceId, span })),
     );
+
     inferences.sort((a, b) => timestampMilliseconds(a.span.startedAt) - timestampMilliseconds(b.span.startedAt));
     const previous = new Map<
         string,
         { row: PromptCacheDiagnostic; messages?: PromptFingerprint[]; recordedMessages?: unknown[] }
     >();
+
     return inferences.map(({ traceId, span }) => {
         const attributes = record(span.attributes);
         const usage = record(attributes.usage);
@@ -67,6 +73,7 @@ export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']
         const tools = Array.isArray(attributes.tools) ? attributes.tools : undefined;
         const toolSchemasComplete = tools?.every((tool) => {
             const { type, parameters, id } = record(tool);
+
             return type === 'provider-defined' || type === 'provider'
                 ? typeof id === 'string'
                 : !!parameters && typeof parameters === 'object';
@@ -95,14 +102,17 @@ export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']
             stateSignalCandidates: fingerprint(
                 messages?.filter((message) => {
                     const { role, content } = record(message);
+
                     return role === 'user' && typeof content === 'string' && stateMarker.test(content);
                 }),
             ),
         };
+
         // Do not compare unrelated or unscoped threads. Nested agents normally have their own thread ID.
         if (typeof span.threadId === 'string' && typeof span.resourceId === 'string') {
             const scope = JSON.stringify([span.resourceId, span.threadId]);
             const prior = previous.get(scope);
+
             if (prior) {
                 row.previous = { traceId: prior.row.traceId, spanId: prior.row.spanId };
                 row.changes = Object.fromEntries(
@@ -114,15 +124,18 @@ export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']
                         ) {
                             return [field, 'unknown'];
                         }
+
                         return [
                             field,
                             row[field].fingerprint === prior.row[field].fingerprint ? 'unchanged' : 'changed',
                         ];
                     }),
                 );
+
                 if (messageFingerprints && prior.messages) {
                     let common = 0;
                     let bytes = 0;
+
                     while (
                         common < Math.min(messageFingerprints.length, prior.messages.length) &&
                         messageFingerprints[common].fingerprint === prior.messages[common].fingerprint
@@ -130,7 +143,9 @@ export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']
                         bytes += messageFingerprints[common].bytes;
                         common++;
                     }
+
                     row.commonPrefix = { messages: common, messageBytes: bytes };
+
                     if (
                         common < Math.min(messageFingerprints.length, prior.messages.length) &&
                         recordedMessages &&
@@ -141,18 +156,22 @@ export function promptCacheDiagnostics(traces: SessionDiagnosticBundle['traces']
                         const currentBytes = Buffer.from(JSON.stringify(recordedMessages[common]));
                         const previousBytes = Buffer.from(JSON.stringify(prior.recordedMessages[common] ?? null));
                         let commonBytes = 0;
+
                         while (
                             commonBytes < Math.min(currentBytes.length, previousBytes.length) &&
                             currentBytes[commonBytes] === previousBytes[commonBytes]
                         ) {
                             commonBytes++;
                         }
+
                         row.commonPrefix.firstDifferingMessagePrefixBytes = commonBytes;
                     }
                 }
             }
+
             previous.set(scope, { row, messages: messageFingerprints, recordedMessages });
         }
+
         return row;
     });
 }

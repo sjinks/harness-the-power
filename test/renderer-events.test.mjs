@@ -8,6 +8,7 @@ const server = await createServer({
     server: { middlewareMode: true, hmr: false, ws: false },
     appType: 'custom',
 });
+
 after(() => server.close());
 const { Api } = await server.ssrLoadModule('/src/renderer/api/client.ts');
 const { AppController } = await server.ssrLoadModule('/src/renderer/state/controller.ts');
@@ -63,6 +64,7 @@ test('reconnecting refreshes the newly selected workspace while its catalog is p
     t.mock.getter(AppController.prototype, 'api', () => ({
         customizations: (path) => {
             requests.push(path);
+
             return requests.length === 1 ? first.promise : latest.promise;
         },
     }));
@@ -92,9 +94,11 @@ test('reconnecting retries a failed catalog load for the selected workspace', as
     t.mock.getter(AppController.prototype, 'api', () => ({
         customizations: async (path) => {
             requests.push(path);
+
             if (requests.length === 1) {
                 throw new Error('Runtime disconnected');
             }
+
             return beta;
         },
     }));
@@ -126,6 +130,7 @@ for (const action of ['stop', 'sign-in']) {
             authenticateMcp: () => completed.promise,
             customizations: async (path) => {
                 requests.push(path);
+
                 return path === '/beta' ? beta : alpha;
             },
         }));
@@ -156,6 +161,7 @@ test('a late model-router save refresh preserves the selected workspace and its 
         customizations: async (path) => {
             requests.push(path);
             if (path === '/alpha') throw new Error('Old workspace unavailable');
+
             return beta;
         },
     }));
@@ -205,6 +211,7 @@ test('closing an event stream aborts the request without reporting a disconnect'
         () => {},
         (status) => statuses.push(status),
     );
+
     close();
     await setImmediate();
     assert.equal(fetch.mock.callCount(), 1);
@@ -220,6 +227,7 @@ test('an unexpected stream failure reports disconnection and retries', { timeout
         calls += 1;
         if (calls === 1) return Promise.reject(new Error('connection lost'));
         retry.resolve();
+
         return pendingUntilAborted(options.signal);
     });
     const api = new Api({ serverUrl: 'http://127.0.0.1:1', token: 'fixture' });
@@ -227,6 +235,7 @@ test('an unexpected stream failure reports disconnection and retries', { timeout
         () => {},
         (status) => statuses.push(status),
     );
+
     try {
         await retry.promise;
         assert.equal(calls, 2);

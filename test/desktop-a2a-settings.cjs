@@ -126,6 +126,7 @@ async function run() {
     const evaluate = (code) => window.webContents.executeJavaScript(code);
     const wait = async (condition, label) => {
         const start = performance.now();
+
         while (!(await evaluate(condition))) {
             if (performance.now() - start > 10_000) throw new Error('Timed out waiting for ' + label);
             await delay(10);
@@ -383,10 +384,12 @@ async function run() {
         );
         assert.match(await evaluate(`${warning}.textContent`), /Local conversations are not removed/);
         assert.equal(await evaluate(`${serviceToggle(0)}.checked`), false);
+
         for (const confirmation of ['', 'reset a2a storage', 'RESET A2A STORAGE ']) {
             await setValue('Type RESET A2A STORAGE to confirm', confirmation);
             assert.equal(await evaluate(`${resetButton}.disabled`), true);
         }
+
         assert.equal(await evaluate('fixture.resetConfirmation'), undefined);
         await setValue('Type RESET A2A STORAGE to confirm', 'RESET A2A STORAGE');
         assert.equal(await evaluate(`${resetButton}.disabled`), false);

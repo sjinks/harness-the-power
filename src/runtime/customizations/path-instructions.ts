@@ -29,11 +29,14 @@ function parseArgs(args: unknown): Record<string, unknown> | undefined {
     if (isRecord(args)) {
         return args;
     }
+
     if (typeof args !== 'string') {
         return undefined;
     }
+
     try {
         const parsed: unknown = JSON.parse(args);
+
         return isRecord(parsed) ? parsed : undefined;
     } catch {
         return undefined;
@@ -50,17 +53,23 @@ function patchPaths(patch: string): string[] {
 /** Files touched by completed tool calls, newest first. */
 function touchedFiles(messages: { content: { parts?: unknown } }[]): string[] {
     const files: string[] = [];
+
     for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
         const parts: unknown = messages[messageIndex]?.content?.parts;
+
         if (!Array.isArray(parts)) {
             continue;
         }
+
         for (let index = parts.length - 1; index >= 0; index -= 1) {
             const part: unknown = parts[index];
+
             if (!isRecord(part) || part.type !== 'tool-invocation') {
                 continue;
             }
+
             const invocation = part.toolInvocation;
+
             if (
                 !isRecord(invocation) ||
                 invocation.state !== 'result' ||
@@ -69,13 +78,17 @@ function touchedFiles(messages: { content: { parts?: unknown } }[]): string[] {
             ) {
                 continue;
             }
+
             const args = parseArgs(invocation.args);
+
             if (!args) {
                 continue;
             }
+
             if (typeof args.patch === 'string') {
                 files.push(...patchPaths(args.patch));
             }
+
             for (const field of PATH_FIELDS) {
                 if (typeof args[field] === 'string') {
                     files.push(args[field]);
@@ -83,27 +96,34 @@ function touchedFiles(messages: { content: { parts?: unknown } }[]): string[] {
             }
         }
     }
+
     return files;
 }
 
 function injectedPaths(messages: { content?: { metadata?: unknown } }[]): Set<string> {
     const paths = new Set<string>();
+
     for (const message of messages) {
         const reminder = message.content?.metadata;
+
         if (!isRecord(reminder)) {
             continue;
         }
+
         const marker = isRecord(reminder.systemReminder) ? reminder.systemReminder : undefined;
+
         if (marker?.type === REMINDER_TYPE && typeof marker.path === 'string') {
             paths.add(marker.path);
         }
     }
+
     return paths;
 }
 
 function renderReminder(instruction: LoadedInstruction, touched: string): string {
     const path = instruction.relativePath;
     const globs = instruction.applyTo!.map((glob) => `\`${glob}\``).join(', ');
+
     return `Instructions from \`${path}\` apply to \`${touched}\`, which you just worked with. Follow them for files matching ${globs}:\n\n${instruction.content}`;
 }
 
@@ -125,21 +145,28 @@ export class PathInstructionsInjector {
     public async processInputStep(args: ProcessInputStepArgs): Promise<ProcessInputStepArgs['messageList']> {
         const { messageList } = args;
         const scope = this.current();
+
         if (!scope || scope.instructions.matching.length === 0) {
             return messageList;
         }
+
         const messages = messageList.get.all.db() as { content: { parts?: unknown; metadata?: unknown } }[];
         const injected = injectedPaths(messages);
+
         for (const file of touchedFiles(messages).reverse()) {
             const touched = toWorkspaceRelative(scope.workspaceRoot, file);
+
             if (touched === undefined) {
                 continue;
             }
+
             for (const instruction of scope.instructions.matching) {
                 const globs = instruction.applyTo ?? [];
+
                 if (injected.has(instruction.path) || !globs.some((glob) => globMatches(glob, touched))) {
                     continue;
                 }
+
                 injected.add(instruction.path);
                 await args.sendSignal?.({
                     type: 'reactive',
@@ -150,6 +177,7 @@ export class PathInstructionsInjector {
                 });
             }
         }
+
         return messageList;
     }
 }

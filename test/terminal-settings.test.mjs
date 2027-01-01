@@ -18,6 +18,7 @@ const defaults = {
 async function settingsFile(t) {
     const directory = await mkdtemp(join(tmpdir(), 'htp-terminal-settings-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
+
     return join(directory, 'settings.json');
 }
 
@@ -39,9 +40,11 @@ test('terminal preferences persist independently and normalize the shell executa
         terminalInheritEnvironment: false,
         terminalCopyOnSelection: true,
     };
+
     for (const [key, value] of Object.entries(values)) {
         settings.update({ [key]: value });
     }
+
     assert.deepEqual(terminalPreferences(new SettingsStore(file).get()), {
         ...values,
         terminalDefaultShell: '/custom shell/bin/sh',
@@ -68,11 +71,13 @@ test('invalid terminal patches reject atomically without notifying or writing', 
         { terminalDefaultShell: '/bin/sh\0argument' },
         { terminalDefaultShell: 's'.repeat(4097) },
     ];
+
     for (const patch of invalid) {
         assert.throws(() => settings.update({ permissionPreset: 'allow-all', ...patch }), { status: 400 });
         assert.strictEqual(settings.get(), previous);
         assert.equal(await readFile(file, 'utf8'), saved);
     }
+
     assert.equal(notifications, 0);
 });
 
@@ -113,6 +118,7 @@ test('terminal startup uses the selected shell and excludes application environm
         exports: {
             spawn(shell, args, options) {
                 calls.push({ shell, args, options });
+
                 return { onData() {}, onExit() {}, kill() {} };
             },
         },
@@ -134,13 +140,16 @@ test('terminal startup uses the selected shell and excludes application environm
             rows: 24,
             ...extra,
         });
+
     start({ shell: '/custom shell/bin/sh', inheritEnvironment: false });
     assert.equal(calls[0].shell, '/custom shell/bin/sh');
     assert.deepEqual(calls[0].args, []);
     const isolated = { COLORTERM: 'truecolor', TERM_PROGRAM: 'Harness the Power' };
+
     if (process.platform === 'win32' && process.env.SystemRoot) {
         isolated.SystemRoot = process.env.SystemRoot;
     }
+
     assert.deepEqual(calls[0].options.env, isolated);
     start({ shell: '', inheritEnvironment: true });
     assert.equal(

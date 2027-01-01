@@ -25,9 +25,11 @@ function queuedFixture(t, overrides = {}, initialQueue = [], initialEvent) {
         subscribe: async (options) => {
             onEvent = options.onEvent;
             onReconnect = options.onReconnect;
+
             if (initialEvent) {
                 onEvent(initialEvent);
             }
+
             return { unsubscribe() {} };
         },
     };
@@ -48,9 +50,12 @@ function queuedFixture(t, overrides = {}, initialQueue = [], initialEvent) {
             onChanged() {},
             onError: assert.fail,
         });
+
         t.after(() => connection.close());
+
         return connection;
     };
+
     return { create, messages, session, emit: (event) => onEvent(event), reconnect: () => onReconnect() };
 }
 
@@ -97,6 +102,7 @@ test('opening a parked session restores completion from its initial display snap
         ['fast.md', 'call'],
         ['other.md', 'call'],
     ]);
+
     messages.push(message);
     const connection = create();
     await connection.open();
@@ -130,11 +136,13 @@ for (const boundary of ['suspension', 'reconnect']) {
                     }
                 }),
             );
+
             if (boundary === 'suspension') {
                 emit({ type: 'agent_end', reason: 'suspended' });
             } else {
                 reconnect();
             }
+
             await reloaded.promise;
             assert.equal(connection.view.state.finishedToolCalls?.has('fast.md'), true);
             emit({ type: 'agent_end', reason: 'complete' });
@@ -213,22 +221,30 @@ test(
         const { create, session } = queuedFixture(t, {
             contextWindow: () => {
                 contextRequests++;
+
                 return context.promise;
             },
         });
+
         session.state = async () => ({ modeId: 'agent', modelId: 'mock/previous' });
+
         session.subscribe = (options) => {
             onEvent = options.onEvent;
             streamRequested.resolve();
+
             return stream.promise;
         };
+
         session.listMessages = async () => {
             if (++historyRequests === 1) {
                 return { messages: [initial] };
             }
+
             reconciliationRequested.resolve();
+
             return reconciliation.promise;
         };
+
         const connection = create();
         const opening = connection.open();
         await streamRequested.promise;
@@ -269,11 +285,14 @@ test('failed opening reconciliation keeps the session live with its initial hist
     messages.push(initial);
     const listMessages = session.listMessages;
     let initialRead = true;
+
     session.listMessages = async () => {
         if (initialRead) {
             initialRead = false;
+
             return listMessages();
         }
+
         throw new Error('Reconciliation history unavailable');
     };
 
@@ -294,6 +313,7 @@ test('a saved model selection updates the open session without a stream event', 
             modelId = 'mock/selected';
         },
     });
+
     session.state = async () => ({ modelId });
     const connection = create();
     await connection.open();
@@ -310,8 +330,10 @@ test('a model selection refresh preserves a newer streamed model', { timeout: 10
     const { create, session, emit } = queuedFixture(t, { setSelection: async () => undefined });
     const connection = create();
     await connection.open();
+
     session.state = () => {
         requested.resolve();
+
         return state.promise;
     };
 
@@ -336,15 +358,19 @@ for (const failedRead of ['state', 'routing']) {
                 if (saved && failedRead === 'routing') {
                     throw new Error('Routing unavailable');
                 }
+
                 return { turns: [], selection: saved ? selected : undefined };
             },
         });
+
         session.state = async () => {
             if (saved && failedRead === 'state') {
                 throw new Error('State unavailable');
             }
+
             return { modelId: saved ? 'mock/selected' : 'mock/previous' };
         };
+
         const connection = create();
         await connection.open();
 
@@ -367,14 +393,17 @@ for (const closeDuring of ['save', 'read']) {
                 }
             },
         });
+
         session.state = async () => ({ modelId: 'mock/previous' });
         const connection = create();
         await connection.open();
         let reads = 0;
+
         session.state = async () => {
             reads++;
             started.resolve();
             await pending.promise;
+
             return { modelId: 'mock/selected' };
         };
 
@@ -411,6 +440,7 @@ test('closing during an agent switch still saves its implicit model', async (t) 
         setSelection: async (_threadId, selection, _workspacePath, implicit) =>
             selections.push({ selection, implicit }),
     });
+
     session.state = async () => ({ modeId: 'ask' });
     session.switchMode = () => switched.promise;
     const connection = create();
@@ -447,9 +477,11 @@ test('saving the current model leaves the context window request alone', async (
         setSelection: async () => undefined,
         contextWindow: async () => {
             contextRequests++;
+
             return null;
         },
     });
+
     session.state = async () => ({ modelId: 'mock/current' });
     const connection = create();
     await connection.open();
@@ -462,6 +494,7 @@ test('saving the current model leaves the context window request alone', async (
 
 test('a failed initial history read still reports an opening error', async (t) => {
     const { create, session } = queuedFixture(t);
+
     session.listMessages = async () => {
         throw new Error('Initial history unavailable');
     };
@@ -483,6 +516,7 @@ test('a failed end-of-turn history reload still reports a connection error', { t
     session.listMessages = async () => {
         throw new Error('End-of-turn history unavailable');
     };
+
     const failed = Promise.withResolvers();
     t.after(
         connection.view.subscribe(() => {
@@ -529,6 +563,7 @@ test('extracts attached images from a streamed user-message signal', () => {
             ],
         },
     };
+
     assert.deepEqual(userMessageImages(message), [{ filename: 'pixel.webp', url: webp.data }]);
 });
 
@@ -539,6 +574,7 @@ for (const action of ['cancel', 'steer']) {
             const calls = [];
             const request = (...args) => {
                 calls.push(args);
+
                 return response.promise;
             };
             const first = { id: 'first', text: 'Keep this queued' };
@@ -559,9 +595,11 @@ for (const action of ['cancel', 'steer']) {
                     : ['thread', undefined, target.text, true, undefined, target.id],
             ]);
             assert.equal(connection.view.state.submitting, action === 'steer');
+
             if (status !== 409) {
                 serverQueue.pop();
             }
+
             if (status === 200) {
                 response.resolve();
                 await result;
@@ -575,6 +613,7 @@ for (const action of ['cancel', 'steer']) {
                     'an unsuccessful steer leaves no optimistic transcript item',
                 );
             }
+
             const expected = status === 409 ? [first, target] : [first];
             assert.deepEqual(
                 connection.view.state.queuedMessages,
@@ -599,6 +638,7 @@ test(
                 read++;
                 if (read === 1) return [target];
                 if (read === 2) return reconnect.promise;
+
                 return [missed];
             },
             cancelQueuedMessage: async () => cancelled.promise,
@@ -689,6 +729,7 @@ async function openQuestion(t) {
         getPermissions: async () => ({}),
         subscribe: async (options) => {
             onEvent = options.onEvent;
+
             return { unsubscribe() {} };
         },
     };
@@ -708,11 +749,13 @@ async function openQuestion(t) {
             assert.fail(error);
         },
     });
+
     t.after(() => connection.close());
     await connection.open();
     messages.push(question);
     onEvent({ type: 'message_start', message: question });
     assert.equal(connection.view.state.liveMessages[0].content.parts[0].toolInvocation.state, 'call');
+
     return { connection, messages, session };
 }
 
@@ -738,6 +781,7 @@ for (const [ack, expected] of [
                 messages: [invocationMessage('assistant-question', 'result', 'User answered: Amber')],
             });
             await updated.promise;
+
             for (const messages of [connection.view.state.messages, connection.view.state.liveMessages]) {
                 assert.equal(messages[0].content.parts[0].toolInvocation.state, 'result');
             }
@@ -760,9 +804,11 @@ for (const [reason, message] of [
 test('an accepted question response stays successful when refreshing history fails', async (t) => {
     const { connection, session } = await openQuestion(t);
     session.respondToToolSuspension = async () => ({ ok: true });
+
     session.listMessages = async () => {
         throw new Error('History unavailable');
     };
+
     const before = connection.view.state;
 
     assert.equal(await connection.respond('question-1', 'Amber'), 'sent');
@@ -778,6 +824,7 @@ test('a delivered follow-up removes only the matching queued message, even when 
         getPermissions: async () => ({}),
         subscribe: async (options) => {
             onEvent = options.onEvent;
+
             return { unsubscribe() {} };
         },
     };
@@ -796,6 +843,7 @@ test('a delivered follow-up removes only the matching queued message, even when 
         onChanged() {},
         onError: assert.fail,
     });
+
     t.after(() => connection.close());
     await connection.open();
     await connection.followUp('Same text');
@@ -834,6 +882,7 @@ test(
             getPermissions: async () => ({}),
             subscribe: async (options) => {
                 onEvent = options.onEvent;
+
                 return { unsubscribe() {} };
             },
         };
@@ -851,6 +900,7 @@ test(
                         return staleContext.promise;
                     case 3:
                         reloadStarted.resolve();
+
                         return reloadContext.promise;
                     default:
                         throw new Error('Unexpected context request');
@@ -865,6 +915,7 @@ test(
                 assert.fail(error);
             },
         });
+
         t.after(() => connection.close());
         await connection.open();
         const unsubscribe = connection.view.subscribe(() => {
@@ -872,6 +923,7 @@ test(
                 reloadApplied.resolve();
             }
         });
+
         t.after(unsubscribe);
         const refresh = connection.refreshContextWindow();
         onEvent({ type: 'agent_end' });

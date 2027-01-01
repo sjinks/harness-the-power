@@ -44,6 +44,7 @@ function addWordWrapShortcut(
         run: toggle,
     });
 }
+
 /** Monaco languages whose hover and definition providers are already wired to the language servers. */
 const registered = new Set<string>();
 /** Props of every mounted editor by model URI. Providers are registered once per language, so they look the editor up here. */
@@ -54,15 +55,19 @@ function registerLanguageFeatures(monaco: typeof Monaco, language: string): void
     if (registered.has(language)) {
         return;
     }
+
     registered.add(language);
     const forModel = (model: Monaco.editor.ITextModel): MonacoEditorProps | undefined =>
         editorsByUri.get(model.uri.toString());
+
     monaco.languages.registerHoverProvider(language, {
         provideHover: async (model, position) => {
             const props = forModel(model);
+
             if (!props?.lsp) {
                 return null;
             }
+
             const result = await props
                 .lsp({
                     kind: 'hover',
@@ -72,6 +77,7 @@ function registerLanguageFeatures(monaco: typeof Monaco, language: string): void
                     character: position.column,
                 })
                 .catch(() => undefined);
+
             return result?.kind === 'hover' && result.hover
                 ? { contents: [{ value: result.hover }], range: monaco.Range.fromPositions(position) }
                 : null;
@@ -80,9 +86,11 @@ function registerLanguageFeatures(monaco: typeof Monaco, language: string): void
     monaco.languages.registerDefinitionProvider(language, {
         provideDefinition: async (model, position) => {
             const props = forModel(model);
+
             if (!props?.lsp) {
                 return null;
             }
+
             const result = await props
                 .lsp({
                     kind: 'definition',
@@ -92,18 +100,24 @@ function registerLanguageFeatures(monaco: typeof Monaco, language: string): void
                     character: position.column,
                 })
                 .catch(() => undefined);
+
             if (result?.kind !== 'definition') {
                 return null;
             }
+
             // The editor shows one file: a definition elsewhere opens that file, as the Files panel would.
             const first = result.locations.at(0);
+
             if (!first) {
                 return null;
             }
+
             if (first.path !== props.path) {
                 props.onOpenFile?.(first.path, first.line);
+
                 return null;
             }
+
             return result.locations.map((location) => ({
                 uri: model.uri,
                 range: new monaco.Range(location.line, location.character, location.line, location.character + 1),
@@ -122,6 +136,7 @@ function typescriptDefaults(
             typescript?: Record<string, { setDiagnosticsOptions(options: Record<string, unknown>): void } | undefined>;
         }
     ).typescript;
+
     return contribution?.[name];
 }
 
@@ -133,14 +148,17 @@ function configureModelLanguage(
 ): void {
     const language = languageForPath(path);
     monaco.editor.setModelLanguage(model, language);
+
     if (language === 'typescript' || language === 'javascript') {
         // The workspace server reports these diagnostics; avoid duplicate checkers.
         const defaults = typescriptDefaults(
             monaco,
             language === 'typescript' ? 'typescriptDefaults' : 'javascriptDefaults',
         );
+
         defaults?.setDiagnosticsOptions({ noSemanticValidation: hasLsp, noSyntaxValidation: hasLsp });
     }
+
     registerLanguageFeatures(monaco, language);
 }
 
@@ -167,6 +185,7 @@ export function MonacoEditor({
     useEffect(() => {
         latest.current = { value, path, onChange, readOnly, lsp, onOpenFile };
         const model = editor.current?.getModel();
+
         if (model) {
             editorsByUri.set(model.uri.toString(), latest.current);
         }
@@ -190,6 +209,7 @@ export function MonacoEditor({
                 if (disposed || !container.current) {
                     return;
                 }
+
                 const initial = latest.current;
                 const language = languageForPath(initial.path);
                 // The query prevents a reopened old path from colliding with a
@@ -212,6 +232,7 @@ export function MonacoEditor({
                     tabSize: 4,
                     fixedOverflowWidgets: true,
                 });
+
                 addWordWrapShortcut(monaco, created, () => {
                     const wrap = created.getOption(monaco.editor.EditorOption.wordWrap);
                     created.updateOptions({ wordWrap: wrap === 'off' ? 'on' : 'off' });
@@ -228,15 +249,18 @@ export function MonacoEditor({
             },
             (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
         );
+
         return (): void => {
             disposed = true;
             editor.current = null;
             api.current = null;
             const model = instance?.getModel();
+
             if (model) {
                 editorsByUri.delete(model.uri.toString());
                 model.dispose();
             }
+
             instance?.dispose();
         };
     }, [identity]);
@@ -244,21 +268,26 @@ export function MonacoEditor({
     useEffect(() => {
         const monaco = api.current;
         const model = editor.current?.getModel();
+
         if (!editorReady || !monaco || !model) {
             return;
         }
+
         configureModelLanguage(monaco, model, path, hasLsp);
     }, [path, editorReady, hasLsp]);
 
     useEffect(() => {
         const instance = editor.current;
         const model = instance?.getModel();
+
         // Reloads from disk arrive as new props; edits made here were already reported and are skipped.
         if (!instance || !model || model.getValue() === value || emitted.current === value) {
             return;
         }
+
         const position = instance.getPosition();
         model.setValue(value);
+
         if (position) {
             instance.setPosition(position);
         }
@@ -267,6 +296,7 @@ export function MonacoEditor({
     useEffect(() => {
         const instance = editor.current;
         const model = instance?.getModel();
+
         if (editorReady && position && instance && model) {
             const target = model.validatePosition({ lineNumber: position.line, column: position.column ?? 1 });
             instance.setPosition(target);
@@ -280,26 +310,32 @@ export function MonacoEditor({
         if (!lsp || !editorReady) {
             return undefined;
         }
+
         const cancellation = new AbortController();
         const cancelled = (): boolean => cancellation.signal.aborted;
         const refresh = async (): Promise<void> => {
             const result = await lsp({ kind: 'diagnostics', path, content: value, line: 1, character: 1 }).catch(
                 () => undefined,
             );
+
             if (cancelled() || result?.kind !== 'diagnostics') {
                 return;
             }
+
             const monaco = await loadMonaco();
             const model = editor.current?.getModel();
+
             if (cancelled() || !model) {
                 return;
             }
+
             const severity: Partial<Record<string, Monaco.MarkerSeverity>> = {
                 error: monaco.MarkerSeverity.Error,
                 warning: monaco.MarkerSeverity.Warning,
                 info: monaco.MarkerSeverity.Info,
                 hint: monaco.MarkerSeverity.Hint,
             };
+
             monaco.editor.setModelMarkers(
                 model,
                 DIAGNOSTICS_OWNER,
@@ -318,6 +354,7 @@ export function MonacoEditor({
         const timer = setTimeout(() => {
             void refresh();
         }, DIAGNOSTICS_DELAY_MS);
+
         return (): void => {
             cancellation.abort();
             clearTimeout(timer);
@@ -350,6 +387,7 @@ export function DiffEditor({ original, modified, language }: DiffEditorProps): R
                 if (disposed || !container.current) {
                     return;
                 }
+
                 const editor = monaco.editor.createDiffEditor(container.current, {
                     theme: 'htp-cyber',
                     automaticLayout: true,
@@ -362,6 +400,7 @@ export function DiffEditor({ original, modified, language }: DiffEditorProps): R
                     lineNumbersMinChars: 4,
                     renderOverviewRuler: false,
                 });
+
                 editor.setModel({
                     original: monaco.editor.createModel(original, language),
                     modified: monaco.editor.createModel(modified, language),
@@ -371,12 +410,14 @@ export function DiffEditor({ original, modified, language }: DiffEditorProps): R
                     wrapped = !wrapped;
                     editor.updateOptions({ diffWordWrap: wrapped ? 'on' : 'off' });
                 };
+
                 addWordWrapShortcut(monaco, editor.getOriginalEditor(), toggle);
                 addWordWrapShortcut(monaco, editor.getModifiedEditor(), toggle);
                 instance.current = editor;
             },
             (cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)),
         );
+
         return (): void => {
             disposed = true;
             const editor = instance.current;
@@ -386,6 +427,7 @@ export function DiffEditor({ original, modified, language }: DiffEditorProps): R
             editor?.dispose();
         };
     }, [original, modified, language]);
+
     return (
         <div className="htp-monaco">
             <div ref={container} className="htp-monaco__host" />

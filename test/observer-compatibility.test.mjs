@@ -14,6 +14,7 @@ const metadata = {
     threadTitle: metadataUpdate.threadTitle ?? processed.threadTitle,
 };
 `;
+
 async function fixture(t, version = '1.45.0') {
     const root = await mkdtemp(join(tmpdir(), 'htp-observer-compat-'));
     t.after(() => rm(root, { recursive: true, force: true }));
@@ -25,6 +26,7 @@ async function fixture(t, version = '1.45.0') {
     for (const file of files) await writeFile(file, source);
     const script = join(root, 'patch.mjs');
     await writeFile(script, await readFile(new URL('../scripts/patch-observer-continuation.mjs', import.meta.url)));
+
     return { root, files, run: () => spawnSync(process.execPath, [script], { encoding: 'utf8' }) };
 }
 
@@ -34,17 +36,21 @@ for (const mode of ['dev', 'dev-shell', 'dev:node']) {
             const { root } = await fixture(t, version);
             const scripts = join(root, 'scripts');
             await mkdir(scripts);
+
             for (const name of ['dev.mjs', 'patch-observer-continuation.mjs', 'copy-builtin-agents.mjs']) {
                 await writeFile(join(scripts, name), await readFile(new URL(`../scripts/${name}`, import.meta.url)));
             }
+
             const agents = join(root, 'src/runtime/prompts/agents');
             await mkdir(agents, { recursive: true });
+
             for (const name of ['agent', 'ask', 'plan', 'explorer', 'generic']) {
                 await copyFile(
                     new URL(`../src/runtime/prompts/agents/${name}.agent.md`, import.meta.url),
                     join(agents, `${name}.agent.md`),
                 );
             }
+
             const { scripts: commands } = JSON.parse(await readFile(new URL('../package.json', import.meta.url)));
             await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module', scripts: commands }));
             // Stop at the external server/compiler boundary: no ports, watchers,
@@ -59,6 +65,7 @@ for (const file of ['src-a.js', 'src-b.cjs']) {
 console.log('PATCHED_STARTUP_BOUNDARY');
 process.exit(0);
 `;
+
             await mkdir(join(root, 'node_modules/vite'));
             await writeFile(
                 join(root, 'node_modules/vite/package.json'),
@@ -79,9 +86,11 @@ process.exit(0);
             // eslint-disable-next-line sonarjs/no-os-command-from-path
             const outcome = spawnSync('npm', args, { cwd: root, encoding: 'utf8', timeout: 30_000 });
             assert.equal(outcome.error, undefined);
+
             if (version === '1.45.0') {
                 assert.equal(outcome.status, 0, outcome.stderr);
                 assert.match(outcome.stdout, /PATCHED_STARTUP_BOUNDARY/);
+
                 for (const name of ['agent', 'ask', 'plan', 'explorer', 'generic']) {
                     assert.deepEqual(
                         await readFile(join(root, `dist/runtime/prompts/agents/${name}.agent.md`)),

@@ -66,6 +66,7 @@ function readAppVersion(appRoot: string): string {
     try {
         const parsed: unknown = JSON.parse(readFileSync(join(appRoot, 'package.json'), 'utf8'));
         const version = (parsed as { version?: unknown }).version;
+
         return typeof version === 'string' ? version : '0.0.0';
     } catch {
         return '0.0.0';
@@ -151,14 +152,17 @@ async function startInitializedRuntime(
     // Register directly before MastraServer.init(): configured middleware skips framework-public routes.
     app.use('*', async (c, next) => {
         let path: string;
+
         try {
             path = decodeURIComponent(c.req.path);
         } catch {
             return c.json({ error: 'Not found' }, 404);
         }
+
         if (/^\/api\/(?:a2a|\.well-known)(?:\/|$)/u.test(path)) {
             return c.json({ error: 'Not found' }, 404);
         }
+
         return next();
     });
     // The renderer and the runtime have different origins, so every route answers preflights for the renderer only.
@@ -174,9 +178,11 @@ async function startInitializedRuntime(
     // Allow renderer CORS preflights above, but require the runtime token for every administrative operation.
     app.use('*', async (c, next) => {
         const path = decodeURIComponent(c.req.path);
+
         if (/^\/htp\/a2a(?:\/|$)/u.test(path) && c.req.header('Authorization') !== `Bearer ${options.token}`) {
             return c.json({ error: 'Unauthorized' }, 401);
         }
+
         return next();
     });
     app.post(
@@ -193,37 +199,48 @@ async function startInitializedRuntime(
     // This middleware precedes Mastra's routes, so authenticate it explicitly.
     app.use('/api/agent-controller/:controllerId/sessions/:sessionId/*', async (c, next) => {
         const action = c.req.path.split('/').at(-1);
+
         if (
             c.req.method !== 'POST' ||
             !['model', 'abort', 'mode', 'messages', 'steer', 'follow-up'].includes(action ?? '')
         ) {
             return next();
         }
+
         if (c.req.header('Authorization') !== `Bearer ${options.token}`) {
             return c.json({ error: 'Unauthorized' }, 401);
         }
+
         try {
             const controllerId = c.req.param('controllerId');
             const info = services.workspaces.list().find((item) => item.controllerId === controllerId);
             const workspace = info ? services.workspaces.find(info.path) : services.workspaces.quick();
+
             if (workspace?.controllerId !== controllerId) {
                 throw new RouteError('Workspace not found', 404);
             }
+
             const sessionId = c.req.param('sessionId');
             const active = await workspace.built.controller.getSession(sessionId);
             const threadId = active?.thread.getId() ?? sessionId;
+
             if (action === 'abort') {
                 services.workspaces.abortRouting(threadId);
                 await next();
+
                 return c.res;
             }
+
             if (action === 'mode') {
                 if (services.workspaces.isRouting(threadId)) {
                     return c.json({ error: 'Wait for model routing to finish.' }, 409);
                 }
+
                 await next();
+
                 return c.res;
             }
+
             if (action !== 'model') {
                 if (services.workspaces.isRouting(threadId)) {
                     return c.json(
@@ -231,33 +248,43 @@ async function startInitializedRuntime(
                         409,
                     );
                 }
+
                 const routing = await services.workspaces.routing(workspace, threadId);
+
                 if (routing.selection?.kind === 'router') {
                     return c.json(
                         { error: 'Send routed chat messages through /htp/sessions/:threadId/messages.' },
                         409,
                     );
                 }
+
                 await next();
+
                 return c.res;
             }
+
             const data = await c.req.json<{ modelId?: unknown; thinkingLevel?: unknown }>();
+
             if (typeof data.modelId !== 'string') {
                 throw new RouteError('Expected a concrete model ID', 400);
             }
+
             const thinking = z
                 .enum(['off', 'low', 'medium', 'high', 'xhigh', 'max'])
                 .optional()
                 .safeParse(data.thinkingLevel);
+
             if (!thinking.success) {
                 throw new RouteError('Invalid thinking level', 400);
             }
+
             await services.workspaces.selectModel(
                 workspace,
                 threadId,
                 { kind: 'model', modelId: data.modelId },
                 { thinkingLevel: thinking.data },
             );
+
             return c.json({ ok: true });
         } catch (error) {
             return c.json(
@@ -269,11 +296,13 @@ async function startInitializedRuntime(
     const server = new MastraServer({ app, mastra });
     await server.init();
     const http: ServerType = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: options.port ?? 0 });
+
     if (!http.listening) {
         await new Promise<void>((resolve) => {
             http.once('listening', resolve);
         });
     }
+
     const port = (http.address() as { port: number }).port;
 
     try {
@@ -282,6 +311,7 @@ async function startInitializedRuntime(
             tokenDir: join(paths.dataDir, 'mcp-oauth'),
             legacyWorkspacePaths: (config) => {
                 const { recentWorkspaces, trustedWorkspaces } = settings.get();
+
                 return [...new Set([...recentWorkspaces, ...trustedWorkspaces])].filter((workspaceRoot) => {
                     try {
                         const { servers, errors } = loadMcpServers({
@@ -291,6 +321,7 @@ async function startInitializedRuntime(
                             variables: process.env,
                             trusted: false,
                         });
+
                         return (
                             errors.length === 0 &&
                             servers.some(
@@ -350,6 +381,7 @@ async function startInitializedRuntime(
             workspaces: services.workspaces,
             log: log.child({ source: 'a2a' }),
         });
+
         initializedServices.a2a = a2a;
         services.telegram = new TelegramService(
             join(paths.dataDir, 'telegram.json'),
@@ -413,6 +445,7 @@ async function startInitializedRuntime(
                         http.close(() => resolve());
                     });
                     log.info('Runtime stopped');
+
                     if (failures.length) {
                         throw new AggregateError(failures, 'Runtime service shutdown failed.');
                     }
@@ -420,9 +453,12 @@ async function startInitializedRuntime(
                     await diagnosticAttachmentRoot.handle?.close();
                 }
             })();
+
             return closing;
         };
+
         log.info('Runtime listening', { port, dataDir: paths.dataDir });
+
         const refreshProviderModels = (): void => {
             void services.workspaces.models({ refresh: true });
         };
@@ -430,6 +466,7 @@ async function startInitializedRuntime(
             chatGpt?.invalidate();
             refreshProviderModels();
         };
+
         return {
             url: `http://127.0.0.1:${port}`,
             port,
@@ -459,14 +496,17 @@ async function startInitializedRuntime(
             () =>
                 new Promise<void>((resolve, reject) => {
                     http.close((closeError) => (closeError ? reject(closeError) : resolve()));
+
                     if ('closeAllConnections' in http) {
                         http.closeAllConnections();
                     }
                 }),
         );
+
         if (failures.length > 1) {
             throw new AggregateError(failures, 'Runtime startup and cleanup failed.', { cause: error });
         }
+
         throw error;
     }
 }
@@ -479,19 +519,24 @@ export async function startRuntime(options: RuntimeOptions): Promise<RunningRunt
     if (options.logLevel) {
         setLogLevel(options.logLevel);
     }
+
     const log = createLogger('runtime');
     const paths = options.dataDir
         ? { ...resolvePaths(), dataDir: options.dataDir, appRoot: options.appRoot ?? resolvePaths().appRoot }
         : resolvePaths();
+
     if (options.appRoot) {
         paths.appRoot = options.appRoot;
     }
+
     mkdirSync(paths.dataDir, { recursive: true });
     const diagnosticAttachmentRoot = await initializeDiagnosticAttachmentRoot(paths.dataDir);
+
     try {
         return await startInitializedRuntime(options, paths, log, diagnosticAttachmentRoot);
     } catch (error) {
         await diagnosticAttachmentRoot.handle?.close();
+
         throw error;
     }
 }

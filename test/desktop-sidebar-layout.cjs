@@ -193,15 +193,18 @@ async function verifySessionActionFocus(window, server) {
         view = await read();
         assert.equal(view.pending, 'Deleting…');
         assert.equal(view.focus, 'Filter sessions', 'confirmed deletion hands off dialog focus');
+
         if (keepFocus === 'Elsewhere') {
             await execute(`document.querySelector('#elsewhere').focus()`);
         }
+
         await execute('fixture.settle()');
         view = await read();
         assert.equal(view.rowVisible, false);
         assert.equal(view.welcomeVisible, true, 'deleting the selected session opens the welcome composer');
         assert.equal(view.focus, keepFocus, 'deletion completion does not reclaim focus');
     }
+
     await execute('fixture.mount()');
     assert.equal((await read()).composerFocused, true, 'ordinary welcome still focuses the composer');
     console.log('PASS: Sidebar session actions preserve focus without reclaiming it on completion');
@@ -236,6 +239,7 @@ async function run() {
                         if (request.url !== '/') {
                             return next();
                         }
+
                         response.setHeader('Content-Type', 'text/html');
                         response.end('<!doctype html><main></main>');
                     });
@@ -244,6 +248,7 @@ async function run() {
         ],
     });
     const window = new BrowserWindow({ show: false, width: 800, height: 600 });
+
     try {
         const { Sidebar } = await server.ssrLoadModule('/src/renderer/components/Sidebar.tsx');
         const { Store } = await server.ssrLoadModule('/src/renderer/state/store.ts');
@@ -340,7 +345,9 @@ async function run() {
                 });
             });
         })()`);
+
         assert.equal(results.length, 9);
+
         for (const result of results) {
             const context = `${result.width}px / ${result.branch}`;
             assert.ok(result.name.width > 15, `workspace name remains visible: ${context}`);
@@ -358,17 +365,20 @@ async function run() {
             // The original branch value must remain available even when its rendered text is truncated.
             assert.equal(result.tooltip, result.branch);
         }
+
         assert.equal(times.length, 6);
         const compactTime = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' }).format(
             -21,
             'hour',
         );
+
         for (const time of times) {
             assert.equal(time.label, compactTime);
             assert.equal(time.tooltip, new Date(updatedAt).toLocaleString());
             assert.ok(time.fits && time.disjoint && time.room > 15, `session labels fit at ${time.width}px`);
             assert.ok(time.iconInset >= 8, `the session icon clears the accent border at ${time.width}px`);
         }
+
         console.log('PASS: workspace headers and session timestamps fit at 220, 260, and 400 pixels');
         await verifySessionActionFocus(window, server);
     } finally {

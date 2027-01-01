@@ -26,11 +26,13 @@ function ownerLabel(owner: z.infer<typeof ownerSchema>): string {
 
 function resourceFor(resourceId: string, ownerId: string): string {
     let owner: z.infer<typeof ownerSchema>;
+
     try {
         owner = ownerSchema.parse(JSON.parse(ownerId));
     } catch {
         throw new RouteError('Invalid memory owner', 400);
     }
+
     return `${MEMORY_PREFIX}${JSON.stringify([resourceId, ...owner])}`;
 }
 
@@ -42,6 +44,7 @@ interface MemoryScope {
 async function memoryScope(context?: ToolExecuteContext<unknown>): Promise<MemoryScope> {
     const request = context?.requestContext;
     const link: AgentControllerRequestContext | undefined = request?.get('controller');
+
     if (
         !link?.threadId ||
         !link.resourceId ||
@@ -51,17 +54,22 @@ async function memoryScope(context?: ToolExecuteContext<unknown>): Promise<Memor
     ) {
         throw new Error('Persistent memory is available in the main conversation only.');
     }
+
     if ((await link.getThreadSetting('channel')) === 'mergery') {
         throw new Error('Desktop persistent memory is unavailable in Mergery conversations.');
     }
+
     const conversation = await link.getThreadSetting('telegramConversation');
     // Existing Telegram threads use bot:user:mode. Keep memory across modes, and keep
     // the conversation resource unchanged so old threads still resume normally.
     const telegram = typeof conversation === 'string' && /^(\d+):(\d+):.+$/u.exec(conversation);
+
     if (conversation !== undefined && !telegram) {
         throw new Error('Could not determine the Telegram memory owner.');
     }
+
     const owner = telegram ? ['telegram', telegram[1], telegram[2]] : ['local'];
+
     return {
         resourceId: `htp:agent-memory:${JSON.stringify([link.resourceId, ...owner])}`,
         threadId: link.threadId,
@@ -78,9 +86,12 @@ export class AgentMemory {
             if (!store) {
                 throw new Error('Memory storage is unavailable');
             }
+
             await store.init();
+
             return store;
         });
+
         return this.#ready;
     }
 
@@ -91,24 +102,30 @@ export class AgentMemory {
 
     public async owners(resourceId: string): Promise<MemoryOwner[]> {
         const owners = new Map<string, string>([[LOCAL_OWNER, 'Desktop']]);
+
         if (this.databasePath) {
             await this.#store();
             // Mastra has resource lookup but no resource enumeration API. Read IDs only,
             // including memories whose original conversations have already been deleted.
             const database = new DatabaseSync(this.databasePath, { readOnly: true });
+
             try {
                 const rows = database
                     .prepare(`SELECT id FROM ${TABLE_RESOURCES} WHERE id LIKE ?`)
                     .all(`${MEMORY_PREFIX}%`);
+
                 for (const row of rows) {
                     if (typeof row.id !== 'string') {
                         continue;
                     }
+
                     try {
                         const parts: unknown = JSON.parse(row.id.slice(MEMORY_PREFIX.length));
+
                         if (!Array.isArray(parts) || parts[0] !== resourceId) {
                             continue;
                         }
+
                         const owner = ownerSchema.parse(parts.slice(1));
                         owners.set(JSON.stringify(owner), ownerLabel(owner));
                     } catch {
@@ -119,6 +136,7 @@ export class AgentMemory {
                 database.close();
             }
         }
+
         return Array.from(owners, ([id, label]) => ({ id, label }));
     }
 
@@ -133,12 +151,14 @@ export class AgentMemory {
         value: string | null,
     ): Promise<Record<string, string>> {
         const parsed = memoryUpdateSchema.safeParse({ key, value });
+
         if (!parsed.success) {
             throw new RouteError(
                 'Use a lowercase key (1–48 letters, digits or hyphens) and a nonempty note of up to 500 characters.',
                 400,
             );
         }
+
         return this.#change(resourceFor(resourceId, ownerId), (notes) => {
             if (parsed.data.value === null) {
                 notes.delete(parsed.data.key);
@@ -155,6 +175,7 @@ export class AgentMemory {
     async #read(scope: MemoryScope): Promise<Record<string, string>> {
         const store = await this.#store();
         const stored = (await store.getResourceById({ resourceId: scope.resourceId }))?.workingMemory;
+
         return stored ? notesSchema.parse(JSON.parse(stored)) : {};
     }
 
@@ -162,21 +183,26 @@ export class AgentMemory {
         const write = this.#writes.then(async () => {
             const notes = new Map(Object.entries(await this.#read({ resourceId, threadId: '' })));
             change(notes);
+
             if (notes.size > MEMORY_NOTE_LIMIT) {
                 throw new RouteError(
                     `Memory holds up to ${MEMORY_NOTE_LIMIT} notes. Update or remove an existing note first.`,
                     400,
                 );
             }
+
             const result = Object.fromEntries(notes);
             const store = await this.#store();
             await store.updateResource({ resourceId, workingMemory: JSON.stringify(result) });
+
             return result;
         });
+
         this.#writes = write.then(
             () => undefined,
             () => undefined,
         );
+
         return write;
     }
 
@@ -208,6 +234,7 @@ export class AgentMemory {
                             notes.set(key, value);
                         }
                     });
+
                     return { key, value };
                 },
             }),

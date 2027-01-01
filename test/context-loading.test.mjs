@@ -9,6 +9,7 @@ const server = await createServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
 });
+
 after(() => server.close());
 const { runSessionCommand } = await server.ssrLoadModule('/src/renderer/lib/session-commands.ts');
 const { ContextStatus } = await server.ssrLoadModule('/src/renderer/components/ContextStatus.tsx');
@@ -25,10 +26,12 @@ function fixture() {
         value: {
             contextSnapshot: () => {
                 requests++;
+
                 return request.promise;
             },
         },
     });
+
     return {
         app,
         session,
@@ -50,6 +53,7 @@ function waitForDialog(app) {
     if (app.state.dialogs.length) {
         return Promise.resolve();
     }
+
     return new Promise((resolve) => {
         const unsubscribe = app.store.subscribe(() => {
             if (app.state.dialogs.length) {
@@ -106,11 +110,13 @@ for (const [threadId, disabled] of [
             });
             const command = runSessionCommand(f.app, { ...f.session, threadId }, '/recap', '');
             const pending = f.markup();
+
             if (disabled) {
                 assert.match(pending, /disabled=""/);
             } else {
                 assert.doesNotMatch(pending, /disabled=""/);
             }
+
             assert.match(pending, /aria-busy="false"/);
             assert.doesNotMatch(pending, /Reading context…/);
             assert.equal(f.requests(), 0);

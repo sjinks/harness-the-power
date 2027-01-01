@@ -16,6 +16,7 @@ export function isImageMediaType(value: string): value is ChatImage['mediaType']
 export function matchesImageSignature(mediaType: ChatImage['mediaType'], bytes: Uint8Array): boolean {
     const starts = (signature: number[], offset = 0) =>
         signature.every((byte, index) => bytes[offset + index] === byte);
+
     switch (mediaType) {
         case 'image/png':
             return starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -52,7 +53,9 @@ export function withFileContext(prompt: string, snapshot?: FileContextSnapshot):
     if (!snapshot || (snapshot.images?.length && !snapshot.files.length && !snapshot.attachments?.length)) {
         return prompt;
     }
+
     const { images: _images, ...textSnapshot } = snapshot;
+
     return [
         prompt,
         '## Selected file context',

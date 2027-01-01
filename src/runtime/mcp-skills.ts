@@ -23,9 +23,11 @@ function versionOf(server: McpSkillServer, skill: MCPSkill): string | undefined 
     if (skill.resources === 'dynamic') {
         return undefined;
     }
+
     const files = skill.resources
         .map(({ uri, size, digest }) => JSON.stringify([uri, size, digest]))
         .sort((left, right) => left.localeCompare(right, 'en'));
+
     return createHash('sha256')
         .update(JSON.stringify([server.connectionId, skill.uri, files]))
         .digest('hex');
@@ -33,6 +35,7 @@ function versionOf(server: McpSkillServer, skill: MCPSkill): string | undefined 
 
 function summarize(server: McpSkillServer, skill: MCPSkill) {
     const version = versionOf(server, skill);
+
     return {
         server: server.name,
         uri: skill.uri,
@@ -50,39 +53,49 @@ export function createMcpSkillTools(servers: () => McpSkillServer[]) {
         inputSchema: skillAddress.partial().extend({ offset: z.number().int().nonnegative().optional() }),
         execute: async ({ server, uri, offset = 0 }) => {
             const sources = servers().filter((source) => !server || source.name === server);
+
             if (server && sources.length === 0) {
                 return { error: 'The named MCP server is disconnected or unavailable in this workspace.' };
             }
+
             if (uri) {
                 const source = sources[0];
+
                 if (!server) {
                     return { error: 'Specify the originating MCP server with the skill URI.' };
                 }
+
                 try {
                     const skill = await source.skills.get(source.name, uri);
+
                     if (source.isConnected()) {
                         return { skills: [summarize(source, skill)] };
                     }
                 } catch {
                     return { error: 'The named MCP server could not supply this skill.' };
                 }
+
                 return { error: 'The named MCP server disconnected during skill discovery.' };
             }
+
             const listings = await Promise.all(
                 sources.map(async (source) => {
                     try {
                         const entries = await source.skills.list();
                         const skills = Object.hasOwn(entries, source.name) ? entries[source.name] : undefined;
+
                         if (skills && source.isConnected()) {
                             return { skills: skills.map((skill) => summarize(source, skill)) };
                         }
                     } catch {
                         // Leave other servers' results available on a partial failure.
                     }
+
                     return { skills: [], unavailableServer: source.name };
                 }),
             );
             const skills = listings.flatMap((result) => result.skills);
+
             return {
                 skills: skills.slice(offset, offset + PAGE_SIZE),
                 nextOffset: offset + PAGE_SIZE < skills.length ? offset + PAGE_SIZE : null,
@@ -103,10 +116,13 @@ export function createMcpSkillTools(servers: () => McpSkillServer[]) {
         resumeSchema: z.string(),
         execute: async ({ server, uri, version, fileUri }, context) => {
             const agent = context.agent;
+
             if (!agent) {
                 return { error: 'Reading an MCP skill requires interactive user approval.' };
             }
+
             const approved = agent.suspendPayload?.target;
+
             if (
                 agent.resumeData !== undefined &&
                 (agent.resumeData !== 'Yes' ||
@@ -117,26 +133,34 @@ export function createMcpSkillTools(servers: () => McpSkillServer[]) {
             ) {
                 return { error: 'The requested MCP skill read was not approved.' };
             }
+
             const source = servers().find((entry) => entry.name === server);
+
             if (!source) {
                 return { error: 'The named MCP server is disconnected or unavailable in this workspace.' };
             }
+
             let skill: MCPSkill;
+
             try {
                 skill = await source.skills.get(server, uri);
             } catch {
                 return { error: 'The named MCP server could not supply this skill. Discover it again.' };
             }
+
             if (skill.resources === 'dynamic' || versionOf(source, skill) !== version || !source.isConnected()) {
                 return {
                     error: 'The skill version is unavailable. Discover the current version and request approval again.',
                 };
             }
+
             const requestedUri = fileUri ?? skill.uri;
             const file = skill.resources.find((entry) => entry.uri === requestedUri);
+
             if (!file || file.size > MAX_FILE_BYTES) {
                 return { error: 'Request a listed skill file of at most 128 KiB.' };
             }
+
             if (agent.resumeData === undefined) {
                 const target = { server, uri, version, fileUri };
                 const approvalText =
@@ -149,10 +173,13 @@ export function createMcpSkillTools(servers: () => McpSkillServer[]) {
                     `Skill ${JSON.stringify(uri)}`,
                     ...(fileUri ? [`File ${JSON.stringify(fileUri)}`] : []),
                 ].join('\n');
+
                 return agent.suspend({ question, options: [{ label: 'Yes' }, { label: 'No' }], target });
             }
+
             try {
                 const result = await source.skills.read(server, skill, fileUri);
+
                 if (source.isConnected() && result.verified && result.text !== undefined) {
                     return {
                         server,
@@ -172,8 +199,10 @@ export function createMcpSkillTools(servers: () => McpSkillServer[]) {
                 // The SDK rejects manifest and frontmatter mismatches before returning content.
                 return { error: 'The remote skill file could not be verified or read.' };
             }
+
             return { error: 'The remote skill file is unavailable as verified text.' };
         },
     });
+
     return { [MCP_SKILL_TOOL.discover]: discover, [MCP_SKILL_TOOL.read]: read };
 }

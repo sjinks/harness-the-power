@@ -11,19 +11,24 @@ const require = createRequire(import.meta.url);
 /** Walks up from a resolved entry file to the directory holding the package's `package.json`. */
 function findPackageRoot(entry: string, name: string): string {
     let dir = dirname(entry);
+
     for (;;) {
         try {
             const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: string };
+
             if (manifest.name === name) {
                 return dir;
             }
         } catch {
             // Not a package directory; keep walking.
         }
+
         const parent = dirname(dir);
+
         if (parent === dir) {
             throw new Error(`Could not locate the ${name} package root above ${entry}`);
         }
+
         dir = parent;
     }
 }
@@ -47,17 +52,23 @@ const MIME_TYPES: Record<string, string> = {
 function monaco(): Plugin {
     const serve: Connect.NextHandleFunction = (req, res, next) => {
         const url = new URL(req.url ?? '/', 'http://localhost');
+
         if (!url.pathname.startsWith(`/${MONACO_URL_PREFIX}/`)) {
             next();
+
             return;
         }
+
         const relative = decodeURIComponent(url.pathname.slice(MONACO_URL_PREFIX.length + 2));
         const file = normalize(join(monacoVsDir, relative));
+
         if (!file.startsWith(monacoVsDir + sep) || !existsSync(file) || !statSync(file).isFile()) {
             res.statusCode = 404;
             res.end();
+
             return;
         }
+
         res.setHeader('Content-Type', MIME_TYPES[extname(file)] ?? 'application/octet-stream');
         createReadStream(file).pipe(res);
     };

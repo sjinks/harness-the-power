@@ -25,9 +25,11 @@ test('Code Mode pages full persisted results after compaction, preserving errors
         await rm(directory, { recursive: true, force: true });
     });
     const memoryApi = new Memory({ storage });
+
     for (const threadId of ['origin', 'other']) {
         await memoryApi.createThread({ threadId, resourceId: 'workspace' });
     }
+
     const memory = await storage.getStore('memory');
     await memory.saveMessages({
         messages: [
@@ -72,6 +74,7 @@ test('Code Mode pages full persisted results after compaction, preserving errors
     const serialized = JSON.stringify(saved);
     let reconstructed = '';
     let offset = 0;
+
     while (offset < serialized.length) {
         const response = await tool.execute({ resultId: id, offset }, context('origin'));
         assert.equal(response.success, true);
@@ -83,6 +86,7 @@ test('Code Mode pages full persisted results after compaction, preserving errors
         offset += response.page.text.length;
         assert.equal(response.page.nextOffset, offset < serialized.length ? offset : undefined);
     }
+
     assert.deepEqual(JSON.parse(reconstructed), saved);
     const atEnd = await tool.execute({ resultId: id, offset: serialized.length }, context('origin'));
     assert.equal(atEnd.page.text, '');
@@ -90,12 +94,14 @@ test('Code Mode pages full persisted results after compaction, preserving errors
         (await tool.execute({ resultId: id, offset: serialized.length + 1 }, context('origin'))).error.message,
         /beyond/,
     );
+
     for (const identity of [context('other'), context('origin', 'wrong-workspace'), { getMessages: () => [] }]) {
         const result = await tool.execute({ resultId: id, offset: 0 }, identity);
         assert.equal(result.success, false);
         assert.match(result.error.message, /not available/);
         assert.doesNotMatch(JSON.stringify(result), /Failure retained|long log/);
     }
+
     const preview = tool.toModelOutput(saved);
     assert.ok(preview.value.length <= 8000);
     assert.match(preview.value, /failed.*truncated/);

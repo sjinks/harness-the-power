@@ -44,6 +44,7 @@ const codeInput = z.object({
             'UTF-16 character offset into the stored JSON result; use its section index or nextOffset. Defaults to zero.',
         ),
 });
+
 type CodeInput = z.infer<typeof codeInput>;
 
 interface CodeMessage {
@@ -74,19 +75,24 @@ class SerializedResultCache {
         const requestContext = context.requestContext;
         const threadId = requestContext?.get(MASTRA_THREAD_ID_KEY);
         const resourceId = requestContext?.get(MASTRA_RESOURCE_ID_KEY);
+
         if (typeof threadId === 'string' && threadId && typeof resourceId === 'string' && resourceId) {
             return JSON.stringify(['thread', resourceId, threadId, resultId]);
         }
+
         // Fresh subagents receive a new RequestContext per invocation. Partial or absent
         // identity has no shared cache: it can only read its own currently live messages.
         if (!requestContext || threadId !== undefined || resourceId !== undefined) {
             return undefined;
         }
+
         let run = this.#runs.get(requestContext);
+
         if (!run) {
             run = randomUUID();
             this.#runs.set(requestContext, run);
         }
+
         return JSON.stringify(['run', run, resultId]);
     }
 
@@ -94,27 +100,35 @@ class SerializedResultCache {
         if (key === undefined) {
             return undefined;
         }
+
         const text = this.#entries.get(key);
+
         if (text !== undefined) {
             this.#entries.delete(key);
             this.#entries.set(key, text);
         }
+
         return text;
     }
 
     public remember(key: string | undefined, text: string): SerializedResult {
         const result = { text, evidence: new CodePageEvidenceIndex(text) };
+
         if (key === undefined) {
             return result;
         }
+
         const previous = this.#entries.get(key);
+
         if (previous !== undefined) {
             this.#entries.delete(key);
             this.#characters -= previous.text.length;
         }
+
         if (text.length > MAX_CACHED_RESULT_CHARACTERS) {
             return result;
         }
+
         for (const [oldest, value] of this.#entries) {
             if (
                 this.#entries.size < MAX_CACHED_RESULTS &&
@@ -122,25 +136,32 @@ class SerializedResultCache {
             ) {
                 break;
             }
+
             this.#entries.delete(oldest);
             this.#characters -= value.text.length;
         }
+
         this.#entries.set(key, result);
         this.#characters += text.length;
+
         return result;
     }
 }
 
 function resultPage(resultId: string, offset: number, result: SerializedResult, context: CodeContext): CodeOutcome {
     const serialized = result.text;
+
     if (offset > serialized.length) {
         return { success: false, error: { message: 'Offset is beyond the complete result.' } };
     }
+
     // Offsets are UTF-16 character offsets into the JSON result. Avoid splitting a surrogate pair.
     let end = Math.min(offset + PAGE_CHARACTERS, serialized.length);
+
     if (end < serialized.length && /[\uD800-\uDBFF]/u.test(serialized[end - 1])) {
         end--;
     }
+
     const outcome: CodeOutcome = {
         success: true,
         resultId,
@@ -151,7 +172,9 @@ function resultPage(resultId: string, offset: number, result: SerializedResult, 
             text: serialized.slice(offset, end),
         },
     };
+
     recordCodeModePage(context.requestContext, outcome, result.evidence);
+
     return outcome;
 }
 
@@ -165,14 +188,18 @@ async function readCodeResult(
         success: false,
         error: { message: 'Result is not available in this thread’s conversation history.' },
     });
+
     if (context.abortSignal?.aborted) {
         return unavailable();
     }
+
     const key = cache.key(context, input.resultId);
     const cached = cache.get(key);
+
     if (cached !== undefined) {
         return resultPage(input.resultId, input.offset, cached, context);
     }
+
     const threadId = context.requestContext?.get(MASTRA_THREAD_ID_KEY);
     const resourceId = context.requestContext?.get(MASTRA_RESOURCE_ID_KEY);
     const scoped = typeof threadId === 'string' && !!threadId && typeof resourceId === 'string' && !!resourceId;
@@ -185,11 +212,13 @@ async function readCodeResult(
             ) {
                 continue;
             }
+
             for (const part of message.content.parts ?? []) {
                 const invocation = (
                     part as { toolInvocation?: { toolName?: string; state?: string; result?: CodeOutcome } }
                 ).toolInvocation;
                 const outcome = invocation?.result;
+
                 if (
                     invocation?.toolName !== TOOL.codeMode ||
                     invocation.state !== 'result' ||
@@ -198,27 +227,34 @@ async function readCodeResult(
                 ) {
                     continue;
                 }
+
                 // Another cold reader may have completed while this one awaited storage.
                 const serialized = cache.get(key) ?? cache.remember(key, JSON.stringify(outcome));
+
                 return resultPage(input.resultId, input.offset, serialized, context);
             }
         }
+
         return undefined;
     };
     // Fresh, memoryless subagents have no persisted thread identity. Their run-local message list can
     // still contain their own result, but never look up durable records using a missing identity.
     const active = resultFrom(context.getMessages?.() ?? []);
+
     if (active) {
         return active;
     }
+
     if (scoped) {
         const memory = await storage.getStore('memory');
+
         // Scope every page to the trusted run identity; never accept a thread or resource from model input.
         if (memory && (await memory.getThreadById({ threadId, resourceId }))?.resourceId === resourceId) {
             for (let page = 0; ; page++) {
                 if (context.abortSignal?.aborted) {
                     break;
                 }
+
                 const result = await memory.listMessages({
                     threadId,
                     resourceId,
@@ -227,19 +263,24 @@ async function readCodeResult(
                     includeTotal: false,
                     orderBy: { field: 'createdAt', direction: 'DESC' },
                 });
+
                 if (context.abortSignal?.aborted) {
                     return unavailable();
                 }
+
                 const found = resultFrom(result.messages);
+
                 if (found) {
                     return found;
                 }
+
                 if (!result.hasMore) {
                     break;
                 }
             }
         }
     }
+
     return unavailable();
 }
 
@@ -290,38 +331,49 @@ export interface CodeModeTools {
  */
 function nestedOf(tools: Partial<ToolsInput>, allowed: readonly string[] | undefined): ToolsInput {
     const nested: ToolsInput = {};
+
     for (const name of CODE_MODE_TOOLS) {
         const tool = tools[name];
+
         if (tool && (!allowed || allowed.includes(name))) {
             nested[name] = tool;
         }
     }
+
     return nested;
 }
 
 /** The arguments of a call are checked as a converted tool checks them, which a call from a program would skip. */
 function checked(name: string, tool: RawTool): RawTool {
     const { inputSchema, execute } = tool;
+
     if (typeof execute !== 'function' || !inputSchema?.safeParse) {
         return tool;
     }
+
     return {
         ...tool,
         execute: async (args, context) => {
             const effective = executedArguments.get(context);
+
             if (effective) {
                 effective.value = args;
             }
+
             const parsed = inputSchema.safeParse(args);
+
             if (!parsed.success) {
                 const problems = parsed.error.issues
                     .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
                     .join('; ');
+
                 throw new Error(`Invalid input for tool "${name}": ${problems}`);
             }
+
             if (effective) {
                 effective.value = parsed.data;
             }
+
             return execute.call(tool, parsed.data, context);
         },
     };
@@ -330,23 +382,28 @@ function checked(name: string, tool: RawTool): RawTool {
 /** Record post-hook outcomes using the validated arguments that actually reached the executor. */
 function recorded(name: string, tool: RawTool): RawTool {
     const { execute } = tool;
+
     if (!execute) {
         return tool;
     }
+
     return {
         ...tool,
         execute: async (args, context) => {
             const callContext = { ...context };
             const effective = { value: args };
             executedArguments.set(callContext, effective);
+
             try {
                 const result = await execute.call(tool, args, callContext);
                 recordNestedRead(context.requestContext, name, effective.value, result);
+
                 return result;
             } catch (error) {
                 recordNestedRead(context.requestContext, name, effective.value, {
                     error: error instanceof Error ? { name: error.name, message: error.message } : String(error),
                 });
+
                 throw error;
             } finally {
                 executedArguments.delete(callContext);
@@ -376,8 +433,10 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
         if (prepared) {
             return true;
         }
+
         preparing ??= (async () => {
             const plain = await source.plainTools();
+
             for (const entry of tools.values()) {
                 const validated = Object.fromEntries(
                     Object.entries(plain).map(([name, tool]) => [name, checked(name, tool as RawTool)]),
@@ -387,6 +446,7 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
                 const nested = Object.fromEntries(
                     Object.entries(hooked).map(([name, tool]) => [name, recorded(name, tool as RawTool)]),
                 ) as ToolsInput;
+
                 transport ??= new QuickJsCodeModeTransport();
                 const made = createCodeMode({ tools: nested }, transport);
                 entry.tool.description = `${SUMMARY}\n\nRead focused file ranges (start with at most 100 lines). Return only useful results; avoid logging whole files. If a nested read is truncated, request missing lines in a smaller range. Large program results are shown as bounded previews with a section index for returned arrays and objects. Use resultId and a section offset to retrieve a hidden batch member, then nextOffset to continue, without rerunning the program or rereading the files.\n\n${createCodeModeInstructions({ tools: nested })}`;
@@ -408,6 +468,7 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
                         })
                         .optional(),
                 });
+
                 entry.tool.execute = async (input, context) => {
                     if (input.resultId && input.code === undefined) {
                         return readCodeResult(
@@ -417,27 +478,32 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
                             resultCache,
                         );
                     }
+
                     if (input.code === undefined || input.resultId || input.offset !== undefined) {
                         return {
                             success: false,
                             error: { message: 'Specify either code or resultId with an optional offset.' },
                         };
                     }
+
                     const outcome = await (
                         made.tool.execute as (input: { code: string }, context: CodeContext) => Promise<CodeOutcome>
                     )({ code: input.code }, context);
+
                     // Keep retrieval metadata last; evidence comparisons recognize its paged JSON suffix.
                     return JSON.stringify(outcome).length > PREVIEW_CHARACTERS
                         ? { ...outcome, resultId: randomUUID() }
                         : outcome;
                 };
             }
+
             prepared = true;
         })().finally(() => {
             preparing = undefined;
         });
         // A failure is not kept: the next run asks again.
         await preparing.catch(() => undefined);
+
         return prepared;
     };
 
@@ -445,8 +511,10 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
         if (allowed && !allowed.includes(TOOL.codeMode)) {
             return undefined;
         }
+
         const key = JSON.stringify(allowed ?? null);
         let entry = tools.get(key);
+
         if (!entry) {
             entry = {
                 allowed,
@@ -464,6 +532,7 @@ export function createCodeModeTools(source: CodeModeSource): CodeModeTools {
             // A tool asked for after the others were described is described with them on the next run.
             prepared = false;
         }
+
         return entry.tool;
     };
 

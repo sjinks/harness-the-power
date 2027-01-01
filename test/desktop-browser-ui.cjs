@@ -25,6 +25,7 @@ createRoot(document.getElementById('root')).render(React.createElement(React.Str
 
 async function waitFor(predicate, label) {
     const start = performance.now();
+
     while (!(await predicate())) {
         if (performance.now() - start > 15000) throw new Error('Timed out waiting for ' + label);
         await delay(10);
@@ -91,11 +92,13 @@ async function run() {
             frame.routingId !== main.routingId
         )
             throw new Error('Untrusted browser-control caller');
+
         return browsers.handle(event.sender, owner, payload);
     });
     const evaluate = (code) => owner.webContents.executeJavaScript(code);
     const guestViews = () =>
         owner.contentView.children.filter((child) => child.webContents && child.webContents !== owner.webContents);
+
     try {
         await server.listen();
         await owner.loadURL(server.resolvedUrls.local[0]);
@@ -246,6 +249,7 @@ async function run() {
         await waitFor(() => evaluate('Boolean(document.querySelector(".htp-browser--expanded"))'), 'browser expansion');
         await evaluate('document.querySelector("[aria-label=\\"Restore browser size\\"]").click()');
         await waitFor(() => evaluate('!document.querySelector(".htp-browser--expanded")'), 'browser size restoration');
+
         for (const overlay of [
             '<div aria-modal="true"></div>',
             '<dialog open></dialog>',
@@ -261,6 +265,7 @@ async function run() {
                 overlay.focus();
             }`);
             await waitFor(() => !view.getVisible(), 'application overlay surface hiding');
+
             for (const modifier of ['ctrlKey', 'metaKey']) {
                 assert.deepEqual(
                     await evaluate(`{
@@ -272,9 +277,11 @@ async function run() {
                     'address shortcut must leave focus and keyboard handling with the overlay',
                 );
             }
+
             await evaluate('document.getElementById("fixture-overlay").remove()');
             await waitFor(() => view.getVisible(), 'surface restoration after overlay');
         }
+
         assert.equal(
             await evaluate(`{
                 const button = document.querySelector('[aria-label="Expand browser"]');
@@ -287,6 +294,7 @@ async function run() {
             true,
             'an already-handled shortcut must not move focus',
         );
+
         for (const modifier of ['ctrlKey', 'metaKey']) {
             assert.equal(
                 await evaluate(`{
@@ -304,6 +312,7 @@ async function run() {
                 'a hidden overlay must not disable the address shortcut',
             );
         }
+
         guest.focus();
         guest.sendInputEvent({ type: 'keyDown', keyCode: 'L', modifiers: ['control'] });
         await waitFor(
@@ -323,6 +332,7 @@ async function run() {
         assert.equal(guest.getURL(), url);
         await evaluate('document.querySelector("[aria-label=\\"Close Browser\\"]").click()');
         await waitFor(() => guest.isDestroyed() && guestViews().length === 0, 'browser tab destruction');
+
         // The controller must reject a ninth tab before any editor or native view is created.
         for (let count = 1; count <= 8; count++) {
             await evaluate('window.fixture.openBrowser()');
@@ -334,6 +344,7 @@ async function run() {
                 `browser ${count} initialization`,
             );
         }
+
         const fullTabs = await evaluate('window.fixture.state.tabs');
         const activeAtLimit = await evaluate('window.fixture.state.activeTabId');
         await evaluate('window.fixture.openBrowser()');
@@ -365,6 +376,7 @@ async function run() {
         await server.close();
     }
 }
+
 run()
     .catch((error) => {
         console.error(error);

@@ -36,6 +36,7 @@ function ToolPicker({
     useEffect(() => {
         const element = dialog.current;
         element?.showModal();
+
         return () => element?.close();
     }, []);
     useEffect(() => {
@@ -52,6 +53,7 @@ function ToolPicker({
                 }
             },
         );
+
         return () => {
             cancelled = true;
         };
@@ -75,9 +77,11 @@ function ToolPicker({
     const selected = tools.filter((tool) => !disabled.has(tool.name)).length;
     const toggle = (name: string): void => {
         const next = new Set(disabled);
+
         if (!next.delete(name)) {
             next.add(name);
         }
+
         setDisabled(next);
     };
 
@@ -128,6 +132,7 @@ function ToolPicker({
                 )}
                 {Object.entries(sources).map(([source, label]) => {
                     const group = visible.filter((tool) => tool.source === source);
+
                     return (
                         group.length > 0 && (
                             <fieldset key={source}>
@@ -190,6 +195,7 @@ function ToolPicker({
 export function ComposerTools(props: ToolPickerProps & { readonly pending: boolean }): React.ReactNode {
     const [open, setOpen] = useState(false);
     const count = props.disabledTools?.length ?? 0;
+
     return (
         <>
             <button

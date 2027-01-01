@@ -52,6 +52,7 @@ async function applyPreset(app: AppController, connection: SessionConnection, pr
     const unsubscribe = app.store.subscribe(() => {
         interrupted ||= app.state.sessionActions.has(threadId);
     });
+
     try {
         for (const [category, policy] of Object.entries(PRESET_POLICIES[preset])) {
             if (interrupted) {
@@ -59,8 +60,10 @@ async function applyPreset(app: AppController, connection: SessionConnection, pr
                     new Error('A session action interrupted the preset. Some permissions were not updated.'),
                     'Changing permissions',
                 );
+
                 return;
             }
+
             try {
                 await connection.setPermissionPolicy({ category }, policy);
             } catch (error) {
@@ -74,6 +77,7 @@ async function applyPreset(app: AppController, connection: SessionConnection, pr
 
 function presetOf(view: SessionViewState): PermissionPreset {
     const categories = view.permissions.categories ?? {};
+
     return categories.execute === 'allow' && categories.mcp === 'allow' ? 'allow-all' : 'manual';
 }
 
@@ -99,6 +103,7 @@ function buildCommands(
                 icon: modeIcon(mode.id, mode.kind),
                 apply: () => {
                     selectMode(mode.id);
+
                     return '';
                 },
             })),
@@ -109,14 +114,19 @@ function buildCommands(
 function expandSlash(text: string, skills: SkillInfo[]): string {
     // The name, then everything else, which is trimmed below. The two character classes do not overlap, so nothing backtracks.
     const match = /^\/([a-z0-9_-]+)([^a-z0-9_-][\s\S]*)?$/u.exec(text);
+
     if (!match) {
         return text;
     }
+
     const skill = skills.find((candidate) => candidate.name === match[1]);
+
     if (!skill) {
         return text;
     }
+
     const request = (match.at(2) ?? '').trim();
+
     return [
         `Use the \`${skill.name}\` skill for this request: load it with the \`skill\` tool and follow its instructions.`,
         request,
@@ -182,9 +192,11 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
 
     useEffect(() => {
         const element = textarea.current;
+
         if (!element) {
             return;
         }
+
         element.style.height = '0px';
         element.style.height = `${Math.min(element.scrollHeight, MAX_HEIGHT)}px`;
     }, [text]);
@@ -203,6 +215,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         if (pickerDisabled || isSessionActionPending()) {
             return;
         }
+
         if (session) {
             const modelId = state.modes.find((mode) => mode.id === modeId)?.modelId;
             session.connection
@@ -233,6 +246,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
 
     const submit = async (steer = false, input = text): Promise<void> => {
         const raw = input.trim();
+
         if (
             !raw ||
             isSessionActionPending() ||
@@ -248,25 +262,33 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         ) {
             return;
         }
+
         const [name] = raw.split(/\s/u, 1);
         const command = SESSION_COMMANDS.find(({ id }) => id === name.toLowerCase());
+
         if (command) {
             if (routerId && command.id === '/daybreak') {
                 app.toast('info', 'Select a concrete model before changing Daybreak Blue.');
+
                 return;
             }
+
             const args = raw.slice(name.length).trim();
+
             if (!session && command.id === '/goal') {
                 setText('');
                 setDismissed(false);
+
                 try {
                     await runGoalCommand(app, undefined, args);
                 } catch (error) {
                     setText((current) => current || raw);
                     app.fail(error, 'Running /goal');
                 }
+
                 return;
             }
+
             if (
                 !session ||
                 !threadId ||
@@ -277,6 +299,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                 (args && command.id !== '/export' && command.id !== '/goal' && command.id !== '/context')
             ) {
                 let detail;
+
                 if (!session || !threadId) {
                     detail = 'Open a conversation first.';
                 } else if (running) {
@@ -284,32 +307,44 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                 } else {
                     detail = `${command.id} takes no arguments.`;
                 }
+
                 app.toast('info', detail);
+
                 return;
             }
+
             setText('');
             setDismissed(false);
+
             try {
                 await runSessionCommand(app, session.connection, command.id, args);
             } catch (error) {
                 setText((current) => current || raw);
                 app.fail(error, `Running ${command.id}`);
             }
+
             return;
         }
+
         if (!routerId && contextSnapshot?.images?.length && activeModel?.inputModalities?.includes('image') === false) {
             app.toast('info', 'This model is configured for text input only.');
+
             return;
         }
+
         const content = withFileContext(expandSlash(raw, skills), contextSnapshot);
         const request = beginComposerSubmission(app, scope);
+
         if (!request) {
             return;
         }
+
         if (session) {
             setText('');
         }
+
         setDismissed(false);
+
         try {
             if (session) {
                 if (steer) {
@@ -332,13 +367,16 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                     context: contextSnapshot,
                     disabledTools,
                 });
+
                 // Ownership moves to the new session; its opening request clears the draft on success.
                 return;
             }
+
             // Do not erase a newer selection added while the request was starting.
             if (app.state.contextDrafts.get(scope) === contextSnapshot) {
                 setContextDraft(app, scope);
             }
+
             if (disabledTools && app.state.toolDrafts.get(scope) === disabledTools) {
                 setToolDraft(app, scope);
             }
@@ -354,7 +392,9 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         if (isSessionActionPending()) {
             return;
         }
+
         const action = SESSION_COMMANDS.some(({ id }) => id === command.id);
+
         if (action) {
             void submit(false, command.id);
         } else {
@@ -372,36 +412,46 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             running
         ) {
             event.preventDefault();
+
             if (!event.repeat) {
                 void submit(true);
             }
+
             return;
         }
+
         if (slash && matches.length > 0 && !isSessionActionPending()) {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                 event.preventDefault();
                 setHighlight(
                     (current) => (current + (event.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length,
                 );
+
                 return;
             }
+
             if (event.key === 'Enter' || event.key === 'Tab') {
                 event.preventDefault();
                 const command = matches[highlight % matches.length];
+
                 if (event.key === 'Tab' && SESSION_COMMANDS.some(({ id }) => id === command.id)) {
                     setText(command.id);
                     setDismissed(true);
                 } else {
                     selectCommand(command);
                 }
+
                 return;
             }
+
             if (event.key === 'Escape') {
                 event.preventDefault();
                 setDismissed(true);
+
                 return;
             }
         }
+
         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
             void submit();
@@ -419,6 +469,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
 
     const followHandoff = async (handoff: NonNullable<ModeInfo['handoffs']>[number]): Promise<void> => {
         const current = session?.connection.view.state;
+
         if (
             !session ||
             !current ||
@@ -434,6 +485,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         ) {
             return;
         }
+
         const model = handoff.model;
         const models = model ? app.state.models.filter((candidate) => candidate.hasApiKey) : [];
         const matches = model
@@ -447,22 +499,30 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             : [];
         const targetModel =
             models.find((candidate) => candidate.id === model) ?? (matches.length === 1 ? matches[0] : undefined);
+
         if (model && !targetModel) {
             app.toast('info', `Handoff model is unavailable or ambiguous: ${model}`);
+
             return;
         }
+
         const request = beginComposerSubmission(app, scope);
+
         if (!request) {
             return;
         }
+
         try {
             await session.connection.switchMode(handoff.modeId);
+
             if (targetModel) {
                 await session.connection.setSelection({ kind: 'model', modelId: targetModel.id });
             }
+
             if (isSessionActionPending() || session.connection.view.state.running) {
                 throw new Error('A session action interrupted the handoff.');
             }
+
             if (handoff.send) {
                 await session.connection.send(handoff.prompt);
             } else {
@@ -487,11 +547,15 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         if (!modelId || pickerDisabled || isSessionActionPending()) {
             return;
         }
+
         if (!session) {
             app.updateDraft({ reasoning: selected === null ? undefined : { modelId, effort: selected } });
+
             return;
         }
+
         setSavingReasoning(true);
+
         try {
             await app.setReasoning(session.connection.threadId, session.connection.workspacePath, modelId, selected);
         } catch (error) {
@@ -504,7 +568,9 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         if (pickerDisabled || isSessionActionPending()) {
             return;
         }
+
         setSavingSelection(true);
+
         try {
             if (!session) {
                 await app.selectDraftModel(next);
@@ -536,12 +602,17 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         if (!workspacePath || pickerDisabled || isSessionActionPending()) {
             return;
         }
+
         const selection = value === 'local' ? null : value;
+
         if (!session) {
             app.updateDraft({ sandboxProfileId: selection === 'workspace' ? undefined : selection });
+
             return;
         }
+
         setSavingSandbox(true);
+
         try {
             await app.setChatSandbox(session.connection.threadId, workspacePath, selection);
         } catch (error) {
@@ -639,6 +710,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         if (current.waitingForUser) {
             return 'Goal waiting for input';
         }
+
         return current.status === 'done' ? 'Goal completed' : `Goal ${current.status}`;
     }
 
@@ -650,9 +722,11 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                 </>
             );
         }
+
         if (session?.view.status === 'error') {
             return 'Reconnecting…';
         }
+
         if (submitting || session?.view.submitting) {
             return (
                 <>
@@ -660,6 +734,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                 </>
             );
         }
+
         if (running) {
             return (
                 <>
@@ -667,6 +742,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                 </>
             );
         }
+
         return 'Enter to send · Shift+Enter for a new line · / for commands';
     }
 
@@ -750,6 +826,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                         if (isSessionActionPending()) {
                             return;
                         }
+
                         if (session) {
                             void applyPreset(app, session.connection, preset);
                         } else {
@@ -806,6 +883,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                         if (isSessionActionPending()) {
                             return;
                         }
+
                         runGoalCommand(app, session.connection, 'status').catch((error: unknown) =>
                             app.fail(error, 'Viewing the goal'),
                         );
@@ -893,9 +971,11 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                                     disabled={sessionActionPending}
                                     onClick={() => {
                                         const current = session.connection.view.state;
+
                                         if (isSessionActionPending() || !(current.running || current.submitting)) {
                                             return;
                                         }
+
                                         session.connection
                                             .abort()
                                             .catch((error: unknown) => app.fail(error, 'Stopping the agent'));

@@ -64,6 +64,7 @@ test('Mergery runtime adapter uses the current host, authenticates and delivers 
                 globalInstructions: 'global',
                 scratchKey: 'scratch',
             });
+
             return new Response(
                 new ReadableStream({
                     start(controller) {
@@ -75,6 +76,7 @@ test('Mergery runtime adapter uses the current host, authenticates and delivers 
             );
         },
     );
+
     await assert.rejects(reply('fixture', signal, preferences, assert.fail), /runtime is unavailable/);
     assert.equal(calls, 0);
     state = runtime;
@@ -87,6 +89,7 @@ test('Mergery runtime adapter uses the current host, authenticates and delivers 
         'global',
         'scratch',
     );
+
     assert.equal(result, 'Привіт');
     assert.deepEqual(observed, events);
     assert.equal(calls, 1);
@@ -101,19 +104,23 @@ test('Mergery runtime adapter preserves HTTP and streaming failure signals', asy
         [503, /Configure a default model/],
         [500, /could not generate a complete/],
     ];
+
     for (const [status, message] of errors) {
         const reply = createMergeryReply(
             () => runtime,
             logger,
             async () => new Response(null, { status }),
         );
+
         await assert.rejects(reply('fixture', signal, preferences, assert.fail), (error) => {
             assert.ok(error instanceof MergeryError);
             assert.match(error.message, message);
             if (status === 400) assert.equal(error.status, 400);
+
             return true;
         });
     }
+
     let cancelled = false;
     const reply = createMergeryReply(
         () => runtime,
@@ -142,6 +149,7 @@ test('Mergery runtime adapter preserves HTTP and streaming failure signals', asy
         logger,
         async () => new Response('{"type":"working"}\n'),
     );
+
     await assert.rejects(
         disconnected('fixture', signal, preferences, () => undefined),
         /session disconnected/,
@@ -204,6 +212,7 @@ test('built-in adapters preserve order, per-runtime identity and explicit mock/C
         providerApiKey: assert.fail,
         mockModel: true,
     });
+
     assert.deepEqual(
         demo.gateways.map(({ id }) => id),
         ['ollama', 'vireonix', 'models.dev', 'chatgpt', 'mock'],

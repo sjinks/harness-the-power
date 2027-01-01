@@ -39,6 +39,7 @@ function createManager(t, onAuthUrl = () => {}, callbackBase = 'http://127.0.0.1
         await manager.disconnect(undefined);
         rmSync(tokenDir, { recursive: true, force: true });
     });
+
     return { manager, options };
 }
 
@@ -103,6 +104,7 @@ function skillServer(name, mode) {
             process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...payload }) + '\\n');
         });
     `;
+
     return config(name, { transport: 'stdio', command: process.execPath, args: ['-e', source] });
 }
 
@@ -111,10 +113,12 @@ test('MCP status publishes skill metadata on connection and clears it on stop', 
     const catalog = Promise.withResolvers();
     const unsubscribe = manager.onStatus((workspacePath, servers) => {
         const docs = servers.find(({ name }) => name === 'docs');
+
         if (workspacePath === undefined && docs?.skills?.length) {
             catalog.resolve(docs);
         }
     });
+
     t.after(unsubscribe);
     await manager.connect(undefined, [skillServer('docs', 'dynamic')], log);
     const docs = await catalog.promise;
@@ -207,9 +211,11 @@ test('the controller pauses an MCP skill read even when the session allows the t
             supportedUrls: {},
             doStream: async ({ prompt }) => {
                 const followUp = prompt.some(({ role }) => role === 'tool');
+
                 if (followUp) {
                     followUpPrompt = prompt;
                 }
+
                 const parts = [
                     { type: 'stream-start', warnings: [] },
                     ...(!followUp
@@ -228,6 +234,7 @@ test('the controller pauses an MCP skill read even when the session allows the t
                         usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
                     },
                 ];
+
                 return {
                     stream: new ReadableStream({
                         start(stream) {
@@ -280,6 +287,7 @@ test('the controller pauses an MCP skill read even when the session allows the t
         agents: { worker: built.agent },
         agentControllers: { controller: built.controller },
     });
+
     t.after(async () => {
         await built.controller.destroy();
         await mastra.shutdown();
@@ -361,10 +369,12 @@ async function mockOAuthServer(t) {
     const server = createServer((request, response) => {
         void handle(request, response).catch(() => response.writeHead(500).end());
     });
+
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(() => {
         server.closeAllConnections();
+
         return new Promise((resolve) => server.close(resolve));
     });
     const origin = `http://127.0.0.1:${server.address().port}`;
@@ -375,9 +385,11 @@ async function mockOAuthServer(t) {
 
     async function handle(request, response) {
         const url = new URL(request.url, origin);
+
         if (url.pathname === '/resource-metadata') {
             return json(response, { resource: serverUrl, authorization_servers: [origin] });
         }
+
         if (url.pathname === '/.well-known/oauth-authorization-server') {
             return json(response, {
                 issuer: origin,
@@ -390,14 +402,17 @@ async function mockOAuthServer(t) {
                 authorization_response_iss_parameter_supported: true,
             });
         }
+
         if (url.pathname === '/authorize') {
             authorization = url.searchParams;
             const redirect = new URL(authorization.get('redirect_uri'));
             redirect.searchParams.set('code', 'test-code');
             redirect.searchParams.set('state', authorization.get('state'));
             redirect.searchParams.set('iss', origin);
+
             return response.writeHead(302, { Location: redirect.toString() }).end();
         }
+
         if (url.pathname === '/mcp' && request.headers.authorization !== `Bearer ${activeToken}`) {
             return response
                 .writeHead(401, {
@@ -405,24 +420,33 @@ async function mockOAuthServer(t) {
                 })
                 .end();
         }
+
         if (request.method !== 'POST') {
             return response.writeHead(405).end();
         }
+
         let body = '';
+
         for await (const chunk of request) {
             body += chunk;
         }
+
         if (url.pathname === '/register') {
             registration = JSON.parse(body);
+
             if (registration.token_endpoint_auth_method !== 'none' || registration.scope !== 'tools:read') {
                 return json(response, { error: 'invalid_client_metadata' }, 400);
             }
+
             return json(response, { ...registration, client_id: 'local-fixture-client' }, 201);
         }
+
         if (url.pathname === '/token') {
             const params = new URLSearchParams(body);
+
             if (params.get('grant_type') === 'refresh_token') {
                 refreshes += 1;
+
                 if (
                     refreshes !== 1 ||
                     params.get('refresh_token') !== 'local-fixture-refresh' ||
@@ -430,16 +454,20 @@ async function mockOAuthServer(t) {
                 ) {
                     return json(response, { error: 'invalid_grant' }, 400);
                 }
+
                 activeToken = 'local-fixture-renewed';
+
                 return json(response, {
                     access_token: activeToken,
                     refresh_token: 'renewed-refresh',
                     token_type: 'Bearer',
                 });
             }
+
             const challenge = createHash('sha256')
                 .update(params.get('code_verifier') ?? '')
                 .digest('base64url');
+
             if (
                 params.get('grant_type') !== 'authorization_code' ||
                 params.get('client_id') !== 'local-fixture-client' ||
@@ -451,20 +479,26 @@ async function mockOAuthServer(t) {
             ) {
                 return json(response, { error: 'invalid_grant' }, 400);
             }
+
             return json(response, {
                 access_token: activeToken,
                 refresh_token: 'local-fixture-refresh',
                 token_type: 'Bearer',
             });
         }
+
         if (url.pathname !== '/mcp') {
             return response.writeHead(404).end();
         }
+
         const message = JSON.parse(body);
+
         if (message.id === undefined) {
             return response.writeHead(202).end();
         }
+
         const rpc = { jsonrpc: '2.0', id: message.id };
+
         if (message.method === 'initialize') {
             return json(response, {
                 ...rpc,
@@ -475,9 +509,11 @@ async function mockOAuthServer(t) {
                 },
             });
         }
+
         if (message.method === 'tools/list') {
             return json(response, { ...rpc, result: { tools: [{ name: 'hello', inputSchema: { type: 'object' } }] } });
         }
+
         return json(response, { ...rpc, error: { code: -32601, message: 'Method not found' } });
     }
 
@@ -542,6 +578,7 @@ test(
             browser.promise,
             authenticating.then(() => assert.fail(manager.statuses(undefined)[0].error)),
         ]);
+
         assert.equal((await fetch(signInUrl)).status, 200);
         await authenticating;
         await manager.disconnect(undefined);
@@ -554,6 +591,7 @@ test(
                     .update(JSON.stringify([scope, 'protected', provider.url, null, null]))
                     .digest('hex') + '.json',
             );
+
         renameSync(credentialFile(undefined), credentialFile(oldWorkspace));
         provider.expire();
 
@@ -592,6 +630,7 @@ test(
             browser.promise,
             authenticating.then(() => assert.fail(manager.statuses(undefined)[0].error)),
         ]);
+
         await manager.stop(undefined, 'protected');
         await authenticating;
         await assert.rejects(fetch(new URL(signInUrl).searchParams.get('redirect_uri')), { name: 'TypeError' });
@@ -614,6 +653,7 @@ test(
             config('second', stdio),
             config('disabled', { ...stdio, enabled: false }),
         ];
+
         await manager.connect(undefined, configs, log);
         assert.deepEqual([...manager.toolNames(undefined)], ['first_hello', 'second_hello']);
         const previousTool = manager.toolsOf(undefined).first_hello;

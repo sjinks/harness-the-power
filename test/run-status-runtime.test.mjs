@@ -22,6 +22,7 @@ async function fixture(t, nodeArgs = []) {
         await runtime?.stop();
         await rm(home, { recursive: true, force: true });
     });
+
     return {
         home,
         dataDir: join(home, 'data'),
@@ -147,6 +148,7 @@ test('queued dispatch failures preserve the previous stop and allow undelivered 
         },
         { raw: true },
     );
+
     assert.equal(selection.status, 200, JSON.stringify(selection.body));
     assert.equal((await send(text, false, id)).status, 200);
     await observed.waitFor(
@@ -205,12 +207,14 @@ for (const scenario of [
             await f.settings(scenario.settings);
             const original = `Inspect the outstanding fixture [mock:${scenario.directive}]`;
             const observed = observe(f.runtime.client, f.controllerId, f.session.id);
+
             try {
                 await f.send(original);
                 await observed.waitFor((event) => event.type === 'agent_end', { label: 'guard pause' });
             } finally {
                 observed.close();
             }
+
             const paused = await f.status();
             assert.deepEqual(
                 observed.events.filter((event) => event.type === 'tool_end' && event.isError),
@@ -228,6 +232,7 @@ for (const scenario of [
                 'the persisted reason must not depend on a final model response',
             );
             const next = observe(f.runtime.client, f.controllerId, f.session.id);
+
             try {
                 const responses = await Promise.all(
                     [1, 2].map(() =>
@@ -239,14 +244,17 @@ for (const scenario of [
                         ),
                     ),
                 );
+
                 assert.deepEqual(responses.map((response) => response.status).sort(), [200, 409]);
                 const end = await next.waitFor((event) => event.type === 'agent_end', {
                     label: 'explicit continuation',
                 });
+
                 assert.equal(end.reason, 'complete', 'fresh execution must not immediately trip the exhausted budget');
             } finally {
                 next.close();
             }
+
             const continued = await f.status();
             assert.equal(continued.current.state, 'complete');
             assert.notEqual(continued.current.id, stopId);
@@ -258,6 +266,7 @@ for (const scenario of [
                 .filter((message) => message.role === 'user' || (message.role === 'signal' && message.type === 'user'))
                 .flatMap((message) => message.content.parts)
                 .map((part) => part.text);
+
             assert.equal(userTexts.filter((text) => text === CONTINUATION_PROMPT).length, 1);
             assert.ok(userTexts.includes(original));
             assert.equal((await client.state()).modelId, 'mock/scripted');
@@ -267,9 +276,11 @@ for (const scenario of [
                 { stopId },
                 { raw: true },
             );
+
             assert.equal(stale.status, 409);
             // Native thread metadata is the durable source also included by diagnostic exports.
             const store = new LibSQLStore({ id: 'stop-status-verification', url: `file:${join(f.dataDir, 'htp.db')}` });
+
             try {
                 const memory = await store.getStore('memory');
                 const thread = await memory.getThreadById({ threadId: f.session.id });
@@ -288,6 +299,7 @@ test(
         const f = await fixture(t);
         await f.settings({ executionMaxSteps: 0, executionMaxTokens: 0, executionStagnantSteps: 0 });
         const running = observe(f.runtime.client, f.controllerId, f.session.id);
+
         try {
             await f.send('Work slowly [mock:slow]');
             await running.waitFor((event) => event.type === 'message_start' && event.message.role === 'assistant', {
@@ -298,10 +310,12 @@ test(
         } finally {
             running.close();
         }
+
         const cancelled = await f.status();
         assert.equal(currentRunStop(cancelled).kind, 'cancelled');
         assert.equal(currentRunStop(cancelled).reason, 'The user cancelled the run.');
         const waiting = observe(f.runtime.client, f.controllerId, f.session.id);
+
         try {
             await f.send('Run the fixture command [mock:command]');
             await waiting.waitFor((event) => event.type === 'tool_approval_required', { label: 'pending approval' });
@@ -311,6 +325,7 @@ test(
                 { stopId: cancelled.current.id },
                 { raw: true },
             );
+
             assert.equal(blocked.status, 409);
             assert.match(JSON.stringify(blocked.body), /pending approvals|current run/);
             await f.runtime.call('POST', `/htp/sessions/${f.session.id}/abort${f.query}`, {});
@@ -318,7 +333,9 @@ test(
         } finally {
             waiting.close();
         }
+
         const interrupted = observe(f.runtime.client, f.controllerId, f.session.id);
+
         try {
             await f.send('Another slow reply [mock:slow]');
             await interrupted.waitFor((event) => event.type === 'message_start' && event.message.role === 'assistant', {
@@ -327,6 +344,7 @@ test(
         } finally {
             interrupted.close();
         }
+
         await f.restart();
         const saved = await f.status();
         assert.equal(currentRunStop(saved).kind, 'interrupted');

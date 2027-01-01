@@ -16,12 +16,14 @@ const server = await createServer({
     server: { middlewareMode: true, hmr: false, ws: false },
     appType: 'custom',
 });
+
 after(() => server.close());
 const { relativeFilePath, runFileCommand, treePath } = await server.ssrLoadModule('/src/renderer/lib/file-commands.ts');
 const { AppController } = await server.ssrLoadModule('/src/renderer/state/controller.ts');
 
 function join(...parts) {
     const path = joinNative(...parts);
+
     return process.platform === 'win32' ? path.replaceAll('\\', '/') : path;
 }
 
@@ -45,7 +47,9 @@ async function fixture(t, waitForMutationResponse = async () => {}, gitDiff = as
                     app.state.workspaces.map((workspace) => workspace.path),
                     tabs,
                 );
+
                 await waitForMutationResponse();
+
                 return result;
             },
             deleteEntry: async (path, tabs) => {
@@ -55,7 +59,9 @@ async function fixture(t, waitForMutationResponse = async () => {}, gitDiff = as
                     app.state.workspaces.map((workspace) => workspace.path),
                     tabs,
                 );
+
                 await waitForMutationResponse();
+
                 return result;
             },
             gitStatus: async () => ({ isRepo: false, files: [] }),
@@ -63,6 +69,7 @@ async function fixture(t, waitForMutationResponse = async () => {}, gitDiff = as
             gitDiff,
         },
     });
+
     return { app, root, folder, file, home, target: { path: file, workspacePath: root, type: 'file' } };
 }
 
@@ -81,9 +88,11 @@ for (const selected of ['root', 'folder', 'file']) {
             await pending;
             const created = join(selected === 'root' ? f.root : f.folder, 'новий файл');
             assert.equal((await stat(created)).isDirectory(), command === 'new-folder');
+
             if (command === 'new-file') {
                 assert.equal(await readFile(created, 'utf8'), '');
             }
+
             assert.equal(f.app.state.fileRevision, 1);
         });
     }
@@ -178,8 +187,10 @@ for (const command of ['rename', 'delete']) {
             const originalId = f.app.state.activeTabId;
             const method = command === 'rename' ? 'renameEntry' : 'deleteEntry';
             const mutate = f.app.api[method];
+
             f.app.api[method] = async (...args) => {
                 await mutate(...args);
+
                 return response;
             };
 
@@ -188,6 +199,7 @@ for (const command of ['rename', 'delete']) {
                 { path: f.folder, workspacePath: f.root, type: 'directory' },
                 command,
             );
+
             f.app.answerDialog(command === 'rename' ? 'renamed' : true);
             await pending;
 
@@ -217,8 +229,10 @@ for (const command of ['rename', 'delete']) {
         });
         const f = await fixture(t, () => {
             notifyStarted();
+
             return response;
         });
+
         await f.app.openFile(f.file, f.root);
 
         const target = { path: f.folder, workspacePath: f.root, type: 'directory' };
@@ -239,6 +253,7 @@ for (const command of ['rename', 'delete']) {
         } else {
             assert.equal(f.app.state.tabs.length, 0);
         }
+
         await f.app.openFile(join(f.folder, 'after.ts'), f.root);
         assert.ok(f.app.state.tabs.some((tab) => tab.path === join(f.folder, 'after.ts')));
     });
@@ -304,11 +319,14 @@ test('overlapping child and parent renames reconcile in order', async (t) => {
     let responses = 0;
     const f = await fixture(t, () => {
         responses += 1;
+
         if (responses === 1) {
             notifyStarted();
+
             return response;
         }
     });
+
     await f.app.openFile(f.file, f.root);
     const child = runFileCommand(f.app, f.target, 'rename');
     f.app.answerDialog('child.ts');
@@ -319,11 +337,14 @@ test('overlapping child and parent renames reconcile in order', async (t) => {
         notifyQueued = resolve;
     });
     const runMutation = f.app.runFileMutation.bind(f.app);
+
     f.app.runFileMutation = (operation) => {
         const result = runMutation(operation);
         notifyQueued();
+
         return result;
     };
+
     const parent = runFileCommand(f.app, { path: f.folder, workspacePath: f.root, type: 'directory' }, 'rename');
     f.app.answerDialog('renamed');
     await queued;
@@ -350,8 +371,10 @@ for (const command of ['rename', 'delete']) {
         });
         const f = await fixture(t, () => {
             notifyStarted();
+
             return response;
         });
+
         await f.app.openFile(f.file, f.root);
         const id = f.app.state.activeTabId;
         const mutation = runFileCommand(f.app, f.target, command);
@@ -362,6 +385,7 @@ for (const command of ['rename', 'delete']) {
         await mutation;
         assert.equal(await save, command === 'rename');
         await assert.rejects(stat(f.file), { code: 'ENOENT' });
+
         if (command === 'rename') {
             assert.equal(await readFile(join(f.folder, 'renamed.ts'), 'utf8'), 'edited');
         } else {
@@ -381,11 +405,13 @@ test('a mutation waits for an in-flight save before moving the file', async (t) 
         notifyStarted = resolve;
     });
     const api = f.app.api;
+
     api.writeFile = async (path, content) => {
         notifyStarted();
         await response;
         await writeFile(path, content);
     };
+
     await f.app.openFile(f.file, f.root);
     const save = f.app.saveFile(f.app.state.activeTabId, 'edited before rename');
     await started;
@@ -394,11 +420,14 @@ test('a mutation waits for an in-flight save before moving the file', async (t) 
         notifyQueued = resolve;
     });
     const runMutation = f.app.runFileMutation.bind(f.app);
+
     f.app.runFileMutation = (operation) => {
         const result = runMutation(operation);
         notifyQueued();
+
         return result;
     };
+
     const mutation = runFileCommand(f.app, f.target, 'rename');
     f.app.answerDialog('renamed.ts');
     await queued;
@@ -420,11 +449,13 @@ test('a queued save cannot write to a reopened tab with the same ID', async (t) 
     const started = new Promise((resolve) => {
         notifyStarted = resolve;
     });
+
     f.app.api.writeFile = async (path, content) => {
         notifyStarted();
         await response;
         await writeFile(path, content);
     };
+
     await f.app.openFile(f.file, f.root);
     const id = f.app.state.activeTabId;
     const firstSave = f.app.saveFile(id, 'first save');
@@ -441,9 +472,11 @@ test('a queued save cannot write to a reopened tab with the same ID', async (t) 
 test('a failed save does not prevent a later mutation', async (t) => {
     const f = await fixture(t);
     await f.app.openFile(f.file, f.root);
+
     f.app.api.writeFile = async () => {
         throw new Error('write failed');
     };
+
     await assert.rejects(f.app.saveFile(f.app.state.activeTabId, 'edited'), /write failed/);
     const rename = runFileCommand(f.app, f.target, 'rename');
     f.app.answerDialog('renamed.ts');
@@ -461,11 +494,14 @@ test('a save queued behind a rejected rename writes the original file', async (t
     const started = new Promise((resolve) => {
         notifyStarted = resolve;
     });
+
     f.app.api.renameEntry = async () => {
         notifyStarted();
         await response;
+
         throw new Error('rename failed');
     };
+
     await f.app.openFile(f.file, f.root);
     const rename = runFileCommand(f.app, f.target, 'rename');
     f.app.answerDialog('renamed.ts');
@@ -485,6 +521,7 @@ test('renamed diffs reuse their identity without replacing old-path or other-wor
         async () => {},
         async () => ({ original: 'old', modified: 'new' }),
     );
+
     await f.app.openDiff(f.root, 'каталог/source file.ts');
     const originalId = f.app.state.activeTabId;
     const rename = runFileCommand(f.app, { path: f.folder, workspacePath: f.root, type: 'directory' }, 'rename');
@@ -530,6 +567,7 @@ for (const command of ['rename', 'delete']) {
             f.app.state.tabs.some((tab) => tab.kind === 'plan'),
             true,
         );
+
         if (command === 'rename') {
             const renamed = join(f.folder, 'renamed.ts');
             assert.equal(await readFile(renamed, 'utf8'), 'original');
@@ -572,6 +610,7 @@ test('collisions reject create and rename without overwriting files or changing 
     assert.equal(await readFile(other, 'utf8'), 'keep destination');
     assert.equal(await readFile(f.file, 'utf8'), 'original');
     assert.strictEqual(f.app.state.tabs, originalTabs);
+
     for (const command of ['new-file', 'new-folder']) {
         const create = runFileCommand(f.app, f.target, command);
         const rejected = assert.rejects(create, { status: 409 });
@@ -579,6 +618,7 @@ test('collisions reject create and rename without overwriting files or changing 
         await rejected;
         assert.equal(await readFile(other, 'utf8'), 'keep destination');
     }
+
     const existingFolder = runFileCommand(
         f.app,
         { path: f.root, workspacePath: f.root, type: 'directory' },
@@ -597,9 +637,11 @@ test('nested-workspace renames retain each tab workspace and its relative langua
     const f = await fixture(t);
     const source = join(f.folder, 'src');
     await mkdir(source);
+
     for (const name of ['a.ts', 'b.ts', 'c.ts']) {
         await writeFile(join(source, name), name);
     }
+
     await f.app.openFile(join(source, 'a.ts'), f.root, 'каталог/src/a.ts');
     await f.app.openFile(join(source, 'b.ts'), f.folder, 'src/b.ts');
     await f.app.openFile(join(source, 'c.ts'));
@@ -664,15 +706,19 @@ test(
 test('case-only rename on a case-sensitive volume preserves distinct sibling editors', async (t) => {
     const f = await fixture(t);
     const sibling = join(f.folder, 'SOURCE FILE.TS');
+
     try {
         await writeFile(sibling, 'KEEP_DISTINCT_CASE', { flag: 'wx' });
     } catch (error) {
         if (error.code === 'EEXIST') {
             t.skip('This volume cannot contain distinct case-only sibling entries.');
+
             return;
         }
+
         throw error;
     }
+
     await f.app.openFile(f.file, f.root);
     const sourceId = f.app.state.activeTabId;
     await f.app.openFile(sibling, f.root);
@@ -735,8 +781,10 @@ for (const type of ['file', 'directory', 'symlink']) {
         // Place a competing entry after the preliminary check, before the final destination check.
         const mocked = t.mock.method(fs, 'mkdirSync', (path, ...args) => {
             const result = mkdirSync(path, ...args);
+
             if (!raced && path === f.root) {
                 raced = true;
+
                 if (type === 'directory') {
                     mkdirSync(destination);
                 } else if (type === 'symlink') {
@@ -745,8 +793,10 @@ for (const type of ['file', 'directory', 'symlink']) {
                     fs.writeFileSync(destination, 'KEEP_CONCURRENT_DESTINATION');
                 }
             }
+
             return result;
         });
+
         syncBuiltinESMExports();
         t.after(() => {
             mocked.mock.restore();
@@ -755,6 +805,7 @@ for (const type of ['file', 'directory', 'symlink']) {
         assert.throws(() => renameEntry(source, destination), { status: 409 });
         assert.equal(raced, true);
         assert.equal(await readFile(f.file, 'utf8'), 'original');
+
         if (type === 'directory') {
             assert.deepEqual(await readdir(destination), []);
         } else if (type === 'symlink') {
@@ -790,12 +841,14 @@ test(
                 const timeout = setTimeout(() => reject(new Error('Git status did not refresh')), 10_000);
                 const unsubscribe = f.app.store.subscribe(() => {
                     const paths = f.app.state.gitStatus?.files.map((file) => file.path).sort();
+
                     if (JSON.stringify(paths) === JSON.stringify(expected)) {
                         clearTimeout(timeout);
                         unsubscribe();
                         resolve();
                     }
                 });
+
                 t.after(unsubscribe);
                 t.mock.timers.tick(600);
             });
@@ -828,21 +881,26 @@ for (const command of ['rename', 'delete']) {
             await f.app.openFile(f.file, f.folder, 'source file.ts');
             const tabs = f.app.state.tabs;
             const workspace = { path: registration === 'entry' ? f.folder : nested, name: 'nested' };
+
             if (registration !== 'during-dialog') {
                 f.app.set({ workspaces: [workspace] });
             }
+
             const pending = runFileCommand(
                 f.app,
                 { path: f.folder, workspacePath: f.root, type: 'directory' },
                 command,
             );
             const rejected = assert.rejects(pending, /Close open workspaces/);
+
             if (registration === 'during-dialog') {
                 f.app.set({ workspaces: [workspace] });
             }
+
             if (f.app.state.dialogs.length > 0) {
                 f.app.answerDialog(command === 'rename' ? 'renamed' : true);
             }
+
             await rejected;
             assert.equal(await readFile(f.file, 'utf8'), 'original');
             assert.deepEqual(f.app.state.workspaces, [workspace]);
@@ -899,6 +957,7 @@ for (const command of ['rename', 'delete']) {
         await pending;
 
         const folder = command === 'rename' ? join(f.root, 'renamed') : f.folder;
+
         if (command === 'rename') {
             const renamed = join(folder, 'source file.ts');
             assert.equal(await readFile(renamed, 'utf8'), 'original');
@@ -911,6 +970,7 @@ for (const command of ['rename', 'delete']) {
                 false,
             );
         }
+
         const deletion = runFileCommand(f.app, { path: folder, workspacePath: f.root, type: 'directory' }, 'delete');
         f.app.answerDialog(true);
         await deletion;
@@ -952,18 +1012,24 @@ for (const command of ['rename', 'delete']) {
             // Mutate a real directory through a parent link, not the link leaf itself.
             const target = { path: join(link, 'pkg'), workspacePath: f.root, type: 'directory' };
             const workspacePath = registration === 'descendant' ? join(nested, 'child') : nested;
+
             if (registration === 'descendant') {
                 await mkdir(workspacePath);
             }
+
             const workspace = { path: workspacePath, name: 'registered alias target' };
+
             if (registration !== 'during-dialog') {
                 f.app.set({ workspaces: [workspace] });
             }
+
             const before = f.app.state.tabs;
             const pending = runFileCommand(f.app, target, command);
+
             if (registration === 'during-dialog') {
                 f.app.set({ workspaces: [workspace] });
             }
+
             f.app.answerDialog(command === 'rename' ? 'renamed' : true);
             await assert.rejects(pending, /Close open workspaces/);
             assert.equal(await readFile(join(nested, 'keep.ts'), 'utf8'), 'KEEP_WORKSPACE');
@@ -994,6 +1060,7 @@ for (const command of ['rename', 'delete']) {
         f.app.answerDialog(command === 'rename' ? 'renamed' : true);
         await pending;
         assert.equal(await readFile(keep, 'utf8'), 'KEEP_SIBLING');
+
         if (command === 'rename') {
             const expected = join(fs.realpathSync(outside), 'renamed/a.ts');
             const tab = f.app.state.tabs.find((entry) => entry.id === id);
@@ -1033,6 +1100,7 @@ for (const command of ['rename', 'delete']) {
         assert.equal(await readFile(file, 'utf8'), 'KEEP_TARGET');
         assert.equal(f.app.state.tabs.find((tab) => tab.id === id).path, file);
         assert.equal(f.app.state.workspaces[0].path, outside);
+
         if (command === 'rename') {
             assert.equal(f.app.state.tabs.find((tab) => tab.id === linkId).path, join(f.root, 'renamed-link/keep.ts'));
             assert.equal(f.app.state.tabs.find((tab) => tab.id === linkId).relativePath, 'renamed-link/keep.ts');
@@ -1050,15 +1118,19 @@ for (const command of ['rename', 'delete']) {
         await mkdir(folder);
         await writeFile(join(folder, 'a.ts'), 'CASE_ALIAS');
         const alias = join(f.root, 'PKG/a.ts');
+
         if (!fs.existsSync(alias)) {
             t.skip('The fixture volume is case-sensitive; distinct-case entries are covered separately.');
+
             return;
         }
+
         await f.app.openFile(alias, f.root, 'PKG/a.ts');
         const id = f.app.state.activeTabId;
         const pending = runFileCommand(f.app, { path: folder, workspacePath: f.root, type: 'directory' }, command);
         f.app.answerDialog(command === 'rename' ? 'renamed' : true);
         await pending;
+
         if (command === 'rename') {
             const tab = f.app.state.tabs[0];
             assert.equal(tab.id, id);
@@ -1072,15 +1144,19 @@ for (const command of ['rename', 'delete']) {
     test(`${command} reconciles a case-aliased editor only on a case-insensitive volume`, async (t) => {
         const f = await fixture(t);
         const alias = join(f.folder, 'SOURCE FILE.TS');
+
         if (!fs.existsSync(alias)) {
             t.skip('The fixture volume is case-sensitive; distinct-case entries are covered separately.');
+
             return;
         }
+
         await f.app.openFile(alias, f.root, 'каталог/SOURCE FILE.TS');
         const id = f.app.state.activeTabId;
         const pending = runFileCommand(f.app, f.target, command);
         f.app.answerDialog(command === 'rename' ? 'renamed.ts' : true);
         await pending;
+
         if (command === 'rename') {
             assert.equal(f.app.state.tabs[0].id, id);
             assert.equal(fs.realpathSync(f.app.state.tabs[0].path), fs.realpathSync(join(f.folder, 'renamed.ts')));
@@ -1106,13 +1182,16 @@ for (const command of ['rename', 'delete']) {
             t.after(() => release.resolve());
             const method = command === 'rename' ? 'renameEntry' : 'deleteEntry';
             const mutate = f.app.api[method].bind(f.app.api);
+
             // Delay only the transport response; the real filesystem mutation and captured result have completed.
             f.app.api[method] = async (...args) => {
                 const result = await mutate(...args);
                 entered.resolve();
                 await release.promise;
+
                 return result;
             };
+
             const pending = runFileCommand(f.app, f.target, command);
             void pending.catch((error) => entered.reject(error));
             f.app.answerDialog(command === 'rename' ? 'renamed.ts' : true);
@@ -1141,6 +1220,7 @@ test('path helpers collapse segments without escaping drive or UNC roots or inte
     ]) {
         assert.equal(relativeFilePath(root, path), expected);
     }
+
     assert.equal(treePath('C:/../', 'a.ts'), 'C:/a.ts');
     assert.equal(treePath('\\\\server\\share\\..', 'a.ts'), '//server/share/a.ts');
 });
@@ -1149,6 +1229,7 @@ test('failed case-only completion and restoration expose the original entry reco
     const f = await fixture(t);
     const destination = join(f.folder, 'Source file.ts');
     let distinctDestination = false;
+
     try {
         fs.writeFileSync(destination, 'KEEP_DESTINATION', { flag: 'wx' });
         distinctDestination = true;
@@ -1163,11 +1244,13 @@ test('failed case-only completion and restoration expose the original entry reco
     // Let the staging move run on disk, then recreate the old name before the next destination check.
     const mocked = t.mock.method(fs, 'renameSync', (from, to) => {
         originalRename(from, to);
+
         if (from === f.file) {
             temporary = to;
             fs.writeFileSync(from, 'CONCURRENT_SOURCE', { flag: 'wx' });
         }
     });
+
     syncBuiltinESMExports();
     t.after(() => {
         mocked.mock.restore();
@@ -1183,33 +1266,39 @@ test('failed case-only completion and restoration expose the original entry reco
             );
             assert.strictEqual(error.cause, error.errors[1]);
             assert.ok(temporary && error.message.includes(temporary));
+
             return true;
         },
     );
     assert.equal(await readFile(temporary, 'utf8'), 'original');
     assert.equal(await readFile(f.file, 'utf8'), 'CONCURRENT_SOURCE');
     const expectedEntries = [basename(temporary), 'source file.ts'];
+
     if (distinctDestination) {
         assert.equal(await readFile(destination, 'utf8'), 'KEEP_DESTINATION');
         expectedEntries.push('Source file.ts');
     }
+
     assert.deepEqual((await readdir(f.folder)).sort(), expectedEntries.sort());
 });
 
 test('invalid names, workspace-root mutation and outside entries are rejected without filesystem effects', async (t) => {
     const f = await fixture(t);
+
     for (const name of ['', '.', '..', '../escape', 'folder/name', 'bad\\name', '\0bad']) {
         const pending = runFileCommand(f.app, f.target, 'new-file');
         const rejected = assert.rejects(pending, /single file or folder name/);
         f.app.answerDialog(name);
         await rejected;
     }
+
     for (const command of ['rename', 'delete']) {
         await assert.rejects(
             runFileCommand(f.app, { path: f.root, workspacePath: f.root, type: 'directory' }, command),
             /workspace root cannot/,
         );
     }
+
     await assert.rejects(
         runFileCommand(f.app, { path: join(f.home, 'outside'), workspacePath: f.root, type: 'file' }, 'delete'),
         /outside this workspace/,

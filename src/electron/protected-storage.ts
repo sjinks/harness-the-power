@@ -9,6 +9,7 @@ export interface ProtectedStorage {
 
 export async function writeEncryptedFile(path: string, data: Buffer): Promise<void> {
     const temp = `${path}.${randomUUID()}.tmp`;
+
     try {
         await writeFile(temp, data, { mode: 0o600, flag: 'wx' });
         await rename(temp, path);

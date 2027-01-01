@@ -35,20 +35,25 @@ export function eligibleModelRoutes(router: ModelRouterDefinition, models: Itera
     const catalog = new Map([...models].map((model) => [model.id, model]));
     const eligible: EligibleModelRoute[] = [];
     const diagnostics: ModelRouterDiagnostic[] = [];
+
     for (const route of router.routes) {
         const availableModelIds: string[] = [];
+
         for (const modelId of route.models) {
             const report = (message: string) =>
                 diagnostics.push({ path: router.path, routerId: router.id, routeName: route.name, modelId, message });
             const model = catalog.get(modelId);
+
             if (!model) {
                 report(`Model ${modelId} is unavailable in the catalog`);
                 continue;
             }
+
             if (!model.hasApiKey) {
                 report(`No credentials are configured for ${modelId}`);
                 continue;
             }
+
             if (
                 route.effort !== undefined &&
                 !(model.reasoningEfforts ?? reasoningEfforts(modelId))?.includes(route.effort)
@@ -56,12 +61,15 @@ export function eligibleModelRoutes(router: ModelRouterDefinition, models: Itera
                 report(`${modelId} does not support reasoning effort ${route.effort}`);
                 continue;
             }
+
             availableModelIds.push(modelId);
         }
+
         if (availableModelIds.length > 0) {
             eligible.push({ route, modelId: availableModelIds[0], availableModelIds });
         }
     }
+
     return { eligible, diagnostics };
 }
 
@@ -86,8 +94,10 @@ export function createRouterClassifier(
     if (!modelId) {
         return undefined;
     }
+
     const routerLabel = purpose === 'agent-router' ? 'Agent Router' : 'model router';
     const modelInfo = ROUTER_CLASSIFIER_MODELS.find((model) => model.id === modelId);
+
     if (!modelInfo) {
         throw new RouteError(`Select a supported ${routerLabel} decision model in Settings.`, 400);
     }
@@ -105,6 +115,7 @@ export function createRouterClassifier(
             ? [process.env.GOOGLE_API_KEY, process.env.GOOGLE_GENERATIVE_AI_API_KEY]
             : [process.env[envKeys[modelInfo.provider]]]),
     );
+
     if (!apiKey?.trim()) {
         throw new RouteError(
             `Configure a ${providerLabel} API key in Settings or set ${envKeys[modelInfo.provider]} to use the ${routerLabel}.`,
@@ -123,6 +134,7 @@ export function createRouterClassifier(
         id: purpose,
         model: decisionModel,
     });
+
     return {
         modelId,
         async decide({ message, criteria, instructions, signal }) {
@@ -132,6 +144,7 @@ export function createRouterClassifier(
                 abortSignal: signal,
                 maxRetries: 0,
             });
+
             return { answer: answers.route, usage };
         },
     };
@@ -158,12 +171,14 @@ function decisionFor(
 
 function abortable<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
     signal.throwIfAborted();
+
     return new Promise<T>((resolve, reject) => {
         const abort = () => reject(signal.reason instanceof Error ? signal.reason : new Error('Routing aborted'));
         signal.addEventListener('abort', abort, { once: true });
         Promise.resolve()
             .then(() => {
                 signal.throwIfAborted();
+
                 return operation();
             })
             .then(resolve, reject)
@@ -180,6 +195,7 @@ export async function classifyAgentMode(
     const deadline = AbortSignal.timeout(CLASSIFICATION_TIMEOUT_MS);
     const combined = AbortSignal.any([signal, deadline]);
     let result;
+
     try {
         result = await abortable(
             () =>
@@ -194,16 +210,21 @@ export async function classifyAgentMode(
         );
     } catch {
         signal.throwIfAborted();
+
         if (deadline.aborted) {
             throw new RouteError('Agent Router classification timed out. Retry or choose an agent directly.', 504);
         }
+
         throw new RouteError('Agent Router classification failed. Retry or choose an agent directly.', 502);
     }
+
     signal.throwIfAborted();
     const choice = result?.answer?.choice;
+
     if (result?.answer?.type !== 'choice' || typeof choice !== 'string' || !Object.hasOwn(criteria, choice)) {
         throw new RouteError('Agent Router did not select an available agent. Retry or choose an agent directly.', 502);
     }
+
     return choice;
 }
 
@@ -212,6 +233,7 @@ function invalidClassifierResponse(error: unknown): boolean {
     if (!(error instanceof Error)) {
         return false;
     }
+
     return (
         (error instanceof TypeError &&
             /^(?:The evaluation model|Answer |Choice answer|Refusal answer|Evaluation rounding)/u.test(
@@ -241,18 +263,23 @@ export async function resolveModelRouter({
 }): Promise<ModelRouterDecision> {
     signal?.throwIfAborted();
     const { eligible, diagnostics } = eligibleModelRoutes(router, models);
+
     if (eligible.length === 0) {
         throw new RouteError(
             `No eligible model for router "${router.displayName}". Check its models, credentials and reasoning efforts.`,
             400,
         );
     }
+
     const fallback = eligible[0];
+
     if (eligible.length === 1) {
         return decisionFor(router, fallback, diagnostics);
     }
+
     // Configuration errors must surface before any classification attempt, not silently choose a fallback.
     const configured = classifier?.();
+
     if (!configured) {
         throw new RouteError(
             'Choose a model router decision model in Settings to classify among multiple eligible routes.',
@@ -268,9 +295,11 @@ export async function resolveModelRouter({
     );
     // The escape choice must not collide with a user-defined route name.
     let noMatch = '__no_match__';
+
     while (choices.has(noMatch)) {
         noMatch += '_';
     }
+
     choices.set(noMatch, 'No eligible route fits the current request.');
     const instructions = [ROUTER_INSTRUCTIONS, router.guidance].filter(Boolean).join('\n\n');
 
@@ -281,6 +310,7 @@ export async function resolveModelRouter({
     let selected = fallback;
     let fallbackReason: ModelRouterFallbackReason | undefined;
     let usage: RouterClassifierUsage | undefined;
+
     try {
         const result = await abortable(
             () =>
@@ -292,8 +322,10 @@ export async function resolveModelRouter({
                 }),
             combined,
         );
+
         signal?.throwIfAborted();
         usage = result?.usage;
+
         if (result?.answer?.type === 'refusal') {
             fallbackReason = 'refusal';
         } else if (result?.answer?.type === 'choice' && result.answer.choice === noMatch) {
@@ -301,6 +333,7 @@ export async function resolveModelRouter({
         } else if (result?.answer?.type === 'choice') {
             const choice = result.answer.choice;
             const match = eligible.find(({ route }) => route.name === choice);
+
             if (match) {
                 selected = match;
             } else {
@@ -312,6 +345,7 @@ export async function resolveModelRouter({
     } catch (error) {
         // Explicit cancellation takes precedence over all fallback reasons (including a racing timeout).
         signal?.throwIfAborted();
+
         if (deadline.signal.aborted) {
             fallbackReason = 'timeout';
         } else {
@@ -320,6 +354,7 @@ export async function resolveModelRouter({
     } finally {
         clearTimeout(timeout);
     }
+
     return {
         ...decisionFor(router, selected, diagnostics),
         fallbackReason,
@@ -340,16 +375,20 @@ export function resolveFixedModelRouter({
     if (router.id !== decision.routerId) {
         throw new RouteError('The fixed model router decision does not match the selected router.', 400);
     }
+
     const { eligible, diagnostics } = eligibleModelRoutes(router, models);
     const selected = eligible.find(({ route }) => route.name === decision.routeName);
+
     if (!selected) {
         throw new RouteError(
             `No eligible model remains for fixed route "${decision.routeName}" of "${router.displayName}". Restore its model or select another router/model.`,
             400,
         );
     }
+
     if (selected.availableModelIds.includes(decision.modelId)) {
         return { ...decision, diagnostics };
     }
+
     return { ...decisionFor(router, selected, diagnostics), fallbackReason: 'model-unavailable' };
 }

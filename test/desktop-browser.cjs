@@ -15,6 +15,7 @@ app.setPath('userData', profile);
 
 async function waitFor(predicate, label) {
     const start = performance.now();
+
     while (!predicate()) {
         if (performance.now() - start > 10000) throw new Error(`Timed out waiting for ${label}`);
         await delay(10);
@@ -30,17 +31,23 @@ async function run() {
     const server = createServer((req, res) => {
         if (req.url === '/recovery' && previewUnavailable) {
             res.destroy();
+
             return;
         }
+
         if (req.url === '/slow') {
             slowStarted = true;
+
             return;
         }
+
         if (req.url === '/download') {
             res.setHeader('Content-Disposition', 'attachment; filename="fixture.txt"');
             res.end('must not be saved');
+
             return;
         }
+
         res.setHeader('Content-Type', 'text/html');
         res.setHeader('Cache-Control', 'no-store');
         if (req.url === '/one') firstLoads++;
@@ -48,6 +55,7 @@ async function run() {
             `<title>${req.url === '/two' ? 'Second' : 'First'} preview</title><h1>${req.url}</h1><a id="next" href="/two">Next</a><a id="download" href="/download">Download</a><div style="height:4000px">Local preview</div>`,
         );
     });
+
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const origin = `http://127.0.0.1:${server.address().port}`;
     const owner = new BrowserWindow({
@@ -61,6 +69,7 @@ async function run() {
     const id = randomUUID();
     const send = (type, extra = {}) => browsers.handle(owner.webContents, owner, { id, type, ...extra });
     const state = () => send('state');
+
     try {
         await owner.loadURL('data:text/html,<title>Application fixture</title>');
         await session.defaultSession.cookies.set({ url: origin, name: 'app-secret', value: 'private-fixture-cookie' });
@@ -68,6 +77,7 @@ async function run() {
         const view = owner.contentView.children.find(
             (child) => child.webContents && child.webContents !== owner.webContents,
         );
+
         assert.ok(view, 'browser must be a native child view');
         const guest = view.webContents;
         assert.equal(guest.session.isPersistent(), false);
@@ -93,6 +103,7 @@ async function run() {
         const globals = await guest.executeJavaScript(
             '({htp: typeof window.htp, require: typeof require, process: typeof process})',
         );
+
         assert.deepEqual(globals, { htp: 'undefined', require: 'undefined', process: 'undefined' });
         assert.equal(await guest.executeJavaScript('document.cookie'), '');
         await guest.executeJavaScript(
@@ -103,6 +114,7 @@ async function run() {
         // viewport so hide requests must preserve meaningful nonzero dimensions.
         view.setBounds(retainedBounds);
         assert.deepEqual(view.getBounds(), retainedBounds);
+
         for (const hidden of [
             { width: 0, height: 0, visible: false },
             { width: 0, height: 400, visible: true },
@@ -112,6 +124,7 @@ async function run() {
             assert.equal(view.getVisible(), false);
             assert.deepEqual(view.getBounds(), retainedBounds, 'hidden or empty bounds must not resize the page');
         }
+
         send('bounds', { x: 0, y: 0, width: 600, height: 400, visible: true });
         assert.equal(await guest.executeJavaScript('window.retainedMarker'), 'kept');
         assert.ok(await guest.executeJavaScript('window.scrollY >= 100'));
@@ -134,9 +147,11 @@ async function run() {
         await waitFor(() => state().notice?.includes('Downloads'), 'download denial');
         const permission = await guest.executeJavaScript('Notification.requestPermission()');
         assert.equal(permission, 'denied');
+
         for (const url of ['file:///etc/passwd', 'app://harness', 'javascript:alert(1)', 'data:text/html,bad']) {
             assert.throws(() => send('navigate', { url }), /HTTP|HTTPS/);
         }
+
         await guest.executeJavaScript(
             'const a=document.createElement("a"); a.href="file:///etc/passwd"; document.body.append(a); a.click();',
         );
@@ -188,6 +203,7 @@ async function run() {
         await new Promise((resolve) => server.close(resolve));
     }
 }
+
 run()
     .catch((error) => {
         console.error(error);

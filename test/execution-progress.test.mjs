@@ -46,9 +46,11 @@ function fixture(limits = {}) {
     const input = async () => {
         const result = await processor.processInputStep(context);
         const request = processor.processLLMRequest({ ...context, prompt: [] });
+
         if (request) {
             warnings.push(request.prompt.at(-1).content[0].text);
         }
+
         return result;
     };
     const output = (calls = 0, text = '', tokens = 1) =>
@@ -69,6 +71,7 @@ function fixture(limits = {}) {
         output(1);
         result(name, args, value);
     };
+
     return { processor, warnings, context, input, output, result, tool };
 }
 
@@ -92,8 +95,10 @@ test('mixed new and repeated direct reads get reuse guidance without losing nove
     const f = fixture();
     const lines = (path, value = 'known') => {
         const numbered = Array.from({ length: 12 }, (_, i) => `${i + 1}→${value}-${i}`).join('\n');
+
         return `${path}\n${numbered}`;
     };
+
     await f.tool('view', { path: 'a.ts' }, lines('a.ts'));
     await f.input();
     f.output(2);
@@ -125,6 +130,7 @@ test('large replayed reads retain reuse guidance with linear retained-evidence t
     f.context.state.progress.surfaced = new Proxy(f.context.state.progress.surfaced, {
         get(target, property, receiver) {
             if (typeof property === 'string' && /^(0|[1-9]\d*)$/.test(property)) elementReads++;
+
             return Reflect.get(target, property, receiver);
         },
     });
@@ -147,6 +153,7 @@ test('nested read guidance counts only content already delivered, including mixe
                 inputSchema: z.object({ path: z.string() }),
                 execute: async ({ path }) => {
                     const numbered = Array.from({ length: 12 }, (_, i) => `${i + 1}→${path}-line-${i}`).join('\n');
+
                     return `${path}\n${numbered}`;
                 },
             },
@@ -155,6 +162,7 @@ test('nested read guidance counts only content already delivered, including mixe
     });
     const tool = codeMode.toolFor();
     assert.equal(await codeMode.prepare(), true);
+
     const call = async (code) => {
         await f.input();
         f.output(1);
@@ -165,9 +173,11 @@ test('nested read guidance counts only content already delivered, including mixe
                 observe: { span: async (_name, execute) => execute(), log() {} },
             },
         );
+
         assert.equal(result.success, true, JSON.stringify(result));
         f.result('execute_typescript', { code }, result);
     };
+
     await call("const a=await external_view({path:'a.ts'}); await external_view({path:'b.ts'}); return a;");
     await call("return await external_view({path:'b.ts'});");
     await f.input();
@@ -198,6 +208,7 @@ test('Code Mode batch rewrites and concurrent reads cannot manufacture new evide
     });
     const tool = codeMode.toolFor();
     assert.equal(await codeMode.prepare(), true);
+
     const call = async (code) => {
         await f.input();
         f.output(1);
@@ -208,9 +219,11 @@ test('Code Mode batch rewrites and concurrent reads cannot manufacture new evide
                 observe: { span: async (_name, execute) => execute(), log() {} },
             },
         );
+
         assert.equal(value.success, true, JSON.stringify(value));
         f.result('execute_typescript', { code }, value);
     };
+
     await call("return await external_view({path:'source.ts'});");
     await call("return await external_view({path:'source.ts',offset:1});");
     content = 'externally changed';
@@ -218,12 +231,14 @@ test('Code Mode batch rewrites and concurrent reads cannot manufacture new evide
     await f.input();
     assert.equal(f.context.state.progress.stagnant, 0, 'changed nested read results reset stagnation');
     f.output(0);
+
     for (let index = 0; index < 3; index += 1) {
         await call(`console.log('batch ${index}'); return await Promise.all([
             external_view({path:'source.ts',offset:${index + 1}}),
             external_view({path:'source.ts'})
         ]);`);
     }
+
     await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
 });
 
@@ -231,6 +246,7 @@ test('fetched lines and surfaced subsets have separate bounded evidence historie
     const f = fixture();
     f.context.requestContext = new RequestContext();
     const lines = Array.from({ length: 100 }, (_, i) => `  ${i + 1}→content ${i}`);
+
     for (let part = 0; part < 4; part += 1) {
         await f.input();
         f.output(1);
@@ -241,6 +257,7 @@ test('fetched lines and surfaced subsets have separate bounded evidence historie
             { success: true, result: lines.slice(part * 25, (part + 1) * 25).join('\n') },
         );
     }
+
     await f.input();
     assert.equal(f.context.state.progress.stagnant, 0, 'each newly surfaced subset is progress');
 });
@@ -265,10 +282,12 @@ test('non-view tools count newly surfaced structured and text subsets before pau
             (part) => ({ path: files[part].path, name: 'same symbol', kind: 'function' }),
         ],
     ];
+
     for (const [name, fetched, subset] of cases) {
         for (const log of [false, true]) {
             const f = fixture();
             f.context.requestContext = new RequestContext();
+
             for (let pass = 0; pass < 7; pass += 1) {
                 await f.input();
                 f.output(1);
@@ -291,6 +310,7 @@ test('non-view tools count newly surfaced structured and text subsets before pau
                     },
                 );
             }
+
             await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/, `${name}, log=${log}`);
         }
     }
@@ -305,6 +325,7 @@ test('non-view metadata and unfetched values cannot manufacture surfaced progres
             { path: 'b.ts', diagnostics: [{ line: 2, message: 'hidden failure' }] },
         ],
     };
+
     for (let pass = 0; pass < 4; pass += 1) {
         await f.input();
         f.output(1);
@@ -324,6 +345,7 @@ test('non-view metadata and unfetched values cannot manufacture surfaced progres
             },
         );
     }
+
     await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
 });
 
@@ -346,6 +368,7 @@ for (const log of [false, true]) {
         });
         const tool = codeMode.toolFor();
         assert.equal(await codeMode.prepare(), true);
+
         for (let pass = 0; pass < 7; pass += 1) {
             await f.input();
             f.output(1);
@@ -362,10 +385,12 @@ for (const log of [false, true]) {
                     observe: { span: async (_name, execute) => execute(), log() {} },
                 },
             );
+
             assert.equal(value.success, true);
             assert.deepEqual(log ? JSON.parse(value.logs[0]) : value.result.evidence, files[Math.min(pass, 3)]);
             f.result('execute_typescript', { code }, value);
         }
+
         await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
     });
 }
@@ -373,17 +398,21 @@ for (const log of [false, true]) {
 test('whole-read fingerprints stop repeated batches larger than the line cache', async () => {
     const f = fixture();
     f.context.requestContext = new RequestContext();
+
     for (let pass = 0; pass < 4; pass += 1) {
         await f.input();
         f.output(1);
         const results = [];
+
         for (let file = 0; file < 41; file += 1) {
             const result = Array.from({ length: 100 }, (_, i) => `  ${i + 1}→file ${file} line ${i}`).join('\n');
             recordNestedRead(f.context.requestContext, 'view', { path: `file-${file}.ts` }, result);
             results.push(result);
         }
+
         f.result('execute_typescript', { code: `batch ${pass}` }, { success: true, result: results });
     }
+
     await assert.rejects(f.input(), /Execution stalled/);
 });
 
@@ -400,6 +429,7 @@ test('Code Mode records failures and post-hook replacement evidence', async () =
                     if (fail) {
                         throw new Error('missing file');
                     }
+
                     return '1→raw hidden';
                 },
             },
@@ -410,6 +440,7 @@ test('Code Mode records failures and post-hook replacement evidence', async () =
                     ...tools.view,
                     execute: async (args, ctx) => {
                         await tools.view.execute(args, ctx);
+
                         return replacement;
                     },
                 },
@@ -418,6 +449,7 @@ test('Code Mode records failures and post-hook replacement evidence', async () =
     });
     const tool = codeMode.toolFor();
     assert.equal(await codeMode.prepare(), true);
+
     const call = async (index) => {
         await f.input();
         f.output(1);
@@ -426,9 +458,12 @@ test('Code Mode records failures and post-hook replacement evidence', async () =
             { code },
             { requestContext: f.context.requestContext, observe: { span: async (_name, run) => run(), log() {} } },
         );
+
         f.result('execute_typescript', { code }, result);
+
         return result;
     };
+
     assert.equal((await call(0)).result, replacement);
     replacement = '2→visible second';
     await call(1);
@@ -436,9 +471,11 @@ test('Code Mode records failures and post-hook replacement evidence', async () =
     assert.equal(f.context.state.progress.stagnant, 0);
     f.output(0);
     fail = true;
+
     for (let i = 0; i < 4; i += 1) {
         assert.equal((await call(i + 2)).success, false);
     }
+
     await assert.rejects(f.input(), /Execution stalled/);
 });
 
@@ -451,6 +488,7 @@ test('hook-rewritten Code Mode arguments are validated and receive schema defaul
                 inputSchema: z.object({ path: z.string(), limit: z.number().default(100) }),
                 execute: async (args) => {
                     executed.push(args);
+
                     return args;
                 },
             },
@@ -492,6 +530,7 @@ test('reordered and duplicated hidden batch tails cannot manufacture progress', 
         hooks: { nestedTools: (tools) => tools },
     }).toolFor().toModelOutput;
     let firstPreview;
+
     for (let pass = 0; pass < 4; pass += 1) {
         await f.input();
         f.output(1);
@@ -499,15 +538,18 @@ test('reordered and duplicated hidden batch tails cannot manufacture progress', 
         // the line cache. Rotating new files INTO the preview is real progress.
         const tail = files.slice(4);
         const rotated = [...files.slice(0, 4), ...tail.slice(pass), ...tail.slice(0, pass), tail[pass]];
+
         for (const file of rotated) {
             recordNestedRead(f.context.requestContext, 'view', { path: file.path }, file.result);
         }
+
         const outcome = { success: true, result: rotated.map((file) => file.result) };
         const preview = render(outcome).value;
         firstPreview ??= preview;
         assert.equal(preview, firstPreview, 'reordering the hidden tail must not deliver new evidence');
         f.result('execute_typescript', {}, outcome);
     }
+
     await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
 });
 
@@ -569,6 +611,7 @@ test('rewritten file paths, rather than changing original arguments, identify ne
     });
     const tool = codeMode.toolFor();
     assert.equal(await codeMode.prepare(), true);
+
     for (let pass = 0; pass < 4; pass += 1) {
         await f.input();
         f.output(1);
@@ -580,9 +623,11 @@ test('rewritten file paths, rather than changing original arguments, identify ne
                 observe: { span: async (_name, execute) => execute(), log() {} },
             },
         );
+
         assert.equal(value.result, 'actual.ts\n1→unchanged');
         f.result('execute_typescript', { code }, value);
     }
+
     await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
 });
 
@@ -590,12 +635,15 @@ test('surfaced numbered evidence keeps file identity from headers and enclosing 
     for (const header of [true, false]) {
         const f = fixture();
         f.context.requestContext = new RequestContext();
+
         for (let part = 0; part < 4; part += 1) {
             await f.input();
             f.output(1);
+
             for (let file = 0; file < 4; file += 1) {
                 recordNestedRead(f.context.requestContext, 'view', { path: `file-${file}.ts` }, '1→identical');
             }
+
             f.result(
                 'execute_typescript',
                 {},
@@ -605,6 +653,7 @@ test('surfaced numbered evidence keeps file identity from headers and enclosing 
                 },
             );
         }
+
         await f.input();
         assert.equal(f.context.state.progress.stagnant, 0, 'each distinct file is newly surfaced evidence');
     }
@@ -613,6 +662,7 @@ test('surfaced numbered evidence keeps file identity from headers and enclosing 
 test('changing Code Mode metadata and diagnostic logs cannot conceal repeated read evidence', async () => {
     const f = fixture();
     f.context.requestContext = new RequestContext();
+
     for (let pass = 0; pass < 4; pass += 1) {
         await f.input();
         f.output(1);
@@ -632,6 +682,7 @@ test('changing Code Mode metadata and diagnostic logs cannot conceal repeated re
             },
         );
     }
+
     await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
 });
 
@@ -647,6 +698,7 @@ test('Code Mode logs count newly exposed numbered subsets, then stop repeated su
     });
     const tool = codeMode.toolFor();
     assert.equal(await codeMode.prepare(), true);
+
     for (let pass = 0; pass < 7; pass += 1) {
         await f.input();
         f.output(1);
@@ -661,17 +713,21 @@ test('Code Mode logs count newly exposed numbered subsets, then stop repeated su
                 observe: { span: async (_name, execute) => execute(), log() {} },
             },
         );
+
         assert.equal(value.success, true);
         f.result('execute_typescript', { code }, value);
+
         if (pass < 4) {
             assert.equal(f.context.state.progress.stagnant, 0);
         }
     }
+
     await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
 });
 
 test('repeated verification warns, redirects, and pauses without suppressing tool results', async () => {
     const f = fixture();
+
     for (let index = 0; index < 4; index += 1) {
         await f.tool(
             'execute_command',
@@ -679,6 +735,7 @@ test('repeated verification warns, redirects, and pauses without suppressing too
             `✔ requirement (${index + 1}.5ms)\nℹ tests 1\nℹ pass 1\nℹ duration_ms ${index + 10}`,
         );
     }
+
     assert.match(f.warnings[0], /Reuse established verification results/);
     assert.match(f.warnings[1], /Change approach now/);
     await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
@@ -686,6 +743,7 @@ test('repeated verification warns, redirects, and pauses without suppressing too
 
 test('Code Mode page retrieval pauses after repeated evidence despite changing retrieval IDs', async () => {
     const f = fixture();
+
     for (let index = 0; index < 4; index += 1) {
         const resultId = `2af829a5-2348-4c91-aacd-${String(index).padStart(12, '0')}`;
         await f.tool(
@@ -698,12 +756,14 @@ test('Code Mode page retrieval pauses after repeated evidence despite changing r
             },
         );
     }
+
     await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
 });
 
 test('Code Mode page offsets and text remain distinct evidence', async () => {
     const f = fixture();
     const resultId = '2af829a5-2348-4c91-aacd-000000000000';
+
     for (const [offset, text] of [
         [0, 'A'],
         [6000, 'A'],
@@ -723,6 +783,7 @@ test('Code Mode page offsets and text remain distinct evidence', async () => {
             },
         );
     }
+
     await f.input();
     assert.equal(f.context.state.progress.stagnant, 0);
     f.output(1);
@@ -745,6 +806,7 @@ test('a new Code Mode page remains progress beside a repeated program in the sam
     const source = 'source.ts\n  1→already delivered';
     await f.tool('view', { path: 'source.ts' }, source);
     await f.input();
+
     const mixed = async (offset, resultId = '2af829a5-2348-4c91-aacd-000000000000') => {
         f.output(2);
         recordNestedRead(f.context.requestContext, 'view', { path: 'source.ts' }, source);
@@ -760,13 +822,16 @@ test('a new Code Mode page remains progress beside a repeated program in the sam
         );
         await f.input();
     };
+
     for (const offset of [0, 6000, 12000, 18000]) {
         await mixed(offset);
         assert.equal(f.context.state.progress.stagnant, 0, 'another program cannot hide a newly delivered page');
     }
+
     for (let index = 1; index <= 2; index++) {
         await mixed(18000, `2af829a5-2348-4c91-aacd-${String(index).padStart(12, '0')}`);
     }
+
     await assert.rejects(mixed(18000, '2af829a5-2348-4c91-aacd-000000000003'), /Execution stalled: 3 evidence steps/);
 });
 
@@ -794,6 +859,7 @@ for (const portion of ['whole ID', 'leading ID fragment', 'trailing ID fragment'
             ],
         };
         const pages = [];
+
         for (let index = 0; index < 4; index += 1) {
             const outcome = await tool.execute({ code: "return 'A'.repeat(12000);" }, context);
             assert.equal(outcome.result, 'A'.repeat(12000));
@@ -802,6 +868,7 @@ for (const portion of ['whole ID', 'leading ID fragment', 'trailing ID fragment'
             const serialized = JSON.stringify(outcome);
             const start = serialized.lastIndexOf(outcome.resultId);
             let offset;
+
             if (portion === 'whole ID') {
                 offset = start - 20;
             } else if (portion === 'leading ID fragment') {
@@ -809,6 +876,7 @@ for (const portion of ['whole ID', 'leading ID fragment', 'trailing ID fragment'
             } else {
                 offset = start + 18;
             }
+
             const args = { resultId: outcome.resultId, offset };
             const page = await tool.execute(args, context);
             assert.equal(page.success, true);
@@ -818,6 +886,7 @@ for (const portion of ['whole ID', 'leading ID fragment', 'trailing ID fragment'
                 'the real retrieval remains unchanged',
             );
             let idFragment;
+
             if (portion === 'whole ID') {
                 idFragment = outcome.resultId;
             } else if (portion === 'leading ID fragment') {
@@ -825,6 +894,7 @@ for (const portion of ['whole ID', 'leading ID fragment', 'trailing ID fragment'
             } else {
                 idFragment = outcome.resultId.slice(18);
             }
+
             assert.ok(page.page.text.includes(idFragment), 'the requested page contains serialized retrieval metadata');
             pages.push(page.page.text);
             await f.tool('execute_typescript', args, page);
@@ -836,6 +906,7 @@ for (const portion of ['whole ID', 'leading ID fragment', 'trailing ID fragment'
                 'the processor does not modify the page',
             );
         }
+
         assert.equal(new Set(outcomes.map((value) => value.resultId)).size, 4);
         assert.ok(new Set(pages).size > 1, 'serialized retrieval metadata differs in otherwise identical pages');
         await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
@@ -844,6 +915,7 @@ for (const portion of ['whole ID', 'leading ID fragment', 'trailing ID fragment'
 
 test('Code Mode pagination preserves user resultId text outside the serialized retrieval metadata', async () => {
     const f = fixture();
+
     for (let index = 0; index < 4; index += 1) {
         const resultId = `2af829a5-2348-4c91-aacd-${String(index).padStart(12, '0')}`;
         const serialized = JSON.stringify({
@@ -851,6 +923,7 @@ test('Code Mode pagination preserves user resultId text outside the serialized r
             result: { resultId, payload: 'A'.repeat(12000) },
             resultId,
         });
+
         await f.tool(
             'execute_typescript',
             { resultId, offset: 0 },
@@ -866,6 +939,7 @@ test('Code Mode pagination preserves user resultId text outside the serialized r
             },
         );
     }
+
     await f.input();
     assert.equal(f.context.state.progress.stagnant, 0);
 });
@@ -874,6 +948,7 @@ test('changed Code Mode program results retain user data named resultId', async 
     const f = fixture();
     const code = 'return { resultId: someValue, payload: somePayload };';
     const resultId = '2af829a5-2348-4c91-aacd-000000000000';
+
     for (let index = 0; index < 4; index += 1) {
         await f.tool(
             'execute_typescript',
@@ -881,6 +956,7 @@ test('changed Code Mode program results retain user data named resultId', async 
             { success: true, resultId, result: { resultId: `user-${index}`, payload: 'A'.repeat(12000) } },
         );
     }
+
     await f.input();
     assert.equal(f.context.state.progress.stagnant, 0);
 });
@@ -888,10 +964,12 @@ test('changed Code Mode program results retain user data named resultId', async 
 for (const location of ['argument', 'result']) {
     test(`another tool's resultId ${location} remains distinct evidence`, async () => {
         const f = fixture();
+
         for (let index = 0; index < 4; index += 1) {
             const variable = { resultId: `user-${index}` };
             await f.tool('inspect', location === 'argument' ? variable : {}, location === 'result' ? variable : 'same');
         }
+
         await f.input();
         assert.equal(f.context.state.progress.stagnant, 0);
     });
@@ -921,25 +999,32 @@ test('file changes invalidate earlier evidence, but repeated identical edits do 
     await f.input();
     assert.equal(f.warnings.length, 0);
     const repeated = fixture();
+
     for (let index = 0; index < 4; index += 1) {
         await repeated.tool('edit_file', { path: 'a', old: 'a', new: 'b' }, { success: true });
     }
+
     await assert.rejects(repeated.input(), /Execution stalled/);
 });
 
 test('planning-only steps and repeated final answers cannot keep a run alive', async () => {
     for (const name of ['write_plan', 'task_write', 'task_update', 'task_complete']) {
         const plan = fixture();
+
         for (let index = 0; index < 3; index += 1) {
             await plan.tool(name, { plan: `Plan revision ${index}` }, 'saved');
         }
+
         await assert.rejects(plan.input(), /Execution stalled/, name);
     }
+
     const answer = fixture();
+
     for (let index = 0; index < 4; index += 1) {
         await answer.input();
         answer.output(0, 'Tests pass; implementation is still incomplete.');
     }
+
     await assert.rejects(answer.input(), /Execution stalled/);
 });
 
@@ -959,9 +1044,11 @@ test('disabled step and token limits leave the other finite budget active', asyn
 
 test('disabling stagnation allows repeated evidence but preserves the finite step budget', async () => {
     const f = fixture({ maxSteps: 6, maxTokens: 0, stagnantSteps: 0 });
+
     for (let index = 0; index < 6; index += 1) {
         await f.tool();
     }
+
     assert.equal(f.warnings.length, 0, 'a disabled threshold must not emit misleading /0 warnings');
     await assert.rejects(f.input(), /6-step budget/);
 });
@@ -975,10 +1062,12 @@ test('finite stagnation still pauses when step and token budgets are disabled', 
 
 test('all disabled processor limits continue beyond default budgets without warnings', async () => {
     const f = fixture({ maxSteps: 0, maxTokens: 0, stagnantSteps: 0, maxGoalRuns: 0 });
+
     for (let index = 0; index < 121; index += 1) {
         assert.strictEqual(await f.input(), f.context.messageList);
         f.output(0, 'Still working', 500_001);
     }
+
     assert.equal(f.warnings.length, 0);
 });
 
@@ -995,16 +1084,20 @@ test('disabling a limit applies only to new executions, not the active snapshot'
 
 test('polling and pending approvals are exempt from stagnation but not execution budgets', async () => {
     const poll = fixture({ maxSteps: 6 });
+
     for (let index = 0; index < 6; index += 1) {
         await poll.tool('get_process_output', { processId: 'background' }, 'running');
     }
+
     assert.equal(poll.warnings.length, 0);
     await assert.rejects(poll.input(), /6-step budget/);
     const approval = fixture();
+
     for (let index = 0; index < 5; index += 1) {
         await approval.input();
         approval.output(1);
     }
+
     assert.equal(approval.warnings.length, 0);
     const tokens = fixture({ maxTokens: 10 });
     await tokens.input();
@@ -1038,11 +1131,13 @@ test('pauses an active durable goal with a reason but does not change a parent g
 
 test('paraphrased status reports do not erase repeated verification evidence', async () => {
     const f = fixture();
+
     for (let index = 0; index < 3; index += 1) {
         await f.tool();
         await f.input();
         f.output(0, `Verification is passing; missing requirement remains. Status update ${index}.`);
     }
+
     await f.tool();
     await assert.rejects(f.input(), /Execution stalled/);
 });
@@ -1058,14 +1153,17 @@ test('shell-driven edits permit verification to be repeated without false warnin
 
 test('alternating old shell commands cannot keep invalidating one another', async () => {
     const f = fixture();
+
     for (const command of ['npm test', 'npm run lint', 'npm test', 'npm run lint', 'npm test', 'npm run lint']) {
         await f.tool('execute_command', { command }, 'passed');
     }
+
     await assert.rejects(f.input(), /Execution stalled/);
 });
 
 test('long investigations and changing failures remain actionable progress', async () => {
     const f = fixture();
+
     for (let index = 0; index < 20; index += 1) {
         await f.tool('view', { path: `source-${index}.ts` }, `Evidence ${index}`);
         await f.tool(
@@ -1074,6 +1172,7 @@ test('long investigations and changing failures remain actionable progress', asy
             `Error: remaining failing case ${index}\nExit code: 1`,
         );
     }
+
     await f.input();
     assert.equal(f.warnings.length, 0);
 });
@@ -1101,10 +1200,12 @@ test('mid-run user updates reset repetition evidence and renew the step budget',
         f.result('view', { path: 'new-source.ts' }, 'new information');
         await f.input();
         f.output(0, 'Continuing');
+
         for (let step = 3; step < 6; step += 1) {
             await f.input();
             f.output(0, `Continuing step ${step}`);
         }
+
         await assert.rejects(f.input(), /6-step budget/);
     }
 });
@@ -1138,6 +1239,7 @@ test('rewritten messages and automated continuation signals do not renew executi
         const f = fixture({ maxTokens: 10 });
         await f.input();
         f.output(0, 'Working', 10);
+
         if (change === 'rewrite') {
             f.context.messages[0].content.parts[0].text = 'Normalized by a prompt hook';
         } else {
@@ -1151,6 +1253,7 @@ test('rewritten messages and automated continuation signals do not renew executi
                 },
             });
         }
+
         await assert.rejects(f.input(), /10-token budget/, change);
     }
 });
@@ -1243,6 +1346,7 @@ test('the first real user message after an OM-only startup renews both exhausted
 test('token accounting adds each step once and falls back to input plus output only when total is absent', async () => {
     for (const withTotal of [true, false]) {
         const f = fixture({ maxTokens: 10 });
+
         for (const [inputTokens, outputTokens] of [
             [2, 1],
             [5, 2],
@@ -1255,6 +1359,7 @@ test('token accounting adds each step once and falls back to input plus output o
                 usage: { inputTokens, outputTokens, ...(withTotal && { totalTokens: inputTokens + outputTokens }) },
             });
         }
+
         assert.equal(f.context.state.progress.tokens, 10);
         await assert.rejects(f.input(), /10-token budget/);
     }
@@ -1291,9 +1396,11 @@ test('stagnation threshold changes apply only to fresh repetition accounting', a
     const active = fixture(() => limits);
     await active.tool();
     limits.stagnantSteps = 1;
+
     for (let index = 0; index < 3; index += 1) {
         await active.tool();
     }
+
     await assert.rejects(active.input(), /3 evidence steps/);
     const next = fixture(() => limits);
     await next.tool();
@@ -1328,9 +1435,11 @@ async function agentFixture(t, { model, tools, scorer, limits, maxSteps = 30 }) 
     const runs = [];
     t.after(async () => {
         const workflows = await storage.getStore('workflows');
+
         try {
             for (const runId of runs) {
                 const deadline = Date.now() + 5_000;
+
                 while (await workflows.getWorkflowRunById({ workflowName: 'agentic-loop', runId })) {
                     assert.ok(Date.now() < deadline, 'agentic-loop snapshot cleanup must settle before storage closes');
                     await delay(10);
@@ -1342,12 +1451,14 @@ async function agentFixture(t, { model, tools, scorer, limits, maxSteps = 30 }) 
     });
     await agent.setObjective('Implement the missing requirement', { threadId: 'progress-thread', maxRuns: 12 });
     const requestContext = new RequestContext([['controller', { sessionId: 'progress-thread' }]]);
+
     return {
         agent,
         memory,
         async run(abortSignal) {
             const runId = randomUUID();
             runs.push(runId);
+
             return agent.generate('Implement the missing requirement', {
                 runId,
                 maxSteps,
@@ -1368,6 +1479,7 @@ test('native progress reminders preserve the request prefix and history through 
             const index = prompts.length;
             prompts.push(structuredClone(prompt));
             assert.ok(index < commands.length, 'the guard must stop before another provider request');
+
             return {
                 content: [
                     {
@@ -1410,14 +1522,17 @@ test('native progress reminders preserve the request prefix and history through 
         apiKey: 'synthetic-fixture',
         fetch: async (_url, init) => {
             requests.push(JSON.parse(init.body));
+
             return new globalThis.Response('data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
         },
     }).responses('gpt-6.1-sol');
+
     for (const [index, prompt] of prompts.entries()) {
         const response = await adapter.doStream({
             prompt,
             providerOptions: { openai: { systemMessageMode: 'developer', store: false } },
         });
+
         await response.stream.cancel();
         assert.deepEqual(
             requests[index].input.slice(0, requests[0].input.length),
@@ -1426,6 +1541,7 @@ test('native progress reminders preserve the request prefix and history through 
         );
         const reminders = prompt.filter((message) => JSON.stringify(message).includes('Execution progress warning'));
         assert.equal(reminders.length, expected[index] ? 1 : 0, `reminders at step ${index}`);
+
         if (expected[index]) {
             assert.equal(prompt.at(-1), reminders[0], 'current warning follows all conversation history');
             assert.equal(reminders[0].role, 'user', 'use the portable runtime-reminder role');
@@ -1434,11 +1550,13 @@ test('native progress reminders preserve the request prefix and history through 
             assert.match(reminders[0].content[0].text, /does not grant permissions/);
         }
     }
+
     const recalled = await memory.recall({
         threadId: 'progress-thread',
         resourceId: 'progress-resource',
         perPage: false,
     });
+
     assert.ok(
         !JSON.stringify(recalled.messages).includes('Execution progress warning'),
         'runtime reminders must not enter stored conversation history',
@@ -1506,18 +1624,22 @@ test('a native live user message renews the step budget and the guard persists t
                 inputSchema: { jsonSchema: { type: 'object', properties: {} } },
                 execute: async () => {
                     executions += 1;
+
                     if (executions === 2) {
                         const sent = agent.sendMessage('Continue with the updated requirements.', {
                             threadId: 'progress-thread',
                             resourceId: 'progress-resource',
                         });
+
                         assert.equal((await sent.accepted).action, 'deliver');
                     }
+
                     return `New evidence ${executions}`;
                 },
             },
         },
     });
+
     agent = fixture.agent;
     const result = await fixture.run();
     assert.equal(calls, 5, 'two calls before the update plus the full renewed three-call allowance');
@@ -1576,6 +1698,7 @@ test('native tool-loop stagnation still pauses a goal with its evaluation limit 
                 inputSchema: { jsonSchema: { type: 'object', properties: {} } },
                 execute: async () => {
                     executions += 1;
+
                     return 'passed';
                 },
             },
@@ -1599,6 +1722,7 @@ test('the native loop pauses rewritten Code Mode batches instead of rereading fo
                 inputSchema: z.object({ path: z.string() }),
                 execute: async () => {
                     executions += 1;
+
                     return 'source.ts\n  1→unchanged source';
                 },
             },
@@ -1641,11 +1765,14 @@ test('the native loop pauses identical oversized Code Mode executions despite fr
     assert.equal(await codeMode.prepare(), true);
     const execute = tool.execute;
     const results = [];
+
     tool.execute = async (...args) => {
         const value = await execute(...args);
         results.push(value);
+
         return value;
     };
+
     let calls = 0;
     // Only model output is scripted; actual Code Mode results, processing and goal persistence remain native.
     const model = new MastraLanguageModelV2Mock({
@@ -1665,11 +1792,13 @@ test('the native loop pauses identical oversized Code Mode executions despite fr
     });
     const { agent, run } = await agentFixture(t, { model, tools: { execute_typescript: tool }, maxSteps: 6 });
     const result = await run();
+
     for (const value of results) {
         assert.equal(value.success, true);
         assert.equal(value.result, 'A'.repeat(12000));
         assert.match(value.resultId, /^[0-9a-f-]{36}$/);
     }
+
     assert.equal(new Set(results.map((value) => value.resultId)).size, results.length);
     assert.equal(results.length, 4);
     assert.match(result.tripwire?.reason ?? '', /Execution stalled: 3 evidence steps/);
@@ -1692,6 +1821,7 @@ test('zero goal budget survives native evaluation beyond both native defaults an
     const scorer = createScorer({ id: 'unlimited-budget-fixture', description: 'Complete after 51 evaluations.' })
         .generateScore(() => {
             evaluations += 1;
+
             return evaluations === 51 ? 1 : 0;
         })
         .generateReason(() => 'Continue the remaining work.');
@@ -1723,9 +1853,11 @@ test('manual cancellation still stops native execution with all limits disabled'
     const scorer = createScorer({ id: 'cancel-disabled-fixture', description: 'Await user cancellation.' })
         .generateScore(() => {
             evaluations += 1;
+
             if (evaluations === 3) {
                 stop.abort();
             }
+
             // Bound a broken cancellation path without relying on a timeout to prove it stopped.
             return evaluations >= 4 ? 1 : 0;
         })
@@ -1735,6 +1867,7 @@ test('manual cancellation still stops native execution with all limits disabled'
         scorer,
         limits: { maxSteps: 0, maxTokens: 0, stagnantSteps: 0, maxGoalRuns: 0 },
     });
+
     await run(stop.signal);
     assert.equal(evaluations, 3);
     assert.equal((await agent.getObjective({ threadId: 'progress-thread' })).status, 'active');
@@ -1754,9 +1887,11 @@ test('disabled goal budgets require explicit resume and can later be replaced by
     const scorer = createScorer({ id: 'resume-disabled-fixture', description: 'Continue until the fixture pauses.' })
         .generateScore(() => {
             evaluations += 1;
+
             if (evaluations === 2) {
                 limits.maxGoalRuns = 2;
             }
+
             return 0;
         })
         .generateReason(() => 'Continue working.');
@@ -1783,6 +1918,7 @@ test('goal budgets stay fixed while running and use new settings only after expl
         doGenerate: async () => {
             calls += 1;
             limits.maxGoalRuns = 5;
+
             return {
                 content: [{ type: 'text', text: `Incomplete progress report ${calls}` }],
                 finishReason: 'stop',
@@ -1826,6 +1962,7 @@ test('native execution can edit through a process, repeat passing verification, 
         doGenerate: async ({ prompt }) => {
             prompts.push(JSON.stringify(prompt));
             const index = calls++;
+
             return {
                 content:
                     index < commands.length
@@ -1864,6 +2001,7 @@ test('native execution can edit through a process, repeat passing verification, 
                 execute: async ({ command }) => {
                     const result = await sandbox.executeCommand(process.execPath, ['-e', command]);
                     assert.equal(result.success, true, result.stderr);
+
                     return result.stdout || '(no output)';
                 },
             },
@@ -1885,6 +2023,7 @@ test('replays passing checks and paraphrased incomplete answers, then shows the 
         doGenerate: async ({ prompt }) => {
             prompts.push(JSON.stringify(prompt));
             const index = calls++;
+
             return {
                 content:
                     index % 2 === 0
@@ -1929,6 +2068,7 @@ test('replays passing checks and paraphrased incomplete answers, then shows the 
                 },
                 execute: async () => {
                     verifications += 1;
+
                     return 'All checks passed';
                 },
             },

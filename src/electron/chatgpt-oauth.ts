@@ -51,8 +51,10 @@ async function exchange(params: Record<string, string>, signal?: AbortSignal): P
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     const body: unknown = await response.json().catch(() => undefined);
+
     if (!response.ok) {
         const error = z.object({ error: z.string() }).safeParse(body);
+
         if (
             params.grant_type === 'refresh_token' &&
             error.success &&
@@ -60,12 +62,16 @@ async function exchange(params: Record<string, string>, signal?: AbortSignal): P
         ) {
             throw new ChatGptReauthorizationRequired('Sign in to ChatGPT again to renew access.');
         }
+
         throw new Error(`ChatGPT token exchange failed (HTTP ${response.status}).`);
     }
+
     const parsed = tokenResponse.safeParse(body);
+
     if (!parsed.success) {
         throw new Error('ChatGPT returned an invalid token response.');
     }
+
     return parsed.data;
 }
 
@@ -113,32 +119,43 @@ export async function authorizeChatGpt(options: {
     let accepted = false;
     const server = createServer((request, response) => {
         const url = URL.parse(request.url ?? '/', 'http://127.0.0.1');
+
         if (request.method !== 'GET' || url?.pathname !== CALLBACK) {
             respond(response, 404, 'Not found.');
+
             return;
         }
+
         if (accepted || signal.aborted || url.searchParams.get('state') !== state) {
             respond(response, 400, 'This ChatGPT sign-in request is invalid or has expired.');
+
             return;
         }
+
         if (url.searchParams.has('error')) {
             accepted = true;
             respond(response, 400, 'ChatGPT sign-in was not completed. Return to Harness the Power.');
             complete(undefined);
+
             return;
         }
+
         const code = url.searchParams.get('code');
         const returnedClient = url.searchParams.get('client_id');
         const clientId = registration?.clientId ?? returnedClient;
+
         if (!code || !clientId || clientId === REGISTRATION_CLIENT || (returnedClient && returnedClient !== clientId)) {
             respond(response, 400, 'ChatGPT returned an invalid authorization response.');
+
             return;
         }
+
         accepted = true;
         complete({ code, clientId, response });
     });
     const abort = (): void => complete(undefined);
     signal.addEventListener('abort', abort, { once: true });
+
     try {
         signal.throwIfAborted();
         await new Promise<void>((resolve, reject) => {
@@ -146,9 +163,11 @@ export async function authorizeChatGpt(options: {
             server.listen(0, '127.0.0.1', resolve);
         });
         const address = server.address();
+
         if (!address || typeof address === 'string') {
             throw new Error('Could not start the ChatGPT callback listener.');
         }
+
         const redirectUri = `http://127.0.0.1:${address.port}${CALLBACK}`;
         const url = new URL(`${ACCOUNTS}/authorize`);
         url.search = new URLSearchParams({
@@ -163,25 +182,31 @@ export async function authorizeChatGpt(options: {
             code_challenge: createHash('sha256').update(verifier).digest('base64url'),
             code_challenge_method: 'S256',
         }).toString();
+
         if (!registration) {
             url.searchParams.set('agent_name_hint', 'Harness the Power');
         } else {
             url.searchParams.set('prompt', 'consent');
+
             if (registration.tokens?.idToken) {
                 url.searchParams.set('id_token_hint', registration.tokens.idToken);
             }
+
             if (registration.email) {
                 url.searchParams.set('login_hint', registration.email);
             }
         }
+
         signal.throwIfAborted();
         await openBrowser(url.href);
         const result = await callback;
+
         if (!result) {
             throw new Error(
                 signal.aborted ? 'ChatGPT sign-in expired or was canceled.' : 'ChatGPT sign-in was declined.',
             );
         }
+
         try {
             const token = await exchange(
                 {
@@ -193,9 +218,11 @@ export async function authorizeChatGpt(options: {
                 },
                 signal,
             );
+
             if (!token.id_token) {
                 throw new Error('ChatGPT did not return an ID token.');
             }
+
             const { payload } = await jwtVerify(token.id_token, jwks, {
                 issuer: ISSUER,
                 audience: result.clientId,
@@ -204,9 +231,11 @@ export async function authorizeChatGpt(options: {
                 throw new Error('Could not verify the ChatGPT ID token.');
             });
             const subject = payload.sub;
+
             if (!subject || payload.nonce !== nonce || (registration && subject !== registration.subject)) {
                 throw new Error('The ChatGPT sign-in did not match the requested account.');
             }
+
             signal.throwIfAborted();
             await save({
                 clientId: result.clientId,
@@ -217,6 +246,7 @@ export async function authorizeChatGpt(options: {
             respond(result.response, 200, 'ChatGPT sign-in completed. Return to Harness the Power.');
         } catch (error) {
             respond(result.response, 400, 'ChatGPT sign-in failed. Return to Harness the Power for details.');
+
             throw error;
         }
     } finally {
@@ -227,22 +257,27 @@ export async function authorizeChatGpt(options: {
 
 export async function refreshChatGpt(registration: ChatGptRegistration): Promise<Tokens> {
     const previous = registration.tokens;
+
     if (!previous?.refreshToken) {
         throw new ChatGptReauthorizationRequired('Sign in to ChatGPT again to renew access.');
     }
+
     const response = await exchange({
         grant_type: 'refresh_token',
         client_id: registration.clientId,
         refresh_token: previous.refreshToken,
     });
+
     return tokensFrom(response, previous.idToken, previous);
 }
 
 export async function revokeChatGpt(registration: ChatGptRegistration): Promise<boolean> {
     const token = registration.tokens?.refreshToken;
+
     if (!token) {
         return !registration.tokens;
     }
+
     for (const wait of [0, 400, 1_200]) {
         await delay(wait);
         const response = await fetch(`${ACCOUNTS}/oauth/revoke`, {
@@ -252,12 +287,15 @@ export async function revokeChatGpt(registration: ChatGptRegistration): Promise<
             redirect: 'error',
             signal: AbortSignal.timeout(4_000),
         }).catch(() => undefined);
+
         if (response?.ok) {
             return true;
         }
+
         if (response && response.status < 500) {
             break;
         }
     }
+
     return false;
 }

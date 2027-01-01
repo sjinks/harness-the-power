@@ -14,28 +14,37 @@ export function createExternalFileTools(workspacePath: string, grants: () => rea
         if (!isAbsolute(path) || resolve(path) !== path) {
             throw new Error('Use an absolute path without relative segments for an external file.');
         }
+
         const parent = await realpath(dirname(path));
+
         if (join(parent, basename(path)) !== path) {
             throw new Error('Use the canonical external path without symbolic links.');
         }
+
         if (isInside(workspacePath, path)) {
             throw new Error('Use the workspace file tools for paths inside the current workspace.');
         }
+
         const info = await lstat(path).catch((error: unknown) => {
             if (toolId === TOOL.writeExternalFile && (error as NodeJS.ErrnoException).code === 'ENOENT') {
                 return undefined;
             }
+
             throw error;
         });
+
         if (info && !info.isFile()) {
             throw new Error('External file tools require a regular file and do not follow symbolic links.');
         }
+
         if (toolId !== TOOL.readExternalFile) {
             const matching = grants().filter(({ path: root }) => isInside(root, path));
+
             if (matching.length && !matching.some(({ access }) => access === 'write')) {
                 throw new Error('This external folder has a read-only grant.');
             }
         }
+
         return new Workspace({ filesystem: new LocalFilesystem({ basePath: parent }) });
     }
 

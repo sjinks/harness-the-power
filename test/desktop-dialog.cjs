@@ -79,13 +79,16 @@ async function run() {
     const ask = (request) => execute(`fixture.ask(${JSON.stringify(request)})`);
     const waitFor = async (predicate) => {
         const deadline = Date.now() + 3000;
+
         do {
             const state = await read();
             if (predicate(state)) return state;
             await new Promise((resolve) => setTimeout(resolve, 20));
         } while (Date.now() < deadline);
+
         throw new Error('Dialog did not settle: ' + JSON.stringify(await read()));
     };
+
     try {
         await server.listen();
         await window.loadURL(server.resolvedUrls.local[0]);
@@ -94,6 +97,7 @@ async function run() {
         // A hidden window may be inactive under Xvfb, which suppresses native Tab traversal.
         await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
         assert.equal(await execute('document.hasFocus()'), true);
+
         const key = async (key, keyCode, modifiers = 0) => {
             const params = { key, code: key, windowsVirtualKeyCode: keyCode, modifiers };
             await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
@@ -175,6 +179,7 @@ const timeout = setTimeout(() => {
     console.error('Dialog test timed out');
     app.exit(1);
 }, 30000);
+
 run()
     .then(() => app.exit(0))
     .catch((error) => {

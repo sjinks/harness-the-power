@@ -8,6 +8,7 @@ test('mock streaming keeps UTF-16 chunk boundaries when a surrogate pair crosses
     const prompt = [{ role: 'user', content: [{ type: 'text', text: 'xxxxxxxxxxxx😀' }] }];
     const { stream } = await model.doStream({ prompt });
     const deltas = [];
+
     for await (const part of stream) {
         if (part.type === 'text-delta') {
             deltas.push(part.delta);

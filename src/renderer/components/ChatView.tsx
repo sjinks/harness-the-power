@@ -37,16 +37,19 @@ function SessionTitle({
     const [value, setValue] = useState(title);
     // Follows a title renamed elsewhere. Adjusting state while rendering rerenders at once, before anything is shown.
     const [shownTitle, setShownTitle] = useState(title);
+
     if (shownTitle !== title) {
         setShownTitle(title);
         setValue(title);
     }
+
     const input = useRef<HTMLInputElement>(null);
     useEffect(() => {
         if (editing) {
             input.current?.select();
         }
     }, [editing]);
+
     if (editing) {
         return (
             <form
@@ -54,6 +57,7 @@ function SessionTitle({
                 onSubmit={(event) => {
                     event.preventDefault();
                     setEditing(false);
+
                     if (!app.state.sessionActions.has(id) && value.trim() && value.trim() !== title) {
                         void app.renameSession(id, value.trim());
                     }
@@ -77,6 +81,7 @@ function SessionTitle({
             </form>
         );
     }
+
     return (
         <button
             type="button"
@@ -96,6 +101,7 @@ function SessionTitle({
 
 function Welcome({ app, state }: { readonly app: AppController; readonly state: AppState }): React.ReactNode {
     const recent = state.sessions.filter((session) => !session.done).slice(0, 4);
+
     return (
         <div className="htp-welcome">
             <div className="htp-welcome__inner">
@@ -171,6 +177,7 @@ function SessionPane({
     const action = state.sessionActions.get(session.id);
     const [openingMessage] = useState(() => {
         const content = app.openingPrompt(session.id);
+
         return content ? pendingUserMessage('pending-opening', content) : undefined;
     });
     const transcriptView =
@@ -181,11 +188,13 @@ function SessionPane({
 
     useEffect(() => {
         void connection.open();
+
         return (): void => connection.close();
     }, [connection]);
 
     useEffect(() => {
         const scope = contextScope(session.workspacePath, session.id);
+
         if (
             view.status === 'live' &&
             !action &&
@@ -193,11 +202,14 @@ function SessionPane({
             !app.state.composerSubmissions.has(scope)
         ) {
             const opening = app.takeOpeningPrompt(session.id);
+
             if (opening) {
                 const request = beginComposerSubmission(app, scope);
+
                 if (!request) {
                     return;
                 }
+
                 const { content, draft } = opening;
                 const prompt = draft?.text;
                 const context = draft?.context;
@@ -206,9 +218,11 @@ function SessionPane({
                     .send(content, openingMessage, undefined, undefined, disabledTools, context?.images)
                     .then(() => {
                         setPromptDraft(app, scope, (current) => (current === prompt ? '' : current));
+
                         if (app.state.contextDrafts.get(scope) === context) {
                             setContextDraft(app, scope);
                         }
+
                         if (disabledTools && app.state.toolDrafts.get(scope) === disabledTools) {
                             setToolDraft(app, scope);
                         }
@@ -233,9 +247,12 @@ function SessionPane({
             ) {
                 return;
             }
+
             connection.abort().catch((error: unknown) => app.fail(error, 'Stopping the agent'));
         };
+
         window.addEventListener('keydown', onKeyDown);
+
         return (): void => window.removeEventListener('keydown', onKeyDown);
     }, [connection, app, session.id]);
 
@@ -243,6 +260,7 @@ function SessionPane({
     const stop = currentRunStop(view.runStatus);
     const running =
         view.running || view.submitting || view.continuing === true || (session.status === 'running' && !stop);
+
     async function copySessionId(): Promise<void> {
         try {
             await (window.htp ? window.htp.copyText(session.id) : navigator.clipboard.writeText(session.id));
@@ -251,6 +269,7 @@ function SessionPane({
             app.fail(error, 'Copying the session ID');
         }
     }
+
     return (
         <div className="htp-chat" ref={pane}>
             <header className="htp-chat__header">
@@ -309,6 +328,7 @@ function SessionPane({
 export function ChatView({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     const session = state.sessions.find((candidate) => candidate.id === state.activeSessionId);
+
     if (session?.workspacePath && !state.workspaces.some((workspace) => workspace.path === session.workspacePath)) {
         return (
             <div className="htp-welcome">
@@ -326,6 +346,7 @@ export function ChatView({ app }: { readonly app: AppController }): React.ReactN
             </div>
         );
     }
+
     return session ? (
         <SessionPane key={session.id} app={app} state={state} session={session} />
     ) : (

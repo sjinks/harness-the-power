@@ -80,6 +80,7 @@ function parseBody(text: string): unknown {
     if (!text) {
         return undefined;
     }
+
     try {
         return JSON.parse(text);
     } catch {
@@ -89,13 +90,16 @@ function parseBody(text: string): unknown {
 
 async function parseJson<T>(response: Response): Promise<T> {
     const parsed = parseBody(await response.text());
+
     if (!response.ok) {
         const message =
             parsed && typeof parsed === 'object' && typeof (parsed as { error?: unknown }).error === 'string'
                 ? (parsed as { error: string }).error
                 : `${response.status} ${response.statusText}`;
+
         throw new ApiError(message, response.status);
     }
+
     return parsed as T;
 }
 
@@ -103,19 +107,25 @@ async function pump(body: ReadableStream<Uint8Array>, onEvent: (event: RuntimeEv
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+
     for (;;) {
         const { value, done } = await reader.read();
+
         if (done) {
             return;
         }
+
         buffer += decoder.decode(value, { stream: true });
         let index: number;
+
         while ((index = buffer.indexOf('\n')) >= 0) {
             const line = buffer.slice(0, index).trim();
             buffer = buffer.slice(index + 1);
+
             if (!line.startsWith('data:')) {
                 continue;
             }
+
             try {
                 onEvent(JSON.parse(line.slice(5).trim()) as RuntimeEvent);
             } catch {
@@ -127,12 +137,15 @@ async function pump(body: ReadableStream<Uint8Array>, onEvent: (event: RuntimeEv
 
 function query(params: Record<string, string | boolean | undefined>): string {
     const search = new URLSearchParams();
+
     for (const [key, value] of Object.entries(params)) {
         if (value !== undefined && value !== '') {
             search.set(key, String(value));
         }
     }
+
     const text = search.toString();
+
     return text ? `?${text}` : '';
 }
 
@@ -160,6 +173,7 @@ export class Api {
             body: body === undefined ? undefined : JSON.stringify(body),
             signal,
         });
+
         return parseJson<T>(response);
     }
 
@@ -611,15 +625,19 @@ export class Api {
                 if (closed()) {
                     return;
                 }
+
                 controller = new AbortController();
+
                 try {
                     const response = await fetch(`${this.serverUrl}/htp/events`, {
                         headers: this.#headers,
                         signal: controller.signal,
                     });
+
                     if (!response.ok || !response.body) {
                         throw new Error(`Event stream failed: ${response.status}`);
                     }
+
                     retryDelay = 500;
                     onStatus?.(true);
                     await pump(response.body, onEvent);
@@ -627,9 +645,11 @@ export class Api {
                     if (closed() || controller.signal.aborted) {
                         return;
                     }
+
                     onStatus?.(false);
                     console.warn('Runtime event stream dropped; reconnecting', error);
                 }
+
                 onStatus?.(false);
                 const delay = retryDelay;
                 await new Promise<void>((resolve) => {
@@ -638,7 +658,9 @@ export class Api {
                 retryDelay = Math.min(retryDelay * 2, 15_000);
             }
         };
+
         void connect();
+
         return () => {
             lifetime.abort();
             controller?.abort();

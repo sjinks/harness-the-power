@@ -47,6 +47,7 @@ function toServer(
         fileExtensions: {},
         disabled: raw.disabled === true,
     };
+
     if (typeof raw.bash === 'string' && process.platform !== 'win32') {
         server.command = 'bash';
         server.args = ['-c', expandVariables(raw.bash, variables)];
@@ -60,24 +61,30 @@ function toServer(
     } else if (!server.disabled) {
         server.error = 'Missing "command"';
     }
+
     for (const [extension, language] of Object.entries(asRecord(raw.fileExtensions))) {
         if (typeof language === 'string') {
             server.fileExtensions[extension.startsWith('.') ? extension : `.${extension}`] = language;
         }
     }
+
     if (server.command && Object.keys(server.fileExtensions).length === 0) {
         server.error ??= 'Missing "fileExtensions"';
     }
+
     if (typeof raw.rootUri === 'string') {
         server.rootUri = raw.rootUri;
     }
+
     if (raw.initializationOptions !== undefined) {
         server.initializationOptions = asRecord(raw.initializationOptions);
     }
+
     if (scope === 'workspace' && !trusted && server.command && !server.disabled) {
         // A language server is a program the folder names; it waits for trust like a workspace MCP server does.
         server.error = WAITING_FOR_TRUST;
     }
+
     return server;
 }
 
@@ -99,22 +106,28 @@ export function loadLspServers(options: {
     const files: { file: string; scope: 'user' | 'workspace' }[] = [
         { file: join(copilotHome, 'lsp-config.json'), scope: 'user' },
     ];
+
     if (dataDir && dataDir !== copilotHome) {
         files.push({ file: join(dataDir, 'lsp-config.json'), scope: 'user' });
     }
+
     if (workspaceRoot) {
         files.push({ file: join(workspaceRoot, '.github', 'lsp.json'), scope: 'workspace' });
         files.push({ file: join(workspaceRoot, '.htp', 'lsp.json'), scope: 'workspace' });
     }
+
     for (const { file, scope } of files) {
         if (!existsSync(file)) {
             continue;
         }
+
         const parsed = parseJsonc(readFileSync(file, 'utf8'));
+
         if (parsed === undefined) {
             errors.push(`${file}: not valid JSON (comments and trailing commas are allowed)`);
             continue;
         }
+
         for (const [name, value] of Object.entries(asRecord(asRecord(parsed).lspServers))) {
             byName.set(
                 name,
@@ -129,6 +142,7 @@ export function loadLspServers(options: {
             );
         }
     }
+
     for (const name of BUILTIN_LSP_SERVERS) {
         if (!byName.has(name)) {
             byName.set(name, {
@@ -141,6 +155,7 @@ export function loadLspServers(options: {
             });
         }
     }
+
     return { servers: [...byName.entries()].map(([name, server]) => ({ ...server, name })), errors };
 }
 
@@ -157,21 +172,27 @@ export function toMastraLspConfig(
     const custom: Record<string, CustomLSPServer> = {};
     const binaryOverrides: Record<string, string> = {};
     const disableServers: string[] = [];
+
     for (const server of servers) {
         const builtin = BUILTIN_LSP_SERVERS.includes(server.name as (typeof BUILTIN_LSP_SERVERS)[number]);
+
         if (server.disabled) {
             if (builtin) {
                 disableServers.push(server.name);
             }
+
             continue;
         }
+
         if (!server.command || server.error) {
             // Nothing to start. A built-in without a command of its own is left to Mastra's own definition.
             continue;
         }
+
         const command = [server.command, ...server.args]
             .map((part) => (/[\s"]/u.test(part) ? JSON.stringify(part) : part))
             .join(' ');
+
         if (
             BUILTIN_LSP_SERVERS.includes(server.name as (typeof BUILTIN_LSP_SERVERS)[number]) &&
             Object.keys(server.fileExtensions).length === 0
@@ -179,11 +200,14 @@ export function toMastraLspConfig(
             binaryOverrides[server.name] = command;
             continue;
         }
+
         // Mastra uses a custom server's first language id for every extension, so declare one server per language id.
         const byLanguage = new Map<string, string[]>();
+
         for (const [extension, language] of Object.entries(server.fileExtensions)) {
             byLanguage.set(language, [...(byLanguage.get(language) ?? []), extension]);
         }
+
         [...byLanguage.entries()].forEach(([language, extensions], index) => {
             const id = index === 0 ? server.name : `${server.name}-${language}`;
             custom[id] = {
@@ -197,6 +221,7 @@ export function toMastraLspConfig(
             };
         });
     }
+
     return { root: workspaceRoot, servers: custom, binaryOverrides, disableServers };
 }
 
@@ -210,6 +235,7 @@ const BUILTIN_BINARIES: Partial<Record<string, string[]>> = {
 
 function findExecutable(names: string[], searchDirs: string[]): boolean {
     const directories = [...searchDirs, ...(process.env.PATH ?? '').split(process.platform === 'win32' ? ';' : ':')];
+
     return names.some((name) =>
         directories.some(
             (dir) => dir.length > 0 && existsSync(join(dir, process.platform === 'win32' ? `${name}.cmd` : name)),
@@ -229,13 +255,16 @@ export function isLspServerAvailable(
     if (server.disabled || server.error) {
         return false;
     }
+
     const searchDirs = [
         join(appRoot, 'node_modules', '.bin'),
         ...(workspaceRoot ? [join(workspaceRoot, 'node_modules', '.bin')] : []),
     ];
     const names = BUILTIN_BINARIES[server.name];
+
     if (names && Object.keys(server.fileExtensions).length === 0) {
         return findExecutable(names, searchDirs);
     }
+
     return server.command ? findExecutable([basename(server.command)], searchDirs) : false;
 }

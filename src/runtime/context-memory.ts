@@ -13,6 +13,7 @@ export class ContextMemory extends Memory {
             const messages = context.messages;
             const messageTokens = messages.length ? this.#counter.countMessages(messages) : 0;
             const retained = context.continuationMessage ? [...messages, context.continuationMessage] : messages;
+
             return {
                 messageTokens,
                 observationTokens: context.omRecord?.observationTokenCount ?? 0,

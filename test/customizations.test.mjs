@@ -74,6 +74,7 @@ describe('front matter', () => {
         const parsed = parseFrontmatter(
             '---\nname: deploy\ntools: [read, search]\nmodel: gpt-4\nuser-invocable: false\n---\n# Body\n',
         );
+
         assert.deepEqual(parsed.data, {
             name: 'deploy',
             tools: ['read', 'search'],
@@ -157,6 +158,7 @@ describe('instruction files', () => {
     const byName = (set, name) => {
         const found = set.files.find((file) => file.name === name);
         assert.ok(found, `instruction file "${name}" was found; got ${set.files.map((file) => file.name).join(', ')}`);
+
         return found;
     };
 
@@ -262,6 +264,7 @@ describe('instruction files', () => {
         const rootFiles = set.files.filter(
             (file) => file.relativePath === 'AGENTS.md' || file.relativePath === 'CLAUDE.md',
         );
+
         assert.deepEqual(
             rootFiles.map((file) => file.relativePath),
             ['AGENTS.md'],
@@ -352,6 +355,7 @@ describe('skills', () => {
     const byName = (skills, name) => {
         const found = skills.find((entry) => entry.name === name);
         assert.ok(found, `skill "${name}" was found; got ${skills.map((entry) => entry.name).join(', ')}`);
+
         return found;
     };
 
@@ -425,9 +429,11 @@ describe('skills', () => {
 
     it('lists a skill once however many folders link to it', () => {
         write(home, '.copilot/skills/greet/SKILL.md', skill('greet', 'Say hello.\n'));
+
         for (const folder of ['.agents', '.claude']) {
             mkdirSync(join(workspace, folder, 'skills'), { recursive: true });
         }
+
         // One skill, linked into the workspace twice under two folder names.
         symlinkSync(join(home, '.copilot', 'skills', 'greet'), join(workspace, '.agents', 'skills', 'greet'), 'dir');
         symlinkSync(
@@ -489,6 +495,7 @@ describe('custom agents', () => {
     const byName = (agents, name) => {
         const found = agents.find((entry) => entry.name === name);
         assert.ok(found, `agent "${name}" was found; got ${agents.map((entry) => entry.name).join(', ')}`);
+
         return found;
     };
 
@@ -585,6 +592,7 @@ describe('custom agents', () => {
     it("reads which agents `Agent(type)` may start, and takes the list off the tool's name", () => {
         const file = (tools) =>
             `---\nname: nested\ndescription: Delegates to some agents only\ntools: [${tools}]\n---\nBody\n`;
+
         write(workspace, '.github/agents/nested.agent.md', file("'read', 'Agent(reviewer, verifier)'"));
         const agent = byName(discoverAgents(agentRoots(workspace, copilotHome, home)), 'nested');
         assert.deepEqual(agent.tools, ['read', 'agent']);
@@ -606,12 +614,15 @@ describe('custom agents', () => {
     it('gives an agent every tool when `tools` is absent or a star, and none when it is empty', () => {
         const file = (tools) => {
             const toolsLine = tools === undefined ? '' : `tools: ${tools}\n`;
+
             return `---\nname: scoped\ndescription: Has a scope of tools\n${toolsLine}---\nBody\n`;
         };
         const read = (tools) => {
             write(workspace, '.github/agents/scoped.agent.md', file(tools));
+
             return byName(discoverAgents(agentRoots(workspace, copilotHome, home)), 'scoped');
         };
+
         assert.equal(read(undefined).tools, undefined, 'absent: every tool');
         assert.deepEqual(read("['*']").tools, ['*']);
         // An empty list is not the absence of a list: Copilot disables every tool for it.
@@ -741,6 +752,7 @@ describe('tool references and permissions', () => {
         assert.equal(PLANNING_TOOLS.includes(TOOL.submitPlan), true);
         assert.equal(PLANNING_TOOLS.includes(TOOL.writePlan), true);
         assert.equal(PLANNING_TOOLS.includes(TOOL.view), true);
+
         for (const tool of [
             TOOL.writeFile,
             TOOL.editFile,
@@ -753,6 +765,7 @@ describe('tool references and permissions', () => {
             assert.equal(PLANNING_TOOLS.includes(tool), false, `${tool} is not available in Plan mode`);
             assert.equal(READ_ONLY_TOOLS.includes(tool), false, `${tool} is not available in Ask mode`);
         }
+
         assert.equal(READ_ONLY_TOOLS.includes(TOOL.writePlan), false, 'Ask mode cannot write even a plan');
     });
 

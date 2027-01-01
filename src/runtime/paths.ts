@@ -13,6 +13,7 @@ export interface RuntimePaths {
 
 export function resolvePaths(env: NodeJS.ProcessEnv = process.env): RuntimePaths {
     const home = homedir();
+
     return {
         dataDir: env.HTP_DATA_DIR ?? join(env.XDG_CONFIG_HOME ?? join(home, '.config'), 'harness-the-power'),
         appRoot: env.HTP_APP_ROOT ?? process.cwd(),

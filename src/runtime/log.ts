@@ -16,15 +16,19 @@ export interface Logger {
 
 function safeStringify(value: unknown): string {
     const seen = new WeakSet<object>();
+
     try {
         return JSON.stringify(value, (_key, item: unknown) => {
             if (typeof item !== 'object' || item === null) {
                 return item instanceof Error ? { name: item.name, message: item.message } : item;
             }
+
             if (seen.has(item)) {
                 return '[Circular]';
             }
+
             seen.add(item);
+
             return item;
         });
     } catch {
@@ -36,10 +40,13 @@ function write(level: LogLevel, scope: string, message: string, details: Record<
     if (ORDER[level] < ORDER[minimumLevel]) {
         return;
     }
+
     const line = [`[${new Date().toISOString()}] ${level.toUpperCase().padEnd(5)} ${scope} ${message}`];
+
     if (Object.keys(details).length > 0) {
         line.push(safeStringify(details));
     }
+
     sink(`${line.join(' ')}\n`);
 }
 

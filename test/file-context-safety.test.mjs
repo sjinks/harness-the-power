@@ -18,6 +18,7 @@ async function fixture(t) {
     await fs.mkdir(outside);
     await fs.writeFile(join(root, 'nested/b.txt'), 'workspace content');
     await fs.writeFile(join(outside, 'b.txt'), 'private outside content');
+
     return { home, root, outside };
 }
 
@@ -35,6 +36,7 @@ function intercept(t, method, replacement) {
 test('unsupported platforms reject collection explicitly without a path-based fallback', async (t) => {
     const { root } = await fixture(t);
     const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+
     try {
         Object.defineProperty(process, 'platform', { value: 'darwin' });
         await assert.rejects(collectFileContext(root, [root]), /requires Linux with \/proc mounted/);
@@ -49,12 +51,14 @@ test('an unavailable descriptor filesystem reports the prerequisite and closes t
     intercept(t, 'open', async (open, ...args) => {
         const handle = await open(...args);
         handles.push(handle);
+
         return handle;
     });
     intercept(t, 'lstat', async (lstat, path, ...args) => {
         if (path.startsWith('/proc/self/fd/')) {
             throw Object.assign(new Error('Fixture proc unavailable'), { code: 'ENOENT' });
         }
+
         return lstat(path, ...args);
     });
     await assert.rejects(collectFileContext(root, [root]), /accessible \/proc descriptor filesystem/);
@@ -80,6 +84,7 @@ for (const selection of ['file', 'folder']) {
                 await fs.rename(join(root, 'nested'), join(root, 'original'));
                 await fs.symlink(outside, join(root, 'nested'));
             }
+
             return open(path, ...options);
         });
         const path = selection === 'file' ? join(root, 'nested/b.txt') : join(root, 'nested');
@@ -94,9 +99,11 @@ test('directory enumeration remains anchored after the directory name is replace
     let nestedDescriptor;
     intercept(t, 'open', async (open, path, ...options) => {
         const handle = await open(path, ...options);
+
         if (path.endsWith('/nested')) {
             nestedDescriptor = `/proc/self/fd/${handle.fd}`;
         }
+
         return handle;
     });
     let replaced = false;
@@ -106,6 +113,7 @@ test('directory enumeration remains anchored after the directory name is replace
             await fs.rename(join(root, 'nested'), join(root, 'original'));
             await fs.symlink(outside, join(root, 'nested'));
         }
+
         return opendir(path, ...options);
     });
     const snapshot = await collectFileContext(root, [join(root, 'nested')]);
@@ -121,8 +129,10 @@ test('a leaf replaced by a symlink at open fails without reading its target and 
             await fs.rm(join(root, 'nested/b.txt'));
             await fs.symlink(join(outside, 'b.txt'), join(root, 'nested/b.txt'));
         }
+
         const handle = await open(path, ...options);
         handles.push(handle);
+
         return handle;
     });
     await assert.rejects(collectFileContext(root, [join(root, 'nested/b.txt')]), { code: 'ELOOP' });
@@ -166,9 +176,11 @@ for (const boundary of ['count', 'bytes']) {
         await fs.rm(join(root, 'nested'), { recursive: true });
         const count = boundary === 'count' ? 100 : 4;
         const size = boundary === 'count' ? 1 : 256 * 1024;
+
         for (let index = 0; index < count; index++) {
             await fs.writeFile(join(root, `a-${String(index).padStart(3, '0')}.txt`), 'x'.repeat(size));
         }
+
         await fs.writeFile(join(root, 'y-binary'), Buffer.from([0, 1]));
         await fs.writeFile(join(root, 'z-invalid'), Buffer.from([0xff]));
         const snapshot = await collectFileContext(root, [root]);

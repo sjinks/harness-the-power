@@ -83,6 +83,7 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
                 if (cancelled || dirtyRef.current) {
                     return;
                 }
+
                 setFile(loaded);
                 setContent(loaded.content);
                 setSavedContent(loaded.content);
@@ -94,6 +95,7 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
                     setFile(null);
                 }
             });
+
         return (): void => {
             cancelled = true;
         };
@@ -105,16 +107,20 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
         if (!dirty) {
             return undefined;
         }
+
         const warn = (event: BeforeUnloadEvent): void => event.preventDefault();
         window.addEventListener('beforeunload', warn);
+
         return (): void => window.removeEventListener('beforeunload', warn);
     }, [dirty]);
 
     const save = async (): Promise<void> => {
         const text = editor.current?.getValue() ?? content;
+
         if (app.state.activeTabId !== tab.id || savedContent === null || text === savedContent) {
             return;
         }
+
         try {
             if (await app.saveFile(tab.id, text)) {
                 setSavedContent(text);
@@ -132,6 +138,7 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
             if (!event.defaultPrevented && !app.state.dialogs.length && app.state.activeTabId === tab.id) {
                 event.preventDefault();
                 event.stopPropagation();
+
                 if (!event.repeat) {
                     void save();
                 }
@@ -152,9 +159,11 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
             </div>
         );
     }
+
     if (!file) {
         return <div className="htp-empty htp-text-muted">Loading…</div>;
     }
+
     if (file.encoding !== 'utf8') {
         return (
             <div className="htp-empty">
@@ -163,6 +172,7 @@ function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: E
             </div>
         );
     }
+
     return (
         <div className="htp-file">
             <div className="htp-file__path" title={path}>
@@ -216,6 +226,7 @@ function TabContent({
     if (tab.kind === 'browser') {
         return <BrowserView id={tab.id} active={active} />;
     }
+
     if (tab.kind === 'terminal') {
         return (
             <TerminalErrorBoundary>
@@ -225,11 +236,14 @@ function TabContent({
             </TerminalErrorBoundary>
         );
     }
+
     if (tab.kind === 'file') {
         return tab.path ? <FileEditor app={app} tab={tab} /> : null;
     }
+
     if (tab.kind === 'diff') {
         const diff = tab.diff ?? { original: '', modified: '', originalTitle: '', modifiedTitle: '' };
+
         return (
             <div className="htp-file">
                 <div className="htp-file__path">
@@ -248,6 +262,7 @@ function TabContent({
             </div>
         );
     }
+
     if (tab.kind === 'plan') {
         return (
             <div className="htp-file htp-file--document">
@@ -260,15 +275,19 @@ function TabContent({
             </div>
         );
     }
+
     if (tab.kind === 'customizations') {
         return <CustomizationsView app={app} />;
     }
+
     if (tab.kind === 'automations') {
         return <AutomationsView app={app} />;
     }
+
     if (tab.kind === 'memories') {
         return <MemoriesView app={app} />;
     }
+
     return <SettingsView app={app} />;
 }
 
@@ -276,6 +295,7 @@ function TabContent({
 function TabBar({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     const session = state.sessions.find((candidate) => candidate.id === state.activeSessionId);
+
     return (
         <div className="htp-tabs" role="tablist" aria-label="Open editors">
             <button
@@ -371,8 +391,10 @@ export function EditorArea({ app }: { readonly app: AppController }): React.Reac
             if (event.defaultPrevented || !window.htp || app.state.dialogs.length > 0) {
                 return;
             }
+
             event.preventDefault();
             event.stopPropagation();
+
             if (!event.repeat) {
                 app.toggleTerminal();
             }
@@ -387,9 +409,11 @@ export function EditorArea({ app }: { readonly app: AppController }): React.Reac
             (event.key === 'PageUp' || event.key === 'PageDown'),
         (event) => {
             const { tabs, activeTabId, dialogs } = app.state;
+
             if (event.defaultPrevented || dialogs.length || tabs.length === 0) {
                 return;
             }
+
             event.preventDefault();
             event.stopPropagation();
             const tabIds = [undefined, ...tabs.map((tab) => tab.id)];
@@ -399,6 +423,7 @@ export function EditorArea({ app }: { readonly app: AppController }): React.Reac
             app.activateTab(tabIds[next]);
         },
     );
+
     return (
         <main className="htp-main">
             <TabBar app={app} />

@@ -18,9 +18,11 @@ async function drain(): Promise<void> {
     const next = async () =>
         (await primary.execute(`SELECT threadId, resourceId FROM "${queueTable}" LIMIT 1`)).rows.at(0);
     let thread = await next();
+
     if (!thread) {
         return;
     }
+
     // Build the index off the runtime thread, including when upgrading a large existing database.
     await telemetry.execute('PRAGMA synchronous = FULL');
     await telemetry.execute(
@@ -32,11 +34,14 @@ async function drain(): Promise<void> {
         PRIMARY KEY (traceId, spanId)
     ) WITHOUT ROWID`);
     const batch = `SELECT traceId, spanId FROM "${WORKLIST}" ORDER BY traceId, spanId LIMIT ${batchSize}`;
+
     while (thread) {
         const { threadId, resourceId } = thread;
+
         if (typeof threadId !== 'string' || typeof resourceId !== 'string') {
             throw new Error('Invalid queued telemetry deletion.');
         }
+
         // Persist descendants before deleting any parents. A restart can finish a partially removed tree.
         await telemetry.execute({
             sql: `WITH RECURSIVE branch(traceId, spanId) AS (
@@ -48,6 +53,7 @@ async function drain(): Promise<void> {
             INSERT OR IGNORE INTO "${WORKLIST}" SELECT traceId, spanId FROM branch`,
             args: [threadId, resourceId],
         });
+
         for (;;) {
             const [, removed] = await telemetry.batch(
                 [
@@ -56,13 +62,16 @@ async function drain(): Promise<void> {
                 ],
                 'write',
             );
+
             // Keep the worklist DELETE free of RETURNING: libSQL reports zero rowsAffected for row-producing statements.
             if (removed.rowsAffected < batchSize) {
                 break;
             }
+
             // Give other telemetry writers a chance to acquire the lock between batches.
             await delay(10);
         }
+
         await primary.execute({
             sql: `DELETE FROM "${queueTable}" WHERE threadId = ? AND resourceId = ?`,
             args: [threadId, resourceId],

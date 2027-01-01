@@ -35,9 +35,11 @@ async function fixture(
         subscribe: async (options) => {
             subscription = options;
             onSubscribe(options);
+
             if (initialDisplayTasks !== undefined) {
                 options.onEvent(displayEvent(initialDisplayTasks));
             }
+
             return { unsubscribe() {} };
         },
     };
@@ -57,8 +59,10 @@ async function fixture(
             assert.fail(error);
         },
     });
+
     t.after(() => connection.close());
     await connection.open();
+
     return {
         connection,
         event: (event) => subscription.onEvent(event),
@@ -73,6 +77,7 @@ function waitForTasks(connection, expected) {
     if (connection.view.state.tasks === expected) {
         return Promise.resolve();
     }
+
     return new Promise((resolve) => {
         const unsubscribe = connection.view.subscribe(() => {
             if (connection.view.state.tasks === expected) {
@@ -134,9 +139,11 @@ for (const [change, tasks] of [
                 // Persistence changes after the first read, while neither task_updated
                 // nor agent_end can reach the not-yet-subscribed connection.
                 persistedTasks = tasks;
+
                 return { tasks: snapshotTasks };
             },
         });
+
         assert.deepEqual(connection.view.state.tasks, tasks);
         assert.equal(connection.view.state.status, 'live');
     });
@@ -147,8 +154,10 @@ test('the post-subscription reload preserves newer streamed task updates', async
     let readState = async () => {
         readState = async () => {
             emit({ type: 'task_updated', tasks: completedTasks });
+
             return { tasks: initialTasks };
         };
+
         return { tasks: initialTasks };
     };
     const { connection } = await fixture(t, {
@@ -157,6 +166,7 @@ test('the post-subscription reload preserves newer streamed task updates', async
             emit = onEvent;
         },
     });
+
     assert.deepEqual(connection.view.state.tasks, completedTasks);
 });
 
@@ -165,11 +175,13 @@ for (const trigger of ['agent_end', 'reconnect']) {
         const fixtureState = await fixture(t, { initialDisplayTasks: initialTasks });
         fixtureState.state(async () => ({ tasks: completedTasks }));
         const restored = waitForTasks(fixtureState.connection, completedTasks);
+
         if (trigger === 'reconnect') {
             fixtureState.reconnect();
         } else {
             fixtureState.event({ type: trigger });
         }
+
         // Mastra emits a synthetic display frame immediately after agent_end, even
         // when the task mirror has not changed. Frames are deserialized copies.
         fixtureState.event(displayEvent(initialTasks));
@@ -191,6 +203,7 @@ test('an older snapshot cannot overwrite task events received during reload', { 
             reloaded.resolve();
         }
     });
+
     t.after(unsubscribe);
     event({ type: 'agent_end' });
     event({ type: 'task_updated', tasks: completedTasks });

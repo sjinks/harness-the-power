@@ -27,6 +27,7 @@ test('final dispatch rejection settles the real workspace run journal without we
             await runtime?.shutdown();
         } finally {
             await rm(directory, { recursive: true, force: true });
+
             for (const [key, value] of Object.entries(previous)) {
                 if (value === undefined) {
                     delete process.env[key];
@@ -40,6 +41,7 @@ test('final dispatch rejection settles the real workspace run journal without we
     const originalFetch = globalThis.fetch;
     t.mock.method(globalThis, 'fetch', (url, init) => {
         const hostname = new URL(typeof url === 'string' || url instanceof URL ? url : url.url).hostname;
+
         return hostname === '127.0.0.1' || hostname === 'localhost'
             ? originalFetch(url, init)
             : Promise.resolve(globalThis.Response.json({ providers: {} }));
@@ -68,15 +70,19 @@ test('final dispatch rejection settles the real workspace run journal without we
             const queued = scenario.startsWith('queued');
             const live = scenario === 'rejection during live run' || scenario === 'queued rejection while running';
             const existing = live || queued || scenario === 'rejection after no-op begin';
+
             if (existing) {
                 await journal.begin(session);
+
                 if (scenario === 'queued rejection while suspended') {
                     journal.event(session, { type: 'agent_end', reason: 'suspended' });
                 }
+
                 if (live) {
                     t.mock.method(session.run, 'isRunning', () => true);
                 }
             }
+
             const originalStatus = await journal.read(session);
             let began;
             let guardCalls = 0;
@@ -90,9 +96,11 @@ test('final dispatch rejection settles the real workspace run journal without we
             t.mock.method(RunStatusJournal.prototype, 'begin', async function (...args) {
                 const reserved = await begin.apply(this, args);
                 began = await journal.read(session);
+
                 if (scenario === 'cancellation after begin') {
                     manager.abortRouting(created.id);
                 }
+
                 return reserved;
             });
             const rejection = new Error('Fixture authorization changed');
@@ -109,6 +117,7 @@ test('final dispatch rejection settles the real workspace run journal without we
                                 scenario === 'queued rejection while suspended' ? 'suspended' : 'running',
                                 'the guard observes the existing lifecycle or the durable reservation',
                             );
+
                             throw rejection;
                         },
                     },
@@ -124,6 +133,7 @@ test('final dispatch rejection settles the real workspace run journal without we
             assert.equal(manager.dispatchGeneration(session), 0);
             assert.equal(guardCalls, scenario === 'cancellation after begin' ? 0 : 1);
             const status = await manager.runStatus(workspace, created.id);
+
             if (existing) {
                 assert.deepEqual(
                     status,
@@ -131,8 +141,10 @@ test('final dispatch rejection settles the real workspace run journal without we
                     'a rejected turn must preserve a lifecycle it did not reserve',
                 );
                 assert.equal(began === undefined, queued, 'queued dispatch must skip begin entirely');
+
                 return;
             }
+
             assert.equal(status.current.id, began.current.id);
             assert.equal(status.current.state, 'stopped');
             const cancelled = scenario === 'cancellation after begin';
@@ -194,6 +206,7 @@ async function fixture(t) {
         suspensions: { hasPending: () => false },
         subscribe: (listener) => {
             listeners.add(listener);
+
             return () => listeners.delete(listener);
         },
         emit: (event) => {
@@ -237,6 +250,7 @@ async function fixture(t) {
         })
     ).result;
     f.dir = dir;
+
     return f;
 }
 
@@ -247,11 +261,14 @@ for (const pause of ['approval', 'suspension', 'durable suspension']) {
             let paused = true;
             f.session.approval.isArmed = () => paused && pause === 'approval';
             f.session.suspensions.hasPending = () => paused && pause === 'suspension';
+
             f.workspaces.runStatus = async () => {
                 let state = 'complete';
+
                 if (paused) {
                     state = pause === 'durable suspension' ? 'suspended' : 'running';
                 }
+
                 return {
                     current: { id: 'run', state },
                     stops: [],
@@ -288,11 +305,14 @@ test('a later local run cannot be attached to a task whose terminal status read 
     const f = await fixture(t);
     const started = Promise.withResolvers();
     const release = Promise.withResolvers();
+
     f.workspaces.runStatus = async () => {
         started.resolve();
         await release.promise;
+
         return { current: { id: 'new-run', state: 'suspended' }, stops: [] };
     };
+
     f.session.emit({ type: 'agent_end', reason: 'complete' });
     await started.promise;
     f.session.emit({ type: 'agent_start' });
@@ -368,12 +388,16 @@ for (const variant of ['omitted retryability', 'nested terminal retryability', '
         const f = await fixture(t);
         const started = Promise.withResolvers();
         const release = Promise.withResolvers();
+
         f.workspaces.runStatus = async () => {
             started.resolve();
             await release.promise;
+
             return { current: { id: 'private-run', state: 'suspended' }, stops: [] };
         };
+
         let error = new Error('Fixture terminal error');
+
         if (variant === 'nested terminal retryability') {
             error = new Error('Outer error', {
                 cause: Object.assign(new Error('Inner error'), { isRetryable: false }),
@@ -382,6 +406,7 @@ for (const variant of ['omitted retryability', 'nested terminal retryability', '
         } else if (variant === 'cyclic error cause') {
             error.cause = error;
         }
+
         f.session.emit({ type: 'error', error });
         await started.promise;
         f.session.emit({ type: 'agent_start' });
@@ -433,19 +458,24 @@ for (const { name, event } of continuationEvents) {
             f.session.run.getRunId = () => 'original-native-run';
             f.session.emit({ type: 'agent_start' });
             let firstRead = true;
+
             f.workspaces.runStatus = async () => {
                 if (firstRead) {
                     firstRead = false;
                     started.resolve();
                     await release.promise;
                     let state = 'complete';
+
                     if (reconciledState === 'continuing') {
                         state = event.type === 'agent_end' ? 'suspended' : 'running';
                     }
+
                     return { current: { id: 'run', state }, stops: [] };
                 }
+
                 return { current: { id: 'run', state: 'complete' }, stops: [] };
             };
+
             f.session.emit({ type: 'message_start', message: { id: 'earlier-answer', role: 'assistant' } });
             f.session.emit({
                 type: 'message_update',
@@ -454,11 +484,13 @@ for (const { name, event } of continuationEvents) {
             });
             f.session.emit(event);
             await started.promise;
+
             try {
                 // Mastra emits agent_start again when resuming the same suspended run.
                 if (event.type === 'agent_end') {
                     f.session.emit({ type: 'agent_start' });
                 }
+
                 f.session.emit({ type: 'message_start', message: { id: 'final-answer', role: 'assistant' } });
                 f.session.emit({
                     type: 'message_update',
@@ -474,6 +506,7 @@ for (const { name, event } of continuationEvents) {
             } finally {
                 release.resolve();
             }
+
             const saved = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
             assert.equal(saved.status.state, 'completed');
             assert.equal(saved.artifacts[0].parts[0].text, 'Original task finished during reconciliation');
@@ -504,6 +537,7 @@ for (const { name, event } of continuationEvents) {
             } else if (identity === 'null') {
                 nativeRunId = null;
             }
+
             f.session.emit({ type: 'agent_start' });
             f.session.emit({ type: 'message_start', message: { id: 'resumed-answer', role: 'assistant' } });
             f.session.emit({
@@ -517,6 +551,7 @@ for (const { name, event } of continuationEvents) {
             const saved = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
             const row = (await f.db.execute('SELECT value FROM a2a_tasks')).rows[0];
             const persisted = JSON.parse(row.value);
+
             if (identity === 'same') {
                 assert.equal(saved.status.state, 'completed');
                 assert.equal(saved.artifacts[0].parts[0].text, 'Resumed output');
@@ -536,13 +571,17 @@ for (const { name, event } of continuationEvents) {
         f.session.run.isRunning = () => true;
         f.session.run.getRunId = () => 'original-native-run';
         f.session.emit({ type: 'agent_start' });
+
         f.workspaces.runStatus = async () => {
             started.resolve();
             await release.promise;
+
             return { current: { id: 'private-run', state: 'complete' }, stops: [] };
         };
+
         f.session.emit(event);
         await started.promise;
+
         try {
             f.session.run.getRunId = () => 'private-native-run';
             f.session.emit({ type: 'agent_start' });
@@ -556,6 +595,7 @@ for (const { name, event } of continuationEvents) {
         } finally {
             release.resolve();
         }
+
         const saved = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
         assert.equal(saved.status.state, 'failed');
         assert.match(saved.status.message.parts[0].text, /new local run/u);
@@ -571,15 +611,19 @@ test('terminal errors do not collect later same-generation output during reconci
     const started = Promise.withResolvers();
     const release = Promise.withResolvers();
     f.session.run.isRunning = () => true;
+
     f.workspaces.runStatus = async () => {
         started.resolve();
         await release.promise;
+
         return { current: { id: 'run', state: 'complete' }, stops: [] };
     };
+
     f.session.emit({ type: 'message_start', message: { id: 'answer', role: 'assistant' } });
     f.session.emit({ type: 'message_update', id: 'answer', event: { type: 'text-delta', delta: 'Confirmed answer' } });
     f.session.emit({ type: 'error', retryable: false, error: 'Terminal fixture error' });
     await started.promise;
+
     try {
         f.session.emit({ type: 'message_start', message: { id: 'late-answer', role: 'assistant' } });
         f.session.emit({
@@ -591,6 +635,7 @@ test('terminal errors do not collect later same-generation output during reconci
     } finally {
         release.resolve();
     }
+
     const saved = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
     assert.equal(saved.status.state, 'completed');
     assert.equal(saved.artifacts[0].parts[0].text, 'Confirmed answer');
@@ -598,9 +643,11 @@ test('terminal errors do not collect later same-generation output during reconci
 
 test('unavailable session status fails its task without disabling healthy storage or administration', async (t) => {
     const f = await fixture(t);
+
     f.workspaces.runStatus = async () => {
         throw new Error('Session deleted or unavailable');
     };
+
     f.session.emit({ type: 'agent_end', reason: 'complete' });
     const saved = (await f.rpc('tasks/get', { id: f.accepted.id })).result;
     assert.equal(saved.status.state, 'failed');
@@ -620,6 +667,7 @@ for (const completed of [true, false]) {
             id: 'answer',
             event: { type: 'text-delta', delta: 'Delete this result' },
         });
+
         if (completed) {
             f.session.emit({ type: 'agent_end', reason: 'complete' });
             assert.equal(
@@ -627,6 +675,7 @@ for (const completed of [true, false]) {
                 'Delete this result',
             );
         }
+
         await f.service.sessionDeleted(f.dir, 'internal-session');
         // A late native completion cannot restore the deleted copy.
         f.session.emit({ type: 'agent_end', reason: 'complete' });
@@ -634,6 +683,7 @@ for (const completed of [true, false]) {
         const replay = await f.rpc('message/send', {
             message: { messageId: 'message', role: 'user', parts: [{ kind: 'text', text: 'Original task' }] },
         });
+
         assert.equal(replay.result.id, f.accepted.id);
         assert.equal(replay.result.status.state, 'failed');
         assert.equal(replay.result.artifacts, undefined);
@@ -659,13 +709,16 @@ test('shutdown drains a delayed task after another task write fails, before clos
     ).result;
     const started = Promise.withResolvers();
     const release = Promise.withResolvers();
+
     f.workspaces.runStatus = async (_workspace, sessionId) => {
         if (sessionId === 'second-session') {
             started.resolve();
             await release.promise;
         }
+
         return { current: { id: 'run', state: 'complete' }, stops: [] };
     };
+
     await f.db.execute(`CREATE TRIGGER reject_first BEFORE UPDATE ON a2a_tasks
         WHEN OLD.id = '${f.accepted.id}' BEGIN SELECT RAISE(ABORT, 'Fixture first write failure'); END`);
     f.session.emit({ type: 'agent_end', reason: 'complete' });
@@ -682,11 +735,13 @@ test('shutdown drains a delayed task after another task write fails, before clos
         },
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
+
     try {
         assert.equal(settled, false, 'close must wait for the delayed second task');
     } finally {
         release.resolve();
     }
+
     await assert.rejects(closing, (error) => error instanceof AggregateError && error.errors.length === 2);
     const row = (await f.db.execute({ sql: 'SELECT state FROM a2a_tasks WHERE id = ?', args: [second.id] })).rows[0];
     assert.equal(row.state, 'completed', 'second task persistence must finish before ledger close');
@@ -710,9 +765,11 @@ function slowRequest(service, token) {
         },
     });
     const headers = { 'content-type': 'application/json' };
+
     if (token) {
         headers.authorization = `Bearer ${token}`;
     }
+
     const response = service.handle(
         new Request('http://127.0.0.1:4567/api/a2a/agent', {
             method: 'POST',
@@ -721,6 +778,7 @@ function slowRequest(service, token) {
             duplex: 'half',
         }),
     );
+
     return {
         response,
         finish: (value) => {
@@ -735,6 +793,7 @@ test('saturated slow protocol bodies cannot block local disablement and discover
     const requests = Array.from({ length: 64 }, () => slowRequest(f.service));
     let card;
     let disabledBeforeRelease;
+
     try {
         card = await f.service.handle(new Request('http://127.0.0.1:4567/api/.well-known/agent/agent-card.json'));
         disabledBeforeRelease = await Promise.race([
@@ -745,8 +804,10 @@ test('saturated slow protocol bodies cannot block local disablement and discover
         for (const request of requests) {
             request.finish(requestBody('tasks/get', { id: f.accepted.id }));
         }
+
         await Promise.all(requests.map((request) => request.response));
     }
+
     assert.equal(disabledBeforeRelease, true, 'local disablement must not wait for protocol bodies');
     assert.equal(card.status, 503);
     assert.deepEqual(await card.json(), { error: 'A2A service unavailable' });
@@ -759,6 +820,7 @@ test('caller revocation while a body is arriving is enforced before task reserva
     await f.service.configure({ enabled: true, requireAuthentication: true });
     const request = slowRequest(f.service, caller.token);
     let revokedBeforeRelease;
+
     try {
         revokedBeforeRelease = await Promise.race([
             f.service.revokeCaller(caller.id).then(() => true),
@@ -767,6 +829,7 @@ test('caller revocation while a body is arriving is enforced before task reserva
     } finally {
         request.finish(requestBody('message/send', sendParams()));
     }
+
     const response = await request.response;
     assert.equal(revokedBeforeRelease, true);
     assert.equal(response.status, 401);
@@ -780,14 +843,18 @@ test('revocation during session setup is independent and prevents native send ad
     const started = Promise.withResolvers();
     const release = Promise.withResolvers();
     let dispatched = false;
+
     f.workspaces.createSession = async () => {
         started.resolve();
         await release.promise;
+
         return { id: 'internal-session', workspacePath: f.dir };
     };
+
     f.workspaces.sendMessage = async () => {
         dispatched = true;
     };
+
     const sending = f.service.handle(
         new Request('http://127.0.0.1:4567/api/a2a/agent', {
             method: 'POST',
@@ -795,8 +862,10 @@ test('revocation during session setup is independent and prevents native send ad
             body: requestBody('message/send', sendParams()),
         }),
     );
+
     await started.promise;
     let revokedBeforeRelease;
+
     try {
         revokedBeforeRelease = await Promise.race([
             f.service.revokeCaller(caller.id).then(() => true),
@@ -805,6 +874,7 @@ test('revocation during session setup is independent and prevents native send ad
     } finally {
         release.resolve();
     }
+
     await sending;
     assert.equal(revokedBeforeRelease, true);
     assert.equal(dispatched, false);
@@ -833,6 +903,7 @@ async function fillTerminalHistory(f) {
     await f.db.batch(
         Array.from({ length: 4095 }, (_, index) => {
             const task = { ...base, id: randomUUID(), messageId: `historical-${index}` };
+
             return {
                 sql: 'INSERT INTO a2a_tasks (id, caller_id, agent_id, message_id, state, value) VALUES (?, ?, ?, ?, ?, ?)',
                 args: [task.id, task.callerId, task.agentId, task.messageId, task.state, JSON.stringify(task)],
@@ -869,11 +940,14 @@ test('full terminal-result retention reclaims capacity but archived message IDs 
 
 test('a deletion tombstone prevents a late session association from dispatching or restoring output', async (t) => {
     const f = await fixture(t);
+
     f.workspaces.createSession = async () => {
         // Faithful ordering: session exists, but its A2A association is not persisted yet.
         await f.service.sessionDeleted(f.dir, 'deleted-during-creation');
+
         return { id: 'deleted-during-creation', workspacePath: f.dir };
     };
+
     f.workspaces.sendMessage = async () => assert.fail('a deleted session must not dispatch');
     const sending = await f.rpc('message/send', sendParams());
     assert.equal(sending.error.code, -32003);
@@ -884,6 +958,7 @@ test('a deletion tombstone prevents a late session association from dispatching 
     const row = JSON.parse(
         (await f.db.execute("SELECT value FROM a2a_tasks WHERE message_id = 'new-message'")).rows[0].value,
     );
+
     assert.equal(row.sessionId, null);
     assert.equal(row.output, '');
 });
@@ -941,20 +1016,24 @@ for (const method of ['tasks/get', 'message/send']) {
                 // Capture the real persisted value first so deletion cannot sanitize this snapshot.
                 t.mock.method(A2aLedger.prototype, 'get', async function (id) {
                     const task = await get.call(this, id);
+
                     if (id === f.accepted.id) {
                         fetched.resolve(task);
                         await releaseFetch.promise;
                     }
+
                     return task;
                 });
                 t.mock.method(A2aLedger.prototype, 'redactSession', async function (...args) {
                     deleting.resolve();
                     await releaseDeletion.promise;
+
                     return redactSession.apply(this, args);
                 });
 
                 const reading = f.rpc(method, params);
                 let deletion;
+
                 try {
                     const snapshot = await fetched.promise;
                     assert.equal(snapshot.output, output);
@@ -963,10 +1042,12 @@ for (const method of ['tasks/get', 'message/send']) {
                         () => 'failed',
                     );
                     await deleting.promise;
+
                     if (phase === 'settled') {
                         releaseDeletion.resolve();
                         assert.equal(await deletion, redactionFails ? 'failed' : 'succeeded');
                     }
+
                     releaseFetch.resolve();
                     const response = await reading;
                     assert.equal(response.error.code, -32001);
@@ -977,10 +1058,12 @@ for (const method of ['tasks/get', 'message/send']) {
                     releaseFetch.resolve();
                     releaseDeletion.resolve();
                     await Promise.allSettled([reading, deletion]);
+
                     if (redactionFails) {
                         await f.db.execute('DROP TRIGGER reject_redaction');
                     }
                 }
+
                 assert.equal(await deletion, redactionFails ? 'failed' : 'succeeded');
             });
         }

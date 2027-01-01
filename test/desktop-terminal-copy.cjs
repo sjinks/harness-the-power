@@ -86,6 +86,7 @@ async function run() {
         ],
     });
     const window = new BrowserWindow({ show: false, webPreferences: { backgroundThrottling: false } });
+
     try {
         await server.listen();
         await window.loadURL(`${server.resolvedUrls.local[0]}terminal-copy`);
@@ -99,6 +100,7 @@ async function run() {
         const selected = 'Selected terminal output';
         const select = (enabled, column, length) =>
             window.webContents.executeJavaScript(`window.selectOutput(${enabled}, ${column}, ${length})`);
+
         assert.deepEqual(await select(true, 0, selected.length), { selected, browserWrites: 0, copies: [selected] });
         assert.deepEqual(await select(false, 9, 8), { selected: 'terminal', browserWrites: 0, copies: [selected] });
         assert.deepEqual(await select(true, 18, 6), {

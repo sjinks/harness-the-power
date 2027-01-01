@@ -31,10 +31,13 @@ export function ProviderKeySettings({
     if (!bridge) {
         return 'Open the desktop app to save API keys securely.';
     }
+
     if (status?.available === false) {
         return 'Unlock or enable your system keyring to save API keys here.';
     }
+
     const providers = new Map<string, string>(status?.savedProviders.map((id) => [id, id]));
+
     for (const [id, name] of [
         ['typesafe-ai', 'TypeSafe AI'],
         ['anthropic', 'Anthropic'],
@@ -43,31 +46,38 @@ export function ProviderKeySettings({
     ]) {
         providers.set(id, name);
     }
+
     for (const model of models) {
         if (model.apiKeyProviderName) {
             providers.set(model.provider, model.apiKeyProviderName);
         }
     }
+
     const saved = status?.savedProviders.includes(provider);
     const model = models.find((entry) => entry.provider === provider);
     const configured =
         models.some((entry) => entry.provider === provider && entry.hasApiKey) ||
         classifierModels.some((entry) => entry.id.startsWith(`${provider}/`) && entry.configured);
     let statusLabel = 'No API key';
+
     if (saved) {
         statusLabel = 'Saved securely';
     } else if (configured) {
         statusLabel = 'Using environment or .env';
     }
+
     const providerName = providers.get(provider);
     const update = async (key: string | null): Promise<void> => {
         setBusy(true);
         setError('');
+
         try {
             setStatus(await bridge.providerKeys({ type: 'update', provider, key }));
+
             if (input.current) {
                 input.current.value = '';
             }
+
             if (key === null && !model) {
                 setProvider('');
             }
@@ -77,11 +87,13 @@ export function ProviderKeySettings({
             setBusy(false);
         }
     };
+
     return (
         <form
             className="htp-provider-keys"
             onSubmit={(event) => {
                 event.preventDefault();
+
                 if (input.current) {
                     void update(input.current.value);
                 }
@@ -96,6 +108,7 @@ export function ProviderKeySettings({
                     onChange={(event) => {
                         setProvider(event.target.value);
                         setError('');
+
                         if (input.current) {
                             input.current.value = '';
                         }

@@ -32,13 +32,16 @@ for (const action of ['stop', 'pre-dispatch stop', 'pause', 'clear']) {
                             stops: [],
                         },
                     };
+
                     async function stalled() {
                         entered.resolve();
                         await gate.promise;
+
                         if (outcome === 'failure') {
                             throw persistenceError;
                         }
                     }
+
                     // Replace native execution/storage and unrelated services; run the real manager and journal.
                     const session = {
                         identity: { getResourceId: () => 'workspace' },
@@ -55,18 +58,21 @@ for (const action of ['stop', 'pre-dispatch stop', 'pause', 'clear']) {
                                 if (boundary === 'read') {
                                     await stalled();
                                 }
+
                                 return { resourceId: 'workspace', metadata: structuredClone(metadata) };
                             },
                             updateThread: async ({ metadata: next }) => {
                                 if (boundary === 'write') {
                                     await stalled();
                                 }
+
                                 metadata = structuredClone(next);
                             },
                         }),
                         abort: () => execution.abort(),
                         abortSettled: async () => undefined,
                     };
+
                     strictSettingsFixture(session);
                     const manager = new WorkspaceManager({
                         dataDir: directory,
@@ -74,6 +80,7 @@ for (const action of ['stop', 'pre-dispatch stop', 'pause', 'clear']) {
                         mcp: { onToolsChanged: () => () => undefined },
                         log: { warn() {} },
                     });
+
                     t.after(async () => {
                         gate.resolve();
                         await manager.shutdown();
@@ -88,6 +95,7 @@ for (const action of ['stop', 'pre-dispatch stop', 'pause', 'clear']) {
                                 getObjective: async () => goal,
                                 updateObjectiveOptions: async ({ status }) => {
                                     goal = { ...goal, status };
+
                                     return goal;
                                 },
                                 clearObjective: async () => {
@@ -105,13 +113,16 @@ for (const action of ['stop', 'pre-dispatch stop', 'pause', 'clear']) {
                     const result = request.then(
                         (value) => {
                             settled = true;
+
                             return { value };
                         },
                         (error) => {
                             settled = true;
+
                             return { error };
                         },
                     );
+
                     try {
                         await entered.promise;
                         assert.equal(
@@ -123,7 +134,9 @@ for (const action of ['stop', 'pre-dispatch stop', 'pause', 'clear']) {
                     } finally {
                         gate.resolve();
                     }
+
                     const completed = await result;
+
                     if (outcome === 'failure') {
                         assert.strictEqual(completed.error, persistenceError);
                     } else {
@@ -136,6 +149,7 @@ for (const action of ['stop', 'pre-dispatch stop', 'pause', 'clear']) {
                             stop: 'The user cancelled the run.',
                             'pre-dispatch stop': 'The user cancelled the run.',
                         };
+
                         assert.equal(stop.reason, reasons[action]);
                         assert.equal(metadata.htpRunStatus.current.state, 'stopped');
                     }

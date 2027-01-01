@@ -28,9 +28,11 @@ export class RuntimeStorage extends LibSQLStore {
     public constructor(options: { id: string; path: string; telemetryPath?: string }) {
         const path = pathToFileURL(options.path);
         const telemetry = pathToFileURL(options.telemetryPath ?? `${options.path}.telemetry`);
+
         if (path.href === telemetry.href) {
             throw new Error('The application and telemetry databases must have different paths.');
         }
+
         // Keep the adapter's local-file pragmas and transaction gates intact.
         super({ id: options.id, url: path.href });
         this.#primaryUrl = path.href;
@@ -45,8 +47,10 @@ export class RuntimeStorage extends LibSQLStore {
     public override init(): Promise<void> {
         this.#initialization ??= this.#initialize().catch((error: unknown) => {
             this.#initialization = undefined;
+
             throw error;
         });
+
         return this.#initialization;
     }
 
@@ -105,9 +109,11 @@ export class RuntimeStorage extends LibSQLStore {
 
     async #copyLegacySpans(): Promise<boolean> {
         const legacy = await this.#primaryClient.execute(`PRAGMA table_info("${TABLE_SPANS}")`);
+
         if (!legacy.rows.length) {
             return false;
         }
+
         const target = await this.#diagnosticClient.execute(`PRAGMA table_info("${TABLE_SPANS}")`);
         const targetColumns = new Set(target.rows.map((row) => row.name));
         const columns = legacy.rows
@@ -115,6 +121,7 @@ export class RuntimeStorage extends LibSQLStore {
                 if (typeof name !== 'string' || !targetColumns.has(name)) {
                     throw new Error('The legacy trace schema has a column the telemetry database cannot preserve.');
                 }
+
                 return `"${name.replaceAll('"', '""')}"`;
             })
             .join(', ');
@@ -123,6 +130,7 @@ export class RuntimeStorage extends LibSQLStore {
             sql: 'ATTACH DATABASE ? AS legacy_telemetry',
             args: [this.#legacyReadUrl],
         });
+
         try {
             await this.#diagnosticClient.execute(`
                 INSERT INTO main."${TABLE_SPANS}" (${columns})
@@ -136,9 +144,11 @@ export class RuntimeStorage extends LibSQLStore {
                     WHERE destination.traceId = source.traceId AND destination.spanId = source.spanId
                 ) LIMIT 1
             `);
+
             if (missing.rows.length) {
                 throw new Error('Some legacy traces are missing from the telemetry database.');
             }
+
             return true;
         } finally {
             await this.#diagnosticClient.execute('DETACH DATABASE legacy_telemetry');
@@ -149,10 +159,12 @@ export class RuntimeStorage extends LibSQLStore {
         if (this.#closing) {
             return this.#closing;
         }
+
         this.#cleanupRequested = true;
         this.#cleanup ??= this.#deleteQueuedTelemetry().finally(() => {
             this.#cleanup = undefined;
         });
+
         return this.#cleanup;
     }
 
@@ -160,9 +172,11 @@ export class RuntimeStorage extends LibSQLStore {
         while (this.#cleanupRequested) {
             this.#cleanupRequested = false;
             const pending = await this.#primaryClient.execute(`SELECT 1 FROM "${TRACE_DELETIONS}" LIMIT 1`);
+
             if (this.#closing || pending.rows.length === 0) {
                 continue;
             }
+
             await new Promise<void>((resolve, reject) => {
                 const workerData = {
                     primaryUrl: this.#primaryUrl,
@@ -181,6 +195,7 @@ export class RuntimeStorage extends LibSQLStore {
                 });
                 worker.once('exit', (code) => {
                     this.#cleanupWorker = undefined;
+
                     if (failure !== undefined) {
                         reject(failure);
                     } else if (code === 0 || this.#closing) {
@@ -195,6 +210,7 @@ export class RuntimeStorage extends LibSQLStore {
 
     public override async close(): Promise<void> {
         this.#closing ??= this.#close();
+
         return this.#closing;
     }
 
@@ -203,6 +219,7 @@ export class RuntimeStorage extends LibSQLStore {
         // The queue and worklist let the next runtime continue an interrupted drain.
         await this.#cleanupWorker?.terminate();
         await this.#cleanup?.catch(() => undefined);
+
         try {
             await super.close();
         } finally {
@@ -227,11 +244,13 @@ export class RuntimeStorage extends LibSQLStore {
                   LIMIT ? OFFSET ?`,
             args: [threadId, resourceId, perPage + 1, page * perPage],
         });
+
         return {
             branches: result.rows.slice(0, perPage).map((row) => {
                 if (typeof row.traceId !== 'string' || typeof row.spanId !== 'string') {
                     throw new Error('Invalid recorded span identity');
                 }
+
                 return { traceId: row.traceId, spanId: row.spanId };
             }),
             pagination: { hasMore: result.rows.length > perPage },

@@ -38,8 +38,10 @@ function fixture(inputs = [skillInput()]) {
         const tools = createSkillTools(registry);
         const result = await tools[toolName].execute(args, {});
         await processor.processToolResult({ toolName, args, result, state });
+
         return result;
     };
+
     return {
         processor,
         state,
@@ -95,6 +97,7 @@ test('unchanged skill and reference loads produce one reusable, deduplicated sna
         contextWindow: { hasSnapshot: true },
         tracking: { currentCacheKey: snapshot.cacheKey },
     });
+
     assert.equal(
         unchanged,
         undefined,
@@ -128,6 +131,7 @@ test('unchanged skill and reference loads produce one reusable, deduplicated sna
             endLine,
             digests,
         }));
+
     assert.deepEqual(
         identityProofs(migrated.metadata.loadedSkills.entries),
         identityProofs(snapshot.metadata.loadedSkills.entries),
@@ -170,6 +174,7 @@ test('changed source text refreshes retained guidance and unavailable skills are
         instructions: 'Use the revised contract.',
         references: { 'boundaries.md': 'Revised boundary' },
     });
+
     f.replace([changed]);
     const after = await f.compute({ lastSnapshot: before });
     assert.notEqual(after.cacheKey, before.cacheKey);
@@ -189,6 +194,7 @@ test('failed reads, missing skills, media, and unrelated results do not become l
     await f.call('skill', { name: 'missing' });
     await f.call('skill_read', { skillName: 'test-guide', path: 'references/missing.md' });
     await f.call('skill_read', { skillName: 'test-guide', path: 'references/boundaries.md', startLine: 100 });
+
     for (const [toolName, args, result] of [
         ['view', { path: 'SKILL.md' }, instructions],
         ['skill', { name: 'test-guide' }, { isError: true }],
@@ -197,6 +203,7 @@ test('failed reads, missing skills, media, and unrelated results do not become l
     ]) {
         await f.processor.processToolResult({ toolName, args, result, state: f.state });
     }
+
     assert.equal(await f.compute(), undefined);
     await f.call('skill', { name: 'test-guide' });
     assert.ok((await f.compute()).contents.includes(instructions), 'A failed attempt must not prevent retry.');
@@ -290,6 +297,7 @@ test('existing tool history seeds loaded guidance and newly required skills can 
             },
         ],
     });
+
     assert.ok(snapshot.contents.includes(instructions));
     assert.ok(!snapshot.contents.includes('Check the other contract.'));
     await f.call('skill', { name: 'other-guide' });
@@ -319,21 +327,27 @@ test('repeated historical refusals reuse source and range reads without hiding e
     const assetReads = [];
     const getSkill = registry.get.bind(registry);
     let missingLookups = 0;
+
     registry.get = async (name) => {
         if (name === 'absent-guide') missingLookups++;
+
         return getSkill(name);
     };
+
     registry.getAsset = async (name, path) => {
         assetReads.push([name, path]);
         if (name === 'inline/unavailable-guide/SKILL.md' && path === 'SKILL.md') return null;
+
         return readAsset(name, path);
     };
+
     const denied = 'Denied by a preToolUse hook.';
     const invocation = (toolName, args, result = denied) => ({
         type: 'tool-invocation',
         toolInvocation: { toolName, args, result, state: 'result' },
     });
     const histories = [invocation('skill', skillArgs, skillResult), invocation('skill_read', rangeArgs, rangeResult)];
+
     for (let index = 0; index < 20; index++) {
         const alias = index % 2 === 0 ? 'inline/test-guide/SKILL.md' : 'test-guide';
         histories.push(
@@ -346,6 +360,7 @@ test('repeated historical refusals reuse source and range reads without hiding e
             invocation('skill', { name: 'absent-guide' }),
         );
     }
+
     const processor = new SkillsGuidanceProcessor(async () => registry);
     const compute = () =>
         processor.computeStateSignal({
@@ -363,6 +378,7 @@ test('repeated historical refusals reuse source and range reads without hiding e
     assert.equal(snapshot.metadata.loadedSkills.entries.length, 2);
     const count = (name, path) =>
         assetReads.filter(([readName, readPath]) => readName === name && readPath === path).length;
+
     assert.equal(
         count('inline/test-guide/SKILL.md', 'SKILL.md'),
         1,
@@ -402,6 +418,7 @@ test('repeated historical refusals reuse source and range reads without hiding e
 test('same-name filesystem skills remain distinct and file edits update the retained text', async (t) => {
     const directory = await mkdtemp(join(tmpdir(), 'htp-loaded-skills-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
+
     for (const root of ['first', 'second']) {
         const skillPath = join(directory, root, 'test-guide');
         await mkdir(join(skillPath, 'references'), { recursive: true });
@@ -411,6 +428,7 @@ test('same-name filesystem skills remain distinct and file edits update the reta
         );
         await writeFile(join(skillPath, 'references', 'guide.md'), `${root} reference`);
     }
+
     const workspace = new Workspace({
         filesystem: new LocalFilesystem({ basePath: directory }),
         skills: ['first', 'second'],
@@ -420,11 +438,13 @@ test('same-name filesystem skills remain distinct and file edits update the reta
     const processor = new SkillsGuidanceProcessor(async () => registry);
     const state = {};
     const tools = createSkillTools(registry);
+
     for (const root of ['first', 'second']) {
         const args = { name: `${root}/test-guide/SKILL.md` };
         const result = await tools.skill.execute(args, {});
         await processor.processToolResult({ toolName: 'skill', args, result, state });
     }
+
     const args = { skillName: 'first/test-guide/SKILL.md', path: 'references/guide.md' };
     await processor.processToolResult({
         toolName: 'skill_read',
@@ -467,11 +487,14 @@ test('retention is bounded and never presents a truncated skill as complete guid
     const inputs = Array.from({ length: 34 }, (_, index) =>
         createSkill({ name: `guide-${index}`, description: 'Test guidance.', instructions: `Rule ${index}.` }),
     );
+
     inputs.push(createSkill({ name: 'large-guide', description: 'Large guidance.', instructions: 'x'.repeat(64_001) }));
     const f = fixture(inputs);
+
     for (const input of inputs) {
         await f.call('skill', { name: input.name });
     }
+
     const snapshot = await f.compute();
     assert.ok(snapshot.metadata.loadedSkills.entries.length <= 32);
     assert.match(snapshot.contents, /Rule 33\./);
@@ -490,9 +513,11 @@ test('a repeat read using a canonical location does not consume a second retenti
         createSkill({ name: `guide-${index}`, description: 'Test guidance.', instructions: `Rule ${index}.` }),
     );
     const f = fixture(inputs);
+
     for (const input of inputs) {
         await f.call('skill', { name: input.name });
     }
+
     await f.call('skill', { name: 'inline/guide-31/SKILL.md' });
     const snapshot = await f.compute();
     assert.equal(snapshot.metadata.loadedSkills.entries.length, 32);
@@ -517,6 +542,7 @@ test('reread recency also controls eviction when the character budget binds firs
         contextWindow: { hasSnapshot: true },
         tracking: { currentCacheKey: full.cacheKey },
     });
+
     assert.equal(touched.contents, full.contents);
     const recreated = fixture(inputs);
     await recreated.call('skill', { name: 'guide-3' });
@@ -641,6 +667,7 @@ test('native trimmed-history restoration keeps a recently used reference with it
             prompts.push(prompt);
             const index = calls++;
             const load = loads[index];
+
             return {
                 content: load
                     ? [
@@ -660,6 +687,7 @@ test('native trimmed-history restoration keeps a recently used reference with it
     });
     const makeAgent = (lastMessages) => {
         const processor = new SkillsGuidanceProcessor(async () => registry);
+
         return new Mastra({
             storage,
             agents: {
@@ -764,10 +792,12 @@ test('older versions remain compactable with active proof but unverified history
     let latest = first;
     const version = (index) =>
         createSkill({ name: 'test-guide', description: 'Test guidance.', instructions: `Version ${index}.` });
+
     for (let index = 1; index <= 5; index++) {
         f.replace([version(index)]);
         latest = await f.compute({ lastSnapshot: latest, messages });
     }
+
     const prompt = [...toolExchange('old', 'skill', input, original), stateMessage(latest)];
     assert.ok(latest.metadata.loadedSkills.entries[0].digests.length <= 4);
     const projected = await f.processor.processLLMRequest({ prompt, state: f.state });
@@ -797,6 +827,7 @@ test('older versions remain compactable with active proof but unverified history
         prompt: restoredPrompt,
         state: recreated.state,
     });
+
     assert.ok(
         !JSON.stringify(restoredProjection.prompt).includes(original),
         'A native snapshot in reloaded history recovers the older proof.',
@@ -874,6 +905,7 @@ test('successive native skill snapshots replace live copies while preserving his
             prompts.push(prompt);
             const index = calls++;
             let skillIndex;
+
             if (index < 2) {
                 skillIndex = index;
             } else if (index === 3) {
@@ -881,6 +913,7 @@ test('successive native skill snapshots replace live copies while preserving his
             } else {
                 skillIndex = undefined;
             }
+
             return {
                 content:
                     skillIndex !== undefined
@@ -917,6 +950,7 @@ test('successive native skill snapshots replace live copies while preserving his
             ],
             outputProcessors: [processor],
         });
+
         return new Mastra({ storage, agents: { agent } }).getAgent('agent');
     };
     const threadId = 'replacement-thread';
@@ -970,15 +1004,18 @@ test('successive native skill snapshots replace live copies while preserving his
     assert.match(text(nextTurn[0]), /Rules for first-guide/);
     assert.match(text(nextTurn[0]), /Rules for second-guide/);
     assert.match(text(nextTurn[0]), /Rules for third-guide/);
+
     for (const name of ['first-guide', 'second-guide', 'third-guide']) {
         assert.equal(ruleCopies(prompts[4], name), 1);
     }
+
     const store = await storage.getStore('memory');
     const history = await store.listMessages({ threadId, perPage: false });
     const originalResults = history.messages
         .flatMap((message) => message.content.parts ?? [])
         .filter((part) => part.type === 'tool-invocation' && part.toolInvocation.state === 'result')
         .map((part) => part.toolInvocation.result);
+
     assert.deepEqual(originalResults, names.map(rules));
     assert.equal(
         history.messages.filter(
@@ -990,9 +1027,11 @@ test('successive native skill snapshots replace live copies while preserving his
     const userText = '# Loaded skills\nThis is user-provided text, not a native skill snapshot.';
     await makeAgent().generate(userText, options);
     assert.equal(snapshots(prompts[5]).length, 1, 'Reloading full history must also discard superseded live copies.');
+
     for (const name of ['first-guide', 'second-guide', 'third-guide']) {
         assert.equal(ruleCopies(prompts[5], name), 1);
     }
+
     assert.ok(
         prompts[5].some(
             (message) => text(message).includes(userText) || text(message).includes(userText.replaceAll('\n', '\\n')),
@@ -1031,6 +1070,7 @@ test('native snapshots persist reread recency at capacity without duplicating un
             const index = prompts.push(prompt);
             const batch = batches.shift();
             assert.ok(batch, 'Unexpected model request');
+
             return {
                 content: batch.length
                     ? batch.map((name, call) => ({
@@ -1058,6 +1098,7 @@ test('native snapshots persist reread recency at capacity without duplicating un
             inputProcessors: [processor],
             outputProcessors: [processor],
         });
+
         return new Mastra({ storage, agents: { agent } }).getAgent('agent');
     };
     const threadId = 'recency-thread';
@@ -1076,7 +1117,9 @@ test('native snapshots persist reread recency at capacity without duplicating un
                           .map((part) => part.text)
                     : [],
             );
+
         assert.equal(snapshots.length, 1, 'Only one retained snapshot is model-visible.');
+
         return snapshots[0];
     };
     const store = await storage.getStore('memory');
@@ -1084,6 +1127,7 @@ test('native snapshots persist reread recency at capacity without duplicating un
         (await store.listMessages({ threadId, perPage: false })).messages.filter(
             (message) => message.content.metadata?.signal?.metadata?.state?.id === 'htp-skills-guidance',
         ).length;
+
     // Load the oldest two sequentially so their relative recency is independent
     // of the completion order of the remaining parallel tool calls.
     batches = [[names[0]], [names[1]], names.slice(2, 32), []];
@@ -1126,6 +1170,7 @@ test('native state signals restore guidance after tool history is trimmed and th
         doGenerate: async ({ prompt }) => {
             prompts.push(prompt);
             const first = calls++ === 0;
+
             return {
                 content: first
                     ? [
@@ -1163,6 +1208,7 @@ test('native state signals restore guidance after tool history is trimmed and th
             outputProcessors: [processor],
         });
         const mastra = new Mastra({ storage, agents: { agent } });
+
         return mastra.getAgent('agent');
     };
     const options = { memory: { thread: 'loaded-skills-thread', resource: 'skills-workspace' }, maxSteps: 4 };

@@ -9,6 +9,7 @@ const tempDirectoryRequests = new WeakMap<AppController, { revision: number; wri
 function tempRequestsFor(app: AppController) {
     const requests = tempDirectoryRequests.get(app) ?? { revision: 0, writes: 0, reading: 0 };
     tempDirectoryRequests.set(app, requests);
+
     return requests;
 }
 
@@ -80,6 +81,7 @@ export function useSettingsPersistence(app: AppController): {
 
         try {
             const response = await app.api.updateSettings(patch, expectedTemporaryDirectory, AbortSignal.timeout(5000));
+
             if (requests.revision === revision) {
                 app.set((current) => ({
                     settings: current.settings
@@ -91,6 +93,7 @@ export function useSettingsPersistence(app: AppController): {
                         : response,
                 }));
             }
+
             return response;
         } finally {
             --requests.writes;
@@ -106,6 +109,7 @@ export function useSettingsPersistence(app: AppController): {
             saveTracker.versions.set(key, version);
 
             let outcomes = saveTracker.outcomes.get(key);
+
             if (!outcomes) {
                 outcomes = new Map();
                 saveTracker.outcomes.set(key, outcomes);
@@ -123,6 +127,7 @@ export function useSettingsPersistence(app: AppController): {
 
                 app.set((current) => {
                     const updates = acknowledgedSettings(saveTracker, versions);
+
                     return {
                         settings: current.settings ? { ...current.settings, ...updates } : response,
                     };
@@ -135,6 +140,7 @@ export function useSettingsPersistence(app: AppController): {
 
                 app.set((current) => {
                     const updates = acknowledgedSettings(saveTracker, versions, true);
+
                     return current.settings && Object.keys(updates).length
                         ? { settings: { ...current.settings, ...updates } }
                         : {};
@@ -161,9 +167,11 @@ export function useTemporaryDirectoryAccess(
     const refreshTemporaryDirectory = useCallback(
         async (reconcile = false, signal?: AbortSignal) => {
             const requests = tempRequestsFor(app);
+
             if (!reconcile && (requests.writes || requests.reading)) {
                 return;
             }
+
             if (signal?.aborted) {
                 return;
             }
@@ -175,6 +183,7 @@ export function useTemporaryDirectoryAccess(
                 const timeout = AbortSignal.timeout(5000);
                 const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
                 const response = await app.api.getSettings(requestSignal);
+
                 if (requests.revision === revision && !requestSignal.aborted) {
                     app.set((current) => ({
                         settings: current.settings
@@ -203,13 +212,16 @@ export function useTemporaryDirectoryAccess(
         if (!active) {
             return undefined;
         }
+
         const abort = new AbortController();
         tempView.current = abort.signal;
+
         const refresh = () => {
             void refreshTemporaryDirectory(false, abort.signal);
         };
         const initial = setTimeout(refresh, 0);
         const timer = setInterval(refresh, 2000);
+
         return () => {
             abort.abort();
             tempView.current = undefined;
@@ -227,6 +239,7 @@ export function useTemporaryDirectoryAccess(
                 { allowTemporaryDirectoryAccess: enabled },
                 enabled ? settings?.temporaryDirectoryPath : undefined,
             );
+
             app.set((current) => ({
                 settings: current.settings
                     ? { ...current.settings, allowTemporaryDirectoryAccess: response.allowTemporaryDirectoryAccess }
@@ -243,6 +256,7 @@ export function useTemporaryDirectoryAccess(
 
     const temporaryDirectoryAccess = settings?.allowTemporaryDirectoryAccess === true;
     let temporaryDirectoryAccessLabel = temporaryDirectoryAccess ? 'On' : 'Off';
+
     if (tempUnknown) {
         temporaryDirectoryAccessLabel = 'Access unknown';
     } else if (settings?.temporaryDirectoryAvailable === false) {

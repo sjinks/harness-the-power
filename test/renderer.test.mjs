@@ -10,12 +10,15 @@ const renderer = join(process.cwd(), 'src', 'renderer');
 function sources(folder) {
     return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
         const path = join(folder, entry.name);
+
         if (entry.isDirectory()) {
             return sources(path);
         }
+
         if (/\.(ts|tsx)$/.test(entry.name)) {
             return [[path, readFileSync(path, 'utf8')]];
         }
+
         return [];
     });
 }
@@ -27,6 +30,7 @@ describe('the window', () => {
         const offenders = sources(renderer)
             .filter(([, text]) => /\bwindow\s*\.\s*(prompt|confirm|alert)\s*\(/.test(text))
             .map(([path]) => path.slice(renderer.length + 1));
+
         assert.deepEqual(offenders, [], 'these files call a dialog of the browser');
     });
 });

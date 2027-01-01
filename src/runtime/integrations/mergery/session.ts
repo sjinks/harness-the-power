@@ -18,6 +18,7 @@ async function backgroundExitCodes(
 ): Promise<{ process: string; exitCode: number }[] | undefined> {
     const timeout = AbortSignal.timeout(timeoutMs);
     const waitSignal = AbortSignal.any([signal, timeout]);
+
     try {
         while (Array.from(pending).some((pid) => !jobs.exits.has(pid))) {
             await once(jobs.events, 'exit', { signal: waitSignal });
@@ -26,8 +27,10 @@ async function backgroundExitCodes(
         if (timeout.aborted && !signal.aborted) {
             return undefined;
         }
+
         throw error;
     }
+
     return Array.from(pending, (process) => ({ process, exitCode: jobs.exits.get(process)! }));
 }
 
@@ -51,14 +54,18 @@ function observeMergeryTurn(
     let waiting = false;
     let reviewRequired = false;
     const commandCalls = new Set<string>();
+
     return live.subscribe((event) => {
         if (signal.aborted) {
             return;
         }
+
         if (!ownsSession() || isSteeringInterruption(event)) {
             finish({ completed: false, answer: '' });
+
             return;
         }
+
         if (
             event.type === 'subagent_tool_end' &&
             event.subToolName === 'execute_command' &&
@@ -67,15 +74,19 @@ function observeMergeryTurn(
         ) {
             reviewRequired = true;
         }
+
         if (event.type === 'tool_start' && event.toolName === 'execute_command') {
             commandCalls.add(event.toolCallId);
         }
+
         if (event.type === 'tool_end' && commandCalls.delete(event.toolCallId) && typeof event.result === 'string') {
             const receipt = /^Started background process \(PID: ([a-zA-Z0-9._-]+)\)$/u.exec(event.result);
+
             if (receipt) {
                 pending.add(receipt[1]);
             }
         }
+
         if (event.type === 'tool_approval_required' || event.type === 'tool_suspended') {
             waiting = true;
             emit({ type: 'input' });
@@ -87,18 +98,22 @@ function observeMergeryTurn(
             event.type === 'tool_suspension_cancelled'
         ) {
             const state = live.displayState.get();
+
             if (waiting && !state.pendingApprovals.size && !state.pendingSuspensions.size) {
                 waiting = false;
                 emit({ type: 'working' });
             }
         }
+
         if (event.type === 'message_start' && event.message.role === 'assistant') {
             messageId = event.message.id;
             answer = '';
         }
+
         if (event.type === 'message_update' && event.id === messageId && event.event.type === 'text-delta') {
             answer += event.event.delta;
         }
+
         if (event.type === 'error' || (event.type === 'agent_end' && event.reason !== 'suspended')) {
             const text = answer;
             void terminalState().then(
@@ -108,6 +123,7 @@ function observeMergeryTurn(
                     } else if (event.type === 'agent_end' || state === 'stopped') {
                         const completed =
                             event.type === 'agent_end' && event.reason === 'complete' && state === 'complete';
+
                         finish({ completed, answer: text, reviewRequired: reviewRequired || !completed });
                     }
                 },
@@ -133,6 +149,7 @@ export function runMergerySession(
     const lifetime = new AbortController();
     const signal = AbortSignal.any([lifetime.signal, requestSignal]);
     const encoder = new TextEncoder();
+
     return new ReadableStream({
         start(controller) {
             const emit = (event: MergeryRunEvent) => {
@@ -140,10 +157,12 @@ export function runMergerySession(
                     controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
                 }
             };
+
             void (async () => {
                 const workspace =
                     scratch ??
                     (preferences.workspacePath ? workspaces.find(preferences.workspacePath) : workspaces.quick());
+
                 if (!workspace || (!scratch && preferences.workspacePath && !workspace.trusted)) {
                     log?.warn('Mergery workspace unavailable', { reason: workspace ? 'untrusted' : 'closed' });
                     emit({
@@ -153,30 +172,38 @@ export function runMergerySession(
                             : 'Open the selected workspace before running Mergery assignments.',
                     });
                     controller.close();
+
                     return;
                 }
+
                 const conversation =
                     preferences.conversationKey &&
                     JSON.stringify([workspace.resourceId, preferences.conversationKey, preferences.modelId]);
+
                 if (!state.reserveConversation(conversation)) {
                     emit({ type: 'error', message: 'This Mergery conversation is already running.' });
                     controller.close();
+
                     return;
                 }
+
                 const heartbeat = setInterval(() => emit({ type: 'heartbeat' }), 25000);
                 let sessionId: string | undefined;
                 let owned: { session: Session; generation: number } | undefined;
                 let previous: typeof owned;
                 const ownsSession = (session: Session) =>
                     owned?.session === session && workspaces.dispatchGeneration(session) === owned.generation;
+
                 try {
                     signal.throwIfAborted();
                     const tags: Record<string, string> = conversation
                         ? { channel: 'mergery', mergeryConversation: conversation }
                         : { channel: 'mergery' };
+
                     if (conversation) {
                         await workspaces.refresh(workspace);
                     }
+
                     const existing = conversation
                         ? (
                               await workspace.built.controller.queryThreads({
@@ -187,8 +214,10 @@ export function runMergerySession(
                               .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime())
                               .at(0)
                         : undefined;
+
                     if (existing) {
                         const { current } = await workspaces.runStatus(workspace, existing.id);
+
                         if (current?.state === 'running' || current?.state === 'suspended') {
                             throw new RouteError(
                                 'Finish the current turn in this Mergery session before starting a follow-up.',
@@ -196,6 +225,7 @@ export function runMergerySession(
                             );
                         }
                     }
+
                     signal.throwIfAborted();
                     const session =
                         existing ??
@@ -210,6 +240,7 @@ export function runMergerySession(
                             },
                             tags,
                         ));
+
                     sessionId = session.id;
                     signal.throwIfAborted();
                     const jobs = state.beginSession(
@@ -231,6 +262,7 @@ export function runMergerySession(
                     );
                     const pending = new Set<string>();
                     emit({ type: 'session', id: session.id });
+
                     const turn = async (message: string) => {
                         let unsubscribe: (() => void) | undefined;
                         const completion: { resolve: (result: MergeryTurnResult) => void } = {
@@ -241,6 +273,7 @@ export function runMergerySession(
                         });
                         const onAbort = () => completion.resolve({ completed: false, answer: '' });
                         signal.addEventListener('abort', onAbort, { once: true });
+
                         try {
                             signal.throwIfAborted();
                             await workspaces.sendMessage(
@@ -250,6 +283,7 @@ export function runMergerySession(
                                 {
                                     beforeDispatch: (live, generation) => {
                                         signal.throwIfAborted();
+
                                         if (
                                             previous &&
                                             (previous.session !== live || generation !== previous.generation + 1)
@@ -259,7 +293,9 @@ export function runMergerySession(
                                                 409,
                                             );
                                         }
+
                                         const state = live.displayState.get();
+
                                         if (
                                             state.isRunning ||
                                             state.pendingApprovals.size ||
@@ -270,6 +306,7 @@ export function runMergerySession(
                                                 409,
                                             );
                                         }
+
                                         owned = { session: live, generation };
                                         unsubscribe?.();
                                         unsubscribe = observeMergeryTurn(
@@ -291,15 +328,20 @@ export function runMergerySession(
                                 },
                             );
                             const result = await finished;
+
                             if (!signal.aborted) {
                                 const current = owned;
+
                                 if (current && !ownsSession(current.session)) {
                                     owned = undefined;
+
                                     return { completed: false, answer: '' };
                                 }
+
                                 previous = current;
                                 owned = undefined;
                             }
+
                             return result;
                         } finally {
                             unsubscribe?.();
@@ -307,9 +349,11 @@ export function runMergerySession(
                         }
                     };
                     let message = `Mergery assignment:\n\n${input}`;
+
                     for (;;) {
                         const { completed, answer, reviewRequired } = await turn(message);
                         signal.throwIfAborted();
+
                         if (!completed || reviewRequired) {
                             emit(
                                 answer.trim()
@@ -318,11 +362,14 @@ export function runMergerySession(
                             );
                             break;
                         }
+
                         if (!pending.size) {
                             emit(answer.trim() ? { type: 'done', text: answer.trim() } : { type: 'error' });
                             break;
                         }
+
                         const exits = await backgroundExitCodes(jobs, pending, signal, backgroundTimeoutMs);
+
                         if (!exits) {
                             log?.warn('Mergery background commands still running after wait limit', {
                                 sessionId,
@@ -338,9 +385,11 @@ export function runMergerySession(
                             );
                             break;
                         }
+
                         for (const pid of pending) {
                             jobs.exits.delete(pid);
                         }
+
                         pending.clear();
                         message = `Background commands finished: ${JSON.stringify(exits)}. Continue the original Mergery assignment, check relevant results, and prepare the reply when the task is complete.`;
                     }
@@ -355,6 +404,7 @@ export function runMergerySession(
                     }
                 } finally {
                     clearInterval(heartbeat);
+
                     if (signal.aborted && sessionId && owned) {
                         await workspaces
                             .abortSessionIf(
@@ -366,10 +416,13 @@ export function runMergerySession(
                             )
                             .catch(() => undefined);
                     }
+
                     if (sessionId) {
                         state.finishSession(sessionId);
                     }
+
                     state.releaseConversation(conversation);
+
                     if (!lifetime.signal.aborted) {
                         controller.close();
                     }

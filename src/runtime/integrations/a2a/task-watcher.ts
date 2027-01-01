@@ -45,6 +45,7 @@ function acceptRunStart(watcher: Watcher, task: WatchedTask): boolean {
                 'A different or unidentified local run started. This task will not adopt its output.',
             ),
         );
+
         return false;
     }
 
@@ -58,6 +59,7 @@ function isTerminalError(watcher: Watcher, event: Extract<AgentControllerEvent, 
 
     while (retryable === undefined && error && typeof error === 'object' && !seen.has(error)) {
         seen.add(error);
+
         if ('isRetryable' in error && typeof error.isRetryable === 'boolean') {
             retryable = error.isRetryable;
         }
@@ -94,6 +96,7 @@ function reconcileTask(
                 status = await task.runStatus();
             } catch {
                 await task.update('failed', 'The local session status is unavailable. This task will not be replayed.');
+
                 return;
             }
 
@@ -102,6 +105,7 @@ function reconcileTask(
                     'failed',
                     'A new local run started before this task completion could be confirmed. It was not replayed.',
                 );
+
                 return;
             }
 

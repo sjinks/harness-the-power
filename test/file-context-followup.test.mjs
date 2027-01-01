@@ -14,6 +14,7 @@ async function fixture(t) {
     await mkdir(join(root, 'nested'));
     await writeFile(join(root, 'a.txt'), 'UNSELECTED');
     await writeFile(join(root, 'nested/b.txt'), 'SELECTED');
+
     return root;
 }
 
@@ -40,11 +41,14 @@ for (const branch of ['direct', 'folder batch']) {
             // Replace only the failing process launch; repository detection and filesystem collection remain real.
             interceptProcess(t, (execFile, command, args, options, callback) => {
                 const target = branch === 'folder batch' ? args.includes('--stdin') : args.includes('-q');
+
                 if (args[0] === 'check-ignore' && target) {
                     failed = true;
+
                     if (failure === 'spawn') {
                         return execFile(join(root, 'missing-git-executable'), args, options, callback);
                     }
+
                     return execFile(
                         process.execPath,
                         ['-e', 'process.kill(process.pid, "SIGTERM")'],
@@ -52,6 +56,7 @@ for (const branch of ['direct', 'folder batch']) {
                         callback,
                     );
                 }
+
                 return execFile(command, args, options, callback);
             });
             const path = branch === 'direct' ? join(root, 'secret.txt') : root;
@@ -73,6 +78,7 @@ test('non-repository selection uses locale-independent Git diagnostics', async (
     // Observe the real process environment instead of relying on installed Git translation catalogs.
     interceptProcess(t, (execFile, command, args, options, callback) => {
         locales.push(options.env.LC_ALL);
+
         return execFile(command, args, options, callback);
     });
     const snapshot = await collectFileContext(root, [join(root, 'nested/b.txt')]);
@@ -107,20 +113,26 @@ for (const selection of ['folder', 'mixed direct', 'socket only']) {
             });
             t.after(() => new Promise((resolve) => socket.close(resolve)));
             let paths = [socketPath];
+
             if (selection === 'folder') {
                 paths = [root];
             } else if (selection === 'mixed direct') {
                 paths = [socketPath, join(root, 'nested/b.txt')];
             }
+
             if (selection === 'socket only') {
                 await assert.rejects(collectFileContext(root, paths), /No supported text files/);
+
                 return;
             }
+
             const snapshot = await collectFileContext(root, paths);
             const expected = [{ path: 'nested/b.txt', content: 'SELECTED', bytes: 8 }];
+
             if (selection === 'folder') {
                 expected.unshift({ path: 'a.txt', content: 'UNSELECTED', bytes: 10 });
             }
+
             assert.deepEqual(snapshot.files, expected);
             assert.deepEqual(snapshot.excluded, [{ path: 'nested/socket', reason: 'Not a regular file' }]);
         },

@@ -51,6 +51,7 @@ test('saved capabilities update an existing session budget and reject unsupporte
         },
         { raw: true },
     );
+
     assert.equal(rejected.status, 400);
     assert.match(JSON.stringify(rejected.body), /configured for text input only/u);
     assert.deepEqual((await call('GET', `${session}/context`)).messages, []);
@@ -81,6 +82,7 @@ test('DeepSeek router eligibility uses effective reasoning capabilities', async 
     const runtime = await startRuntime({
         env: { HOME: home, COPILOT_HOME: join(home, '.copilot'), DEEPSEEK_API_KEY: 'fixture-key' },
     });
+
     t.after(async () => {
         await runtime.stop();
         await rm(home, { recursive: true, force: true });
@@ -90,6 +92,7 @@ test('DeepSeek router eligibility uses effective reasoning capabilities', async 
         call('POST', '/htp/sessions', { selection: { kind: 'router', routerId: 'router:deepseek' } }, { raw: true });
     const listedEfforts = async () =>
         (await call('GET', '/htp/models')).models.find(({ id }) => id === deepseek).reasoningEfforts;
+
     assert.ok((await listedEfforts()).includes('disabled'));
     assert.equal((await create()).status, 200);
 

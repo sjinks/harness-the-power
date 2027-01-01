@@ -23,6 +23,7 @@ function fixture() {
             getThreadById: async () => ({ resourceId: 'workspace', metadata: Object.fromEntries(values) }),
             updateThread: async ({ metadata }) => {
                 writes++;
+
                 for (const [key, value] of Object.entries(metadata)) {
                     values.set(key, structuredClone(value));
                 }
@@ -37,8 +38,10 @@ function fixture() {
             listActiveMessages: async () => messages,
         },
     };
+
     strictSettingsFixture(session);
     const journal = new RunStatusJournal((error) => errors.push(error));
+
     return {
         session,
         journal,
@@ -94,9 +97,11 @@ for (const activity of ['run', 'approval', 'suspension']) {
         const started = new Promise((resolve) => {
             reportStarted = resolve;
         });
+
         f.session.thread.listActiveMessages = async () => {
             reportStarted();
             await gate;
+
             return [
                 {
                     id: 'old',
@@ -106,8 +111,10 @@ for (const activity of ['run', 'approval', 'suspension']) {
                 },
             ];
         };
+
         const reading = f.journal.read(f.session);
         await started;
+
         if (activity === 'run') {
             f.running(true);
         } else if (activity === 'approval') {
@@ -115,6 +122,7 @@ for (const activity of ['run', 'approval', 'suspension']) {
         } else {
             f.session.suspensions.hasPending = () => true;
         }
+
         resume();
         const status = await reading;
         assert.equal(status.current, null);
@@ -314,10 +322,12 @@ test('trailing terminal events cannot replace lease loss and agent_start creates
     f.journal.event(f.session, { type: 'agent_end', reason: 'aborted', abortReason: 'thread-lease-lost' });
     const saved = await f.journal.read(f.session);
     assert.equal(currentRunStop(saved).recoverable, false);
+
     for (const reason of ['aborted', 'error', 'complete', 'suspended']) {
         f.journal.event(f.session, { type: 'agent_end', reason });
         assert.deepEqual(await f.journal.read(f.session), saved);
     }
+
     f.journal.event(f.session, { type: 'agent_start' });
     const next = await f.journal.read(f.session);
     assert.notEqual(next.current.id, saved.current.id);
@@ -379,8 +389,10 @@ test('legacy native error metadata and incomplete tool-only tails recover reason
         createdAt: new Date('2026-01-01T00:00:00Z'),
         content: { parts: [], metadata: { stopReason: 'error', errorMessage: 'Recorded provider failure' } },
     };
+
     f.messages([message]);
     assert.equal(currentRunStop(await f.journal.read(f.session)).reason, 'Recorded provider failure');
+
     for (const stopReason of ['tool-calls', 'tool_use']) {
         const incomplete = fixture();
         incomplete.messages([
@@ -408,6 +420,7 @@ test('legacy native error metadata and incomplete tool-only tails recover reason
         assert.equal(stop.recoverable, true);
         assert.match(stop.reason, /no recorded completion or precise stop reason/);
     }
+
     const completed = fixture();
     completed.messages([
         { ...message, content: { parts: [{ type: 'text', text: 'Done' }], metadata: { stopReason: 'stop' } } },
@@ -436,6 +449,7 @@ test('native memory propagates failed reads and acknowledges journal writes with
             memory,
         }),
     });
+
     await controller.init();
     t.after(() => controller.destroy());
     const session = await controller.createSession({ resourceId: 'workspace', threadId: 'thread' });
@@ -446,12 +460,14 @@ test('native memory propagates failed reads and acknowledges journal writes with
     const read = t.mock.method(store, 'getThreadById', async () => {
         throw new Error('Native read failed');
     });
+
     await assert.rejects(journal.begin(session), /Native read failed/);
     read.mock.restore();
     assert.deepEqual((await memory.getThreadById({ threadId: 'thread' })).metadata, before.metadata);
     const write = t.mock.method(store, 'saveThread', async () => {
         throw new Error('Native write failed');
     });
+
     await assert.rejects(journal.requestedStop(session, 'paused', 'Native stop'), /Native write failed/);
     await assert.rejects(journal.flush(), /Native write failed/);
     write.mock.restore();
@@ -480,6 +496,7 @@ test('strict request settings serialize concurrent journal and native metadata w
             memory,
         }),
     });
+
     await controller.init();
     t.after(() => controller.destroy());
     const session = await controller.createSession({ resourceId: 'workspace', threadId: 'thread' });
@@ -500,9 +517,11 @@ test('a failed strict read cannot overwrite an existing journal', async () => {
     await f.journal.requestedStop(f.session, 'paused', 'Original stop');
     const before = structuredClone(f.values.get(RUN_STATUS_KEY));
     const memory = await f.session.getMemory();
+
     memory.getThreadById = async () => {
         throw new Error('Read unavailable');
     };
+
     f.session.getMemory = async () => memory;
     await assert.rejects(f.journal.begin(f.session), /Read unavailable/);
     assert.deepEqual(f.values.get(RUN_STATUS_KEY), before);
@@ -516,17 +535,21 @@ for (const refresh of ['read', 'flush']) {
         const stopped = structuredClone(f.values.get(RUN_STATUS_KEY));
         const memory = await f.session.getMemory();
         const write = memory.updateThread;
+
         memory.updateThread = async () => {
             throw new Error('Start write failed');
         };
+
         f.session.getMemory = async () => memory;
         await assert.rejects(f.journal.begin(f.session), /Start write failed/);
         memory.updateThread = write;
+
         if (refresh === 'read') {
             assert.deepEqual(await f.journal.read(f.session), stopped);
         } else {
             await f.journal.flush();
         }
+
         assert.deepEqual(f.values.get(RUN_STATUS_KEY), stopped);
         assert.equal(await f.journal.begin(f.session), true, 'only the acknowledged retry owns a reservation');
         const started = await f.journal.read(f.session);
@@ -540,9 +563,11 @@ test('a failed accepted native start marker is retained for retry', async () => 
     const f = fixture();
     const memory = await f.session.getMemory();
     const write = memory.updateThread;
+
     memory.updateThread = async () => {
         throw new Error('Native start write failed');
     };
+
     f.session.getMemory = async () => memory;
     f.running(true);
     f.journal.event(f.session, { type: 'agent_start' });
@@ -560,9 +585,11 @@ for (const retry of ['later event', 'flush']) {
         f.running(true);
         const memory = await f.session.getMemory();
         const write = memory.updateThread;
+
         memory.updateThread = async () => {
             throw new Error('Write unavailable');
         };
+
         f.session.getMemory = async () => memory;
         f.journal.event(f.session, {
             type: 'error',
@@ -573,9 +600,11 @@ for (const retry of ['later event', 'flush']) {
         assert.match(String(f.errors[0]), /Write unavailable/);
         assert.equal(f.values.get(RUN_STATUS_KEY).current.state, 'running');
         memory.updateThread = write;
+
         if (retry === 'later event') {
             f.journal.event(f.session, { type: 'error', error: new Error('Cleanup failure') });
         }
+
         await f.journal.flush();
         const reopened = new RunStatusJournal(assert.fail);
         const saved = await reopened.read(f.session);
@@ -604,6 +633,7 @@ for (const failure of ['invalid metadata', 'write failure']) {
         await cleanup.begin(unrelated.session);
         const expected = new Error('Interruption write failed');
         const memory = await failed.session.getMemory();
+
         if (failure === 'invalid metadata') {
             failed.values.set(RUN_STATUS_KEY, { version: 'invalid' });
         } else {
@@ -611,6 +641,7 @@ for (const failure of ['invalid metadata', 'write failure']) {
                 throw expected;
             };
         }
+
         failed.session.getMemory = async () => memory;
         await cleanup.interruptResource('workspace', 'Workspace closed');
         assert.equal(errors.length, 1);

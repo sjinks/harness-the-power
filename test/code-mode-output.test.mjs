@@ -3,14 +3,17 @@ import test from 'node:test';
 import { codeModelOutput, visibleCodeModeEvidence } from '../dist/runtime/code-mode-output.js';
 
 const resultId = '2af829a5-2348-4c91-aacd-bf748b45ef8b';
+
 function strings(value) {
     const found = [];
     const pending = [value];
+
     while (pending.length) {
         const item = pending.pop();
         if (typeof item === 'string') found.push(item);
         else if (item && typeof item === 'object') pending.push(...Object.values(item));
     }
+
     return found;
 }
 
@@ -74,8 +77,10 @@ test('an incomplete object key does not create a partial property or expose its 
     assert.match(preview, /long-key-/);
     assert.doesNotMatch(preview, /HIDDEN_KEY_VALUE/);
     const pending = [visibleCodeModeEvidence(outcome)];
+
     while (pending.length) {
         const item = pending.pop();
+
         if (item && typeof item === 'object') {
             for (const [name, value] of Object.entries(item)) {
                 assert.equal(name.startsWith('long-key-') && name !== key, false);
@@ -149,15 +154,19 @@ test('an open array is marked incomplete while its closed object child stays com
     const evidence = visibleCodeModeEvidence(outcome);
     const pending = [evidence.value];
     let found = false;
+
     while (pending.length) {
         const value = pending.pop();
         if (!value || typeof value !== 'object') continue;
+
         if (Array.isArray(value) && value[0]?.path === 'a.ts') {
             assert.equal(evidence.partialContainers.has(value), true);
             assert.equal(evidence.partialContainers.has(value[0]), false);
             found = true;
         }
+
         pending.push(...Object.values(value));
     }
+
     assert.equal(found, true);
 });

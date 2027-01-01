@@ -27,6 +27,7 @@ async function fixture(read = async () => 'unused') {
     });
     const tool = code.toolFor(undefined);
     assert.equal(await code.prepare(), true);
+
     return {
         tool,
         context: { requestContext: new RequestContext(), getMessages: () => messages },
@@ -50,6 +51,7 @@ function section(preview, label) {
     assert.ok(line, `the bounded preview must expose ${label}`);
     const match = /offset (\d+), length (\d+):/.exec(line);
     assert.ok(match, 'each section supplies a usable full-JSON offset and length');
+
     return { offset: Number(match[1]), length: Number(match[2]) };
 }
 
@@ -63,12 +65,14 @@ test('native Code Mode index retrieves a hidden batch result without repeating s
     // preview rendering and cached result paging use the real Code Mode wrapper.
     const f = await fixture(async ({ path }) => {
         requested.push(path);
+
         return files[path];
     });
     const outcome = await f.tool.execute(
         { code: "return await Promise.all([external_view({path:'first.ts'}), external_view({path:'later.ts'})]);" },
         f.context,
     );
+
     assert.equal(outcome.success, true);
     const original = structuredClone(outcome);
     f.remember(outcome);
@@ -99,11 +103,13 @@ test('section offsets use exact serialized positions for escaped keys, duplicate
     const serialized = JSON.stringify(outcome);
     const preview = f.tool.toModelOutput(outcome).value;
     const offsets = [];
+
     for (const [key, expected] of Object.entries(returned)) {
         const { offset, length } = section(preview, `result[${JSON.stringify(key)}]`);
         assert.deepEqual(JSON.parse(serialized.slice(offset, offset + length)), expected);
         offsets.push(offset);
     }
+
     assert.ok(
         offsets.every((offset, i) => i === 0 || offset > offsets[i - 1]),
         'duplicate values have distinct offsets',

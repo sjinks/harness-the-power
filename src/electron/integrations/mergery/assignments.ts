@@ -55,6 +55,7 @@ function generalAssignment(
 }
 
 export type Job = MergeryJob & { input: string; revision?: string; submissionId: string; conversation?: string };
+
 export function publicJob(job?: Job): MergeryJob | undefined {
     if (job) {
         return {

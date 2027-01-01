@@ -15,8 +15,10 @@ const parentPort = (process as unknown as { parentPort?: ParentPort }).parentPor
 function report(message: RuntimeMessageToParent): void {
     if (parentPort) {
         parentPort.postMessage(message);
+
         return;
     }
+
     process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
@@ -46,9 +48,11 @@ function requestChatGptAccess(): Promise<ChatGptAccess | undefined> {
             accessRequests.delete(id);
             reject(new Error('Timed out waiting for the ChatGPT session.'));
         }, 25_000);
+
         accessRequests.set(id, ({ access, error }) => {
             clearTimeout(timer);
             accessRequests.delete(id);
+
             if (error) {
                 reject(new Error(error));
             } else {
@@ -61,6 +65,7 @@ function requestChatGptAccess(): Promise<ChatGptAccess | undefined> {
 
 parentPort?.on('message', (event) => {
     const message = event.data as { type?: string; id?: number; access?: ChatGptAccess; error?: string } | undefined;
+
     if (message?.type === 'chatgpt-access-result' && typeof message.id === 'number') {
         accessRequests.get(message.id)?.(message);
     }
@@ -70,6 +75,7 @@ function configuredLogLevel(): 'debug' | 'warn' | 'info' {
     if (process.env.HTP_LOG_LEVEL === 'debug') {
         return 'debug';
     }
+
     return process.env.HTP_LOG_LEVEL === 'warn' ? 'warn' : 'info';
 }
 
@@ -95,6 +101,7 @@ function shutdownAndExit(): void {
     if (shuttingDown) {
         return;
     }
+
     shuttingDown = true;
     void runtime.shutdown().then(
         () => process.exit(0),
@@ -108,6 +115,7 @@ function shutdownAndExit(): void {
 parentPort?.on('message', (event) => {
     const message = event.data as { type?: string; keys?: Record<string, string> } | undefined;
     const type = message?.type;
+
     if (type === 'shutdown') {
         shutdownAndExit();
     } else if (type === 'chatgpt-changed') {
@@ -120,6 +128,7 @@ parentPort?.on('message', (event) => {
 parentPort?.once('disconnect', () => {
     shutdownAndExit();
 });
+
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => {
         shutdownAndExit();

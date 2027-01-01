@@ -34,10 +34,12 @@ const INHERITED_PREFIXES = ['LC_', 'XDG_', 'DBUS_', 'GPG_', 'NVM_', 'npm_config_
  */
 export function sandboxEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
     const result: NodeJS.ProcessEnv = { PATH: env.PATH ?? '/usr/local/bin:/usr/bin:/bin' };
+
     for (const [key, value] of Object.entries(env)) {
         if (value === undefined) {
             continue;
         }
+
         if (
             (INHERITED as readonly string[]).includes(key) ||
             INHERITED_PREFIXES.some((prefix) => key.startsWith(prefix))
@@ -45,5 +47,6 @@ export function sandboxEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS
             result[key] = value;
         }
     }
+
     return result;
 }

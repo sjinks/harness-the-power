@@ -37,6 +37,7 @@ const created = [];
 const tempDir = (prefix) => {
     const dir = mkdtempSync(join(tmpdir(), prefix));
     created.push(dir);
+
     return dir;
 };
 
@@ -44,6 +45,7 @@ afterEach(() => {
     for (const dir of created.splice(0)) {
         rmSync(dir, { recursive: true, force: true });
     }
+
     delete process.env[ALLOW_LOCALHOST];
     delete process.env.HTP_HOOK_TEST_HOME;
 });
@@ -80,6 +82,7 @@ async function until(read, label) {
         if (read()) {
             return;
         }
+
         if (performance.now() - start > 5000) {
             throw new Error(`Timed out waiting for ${label}`);
         }
@@ -103,6 +106,7 @@ describe('what a command hook receives and answers', () => {
         const run = await runHook(hook('{"permissionDecision":"allow","permissionDecisionReason":"fine"}'), input, {
             root: dir,
         });
+
         assert.equal(run.status, 'ok');
         assert.deepEqual(run.output, { permissionDecision: 'allow', permissionDecisionReason: 'fine' });
         assert.deepEqual(readLog(log), [input]);
@@ -119,6 +123,7 @@ describe('what a command hook receives and answers', () => {
             {},
             { root: dir },
         );
+
         assert.deepEqual(named.output, { cwd: join(dir, 'sub'), home: 'from-hook', where: `${dir}/hooks` });
         const byDefault = await runHook(command(`node ${HOOK} ${log} env`), {}, { root: dir });
         assert.deepEqual(
@@ -151,6 +156,7 @@ describe('what a command hook receives and answers', () => {
                 root: dir,
             },
         );
+
         assert.equal(run.message.endsWith('…'), true);
         assert.ok(run.message.length < 160, run.message);
     });
@@ -163,6 +169,7 @@ describe('what a command hook receives and answers', () => {
             {},
             { root: dir },
         );
+
         assert.equal(run.status, 'ok');
         assert.deepEqual(run.output, { '$HOME;|`echo no`': 'kept as written' });
     });
@@ -186,8 +193,10 @@ describe('what a command hook receives and answers', () => {
     it('reads progress messages on their way, and no output from anything that is not one JSON object', () => {
         const parsed = (text) => {
             const { output, progress } = parseHookOutput(text);
+
             return { output, progress };
         };
+
         assert.deepEqual(parsed('{"type":"progress","message":"Checking"}\n{"permissionDecision":"deny"}'), {
             output: { permissionDecision: 'deny' },
             progress: ['Checking'],
@@ -308,6 +317,7 @@ describe('HTTP hooks', () => {
                     headers: request.headers,
                     body: body ? JSON.parse(body) : undefined,
                 });
+
                 if (request.url === '/fail') {
                     response.writeHead(500).end('no');
                 } else if (request.url === '/hang') {
@@ -343,6 +353,7 @@ describe('HTTP hooks', () => {
             { toolName: 'edit' },
             { root: dir },
         );
+
         assert.equal(run.status, 'ok');
         assert.deepEqual(run.output, { additionalContext: 'from the server' });
         assert.equal(received.length, 1);
@@ -399,6 +410,7 @@ describe('HTTP hooks', () => {
             },
             allowedEnvVars: ['HTP_HOOK_TEST_HOME'],
         });
+
         assert.deepEqual(httpHookHeaders(hook, process.env), {
             'X-Home': '/home/of/the/user',
             'X-Path': '${PATH}',
@@ -468,6 +480,7 @@ function harness({
         },
         approvalOf: async (sessionId, toolName) => {
             calls.approvals.push([sessionId, toolName]);
+
             return verdict;
         },
         abort: (sessionId) => calls.aborts.push(sessionId),
@@ -476,6 +489,7 @@ function harness({
         },
         transcriptPath: async () => transcript,
     });
+
     return { runtime, calls, root };
 }
 
@@ -485,6 +499,7 @@ function runtimeWith(hooks, options) {
     const made = hooks.map(({ event, answer, ...extra }) =>
         command(`node ${HOOK} ${log} '${answer}'`, { event, timeoutMs: 4000, ...extra }),
     );
+
     return { ...harness({ ...options, hooks: made }), log };
 }
 
@@ -492,9 +507,11 @@ function runtimeWith(hooks, options) {
 function runContext({ sessionId = 'session-1', modeId = 'build', subagent, signal } = {}) {
     const context = new RequestContext();
     context.set('controller', { sessionId, session: { modeId }, abortSignal: signal });
+
     if (subagent) {
         context.set(SUBAGENT_KEY, subagent);
     }
+
     return context;
 }
 
@@ -725,13 +742,16 @@ describe('the hooks of a tool call', () => {
                 throw new TypeError('module not found');
             }),
         }).edit_file;
+
         await assert.rejects(thrown.execute({}, { requestContext: runContext() }), (error) => {
             assert.equal(error.name, 'TypeError');
+
             return /module not found\n\ninstall the package first\n\nuse a tabs file/.test(error.message);
         });
         const reported = wrap(runtime, {
             edit_file: echoTool(() => ({ content: 'server said no', isError: true })),
         }).edit_file;
+
         assert.deepEqual(await reported.execute({}, { requestContext: runContext() }), {
             content: 'server said no\n\ninstall the package first\n\nuse a tabs file',
             isError: true,
@@ -746,6 +766,7 @@ describe('the hooks of a tool call', () => {
                 throw new RangeError('too far');
             }),
         }).edit_file;
+
         await assert.rejects(tool.execute({}, { requestContext: runContext() }), /too far/);
         const [input] = readLog(log);
         assert.deepEqual(
@@ -810,6 +831,7 @@ describe('the hooks of a tool call', () => {
             wrap(runtime, { edit_file: tool }, context).edit_file.needsApprovalFn(args, {
                 requestContext: plain(context),
             });
+
         // The controller allows, so a plain tool runs; a tool with a rule of its own still asks.
         assert.equal(await wrapOne(echoTool(), { case: 'controller allows' }), false);
         assert.equal(
@@ -844,12 +866,14 @@ describe('the hooks of a tool call', () => {
                     ...echoTool(),
                     needsApprovalFn: async (_args, ruleContext) => {
                         seen = ruleContext;
+
                         return false;
                     },
                 },
             },
             context,
         ).edit_file;
+
         // An approval check reaches the rule with the request context of the run and the workspace of the call.
         await tool.needsApprovalFn({}, { requestContext: plain(context), workspace: 'the workspace' });
         assert.deepEqual(seen, { requestContext: plain(context), workspace: 'the workspace' });
@@ -873,12 +897,15 @@ describe('the hooks of a tool call', () => {
                 if (name === 'view') {
                     return 'read';
                 }
+
                 if (name === 'github_search') {
                     return 'mcp';
                 }
+
                 return 'edit';
             },
         });
+
         assert.equal(runtime.plan('view'), undefined);
         assert.deepEqual(
             ['edit_file', 'github_search'].map((name) => runtime.plan(name).permission.length),
@@ -953,6 +980,7 @@ describe('hooks inside a subagent', () => {
                 answer: '{"permissionDecision":"deny","permissionDecisionReason":"outside the task"}',
             },
         ]);
+
         await assert.rejects(
             runtime.subagentToolCall('view', { path: 'a.ts' }, subagentContext(), echoTool()),
             /Denied by preToolUse hook: outside the task/,
@@ -991,6 +1019,7 @@ describe('hooks inside a subagent', () => {
             input: { path: 'a.ts' },
             context: subagentContext(),
         });
+
         assert.deepEqual(output, { proceed: false, output: 'plain a.ts\n\nchecked' });
     });
 
@@ -1001,6 +1030,7 @@ describe('hooks inside a subagent', () => {
             input: {},
             context: subagentContext(),
         });
+
         assert.equal(output, undefined);
         assert.deepEqual(readLog(log), []);
     });
@@ -1052,9 +1082,11 @@ describe('hooks inside a subagent', () => {
             { requestContext: runContext() },
             async (args) => {
                 tasks.push(args.task);
+
                 return { content: 'the answer', isError: false };
             },
         );
+
         assert.deepEqual(
             [output, tasks],
             [{ content: 'the answer', isError: false }, ['Keep the answer short.\n\nReview this.']],
@@ -1081,9 +1113,11 @@ describe('hooks inside a subagent', () => {
             { requestContext: runContext() },
             async (args) => {
                 tasks.push(args.task);
+
                 return { content: 'the answer', isError: false };
             },
         );
+
         assert.equal(tasks.length, STOP_HOOK_LIMIT + 1);
         assert.match(tasks[1], /^Review this\.\n\nYour previous answer/);
         assert.match(tasks[1], /the answer\n\nContinue the task and address this feedback:\n\nalso cover the tests$/);
@@ -1121,6 +1155,7 @@ describe('hooks inside a subagent', () => {
             { requestContext: runContext() },
             async () => {
                 runs += 1;
+
                 return 'answer';
             },
         );
@@ -1142,6 +1177,7 @@ describe('hooks inside a subagent', () => {
         const { runtime } = harness({
             agentHooks: [[AGENT.id, [command('{"modifiedResponse":"not here"}', { event: 'agentStop' })]]],
         });
+
         assert.equal(
             await runtime.subagentCall(
                 scopeOf(runContext()),
@@ -1163,6 +1199,7 @@ describe('the hooks of a session', () => {
         messageList: { get: { all: { db: () => messages } } },
         sendSignal: async (signal) => {
             sent.push(signal);
+
             return signal;
         },
     });
@@ -1173,6 +1210,7 @@ describe('the hooks of a session', () => {
             { event: 'sessionStart', answer: '{"additionalContext":"Keep it short."}' },
             { kind: 'prompt', prompt: '/expand', event: 'sessionStart' },
         ]);
+
         await runtime.sessionStarted('session-1', 'startup');
         assert.deepEqual(calls.sent, [['session-1', '/expand']]);
         const context = runContext();
@@ -1299,6 +1337,7 @@ describe('the hooks of a session', () => {
             ],
             { transcript: '/transcript.jsonl' },
         );
+
         await runtime.promptSubmitted('session-1', 'add a test');
         assert.equal(readLog(log)[0].prompt, 'add a test');
         await runtime.agentStopped('session-1');
@@ -1323,9 +1362,11 @@ describe('the hooks of a session', () => {
         const { runtime, calls, log } = rules([
             { event: 'agentStop', answer: '{"decision":"block","reason":"again"}' },
         ]);
+
         for (let turn = 0; turn < STOP_HOOK_LIMIT + 1; turn += 1) {
             await runtime.agentStopped('session-1');
         }
+
         assert.equal(calls.sent.length, STOP_HOOK_LIMIT);
         assert.equal(readLog(log).at(-1).stop_hook_active, true);
     });

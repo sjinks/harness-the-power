@@ -18,6 +18,7 @@ async function fixture(t) {
     const filesystem = new WorkspaceFilesystem(project, () => settings.externalFoldersFor(project));
     const workspace = new Workspace({ filesystem, tools: workspaceToolsConfig() });
     const tools = await createWorkspaceTools(workspace);
+
     return { project, docs, skills, other, settings, settingsPath, filesystem, context: { workspace }, tools };
 }
 
@@ -83,12 +84,14 @@ test('a different canonical temp directory requires renewed approval, including 
     await rename(temp, join(docs, 'old-temp'));
     const withoutDirectory = new SettingsStore(settingsPath, temp);
     await symlink(other, temp, process.platform === 'win32' ? 'junction' : 'dir');
+
     for (const store of [settings, withoutDirectory, new SettingsStore(settingsPath, temp)]) {
         assert.equal(store.get().allowTemporaryDirectoryAccess, true);
         assert.equal(store.get().temporaryDirectoryAvailable, false);
         assert.deepEqual(store.externalFoldersFor(project), []);
         assert.throws(() => store.update({ allowTemporaryDirectoryAccess: true }), { status: 400 });
     }
+
     const reopened = new SettingsStore(settingsPath, temp);
     reopened.update({ allowTemporaryDirectoryAccess: false });
     assert.equal(reopened.get().temporaryDirectoryPath, other);
@@ -130,6 +133,7 @@ test('file tools read and search granted folders, write only with write access, 
         { workspacePath: project, path: skills, access: 'write' },
         { workspacePath: other, path: docs, access: 'write' },
     ];
+
     settings.update({ externalFolderGrants: grants });
     assert.deepEqual(new SettingsStore(settingsPath).get().externalFolderGrants, grants);
     assert.match(await view(reference), /orchard reference/);
@@ -178,8 +182,10 @@ test('invalid folder grants leave the previous permissions intact', async (t) =>
     settings.update({ externalFolderGrants: [grant] });
     const file = join(other, 'file.md');
     await writeFile(file, 'file\n');
+
     for (const path of ['relative', file, join(other, 'missing')]) {
         assert.throws(() => settings.update({ externalFolderGrants: [{ ...grant, path }] }), { status: 400 });
     }
+
     assert.deepEqual(settings.get().externalFolderGrants, [grant]);
 });

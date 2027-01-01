@@ -7,6 +7,7 @@ export function contextMenuItems(
     copyText: (text: string) => void,
 ): MenuItemConstructorOptions[] {
     const items: MenuItemConstructorOptions[] = [];
+
     if (params.linkURL) {
         const target = URL.parse(params.linkURL);
         const source = new URL(rendererUrl);
@@ -14,11 +15,14 @@ export function contextMenuItems(
         const location = (local ? fileLinkLocation(target.hash) : undefined) ?? params.linkURL;
         items.push({ label: 'Copy Link Location', click: () => copyText(location) });
     }
+
     const { canUndo, canRedo, canCut, canCopy, canPaste, canSelectAll } = params.editFlags;
+
     if (params.isEditable) {
         if (items.length > 0) {
             items.push({ type: 'separator' });
         }
+
         items.push(
             { role: 'undo', enabled: canUndo },
             { role: 'redo', enabled: canRedo },
@@ -31,5 +35,6 @@ export function contextMenuItems(
     } else if (canCopy) {
         items.push({ role: 'copy' });
     }
+
     return items;
 }

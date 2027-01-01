@@ -52,12 +52,14 @@ test('tool ordering, instructions, settings and scope changes remain distinguish
         'thread-a',
         body([], { tools: [...tools].reverse(), instructions: 'Private instruction', reasoning: { effort: 'low' } }),
     );
+
     assert.equal(reordered.changes.tools, 'changed');
     assert.equal(reordered.changes.settings, 'unchanged');
     const changed = recorder.capture(
         'thread-a',
         body([], { tools: [...tools].reverse(), instructions: 'different', reasoning: { effort: 'high' } }),
     );
+
     assert.equal(changed.changes.instructions, 'changed');
     assert.equal(changed.changes.settings, 'changed');
     const other = recorder.capture('thread-b', body([], { tools }));
@@ -73,6 +75,7 @@ test('tool ordering, instructions, settings and scope changes remain distinguish
 
 test('bounded prefix storage reports unknown append behavior instead of overstating long matches', () => {
     const recorder = new ResponsesRequestRecorder();
+
     for (const length of [2047, 2048, 2049]) {
         const input = Array.from({ length }, () => ({ role: 'user', content: 'x' }));
         recorder.capture(`scope-${length}`, body(input));
@@ -80,6 +83,7 @@ test('bounded prefix storage reports unknown append behavior instead of overstat
         assert.deepEqual(row.commonInputPrefix, { items: Math.min(length, 2048), bounded: length > 2048 });
         assert.equal(row.appendOnly, length > 2048 ? undefined : true);
     }
+
     recorder.capture('evict', body());
     for (let i = 0; i < 64; i += 1) recorder.capture(`other-${i}`, body());
     assert.equal(recorder.capture('evict', body()).previousSequence, undefined);
@@ -93,12 +97,14 @@ test('ChatGPT capture sees the final Daybreak body after gateway normalization w
         assert.equal(target, url);
         assert.equal(new Headers(init.headers).get('x-htp-daybreak-blue'), null);
         wire.push(JSON.parse(init.body));
+
         return offlineResponse(wire.length);
     });
     const model = new ChatGptGateway(async () => ({
         accountId: 'private-account',
         accessToken: 'private-token',
     })).resolveLanguageModel({ apiKey: 'private-account', modelId: 'gpt-6-sol' });
+
     await withResponsesRequestCapture(
         { recorder, scope: 'private-scope', record: (row) => rows.push(row) },
         async () => {
@@ -146,6 +152,7 @@ test('unsupported endpoints, malformed bodies and a failing diagnostic sink pres
     const calls = [];
     t.mock.method(globalThis, 'fetch', async (target, init) => {
         calls.push({ target, init });
+
         return response;
     });
     await withResponsesRequestCapture(
@@ -189,8 +196,10 @@ test('native sampled context emits exportable wire events, and disabled tracing 
             },
         },
     });
+
     t.after(() => observability.shutdown());
     const instance = observability.getDefaultInstance();
+
     for (const enabled of [false, true]) {
         tracingEnabled = enabled;
         const span = instance.startSpan({
@@ -198,9 +207,11 @@ test('native sampled context emits exportable wire events, and disabled tracing 
             name: 'fixture',
             metadata: { threadId: 'thread', resourceId: 'resource' },
         });
+
         await executeWithContext({ span, fn: async () => recordResponsesRequest(url, { body: body() }) });
         span.end();
     }
+
     await observability.flush();
     const recorded = events.filter((event) => event.exportedSpan.name === 'htp.responses-request');
     assert.equal(recorded.length, 1);
@@ -208,6 +219,7 @@ test('native sampled context emits exportable wire events, and disabled tracing 
     const rows = responsesRequestDiagnostics([
         { traceId: exported.traceId, spans: [{ ...exported, spanId: exported.id, startedAt: exported.startTime }] },
     ]);
+
     assert.equal(rows.length, 1);
     assert.equal(rows[0].request.inputItems, 1);
     assert.ok(rows[0].parentSpanId);
@@ -253,6 +265,7 @@ test('credential, organization and project changes separate otherwise identical 
             for (const token of ['first-private-token', 'second-private-token', 'second-private-token']) {
                 recordResponsesRequest(url, { body: body(), headers: { Authorization: `Bearer ${token}` } });
             }
+
             for (const extra of [{ 'openai-organization': 'private-org' }, { 'openai-project': 'private-project' }]) {
                 recordResponsesRequest(url, {
                     body: body(),
@@ -266,10 +279,12 @@ test('credential, organization and project changes separate otherwise identical 
     assert.notEqual(rows[0].request.fingerprint, rows[1].request.fingerprint);
     assert.equal(rows[2].previousSequence, rows[1].sequence);
     assert.equal(rows[2].changes.request, 'unchanged');
+
     for (const index of [3, 4]) {
         assert.equal(rows[index].previousSequence, undefined);
         assert.notEqual(rows[index].request.fingerprint, rows[2].request.fingerprint);
     }
+
     assert.doesNotMatch(JSON.stringify(rows), /private-token|private-org|private-project|Bearer/u);
 });
 
@@ -285,6 +300,7 @@ test('real Mastra model invocation attaches wire events to the sampled inference
             },
         },
     });
+
     t.after(() => observability.shutdown());
     t.mock.method(globalThis, 'fetch', async () => offlineResponse(0));
     const model = new ChatGptGateway(async () => ({
@@ -296,6 +312,7 @@ test('real Mastra model invocation attaches wire events to the sampled inference
     const result = await mastra.getAgent('agent').stream('Reply OK', {
         tracingOptions: { metadata: { threadId: 'fixture-thread', resourceId: 'fixture-resource' } },
     });
+
     await result.text;
     await observability.flush();
     const wire = events.find((event) => event.exportedSpan.name === 'htp.responses-request')?.exportedSpan;
@@ -314,6 +331,7 @@ test('opt-in provider comparisons preserve native diagnostics and use only compl
         fetch: async (target, init) => {
             bodies.push(JSON.parse(init.body));
             recordResponsesRequest(target, init);
+
             return offlineResponse(index++, {
                 type: 'cache_miss',
                 reason: 'tools_changed',
@@ -328,6 +346,7 @@ test('opt-in provider comparisons preserve native diagnostics and use only compl
         requests: 4,
         providerComparison: true,
     });
+
     assert.equal(report.stop, 'request-limit');
     assert.equal(bodies[0].prompt_cache_options, undefined);
     assert.deepEqual(bodies[1].prompt_cache_options, { comparison_response_id: 'resp_fixture_0' });
@@ -346,16 +365,20 @@ test('opt-in provider comparisons preserve native diagnostics and use only compl
 
 test('comparison rejects invalid bounds before dispatch and stops on errors or unknown usage without retry', async () => {
     const model = { doStream: () => assert.fail('invalid bounds must not dispatch') };
+
     for (const tokenBudget of [0, -1, 1.5, NaN, Infinity]) {
         await assert.rejects(runPromptCacheComparison({ model, tokenBudget }), /positive integer/u);
     }
+
     for (const requests of [1, 21, 2.5]) {
         await assert.rejects(runPromptCacheComparison({ model, tokenBudget: 1, requests }), /2–20/u);
     }
+
     let calls = 0;
     const broken = {
         doStream: async () => {
             calls += 1;
+
             throw new Error('Private credential and body');
         },
     };
@@ -375,6 +398,7 @@ test('comparison rejects invalid bounds before dispatch and stops on errors or u
         },
         tokenBudget: 100,
     });
+
     assert.equal(unknown.stop, 'unknown-usage');
     assert.equal(unknown.trials.length, 1);
     assert.equal(unknown.reportedTokens, 0);

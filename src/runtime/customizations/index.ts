@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { Customizations } from '../../shared/protocol.js';
 import { agentRoots, discoverAgentsWithHooks } from './agents.js';
 import { type InstructionSet, discoverInstructions, renderInstructionContext } from './instructions.js';
+
 export type { InstructionSet, LoadedInstruction } from './instructions.js';
 import { type HookConfig, type HookSet, allHooks, applyHookPreferences, discoverHooks } from './hooks.js';
 import { discoverSkills, skillRoots } from './skills.js';
@@ -36,6 +37,7 @@ export interface CustomizationSnapshot {
 
 function fingerprintOf(paths: string[]): string {
     const parts: string[] = [];
+
     for (const path of [...new Set(paths)].sort((a, b) => Number(a > b) - Number(a < b))) {
         try {
             const stats = statSync(path);
@@ -44,6 +46,7 @@ function fingerprintOf(paths: string[]): string {
             parts.push(`${path}:missing`);
         }
     }
+
     return parts.join('|');
 }
 
@@ -51,28 +54,37 @@ function fingerprintOf(paths: string[]): string {
 export function discoverCustomizations(sources: CustomizationSources): CustomizationSnapshot {
     const { workspaceRoot, copilotHome, home, dataDir, disabled = new Set<string>() } = sources;
     const instructions = discoverInstructions(sources);
+
     for (const file of instructions.files) {
         Object.assign(file, customizationToggle(disabled, 'instruction', file.path, file.name));
     }
+
     for (const activation of ['always', 'nested', 'matching', 'manual'] as const) {
         instructions[activation] = instructions[activation].filter((file) => !file.disabledByUser);
     }
+
     const skills = discoverSkills(skillRoots(workspaceRoot, copilotHome, home, dataDir));
+
     for (const skill of skills) {
         Object.assign(skill, customizationToggle(disabled, 'skill', skill.path));
     }
+
     const workspaceSkillNames = new Set(
         skills.filter((skill) => skill.scope === 'workspace' && !skill.disabledByUser).map((skill) => skill.name),
     );
+
     for (const skill of skills) {
         skill.shadowed = skill.scope === 'user' && workspaceSkillNames.has(skill.name);
     }
+
     const { agents, agentHooks, hookIssues } = discoverAgentsWithHooks(
         agentRoots(workspaceRoot, copilotHome, home, dataDir),
     );
+
     for (const agent of agents) {
         Object.assign(agent, customizationToggle(disabled, 'agent', agent.path));
     }
+
     const hooks = discoverHooks({ workspaceRoot, copilotHome, dataDir });
     const routers = discoverModelRouters({ home, copilotHome });
     const personalities = discoverPersonalities(workspaceRoot, dataDir);
@@ -97,6 +109,7 @@ export function discoverCustomizations(sources: CustomizationSources): Customiza
     ]
         .filter((item) => item.disabledByUser)
         .map((item) => item.toggleId);
+
     return {
         instructions,
         skills,

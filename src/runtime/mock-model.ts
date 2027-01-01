@@ -39,6 +39,7 @@ interface Scenario {
 function contextReport(context: string, userText: string): string {
     const phrases = [...userText.matchAll(/"([^"\n]+)"/gu)].map((match) => match[1]);
     const lines = phrases.map((phrase) => `- "${phrase}": ${context.includes(phrase) ? 'present' : 'absent'}`);
+
     return `The conversation context I received contains:\n\n${lines.join('\n') || '- nothing to look for: quote the phrases to check'}`;
 }
 
@@ -47,23 +48,31 @@ function plainText(value: unknown): string | undefined {
     if (typeof value === 'string') {
         return value;
     }
+
     if (!value || typeof value !== 'object') {
         return undefined;
     }
+
     const { content, text, value: inner } = value as { content?: unknown; text?: unknown; value?: unknown };
+
     if (Array.isArray(content)) {
         const parts = content.map(plainText);
+
         return parts.every((part) => part !== undefined) ? parts.filter(Boolean).join('\n') : undefined;
     }
+
     if (content !== undefined) {
         return plainText(content);
     }
+
     if (text !== undefined) {
         return plainText(text);
     }
+
     if (inner !== undefined) {
         return plainText(inner);
     }
+
     return undefined;
 }
 
@@ -71,6 +80,7 @@ function asText(output: unknown): string {
     if (typeof output === 'string') {
         return output;
     }
+
     // Tool results arrive either as a language-model tool result (`value`) or as a UI tool result (`content`).
     return plainText(output) ?? JSON.stringify(output, null, 2);
 }
@@ -81,6 +91,7 @@ function asText(output: unknown): string {
  */
 function codeResult(output: unknown): string {
     let read = output;
+
     if (typeof read === 'string') {
         try {
             read = JSON.parse(read);
@@ -88,28 +99,36 @@ function codeResult(output: unknown): string {
             // Not JSON: it is shown as it is.
         }
     }
+
     const run = typeof read === 'object' && read !== null ? (read as { value?: unknown }).value : read;
+
     if (typeof run !== 'object' || run === null) {
         return asText(output).trim();
     }
+
     const { success, result, logs, error } = run as {
         success?: boolean;
         result?: unknown;
         logs?: string[];
         error?: { name?: string; message?: string };
     };
+
     if (success) {
         const resultText = JSON.stringify(result);
         const logged = logs?.length ? `; it logged: ${logs.join(' | ')}` : '';
+
         return `ran, and returned ${resultText}${logged}`;
     }
+
     return `failed with ${error?.name}: ${error?.message}`;
 }
 
 function memoryResult(output: unknown): string {
     const text = asText(output);
+
     try {
         const result = JSON.parse(text) as { type?: string; value?: unknown };
+
         return result.type === 'json' ? JSON.stringify(result.value) : text;
     } catch {
         return text;
@@ -129,15 +148,18 @@ function promptText(prompt: PromptMessage[]): string {
 function toolResultText(prompt: PromptMessage[], toolCallId: string): string {
     for (let index = prompt.length - 1; index >= 0; index -= 1) {
         const message = prompt[index];
+
         if (message.role !== 'tool' || !Array.isArray(message.content)) {
             continue;
         }
+
         for (const part of message.content) {
             if (part.type === 'tool-result' && part.toolCallId === toolCallId) {
                 return asText((part as { output?: unknown }).output);
             }
         }
     }
+
     return '';
 }
 
@@ -608,6 +630,7 @@ function isReminder(message: PromptMessage): boolean {
         typeof message.content === 'string'
             ? message.content
             : message.content.map((part) => part.text ?? '').join('\n');
+
     return text.trimStart().startsWith('<system-reminder');
 }
 
@@ -621,25 +644,31 @@ function userText(message: PromptMessage): string {
 function lastUserText(prompt: PromptMessage[]): string {
     for (let index = prompt.length - 1; index >= 0; index -= 1) {
         const message = prompt[index];
+
         if (message.role === 'user' && !isReminder(message)) {
             return userText(message);
         }
     }
+
     return '';
 }
 
 /** Number of tool calls the model already made in the current turn, which reminders do not end. */
 function stepsSoFar(prompt: PromptMessage[]): number {
     let steps = 0;
+
     for (let index = prompt.length - 1; index >= 0; index -= 1) {
         const message = prompt[index];
+
         if (message.role === 'user' && !isReminder(message)) {
             break;
         }
+
         if (message.role === 'assistant' && Array.isArray(message.content)) {
             steps += message.content.filter((part) => part.type === 'tool-call').length;
         }
     }
+
     return steps;
 }
 
@@ -653,9 +682,11 @@ function finishChunk(reason: string, totalTokens: number): Record<string, unknow
 
 function textParts(id: string, text: string): Record<string, unknown>[] {
     const chunks: string[] = [];
+
     for (let offset = 0; offset < text.length; offset += 24) {
         chunks.push(text.slice(offset, offset + 24));
     }
+
     return [
         { type: 'text-start', id },
         ...chunks.map((delta) => ({ type: 'text-delta', id, delta })),
@@ -665,6 +696,7 @@ function textParts(id: string, text: string): Record<string, unknown>[] {
 
 function toolCallParts(callId: string, toolName: string, args: Record<string, unknown>): Record<string, unknown>[] {
     const json = JSON.stringify(args);
+
     return [
         { type: 'tool-input-start', id: callId, toolName },
         { type: 'tool-input-delta', id: callId, delta: json },
@@ -700,22 +732,26 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
             const judge = promptText(prompt.filter((message) => message.role === 'system')).includes(
                 'You are the goal judge.',
             );
+
             if (judge || promptText(prompt).includes('[Goal attempt ')) {
                 const waiting = userText.includes('[mock:goal-wait]');
                 const pending =
                     userText.includes('[mock:goal-continue]') && !userText.includes('Goal fixture completed.');
                 let decision = 'done';
+
                 if (waiting) {
                     decision = 'waiting';
                 } else if (pending) {
                     decision = 'continue';
                 }
+
                 const answer = judge
                     ? JSON.stringify({
                           decision,
                           reason: 'Fixture result.',
                       })
                     : 'Goal fixture completed.';
+
                 return {
                     stream: simulateReadableStream({
                         chunks: [
@@ -726,12 +762,15 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                     }),
                 };
             }
+
             const scenarioName = DIRECTIVE.exec(userText)?.[1];
+
             if (scenarioName === 'until-abort') {
                 // Let Escape tests control when the turn ends, regardless of runner speed.
                 const signal = options.abortSignal;
                 signal?.throwIfAborted();
                 let onAbort: () => void;
+
                 return {
                     stream: new ReadableStream({
                         start(controller) {
@@ -745,7 +784,9 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                     }),
                 };
             }
+
             const scenario = scenarioName ? SCENARIOS[scenarioName] : undefined;
+
             if (!scenario) {
                 return {
                     stream: simulateReadableStream({
@@ -772,13 +813,16 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                     }),
                 };
             }
+
             if (process.env.HTP_MOCK_DUMP === '1') {
                 // For debugging: every prompt the scripted model receives, one line per message, and its tools.
                 console.error(`[mock] tools: ${(options.tools ?? []).map((tool) => tool.name).join(' ')}`);
+
                 for (const message of prompt) {
                     console.error(`[mock] ${message.role}: ${promptText([message]).replace(/\n/gu, '⏎')}`);
                 }
             }
+
             const start: Record<string, unknown> = { type: 'stream-start', warnings: [] };
             const answer = (output: unknown): Record<string, unknown>[] => [
                 start,
@@ -794,11 +838,13 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                 finishChunk('stop', 36),
             ];
             let chunks: Record<string, unknown>[];
+
             if (!scenario.tool) {
                 const lastUser = prompt.findLast((message) => message.role === 'user');
                 const image = Array.isArray(lastUser?.content)
                     ? lastUser.content.find((part) => part.type === 'image' || part.type === 'file')
                     : undefined;
+
                 chunks = answer(scenarioName === 'image-input' ? image?.mediaType : undefined);
             } else if (scenarioName === 'code-pages' && steps === 1) {
                 const preview = toolResultText(prompt, 'call-code-pages');
@@ -885,6 +931,7 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                     toolResultText(prompt, scenarioName === 'plan' ? 'call-submit' : `call-${scenarioName}`),
                 );
             }
+
             return {
                 stream: simulateReadableStream({
                     chunks: chunks as never,
@@ -893,6 +940,7 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                 }),
             };
         };
+
         this.#models = Object.fromEntries(
             ['scripted', 'alternate'].map((modelId) => [
                 modelId,
@@ -902,9 +950,11 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                     doStream: stream,
                     doGenerate: async ({ prompt }) => {
                         const system = promptText(prompt.filter((message) => message.role === 'system'));
+
                         if (!system.includes('you will generate a short title based on a conversation transcript')) {
                             throw new Error('The mock only supports non-streaming title generation.');
                         }
+
                         return {
                             content: promptText(prompt).includes('[fixture:title]')
                                 ? [{ type: 'text', text: `Title generated by ${modelId}` }]

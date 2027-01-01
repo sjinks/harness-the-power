@@ -21,6 +21,7 @@ export function ExternalFolders({
     const grants = state.settings?.externalFolderGrants ?? [];
     const save = async (next: ExternalFolderGrant[]): Promise<boolean> => {
         setSaving(true);
+
         try {
             const response = await updateSettings({ externalFolderGrants: next });
             app.set((current) => ({
@@ -28,9 +29,11 @@ export function ExternalFolders({
                     ? { ...current.settings, externalFolderGrants: response.externalFolderGrants }
                     : response,
             }));
+
             return true;
         } catch (error) {
             app.fail(error, 'Saving external folders');
+
             return false;
         } finally {
             setSaving(false);
@@ -65,6 +68,7 @@ export function ExternalFolders({
                 className="htp-row htp-row--wrap"
                 onSubmit={(event) => {
                     event.preventDefault();
+
                     if (path.trim() && !saving) {
                         void save([...grants, { workspacePath: workspace.path, path, access }]).then((saved) => {
                             if (saved) {

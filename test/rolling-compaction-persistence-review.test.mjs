@@ -19,6 +19,7 @@ async function fixture(t) {
         threshold: 11000,
         keepRecentTokens: 0,
     });
+
     await memory.createThread({ threadId, resourceId });
     const processor = (await memory.getInputProcessors()).find(
         (item) => item.id === 'htp-rolling-compaction-projection',
@@ -35,13 +36,17 @@ async function fixture(t) {
     const store = await memory.getMemoryStore();
     const save = store.saveMessages.bind(store);
     const writes = [];
+
     // Count persisted row IDs while retaining the installed SDK and libsql writes.
     store.saveMessages = async (args) => {
         writes.push(args.messages.map((row) => row.id));
+
         return save(args);
     };
+
     const step = (stepNumber) => processor.processInputStep({ messageList: list, stepNumber });
     const stored = async (id) => (await store.listMessagesById({ messageIds: [id] })).messages[0];
+
     return { list, message, writes, step, stored };
 }
 
@@ -68,6 +73,7 @@ for (const mutation of ['result', 'metadata']) {
         await f.step(1);
         await f.step(2);
         assert.deepEqual(f.writes, [[olderId, newerId]], 'unchanged rows are acknowledged once');
+
         if (mutation === 'result') {
             assert.equal(f.list.updateToolInvocation(invocation('result', 'LATE_RESULT_CANARY')), true);
         } else {
@@ -76,6 +82,7 @@ for (const mutation of ['result', 'metadata']) {
                 true,
             );
         }
+
         assert.deepEqual(f.list.getMessagesToResave(), [], 'SDK mutation methods do not mark existing response rows');
         await f.step(3);
         await f.step(4);
@@ -95,6 +102,7 @@ test('a later transcript override rewrites an older row while preserving its liv
     const newerId = f.list.get.response.db()[1].id;
     await f.step(1);
     assert.equal((await f.stored(olderId)).content.parts[0].toolInvocation.result, 'PRIVATE_RAW_RESULT');
+
     for (const replacement of ['REDACTED_ONCE', 'REDACTED_TWICE']) {
         const updated = {
             ...invocation('result', 'PRIVATE_RAW_RESULT'),
@@ -102,6 +110,7 @@ test('a later transcript override rewrites an older row while preserving its liv
                 mastra: { toolPayloadTransform: { transcript: { 'output-available': { transformed: replacement } } } },
             },
         };
+
         assert.equal(f.list.updateToolInvocation(updated), true);
         assert.deepEqual(f.list.getMessagesToResave(), []);
         await f.step(2);
@@ -111,6 +120,7 @@ test('a later transcript override rewrites an older row while preserving its liv
             'PRIVATE_RAW_RESULT',
         );
     }
+
     await f.step(3);
     assert.deepEqual(f.writes, [[olderId, newerId], [olderId], [olderId]]);
 });

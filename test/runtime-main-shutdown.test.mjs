@@ -56,16 +56,19 @@ async function runShutdown(trigger, fail, duplicate = false) {
         trigger();
         ${duplicate ? "parent.emit('message', { data: { type: 'shutdown' } }); parent.emit('disconnect'); process.emit('SIGTERM');" : ''}
     `;
+
     try {
         const result = await execute(process.execPath, ['--input-type=module', '--eval', script], {
             timeout: 10000,
             killSignal: 'SIGKILL',
         });
+
         return { ...result, code: 0 };
     } catch (error) {
         if (error.killed || typeof error.code !== 'number') {
             throw error;
         }
+
         return error;
     }
 }
@@ -78,6 +81,7 @@ for (const trigger of ['message', 'disconnect', 'SIGINT', 'SIGTERM']) {
             assert.equal(result.code, fail ? 1 : 0);
             assert.equal(result.stdout.match(/shutdown-started/gu)?.length, 1);
             assert.match(result.stdout, /shutdown-completed/u);
+
             if (fail) {
                 assert.match(result.stderr, /Runtime shutdown failed/u);
                 assert.match(result.stderr, /fixture shutdown failure/u);
@@ -85,6 +89,7 @@ for (const trigger of ['message', 'disconnect', 'SIGINT', 'SIGTERM']) {
             } else {
                 assert.equal(result.stderr, '');
             }
+
             assert.doesNotMatch(result.stderr, /Unhandled rejection/u);
         });
     }

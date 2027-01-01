@@ -62,6 +62,7 @@ async function fixture(t) {
             await rm(directory, { recursive: true, force: true });
         }
     });
+
     return {
         beforeClose(action) {
             stop = action;
@@ -78,6 +79,7 @@ async function fixture(t) {
             storage = new LibSQLStore({ id: 'checkpoint-reopened', url });
             await storage.init();
             store = await storage.getStore('threadState');
+
             return new GoalProgress(storage);
         },
     };
@@ -93,6 +95,7 @@ async function observe(progress, toolCallId = 'verification-call', toolName = 'e
         { toolCallId, toolName, result: { exitCode: 0, stdout: 'Checks passed' } },
         'verification-run',
     );
+
     return (await progress.read(THREAD)).observations.at(-1);
 }
 
@@ -195,6 +198,7 @@ test('native tasks remain authoritative and edited task content invalidates old 
     const changed = tasks.map((item) =>
         item.id === 'verify' ? { ...item, content: 'Verify a different implementation', status: 'pending' } : item,
     );
+
     await f.store.setState({ threadId: THREAD, type: TASK_STATE_TYPE, value: changed });
     const criterion = (await f.progress.read(THREAD)).criteria.find((item) => item.id === 'verify');
     assert.equal(criterion.content, 'Verify a different implementation');
@@ -214,6 +218,7 @@ test('model steps offer task_checkpoint only while the goal is active', async (t
         doGenerate: async ({ tools }) => {
             offered.push((tools ?? []).map(({ name }) => name).sort());
             const index = offered.length;
+
             return {
                 content:
                     index <= statuses.length
@@ -237,17 +242,20 @@ test('model steps offer task_checkpoint only while the goal is active', async (t
                 inputSchema: { jsonSchema: { type: 'object', properties: {} } },
                 execute: async () => {
                     const status = statuses[offered.length - 1];
+
                     if (status) {
                         await f.store.setState({ ...address, value: { ...goal, status } });
                     } else {
                         await f.store.deleteState(address);
                     }
+
                     return 'Advanced';
                 },
             },
         },
         inputProcessors: [new GoalProgressProcessor(f.progress)],
     });
+
     await agent.generate('Check tool availability', { maxSteps: 6, requestContext: request() });
     assert.deepEqual(offered, [
         ['advance'],
@@ -343,11 +351,13 @@ test('harness goal edit and clear reset checkpoints and native tasks while pause
         HOME: process.env.HOME,
         HTP_MOCK_MODEL: process.env.HTP_MOCK_MODEL,
     };
+
     Object.assign(process.env, { COPILOT_HOME: directory, HOME: directory, HTP_MOCK_MODEL: '1' });
     let runtime;
     t.after(async () => {
         await runtime?.shutdown();
         await rm(directory, { recursive: true, force: true });
+
         for (const [key, value] of Object.entries(previous)) {
             if (value === undefined) delete process.env[key];
             else process.env[key] = value;
@@ -356,6 +366,7 @@ test('harness goal edit and clear reset checkpoints and native tasks while pause
     const originalFetch = fetch;
     t.mock.method(globalThis, 'fetch', (url, init) => {
         const hostname = new URL(typeof url === 'string' || url instanceof URL ? url : url.url).hostname;
+
         return hostname === '127.0.0.1' || hostname === 'localhost'
             ? originalFetch(url, init)
             : Promise.resolve(globalThis.Response.json({ providers: {} }));
@@ -437,6 +448,7 @@ test('real tool-loop recovery restores native outstanding work and does not acce
             const index = calls++;
             let toolName;
             let input;
+
             if (index === 0) {
                 toolName = 'task_write';
                 input = {
@@ -456,6 +468,7 @@ test('real tool-loop recovery restores native outstanding work and does not acce
                 toolName = 'execute_command';
                 input = { command: 'npm run check' };
             }
+
             return {
                 content: toolName
                     ? [{ type: 'tool-call', toolCallId: `step-${index}`, toolName, input: JSON.stringify(input) }]
@@ -492,6 +505,7 @@ test('real tool-loop recovery restores native outstanding work and does not acce
                 inputSchema: { jsonSchema: { type: 'object', properties: { command: { type: 'string' } } } },
                 execute: async () => {
                     checks += 1;
+
                     return 'All checks passed';
                 },
             },
@@ -504,10 +518,12 @@ test('real tool-loop recovery restores native outstanding work and does not acce
     f.beforeClose(async () => {
         const workflows = await f.storage.getStore('workflows');
         const deadline = Date.now() + 5_000;
+
         while (await workflows.getWorkflowRunById({ workflowName: 'agentic-loop', runId })) {
             assert.ok(Date.now() < deadline, 'native workflow cleanup must settle');
             await delay(10);
         }
+
         await mastra.shutdown();
     });
     const result = await agent.generate('Continue the goal', {
@@ -516,7 +532,9 @@ test('real tool-loop recovery restores native outstanding work and does not acce
         requestContext: request(),
         memory: { thread: THREAD, resource: 'checkpoint-resource' },
     });
+
     assert.match(result.tripwire?.reason ?? '', /Execution stalled/);
+
     for (const prompt of requests) {
         const checkpoint = prompt.findIndex((message) => JSON.stringify(message).includes('Goal checkpoint ('));
         assert.ok(checkpoint >= 0, 'the model must still receive the current checkpoint');
@@ -528,6 +546,7 @@ test('real tool-loop recovery restores native outstanding work and does not acce
             'only the current execution warning may follow the checkpoint; history comes before both',
         );
     }
+
     const history = await memory.recall({ threadId: THREAD, resourceId: 'checkpoint-resource', perPage: false });
     assert.ok(
         !JSON.stringify(history.messages).includes('Goal checkpoint ('),

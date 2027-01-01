@@ -5,6 +5,7 @@ function details(args: unknown[]): Record<string, unknown> | undefined {
     if (args.length === 0) {
         return undefined;
     }
+
     return { detail: args.length === 1 ? args[0] : args };
 }
 

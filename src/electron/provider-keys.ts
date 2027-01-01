@@ -25,6 +25,7 @@ export class ProviderKeys {
     #serialize<T>(operation: () => Promise<T>): Promise<T> {
         const result = this.#queue.then(operation);
         this.#queue = result.catch(() => undefined);
+
         return result;
     }
 
@@ -34,19 +35,25 @@ export class ProviderKeys {
                 if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
                     return undefined;
                 }
+
                 throw error;
             });
+
             if (!ciphertext) {
                 return {};
             }
+
             if (!(await this.storage.isAvailable())) {
                 throw new Error();
             }
+
             const { result, shouldReEncrypt } = await this.storage.decrypt(ciphertext);
             const keys = providerKeys.parse(JSON.parse(result));
+
             if (shouldReEncrypt) {
                 await this.#save(keys);
             }
+
             return keys;
         } catch {
             throw new Error('Could not read the saved API keys. Check your system keyring.');
@@ -61,6 +68,7 @@ export class ProviderKeys {
         return this.#serialize(async () => {
             const keys = await this.#load();
             this.#restored = true;
+
             if (Object.keys(keys).length > 0) {
                 this.onChange(keys);
             }
@@ -72,11 +80,14 @@ export class ProviderKeys {
             if (!(await this.storage.isAvailable())) {
                 return { available: false, savedProviders: [] };
             }
+
             const keys = await this.#load();
+
             if (!this.#restored) {
                 this.onChange(keys);
                 this.#restored = true;
             }
+
             return { available: true, savedProviders: Object.keys(keys).sort((a, b) => Number(a > b) - Number(a < b)) };
         });
     }
@@ -85,26 +96,34 @@ export class ProviderKeys {
         return this.#serialize(async () => {
             const id = providerId.safeParse(provider);
             const key = apiKey.nullable().safeParse(value);
+
             if (!id.success || !key.success) {
                 throw new Error('Choose a provider and enter a valid API key.');
             }
+
             if (!(await this.storage.isAvailable())) {
                 throw new Error('Secure credential storage is unavailable. Unlock or enable your system keyring.');
             }
+
             const keys = new Map(Object.entries(await this.#load()));
+
             if (key.data === null) {
                 keys.delete(id.data);
             } else {
                 keys.set(id.data, key.data);
             }
+
             const next = Object.fromEntries(keys);
+
             try {
                 await this.#save(next);
             } catch {
                 throw new Error('Could not save the API keys in secure storage.');
             }
+
             this.onChange(next);
             this.#restored = true;
+
             return { available: true, savedProviders: [...keys.keys()].sort((a, b) => Number(a > b) - Number(a < b)) };
         });
     }

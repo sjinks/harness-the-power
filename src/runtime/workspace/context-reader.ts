@@ -114,6 +114,7 @@ export class WorkspaceContextReader {
 
     public async sessionDiagnostics(workspace: OpenWorkspace, threadId: string, appVersion: string) {
         await WorkspaceContextReader.#contextModel(workspace, threadId);
+
         return exportSessionDiagnostics({
             mastra: this.#options.mastra,
             storage: this.#options.storage,

@@ -35,10 +35,12 @@ describe('the tools of the modes', () => {
     after(async () => {
         if (runtime) {
             const log = await runtime.stop();
+
             if (process.env.HTP_TEST_LOG) {
                 console.log(log);
             }
         }
+
         for (const dir of [workspace?.root, userHome]) {
             if (dir) {
                 rmSync(dir, { recursive: true, force: true });
@@ -49,6 +51,7 @@ describe('the tools of the modes', () => {
     /** Sends one message and resolves with the assistant's text once the turn has ended. */
     async function answerOf(session, content) {
         const observed = observe(runtime.client, controllerId, session.id);
+
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                 workspacePath: workspace.root,
@@ -62,7 +65,9 @@ describe('the tools of the modes', () => {
         } finally {
             observed.close();
         }
+
         const page = await sessionClient(session.id).listMessages(session.id);
+
         return (Array.isArray(page) ? page : page.messages)
             .filter((message) => message.role === 'assistant')
             .flatMap((message) => (message.content.parts ?? []).map((part) => part.text ?? ''))
@@ -72,6 +77,7 @@ describe('the tools of the modes', () => {
     it('offers agent-directed memory and limits Ask, Plan, and custom read modes to reading', async () => {
         const session = (modeId) =>
             runtime.call('POST', '/htp/sessions', { workspacePath: workspace.root, modelId: SCRIPTED, modeId });
+
         assert.match(
             await answerOf(await session('build'), 'Our established review style is Amber orchard. [mock:memory-save]'),
             /Amber orchard/,
@@ -88,6 +94,7 @@ describe('the tools of the modes', () => {
         assert.deepEqual(JSON.parse(await answerOf(await session('agent:reviewer'), '[mock:memory-read]')), {
             notes: { 'review-style': 'Amber orchard' },
         });
+
         for (const mode of ['ask', 'plan', 'agent:reviewer']) {
             const offered = (await answerOf(await session(mode), '[mock:tools]')).split('\n');
             assert.ok(offered.includes('read_memory'));
@@ -138,6 +145,7 @@ describe('the tools of the modes', () => {
                 assert.deepEqual(mode.excluded, []);
                 continue;
             }
+
             const session = await runtime.call('POST', '/htp/sessions', {
                 workspacePath: workspace.root,
                 modelId: SCRIPTED,
@@ -191,6 +199,7 @@ describe('the tools of the modes', () => {
             modelId: SCRIPTED,
             modeId: 'agent:bare',
         });
+
         assert.deepEqual((await answerOf(session, '[mock:tools]')).split('\n').filter(Boolean), []);
     });
 
@@ -198,6 +207,7 @@ describe('the tools of the modes', () => {
         const { modes } = await listing();
         const tool = (modeId, name) =>
             modes.find((mode) => mode.modeId === modeId).tools.find((candidate) => candidate.name === name);
+
         assert.deepEqual(pick(tool('build', 'view'), ['source', 'category', 'needsApproval']), {
             source: 'workspace',
             category: 'read',
@@ -225,12 +235,14 @@ describe('the tools of the modes', () => {
             needsApproval: false,
         });
         assert.deepEqual(pick(tool('build', 'lsp_diagnostics'), ['source']), { source: 'controller' });
+
         for (const name of ['read_external_file', 'write_external_file', 'edit_external_file']) {
             assert.deepEqual(pick(tool('build', name), ['source', 'needsApproval']), {
                 source: 'controller',
                 needsApproval: true,
             });
         }
+
         assert.match(tool('build', 'view').description, /^Read a file/);
         assert.match(tool('build', 'task_checkpoint').description, /Available only while .* has an active goal/);
     });
@@ -250,12 +262,14 @@ describe('the tools of the modes', () => {
             [],
         );
         assert.ok(mode('ask').excluded.length > 0);
+
         for (const tool of mode('ask').excluded) {
             assert.ok(
                 mode('build').tools.some((candidate) => candidate.name === tool.name),
                 `${tool.name} is left out, not unknown`,
             );
         }
+
         assert.ok(mode('ask').excluded.some((tool) => tool.name === 'write_file'));
         assert.ok(mode('ask').excluded.some((tool) => tool.name === 'execute_command'));
         // Plan mode keeps the plan file, the plan and the task list, and leaves out the rest of the writing.
@@ -267,11 +281,13 @@ describe('the tools of the modes', () => {
         );
         assert.ok(mode('plan').excluded.some((tool) => tool.name === 'write_file'));
         assert.ok(mode('plan').excluded.some((tool) => tool.name === 'subagent'));
+
         for (const id of ['ask', 'plan']) {
             assert.ok(names(mode(id).tools).includes('read_external_file'));
             assert.ok(names(mode(id).excluded).includes('write_external_file'));
             assert.ok(names(mode(id).excluded).includes('edit_external_file'));
         }
+
         // A custom agent has the tools its file names, and none of what the built-in modes are given.
         const reviewer = mode('agent:reviewer');
         assert.deepEqual(names(reviewer.tools), [
@@ -353,6 +369,7 @@ describe('the tools of the modes', () => {
                 hooks: { preToolUse: [{ matcher: 'view', command: 'true' }] },
             }),
         );
+
         try {
             await runtime.call('POST', '/htp/workspaces/refresh', { path: workspace.root });
             const second = await listing();

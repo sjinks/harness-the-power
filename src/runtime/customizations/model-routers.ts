@@ -31,46 +31,59 @@ export function discoverModelRouters({
     const dirs = [...new Set([resolve(home, '.agents', 'model-routers'), resolve(copilotHome, 'model-routers')])];
     const result: ModelRouterDiscovery = { routers: [], diagnostics: [], files: [], dirs };
     const seen = new Map<string, string>();
+
     for (const dir of dirs) {
         let files: string[];
+
         try {
             files = readdirSync(dir).sort((a, b) => Number(a > b) - Number(a < b));
         } catch (error) {
             if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
                 result.diagnostics.push({ path: dir, message: `Cannot list model routers: ${String(error)}` });
             }
+
             continue;
         }
+
         for (const filename of files) {
             if (!filename.endsWith(SUFFIX)) {
                 continue;
             }
+
             const path = join(dir, filename);
             const id = modelRouterId(filename);
             result.files.push(path);
             const report = (message: string) => result.diagnostics.push({ path, routerId: id, message });
             const winner = seen.get(id);
+
             if (winner !== undefined) {
                 report(`Shadowed by ${winner}`);
                 continue;
             }
+
             seen.set(id, path);
+
             try {
                 if (!statSync(path).isFile()) {
                     report('Model router must be a file');
                     continue;
                 }
+
                 if (filename === SUFFIX) {
                     report('Model router filename must have a nonempty identity');
                     continue;
                 }
+
                 const parsed = schema.safeParse(load(readFileSync(path, 'utf8')));
+
                 if (!parsed.success) {
                     for (const issue of parsed.error.issues) {
                         report(`${issue.path.join('.') || 'document'}: ${issue.message}`);
                     }
+
                     continue;
                 }
+
                 const data = parsed.data;
                 result.routers.push({
                     id,
@@ -90,5 +103,6 @@ export function discoverModelRouters({
             }
         }
     }
+
     return result;
 }

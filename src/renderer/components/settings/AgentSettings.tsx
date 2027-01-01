@@ -81,6 +81,7 @@ export function AgentSettings({
                         onBlur={(event) => {
                             const gitCoAuthor = event.currentTarget.value.trim();
                             event.currentTarget.value = gitCoAuthor;
+
                             if (gitCoAuthor !== coAuthor) {
                                 save({ gitCoAuthor });
                             }

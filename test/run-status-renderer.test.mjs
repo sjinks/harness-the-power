@@ -9,6 +9,7 @@ const server = await createServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
 });
+
 after(() => server.close());
 const { SessionConnection } = await server.ssrLoadModule('/src/renderer/hooks/useSession.ts');
 const { RunStops } = await server.ssrLoadModule('/src/renderer/components/RunStops.tsx');
@@ -47,6 +48,7 @@ async function fixture(t, onError = assert.fail, statusError) {
         getPermissions: async () => ({}),
         subscribe: async (options) => {
             onEvent = options.onEvent;
+
             return { unsubscribe() {} };
         },
     };
@@ -60,6 +62,7 @@ async function fixture(t, onError = assert.fail, statusError) {
             if (statusError) {
                 throw statusError;
             }
+
             return structuredClone(snapshot);
         },
         continueSession: async (...args) => {
@@ -74,8 +77,10 @@ async function fixture(t, onError = assert.fail, statusError) {
         onChanged() {},
         onError,
     });
+
     t.after(() => connection.close());
     await connection.open();
+
     return {
         connection,
         requests,
@@ -114,6 +119,7 @@ for (const failure of ['Stored run status is invalid', 'Legacy stop persistence 
                 refreshed.resolve();
             }
         });
+
         t.after(unsubscribe);
         f.snapshot({ version: 1, current: { id: 'new-run', state: 'complete' }, stops: [] });
         f.event({ type: 'agent_end', reason: 'complete' });
@@ -192,6 +198,7 @@ test('fallback errors appear only for inactive runs without recorded completion 
         startedAt: '2026-01-01T00:00:00Z',
         state: 'running',
     };
+
     for (const scenario of [
         { name: 'active run', running: true, current, visible: false },
         { name: 'recorded success', running: false, current: { ...current, state: 'complete' }, visible: false },
@@ -238,6 +245,7 @@ for (const terminal of [
                 current: { id: 'active', runtimeId: 'runtime', state: 'running', startedAt: '2026-01-01T00:02:00Z' },
                 stops: [],
             };
+
             f.connection.view.set({ runStatus: running });
             f.event({ type: 'agent_start' });
             const stopped = {
@@ -253,6 +261,7 @@ for (const terminal of [
                     },
                 ],
             };
+
             // Only the API/event transport is faked: the runtime journal has finalized,
             // but native teardown never sends agent_end. Real connection reload and markup run.
             f.snapshot(stopped);

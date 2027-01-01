@@ -71,10 +71,12 @@ describe('agent runtime', () => {
     after(async () => {
         if (runtime) {
             const log = await runtime.stop();
+
             if (process.env.HTP_TEST_LOG) {
                 console.log(log);
             }
         }
+
         for (const dir of [workspace?.root, userHome]) {
             if (dir) {
                 rmSync(dir, { recursive: true, force: true });
@@ -88,13 +90,16 @@ describe('agent runtime', () => {
         const messages = Array.isArray(page) ? page : page.messages;
         const parts = (message) => {
             const { content } = message;
+
             if (typeof content === 'string') {
                 return [content];
             }
+
             return (Array.isArray(content) ? content : (content?.parts ?? []))
                 .map((part) => part.text ?? '')
                 .filter(Boolean);
         };
+
         return messages
             .filter((message) => message.role === 'assistant')
             .flatMap((message) => parts(message))
@@ -104,6 +109,7 @@ describe('agent runtime', () => {
     /** Sends one message and resolves when its turn has ended without a failed step. */
     async function turn(session, content, options = {}) {
         const observed = observe(runtime.client, controllerId, session.id);
+
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                 workspacePath: workspace.root,
@@ -116,6 +122,7 @@ describe('agent runtime', () => {
                 [],
             );
             assert.equal(end.reason, 'complete');
+
             return { events: observed.events, text: await assistantText(session.id) };
         } finally {
             observed.close();
@@ -131,9 +138,11 @@ describe('agent runtime', () => {
     async function eventually(read, predicate, label, timeoutMs = 20000) {
         for (const start = performance.now(); ; await delay(200)) {
             const value = await read();
+
             if (predicate(value)) {
                 return value;
             }
+
             if (performance.now() - start > timeoutMs) {
                 throw new Error(`Timed out waiting for ${label}. Last value: ${JSON.stringify(value)}`);
             }
@@ -156,6 +165,7 @@ describe('agent runtime', () => {
             owners.some((owner) => owner.id === '["telegram","123","456"]'),
             true,
         );
+
         for (const payload of [
             { key: 'INVALID', value: 'note' },
             { key: 'note', value: '' },
@@ -164,6 +174,7 @@ describe('agent runtime', () => {
         ]) {
             assert.equal((await runtime.call('PUT', desktop, payload, { raw: true })).status, 400);
         }
+
         assert.equal((await runtime.call('GET', `${desktop}?owner=invalid`, undefined, { raw: true })).status, 400);
         assert.equal(
             (await runtime.call('GET', `${desktop}?workspace=${encode('/not-open')}`, undefined, { raw: true })).status,
@@ -188,6 +199,7 @@ describe('agent runtime', () => {
             method: 'OPTIONS',
             headers: { Origin: 'http://localhost:5173', 'Access-Control-Request-Method': 'GET' },
         });
+
         assert.equal(preflight.status, 204);
         const bootstrap = await runtime.call('GET', '/htp/bootstrap');
         assert.equal(bootstrap.name, 'harness-the-power');
@@ -215,6 +227,7 @@ describe('agent runtime', () => {
             entered.resolve();
             void release.promise.then(() => response.writeHead(404).end());
         });
+
         mcp.listen(0, '127.0.0.1');
         await once(mcp, 'listening');
         writeFileSync(
@@ -225,6 +238,7 @@ describe('agent runtime', () => {
         );
         const open = () => runtime.call('POST', '/htp/workspaces/open', { path: folder, trusted: true }, { raw: true });
         const opening = open();
+
         try {
             await Promise.race([entered.promise, opening.then(() => assert.fail('The MCP request never started'))]);
             const listed = await runtime.call('GET', '/htp/sessions?all=1', undefined, { raw: true });
@@ -306,6 +320,7 @@ describe('agent runtime', () => {
             'GET',
             `/htp/models?workspace=${encode(workspace.root)}`,
         );
+
         assert.ok(models.some((model) => model.id === SCRIPTED));
         assert.equal(defaultModelId, SCRIPTED);
         // The built-in modes, then one for every custom agent the folder has a file for.
@@ -344,12 +359,14 @@ describe('agent runtime', () => {
         const query = `?workspace=${encode(workspace.root)}`;
         const invalid = await runtime.call('PUT', '/htp/settings', { titleModelId: 'invalid' }, { raw: true });
         assert.equal(invalid.status, 400);
+
         try {
             await runtime.call('PUT', '/htp/settings', { titleModelId: ALTERNATE });
             assert.equal((await runtime.call('GET', '/htp/settings')).titleModelId, ALTERNATE);
             const session = await newSession();
             const summary = async () =>
                 (await runtime.call('GET', `/htp/sessions${query}`)).find(({ id }) => id === session.id);
+
             await turn(session, 'Suggest a test plan. [fixture:title]');
             await eventually(summary, ({ title }) => title === 'Title generated by alternate', 'automatic title');
             assert.equal((await sessionClient(session.id).state()).modelId, SCRIPTED);
@@ -398,6 +415,7 @@ handoffs:
 `,
             ),
         );
+
         try {
             const opened = await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root });
             controllerId = opened.controllerId;
@@ -431,10 +449,12 @@ handoffs:
                 ({ current }) => current?.state === 'complete' && current.id !== completed.current.id,
                 'completed implementation run',
             );
+
             assert.equal(next.current.modeId, 'build');
             const { messages } = await sessionClient(session.id).listMessages(session.id, {
                 orderBy: { field: 'createdAt', direction: 'ASC' },
             });
+
             assert.deepEqual(
                 messages
                     .filter(({ role, content }) => role === 'user' || content.metadata?.signal?.type === 'user')
@@ -454,6 +474,7 @@ handoffs:
         const status = () => runtime.call('GET', `/htp/sessions/${session.id}/run-status${query}`);
         const decide = (runId, choice) =>
             runtime.call('POST', `/htp/sessions/${session.id}/handoff${query}`, { runId, choice }, { raw: true });
+
         await turn(session, '[mock:handoff]');
         const completed = await eventually(status, ({ current }) => current?.state === 'complete', 'handoff offer');
         assert.deepEqual(completed.current.handoff, {
@@ -481,11 +502,13 @@ handoffs:
             ({ current }) => current?.state === 'complete' && current.id !== completed.current.id,
             'second handoff offer',
         );
+
         assert.ok(next.current.handoff, 'the current run has an actionable handoff');
         assert.equal((await decide(completed.current.id, 0)).status, 409);
         assert.deepEqual((await status()).current.handoff, next.current.handoff);
         assert.equal((await sessionClient(session.id).state()).modeId, 'build');
         const observed = observe(runtime.client, controllerId, session.id);
+
         try {
             const decisions = await Promise.all([decide(next.current.id, 0), decide(next.current.id, 0)]);
             assert.deepEqual(decisions.map(({ status }) => status).sort(), [200, 409]);
@@ -493,12 +516,14 @@ handoffs:
         } finally {
             observed.close();
         }
+
         const final = await sessionClient(session.id).state();
         assert.equal(final.modeId, 'agent:reviewer');
         assert.equal(final.modelId, ALTERNATE);
         const { messages } = await sessionClient(session.id).listMessages(session.id, {
             orderBy: { field: 'createdAt', direction: 'ASC' },
         });
+
         assert.deepEqual(
             messages
                 .filter(({ role, content }) => role === 'user' || content.metadata?.signal?.type === 'user')
@@ -519,6 +544,7 @@ handoffs:
             ({ current }) => current?.state === 'complete',
             'rejected handoff turn',
         );
+
         assert.equal(completed.current.handoff, undefined);
         assert.match(await assistantText(session.id), /Handoff agent is unavailable: Unknown agent/);
     });
@@ -528,6 +554,7 @@ handoffs:
         controllerId = opened.controllerId;
         const source = await newSession({ modeId: 'build' });
         const observed = observe(runtime.client, controllerId, source.id);
+
         try {
             await sessionClient(source.id).sendMessage('[mock:tools]');
             await observed.waitFor((event) => event.type === 'agent_end' && event.reason === 'complete');
@@ -535,6 +562,7 @@ handoffs:
         } finally {
             observed.close();
         }
+
         const restricted = await newSession({ modeId: 'agent:reviewer' });
         assert.doesNotMatch((await turn(restricted, '[mock:tools]')).text, /\brequest_agent_handoff\b/);
         assert.match((await turn(source, '[mock:tools]')).text, /\brequest_agent_handoff\b/);
@@ -546,6 +574,7 @@ handoffs:
         const restricted = await turn(session, '[mock:tools]', {
             disabledTools: ['find_files', 'request_agent_handoff'],
         });
+
         assert.doesNotMatch(restricted.text, /\b(?:find_files|request_agent_handoff)\b/u);
         assert.match(restricted.text, /\bview\b/u);
 
@@ -562,6 +591,7 @@ handoffs:
             queuedMessageId: queuedMessageId(),
             disabledTools: ['find_files'],
         });
+
         assert.doesNotMatch(text, /\b(?:find_files|write_file)\b/u);
         assert.match(text, /\bview\b/u);
     });
@@ -573,6 +603,7 @@ handoffs:
         const endpoint = `/htp/sessions/${session.id}/messages`;
         const workspacePath = workspace.root;
         const id = queuedMessageId();
+
         try {
             await runtime.call('POST', endpoint, { workspacePath, content: '[mock:slow]' });
             await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta');
@@ -589,6 +620,7 @@ handoffs:
             const delivered = await observed.waitFor(
                 (event) => event.type === 'message_start' && event.message.id === id,
             );
+
             assert.ok(observed.events.indexOf(queued) < observed.events.indexOf(firstEnd));
             assert.ok(observed.events.indexOf(firstEnd) < observed.events.indexOf(delivered));
             const completed = await observed.waitFor((event) => event.type === 'agent_end' && event !== firstEnd);
@@ -607,6 +639,7 @@ handoffs:
         const observed = observe(runtime.client, controllerId, session.id);
         const endpoint = `/htp/sessions/${session.id}/messages`;
         const queued = { workspacePath: workspace.root, content: '[mock:tools]', queuedMessageId: queuedMessageId() };
+
         try {
             await runtime.call('POST', endpoint, { workspacePath: workspace.root, content: '[mock:slow]' });
             await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta');
@@ -625,12 +658,14 @@ handoffs:
     it('delivers a WebP as native image input and persists it with direct and queued user messages', async () => {
         controllerId ??= (await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root })).controllerId;
         const data = 'data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA';
+
         for (const options of [{}, { queue: true, queuedMessageId: queuedMessageId() }]) {
             const session = await newSession({ modeId: 'build' });
             const { text } = await turn(session, '[mock:image-input]', {
                 ...options,
                 images: [{ filename: 'pixel.webp', mediaType: 'image/webp', data }],
             });
+
             assert.match(text, /Received image: image\/webp/u);
             const page = await sessionClient(session.id).listMessages(session.id);
             assert.ok(JSON.stringify(page).includes(data), 'the image is stored with the message');
@@ -654,6 +689,7 @@ handoffs:
                 data: 'data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA',
             },
         ];
+
         try {
             await runtime.call('POST', endpoint, { workspacePath: workspace.root, content: '[mock:slow]' });
             await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta');
@@ -683,6 +719,7 @@ handoffs:
             },
             { raw: true },
         );
+
         assert.equal(result.status, 400);
         assert.match(result.body.error, /Invalid image attachment data/u);
         const mismatch = await runtime.call(
@@ -700,6 +737,7 @@ handoffs:
             },
             { raw: true },
         );
+
         assert.equal(mismatch.status, 400);
         assert.match(mismatch.body.error, /does not match its declared format/u);
     });
@@ -715,12 +753,14 @@ handoffs:
             },
             { raw: true },
         );
+
         assert.equal(result.status, 400);
         assert.match(result.body.error, /Expected a list of disabled tool names/u);
     });
 
     const agentAnswer = async (session, content) => {
         const observed = observe(runtime.client, controllerId, session.id);
+
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                 workspacePath: workspace.root,
@@ -730,14 +770,17 @@ handoffs:
                 (event) => event.type === 'tool_approval_required' || event.type === 'agent_end',
                 { label: 'approval or turn end' },
             );
+
             if (approval.type === 'tool_approval_required') {
                 assert.equal((await sessionClient(session.id).approveTool(approval.toolCallId, true)).ok, true);
                 await observed.waitFor((event) => event.type === 'agent_end', { label: 'turn end' });
             }
+
             assert.deepEqual(
                 observed.events.filter((event) => event.type === 'error'),
                 [],
             );
+
             return assistantText(session.id);
         } finally {
             observed.close();
@@ -749,6 +792,7 @@ handoffs:
             runtime
                 .call('GET', '/htp/bootstrap')
                 .then((bootstrap) => bootstrap.workspaces.find((entry) => entry.path === workspace.root));
+
         assert.deepEqual((await info()).trustReasons, [
             '1 MCP server defined in this folder',
             '1 language server defined in this folder',
@@ -778,6 +822,7 @@ handoffs:
             (servers) => servers.brokenServer.status === 'error' && servers.remoteServer.status === 'error',
             'failing servers to report an error',
         );
+
         assert.match(failing.brokenServer.error ?? '', /./, 'a failing server says why');
 
         // The user's own servers run regardless, and never read the folder's `.env`.
@@ -791,6 +836,7 @@ handoffs:
             (servers) => servers.localServer.status === 'connected',
             'the trusted server to connect',
         );
+
         assert.deepEqual(connected.localServer.tools, ['hello']);
         // The marker is not a language server, so this query only ends when the client gives up on it; the file is the proof.
         void runtime
@@ -829,6 +875,7 @@ handoffs:
             session,
             '[mock:prompt] "Run `npm test` after changes." "Answer in English." "Prefer concise answers." "Deploy the service to production" "Greet the user" "Keep functions small."',
         );
+
         assert.match(first.text, /"Run `npm test` after changes\.": present/, 'root AGENTS.md');
         assert.match(first.text, /"Answer in English\.": present/, '.github/copilot-instructions.md');
         assert.match(first.text, /"Prefer concise answers\.": present/, 'user instructions');
@@ -858,11 +905,13 @@ handoffs:
         const nested = file('root-listing-fixture');
         mkdirSync(nested);
         writeFileSync(join(nested, 'NESTED_LISTING_CANARY.txt'), 'Nested files are outside the root listing.');
+
         try {
             if (!controllerId) {
                 const info = await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root });
                 controllerId = info.controllerId;
             }
+
             const session = await newSession();
             const { events, text } = await turn(session, 'List the files [mock:files]');
             assert.deepEqual(toolsRun(events), ['call-files:ok']);
@@ -883,6 +932,7 @@ handoffs:
         const id = queuedMessageId();
         const send = (patch) =>
             runtime.call('POST', `${url}/messages`, { content: 'Fixture', ...patch }, { raw: true });
+
         for (const patch of [
             { queue: true, queuedMessageId: 'invalid' },
             { queuedMessageId: id },
@@ -892,6 +942,7 @@ handoffs:
             assert.equal(result.status, 400);
             assert.match(result.body.error, /Invalid queued message ID/);
         }
+
         const deleted = await runtime.call('DELETE', `${url}/queued-messages/invalid`, undefined, { raw: true });
         assert.equal(deleted.status, 400);
         assert.match(deleted.body.error, /Invalid queued message ID/);
@@ -913,16 +964,19 @@ handoffs:
                 { workspacePath, content, steer: true, queuedMessageId: promoted },
                 { raw: true },
             );
+
         try {
             await runtime.call('POST', endpoint, { workspacePath, content: '[mock:slow]' });
             await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta', {
                 label: 'original reply streaming',
             });
             const texts = ['First retained fixture', sharedText, sharedText, 'Remaining follow-up fixture'];
+
             for (const [index, queuedMessageId] of ids.entries()) {
                 const content = texts[index];
                 await runtime.call('POST', endpoint, { workspacePath, content, queue: true, queuedMessageId });
             }
+
             await observed.waitFor((event) => event.type === 'follow_up_queued' && event.count === 4);
             const snapshot = `/htp/sessions/${session.id}/queued-messages?workspace=${encode(workspacePath)}`;
             const pending = () => runtime.call('GET', snapshot);
@@ -961,6 +1015,7 @@ handoffs:
             const input = messages.filter(
                 ({ role, content }) => role === 'user' || content.metadata?.signal?.type === 'user',
             );
+
             assert.ok(
                 input.some(({ id }) => id === remaining),
                 'the retained follow-up was delivered with its original ID',
@@ -968,6 +1023,7 @@ handoffs:
             const matching = input.filter(({ content }) =>
                 content.parts.some(({ type, text }) => type === 'text' && text === sharedText),
             );
+
             assert.equal(matching.length, 1, 'only the steered copy of the identical messages was delivered');
             assert.ok(input.indexOf(matching[0]) < input.findIndex(({ id }) => id === first));
             assert.deepEqual(
@@ -986,6 +1042,7 @@ handoffs:
         const session = await newSession();
         const observed = observe(runtime.client, controllerId, session.id);
         const id = queuedMessageId();
+
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                 workspacePath: workspace.root,
@@ -1001,6 +1058,7 @@ handoffs:
                 undefined,
                 { raw: true },
             );
+
             assert.equal(response.status, 410);
         } finally {
             observed.close();
@@ -1011,6 +1069,7 @@ handoffs:
         const session = await newSession();
         const observed = observe(runtime.client, controllerId, session.id);
         const endpoint = `/htp/sessions/${session.id}/messages`;
+
         try {
             await runtime.call('POST', endpoint, { workspacePath: workspace.root, content: '[mock:slow]' });
             await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta', {
@@ -1030,6 +1089,7 @@ handoffs:
                 },
                 { raw: true },
             );
+
             assert.equal(steered.status, 200);
             await observed.waitFor((event) => event.type === 'agent_end' && event.reason === 'aborted', {
                 label: 'original turn interrupted',
@@ -1052,6 +1112,7 @@ handoffs:
                         .map(({ text }) => text)
                         .join(''),
                 );
+
             assert.doesNotMatch(replies.join('\n'), /Done working slowly/);
             const directionReplies = replies.filter((reply) => reply.includes('fixture direction'));
             assert.equal(directionReplies.length, 2);
@@ -1073,6 +1134,7 @@ handoffs:
             'GET',
             `/htp/sessions/${session.id}/edits?workspace=${encode(workspace.root)}`,
         );
+
         assert.equal(edits[0].path, 'mock-note.md');
         assert.equal(edits[0].status, 'untracked', 'session edits pick up the git status of their file');
         assert.equal(edits[0].additions, 3);
@@ -1103,6 +1165,7 @@ handoffs:
         assert.equal((await oldClient.create({ threadId: newer.id })).threadId, newer.id);
         const message = 'Message for the older thread only';
         const observed = observe(runtime.client, open.controllerId, older.id);
+
         try {
             await runtime.call('POST', `/htp/sessions/${older.id}/messages`, {
                 workspacePath: workspace.root,
@@ -1115,6 +1178,7 @@ handoffs:
         } finally {
             observed.close();
         }
+
         assert.equal(await boundThread(), older.id);
         const olderMessages = await oldClient.listMessages(older.id);
         const newerMessages = await controller.session(newer.id).listMessages(newer.id);
@@ -1125,6 +1189,7 @@ handoffs:
     it('asks before a terminal command, and remembers the answer for the rest of the session', async () => {
         const session = await newSession();
         const observed = observe(runtime.client, controllerId, session.id);
+
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                 workspacePath: workspace.root,
@@ -1133,6 +1198,7 @@ handoffs:
             const approval = await observed.waitFor((event) => event.type === 'tool_approval_required', {
                 label: 'approval request',
             });
+
             assert.equal(approval.toolName, 'execute_command');
             assert.equal(
                 (await sessionClient(session.id).approveTool(approval.toolCallId, true, { alwaysAllowCategory: true }))
@@ -1144,6 +1210,7 @@ handoffs:
         } finally {
             observed.close();
         }
+
         assert.match(await assistantText(session.id), /hello from the agent shell/);
 
         const again = await turn(session, 'Run it again [mock:command]');
@@ -1163,6 +1230,7 @@ handoffs:
 
         async function externalTurn(operation, target, approved, beforeApproval) {
             const observed = observe(runtime.client, open.controllerId, session.id);
+
             try {
                 await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                     workspacePath: workspace.root,
@@ -1171,11 +1239,13 @@ handoffs:
                 const approval = await observed.waitFor((event) => event.type === 'tool_approval_required', {
                     label: `external ${operation} approval`,
                 });
+
                 assert.equal(approval.toolName, `${operation}_external_file`);
                 assert.equal(approval.args.path, target);
                 beforeApproval?.();
                 assert.equal((await client.approveTool(approval.toolCallId, approved)).ok, true);
                 await observed.waitFor((event) => event.type === 'agent_end', { label: 'external file turn end' });
+
                 return toolsRun(observed.events);
             } finally {
                 observed.close();
@@ -1214,6 +1284,7 @@ handoffs:
                 { workspacePath: realpathSync(workspace.root), path: readOnlyFolder, access: 'read' },
             ],
         });
+
         try {
             assert.deepEqual(await externalTurn('write', readOnlyFile, true), ['call-external-write:error']);
             assert.equal(readFileSync(readOnlyFile, 'utf8'), 'read-only fixture');
@@ -1260,6 +1331,7 @@ handoffs:
     it('stops for a question, and continues with the answer', async () => {
         const session = await newSession();
         const observed = observe(runtime.client, controllerId, session.id);
+
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                 workspacePath: workspace.root,
@@ -1271,15 +1343,18 @@ handoffs:
             const waiting = await observed.waitFor((event) => event.type === 'agent_end', {
                 label: 'the run to pause',
             });
+
             assert.equal(waiting.reason, 'suspended');
             await sessionClient(session.id).respondToToolSuspension(suspended.toolCallId, 'Cyan');
             const end = await observed.waitFor((event) => event.type === 'agent_end' && event !== waiting, {
                 label: 'the resumed run',
             });
+
             assert.equal(end.reason, 'complete');
         } finally {
             observed.close();
         }
+
         assert.match(
             await assistantText(session.id),
             /User answered: Cyan/,
@@ -1303,6 +1378,7 @@ handoffs:
         rmSync(file('mock-note.md'), { force: true });
         const session = await newSession({ modeId: 'plan' });
         const observed = observe(runtime.client, controllerId, session.id);
+
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                 workspacePath: workspace.root,
@@ -1311,17 +1387,20 @@ handoffs:
             const suspended = await observed.waitFor((event) => event.type === 'tool_suspended', {
                 label: 'plan review',
             });
+
             assert.equal(suspended.toolName, 'submit_plan');
             assert.equal(suspended.suspendPayload.path, '.htp/plans/mock-plan.md');
             const waiting = await observed.waitFor((event) => event.type === 'agent_end', {
                 label: 'the run to pause',
             });
+
             assert.equal(waiting.reason, 'suspended');
             assert.deepEqual(toolsRun(observed.events), ['call-plan:ok']);
             const plan = await runtime.call(
                 'GET',
                 `/htp/sessions/${session.id}/plan?workspace=${encode(workspace.root)}&path=${encode('.htp/plans/mock-plan.md')}`,
             );
+
             assert.equal(plan.path, file('.htp/plans/mock-plan.md'));
             assert.match(plan.plan, /## Steps/);
             assert.equal(
@@ -1333,10 +1412,12 @@ handoffs:
             const end = await observed.waitFor((event) => event.type === 'agent_end' && event !== waiting, {
                 label: 'the run after approval',
             });
+
             assert.equal(end.reason, 'complete');
         } finally {
             observed.close();
         }
+
         assert.equal(
             (await sessionClient(session.id).state()).modeId,
             'build',
@@ -1349,6 +1430,7 @@ handoffs:
             undefined,
             { raw: true },
         );
+
         assert.equal(outside.status, 404, 'the plan route serves files inside the workspace only');
 
         const attempt = await turn(await newSession({ modeId: 'plan' }), 'Take a note [mock:write]');
@@ -1378,6 +1460,7 @@ handoffs:
             pinned,
             '[mock:prompt-count] "Prefer concise answers." "Run `npm test` after changes." "Report actionable findings."',
         );
+
         assert.match(prompt.text, /"Prefer concise answers\.": 1\b/);
         assert.match(prompt.text, /"Run `npm test` after changes\.": 1\b/);
         assert.match(prompt.text, /"Report actionable findings\.": 1\b/);
@@ -1397,6 +1480,7 @@ handoffs:
                 JSON.stringify(rejected.body),
             );
         }
+
         assert.equal((await runtime.call('GET', '/htp/automations')).length, 0);
     });
 
@@ -1408,6 +1492,7 @@ handoffs:
             workspacePath: workspace.root,
             modelId: SCRIPTED,
         });
+
         assert.equal(automation.status, 'active');
         assert.ok(automation.threadId);
         assert.ok(Date.parse(automation.nextRunAt) > Date.now(), 'an active schedule says when it fires next');
@@ -1419,16 +1504,19 @@ handoffs:
         );
 
         const observed = observe(runtime.client, controllerId, automation.threadId);
+
         try {
             await runtime.call('POST', `/htp/automations/${automation.id}/run`);
             const end = await observed.waitFor((event) => event.type === 'agent_end', {
                 label: 'automation run',
                 timeoutMs: 30000,
             });
+
             assert.equal(end.reason, 'complete');
         } finally {
             observed.close();
         }
+
         assert.match(await assistantText(automation.threadId), /I listed the workspace root/);
         const ran = (await runtime.call('GET', '/htp/automations'))[0];
         assert.ok(Date.parse(ran.lastRunAt) <= Date.now(), 'a run on demand is recorded');
@@ -1474,11 +1562,13 @@ handoffs:
         const outside = await runtime.call('GET', `/htp/fs/read?path=${encode('/etc/hostname')}`, undefined, {
             raw: true,
         });
+
         assert.equal(outside.status, 403);
         const personal = await runtime.call(
             'GET',
             `/htp/fs/read?path=${encode(join(userHome, '.copilot', 'copilot-instructions.md'))}`,
         );
+
         assert.equal(personal.content, 'Prefer concise answers.\n');
     });
 
@@ -1493,9 +1583,11 @@ handoffs:
         mkdirSync(source);
         writeFileSync(join(source, 'keep.ts'), 'KEEP_REGISTERED_WORKSPACE');
         symlinkSync(outside, link, 'dir');
+
         try {
             await runtime.call('POST', '/htp/workspaces/open', { path: tree, trusted: false });
             await runtime.call('POST', '/htp/workspaces/open', { path: source, trusted: false });
+
             for (const operation of ['rename', 'delete']) {
                 const response = await runtime.call(
                     'POST',
@@ -1503,11 +1595,13 @@ handoffs:
                     { path: join(link, 'pkg'), newPath: join(link, 'renamed') },
                     { raw: true },
                 );
+
                 assert.equal(response.status, 409);
                 assert.match(response.body.error, /Close open workspaces/);
                 assert.equal(readFileSync(join(source, 'keep.ts'), 'utf8'), 'KEEP_REGISTERED_WORKSPACE');
                 assert.equal(existsSync(join(outside, 'renamed')), false);
             }
+
             await runtime.call('POST', '/htp/workspaces/close', { path: canonicalSource });
             const tab = { id: 'real-path-tab', path: join(canonicalSource, 'keep.ts'), workspacePath: canonicalRoot };
             const renamed = await runtime.call('POST', '/htp/fs/rename', {
@@ -1515,6 +1609,7 @@ handoffs:
                 newPath: join(link, 'renamed'),
                 tabs: [tab],
             });
+
             assert.deepEqual(renamed.affectedTabs, [
                 {
                     id: tab.id,
@@ -1527,6 +1622,7 @@ handoffs:
                 path: join(link, 'renamed'),
                 tabs: [{ ...tab, path: join(canonicalRoot, 'renamed/keep.ts') }],
             });
+
             assert.deepEqual(deleted.affectedTabs, [
                 { id: tab.id, previousPath: join(canonicalRoot, 'renamed/keep.ts') },
             ]);
@@ -1547,6 +1643,7 @@ handoffs:
             path: 'src/types.ts',
             content: types,
         });
+
         assert.equal(result.kind, 'diagnostics', JSON.stringify(result));
         assert.ok(
             result.diagnostics.some((diagnostic) => diagnostic.severity === 'error' && diagnostic.line === 1),
@@ -1573,6 +1670,7 @@ handoffs:
             { path: join(parent, 'entry.txt'), type: 'file', createParents: false },
             { raw: true },
         );
+
         assert.equal(response.status, 404);
         assert.equal(existsSync(parent), false);
     });
@@ -1593,8 +1691,10 @@ handoffs:
                 { raw: true },
             );
         const createdGlobalFiles = [];
+
         try {
             await runtime.call('POST', '/htp/workspaces/open', { path: root, trusted: false });
+
             for (const [base, relative, content] of [
                 [global, 'AGENTS.md', '# Global directions\n'],
                 [
@@ -1620,10 +1720,12 @@ handoffs:
                 [root, '.htp/lsp.json', lsp('workspace-lsp')],
             ]) {
                 assert.equal((await create(base, relative, content)).status, 200, relative);
+
                 if (base === global) {
                     createdGlobalFiles.push(join(base, relative));
                 }
             }
+
             assert.equal((await create(global, 'AGENTS.md', 'overwrite')).status, 409);
             assert.equal(readFileSync(join(global, 'AGENTS.md'), 'utf8'), '# Global directions\n');
 
@@ -1633,6 +1735,7 @@ handoffs:
                 { force: false },
                 { raw: true },
             );
+
             assert.equal(refreshedQuick.status, 200, JSON.stringify(refreshedQuick.body));
             // The MCP config watcher may already have refreshed Quick Chat.
             const unchanged = await runtime.call('POST', '/htp/workspaces/refresh', { force: false });
@@ -1665,6 +1768,7 @@ handoffs:
                 { path: root },
                 { raw: true },
             );
+
             assert.equal(refreshedWorkspace.status, 200, JSON.stringify(refreshedWorkspace.body));
             const scoped = await runtime.call('GET', `/htp/customizations?workspace=${encode(root)}`);
             assert.equal(
@@ -1691,9 +1795,11 @@ handoffs:
         } finally {
             await runtime.call('POST', '/htp/workspaces/close', { path: root });
             rmSync(root, { recursive: true, force: true });
+
             for (const path of createdGlobalFiles) {
                 rmSync(path, { force: true });
             }
+
             await runtime.call('POST', '/htp/workspaces/refresh', {});
         }
     });
@@ -1707,6 +1813,7 @@ handoffs:
         let observed;
         let busyClient;
         let approval;
+
         try {
             writeFileSync(instructions, 'Original workspace guidance.\n');
             const target = await runtime.call('POST', '/htp/workspaces/open', { path: root });
@@ -1718,6 +1825,7 @@ handoffs:
                 modelId: SCRIPTED,
                 permissions: 'manual',
             });
+
             busyClient = runtime.client.getAgentController(busy.controllerId).session(session.id);
             observed = observe(runtime.client, busy.controllerId, session.id);
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
@@ -1730,8 +1838,10 @@ handoffs:
             const created = await create();
             assert.equal(created.status, 200, JSON.stringify(created.body));
             const prompt = '[mock:prompt-count] "Original workspace guidance." "Updated workspace guidance."';
+
             for (const id of [created.body.id, idle.body.id]) {
                 const stream = observe(runtime.client, target.controllerId, id);
+
                 try {
                     const sent = await runtime.call(
                         'POST',
@@ -1739,18 +1849,21 @@ handoffs:
                         { workspacePath: root, content: prompt },
                         { raw: true },
                     );
+
                     assert.equal(sent.status, 200, JSON.stringify(sent.body));
                     assert.equal((await stream.waitFor((event) => event.type === 'agent_end')).reason, 'complete');
                     const text = await assistantText(
                         id,
                         runtime.client.getAgentController(target.controllerId).session(id),
                     );
+
                     assert.match(text, /"Updated workspace guidance\.": 1\b/);
                     assert.match(text, /"Original workspace guidance\.": 0\b/);
                 } finally {
                     stream.close();
                 }
             }
+
             const quick = await runtime.call('POST', '/htp/workspaces/refresh', { force: true }, { raw: true });
             assert.equal(quick.status, 200, JSON.stringify(quick.body));
             assert.equal(quick.body.rebuilt, true);
@@ -1769,7 +1882,9 @@ handoffs:
                 await busyClient.approveTool(approval.toolCallId, false);
                 await observed.waitFor((event) => event.type === 'agent_end');
             }
+
             observed?.close();
+
             for (const path of [root, busyRoot]) {
                 await runtime.call('POST', '/htp/workspaces/close', { path });
                 rmSync(path, { recursive: true, force: true });
@@ -1793,6 +1908,7 @@ handoffs:
             body: { error: 'Workspace customizations have changed. Wait for active sessions to finish and try again.' },
         };
         let observed;
+
         try {
             mkdirSync(join(root, '.github', 'agents'), { recursive: true });
             mkdirSync(join(runtime.dataDir, 'agents'), { recursive: true });
@@ -1804,10 +1920,12 @@ handoffs:
             const client = (id) => runtime.client.getAgentController(fixtureController).session(id);
             const answer = async (id) => {
                 const stream = observe(runtime.client, fixtureController, id);
+
                 try {
                     assert.equal((await send(id, prompt)).status, 200);
                     const end = await stream.waitFor((event) => event.type === 'agent_end');
                     assert.equal(end.reason, 'complete');
+
                     return assistantText(id, client(id));
                 } finally {
                     stream.close();

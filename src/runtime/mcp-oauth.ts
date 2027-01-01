@@ -75,7 +75,9 @@ export async function authorizeMcp(options: {
     const close = (): void => {
         void callback.close().catch(() => undefined);
     };
+
     signal.addEventListener('abort', close, { once: true });
+
     try {
         signal.throwIfAborted();
         const redirectUrl = callback.url.toString();
@@ -87,6 +89,7 @@ export async function authorizeMcp(options: {
                 if (!isOAuthUrl(new URL(url))) {
                     throw new Error('OAuth endpoints must use HTTPS or a loopback address');
                 }
+
                 return fetch(url, {
                     ...init,
                     signal: AbortSignal.any([
@@ -100,12 +103,14 @@ export async function authorizeMcp(options: {
         const discovery = await discoverOAuthServerInfo(serverUrl, authOptions);
         const metadata = discovery.authorizationServerMetadata;
         let identity = { ...options.identity, redirectUrl };
+
         if (dynamic) {
             if (!metadata?.registration_endpoint) {
                 throw new Error(
                     'This server does not advertise OAuth client registration. Configure an OAuth client ID for this server.',
                 );
             }
+
             // Linear and other existing MCP servers still advertise Dynamic Client Registration.
             // eslint-disable-next-line @typescript-eslint/no-deprecated
             const registered = await registerClient(discovery.authorizationServerUrl, {
@@ -114,8 +119,10 @@ export async function authorizeMcp(options: {
                 scope: challenge?.scope,
                 fetchFn: authOptions.fetchFn,
             });
+
             identity = { redirectUrl, clientInformation: { ...registered, issuer: metadata.issuer } };
         }
+
         // Keep discovery and PKCE state local to this attempt. Replace saved credentials only after consent succeeds.
         const provider = new MCPOAuthClientProvider({
             ...identity,
@@ -124,9 +131,11 @@ export async function authorizeMcp(options: {
             stateGenerator: () => state,
             onRedirectToAuthorization: (url) => {
                 signal.throwIfAborted();
+
                 if (!isOAuthUrl(url)) {
                     throw new Error('The browser sign-in URL must use HTTPS or a loopback address');
                 }
+
                 options.onAuthUrl(url.toString());
             },
         });
@@ -134,20 +143,26 @@ export async function authorizeMcp(options: {
             ...discovery,
             resourceMetadataUrl: challenge?.resourceMetadataUrl?.toString(),
         };
+
         await provider.saveDiscoveryState(discoveryState);
+
         if ((await auth(provider, authOptions)) !== 'REDIRECT') {
             throw new Error('OAuth did not request browser sign-in');
         }
+
         const { code, iss } = await callback.waitForCode({ timeoutMs: AUTH_TIMEOUT_MS });
         await auth(provider, { ...authOptions, authorizationCode: code, iss });
         const tokens = await provider.tokens();
+
         if (!tokens) {
             throw new Error('OAuth did not return credentials');
         }
+
         signal.throwIfAborted();
         const persistent = createOAuthProvider(identity, storage);
         await persistent.saveDiscoveryState(discoveryState);
         await persistent.saveTokens(tokens, { issuer: metadata?.issuer ?? discovery.authorizationServerUrl });
+
         if (dynamic) {
             await storage.set(REGISTRATION_KEY, JSON.stringify(identity));
         }

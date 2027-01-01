@@ -159,6 +159,7 @@ export function workspaceToolsConfig(
     backgroundProcessExited?: ChannelSessionHooks['backgroundProcessExited'],
 ): WorkspaceToolsConfig {
     const config: Record<string, ToolOptions> = {};
+
     for (const [canonical, name] of Object.entries(RENAMES) as [WorkspaceToolName, string][]) {
         config[canonical] = {
             ...config[canonical],
@@ -174,6 +175,7 @@ export function workspaceToolsConfig(
             ...(OUTPUT_LIMITED_TOOLS.has(name) ? { maxOutputTokens: WORKSPACE_PREVIEW_TOKENS } : {}),
         };
     }
+
     return config;
 }
 
@@ -238,6 +240,7 @@ export function permissionRulesFor(preset: PermissionPreset): PermissionRules {
 export function permissionPresetOf(rules: PermissionRules | undefined): PermissionPreset {
     const categories = rules?.categories ?? {};
     const asksForRiskyTools = categories.execute !== 'allow' || categories.mcp !== 'allow';
+
     return asksForRiskyTools ? 'manual' : 'allow-all';
 }
 
@@ -247,9 +250,11 @@ export function createToolCategoryResolver(
 ): (toolName: string) => ToolCategory | null {
     return (toolName) => {
         const category = CATEGORIES[toolName];
+
         if (category) {
             return category;
         }
+
         return mcpToolNames.has(toolName) ? 'mcp' : null;
     };
 }
@@ -270,42 +275,57 @@ export function resolveToolRefs(
     if (!refs || refs.includes('*')) {
         return undefined;
     }
+
     const resolved = new Set<string>();
     const ofServer = (server: string): string[] => [...mcpToolNames].filter((name) => name.startsWith(`${server}_`));
+
     for (const rawRef of refs) {
         const ref = rawRef.trim();
+
         if (!ref || ref === '*') {
             continue;
         }
+
         const set = TOOL_SETS[ref];
+
         if (set) {
             for (const name of set) {
                 resolved.add(name);
             }
+
             continue;
         }
+
         let server: string | undefined;
+
         if (ref.endsWith('/*')) {
             server = ref.slice(0, -2);
         } else if (!ref.includes('_') && !ref.includes('/')) {
             server = ref;
         }
+
         const serverTools = server ? ofServer(server) : [];
+
         if (serverTools.length > 0) {
             for (const name of serverTools) {
                 resolved.add(name);
             }
+
             continue;
         }
+
         // One tool of an MCP server. Mastra exposes it as `server_tool`.
         const part = /^([\w.-]+)\/([\w.-]+)$/u.exec(ref);
+
         if (part && mcpToolNames.has(`${part[1]}_${part[2]}`)) {
             resolved.add(`${part[1]}_${part[2]}`);
             continue;
         }
+
         if (available.has(ref) || mcpToolNames.has(ref)) {
             resolved.add(ref);
         }
     }
+
     return [...resolved];
 }

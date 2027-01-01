@@ -43,6 +43,7 @@ test('memory management discovers persisted owners without threads and isolates 
     let storage = new LibSQLStore({ id: 'memory-management', url: `file:${databasePath}` });
     const desktop = '["local"]';
     const telegram = '["telegram","123","456"]';
+
     try {
         await storage.init();
         const store = await storage.getStore('memory');
@@ -98,6 +99,7 @@ test('memory management and agent writes share serialization and validation with
             ],
         ]),
     });
+
     try {
         const { read_memory: read, update_memory: update } = memory.tools();
         await Promise.all([
@@ -112,6 +114,7 @@ test('memory management and agent writes share serialization and validation with
         assert.deepEqual(await read.execute({}, context('123:456:ask')), {
             notes: { 'telegram-note': 'Telegram note' },
         });
+
         for (const [key, value] of [
             ['INVALID', 'note'],
             ['note', '  '],
@@ -120,6 +123,7 @@ test('memory management and agent writes share serialization and validation with
         ]) {
             await assert.rejects(memory.update('ws:one', desktop, key, value), { status: 400 });
         }
+
         await assert.rejects(memory.read('ws:one', '["other"]'), { status: 400 });
         const store = await storage.getStore('memory');
         assert.equal(await store.getThreadById({ threadId: 'conversation' }), null);

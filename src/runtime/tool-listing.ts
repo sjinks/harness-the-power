@@ -63,11 +63,13 @@ function sourceOf(name: string, tool: ListedTool): ToolSource {
     if (tool.mcpMetadata?.serverName !== undefined) {
         return 'mcp';
     }
+
     return HARNESS_TOOLS[name] ?? 'workspace';
 }
 
 function descriptionOf(tool: ListedTool): string {
     const text = typeof tool.description === 'string' ? tool.description : '';
+
     // The first line is what a row can hold; the rest is the reference.
     return (text.split('\n')[0] ?? '').replace(/\s+/gu, ' ').trim();
 }
@@ -75,6 +77,7 @@ function descriptionOf(tool: ListedTool): string {
 /** Reads one tool into what the view lists. */
 function infoOf(name: string, tool: ListedTool, categoryOf: (toolName: string) => ToolCategory | null): ToolInfo {
     const description = descriptionOf(tool);
+
     return {
         name,
         description: description.length > 0 ? description : '(no description)',
@@ -101,18 +104,23 @@ async function toolsOfMode(
         tools: [],
         excluded: [],
     };
+
     if (mode.metadata?.routingOnly === true) {
         return { ...empty, routingOnly: true };
     }
+
     // Its own id, so that it is never mistaken for a session of the user's, and no thread: nothing is stored.
     const sessionId = `tools-${randomUUID()}`;
     const session = await controller.createSession({ id: sessionId, createInitialThread: false });
+
     try {
         await session.mode.switch({ modeId: mode.id });
         const modelId = mode.defaultModelId ?? options.modelId;
+
         if (modelId) {
             await session.model.switch(modelId);
         }
+
         const requestContext = await session.machinery.buildRequestContext(
             new RequestContext<unknown>([[INTERACTIVE_HANDOFFS, true]]),
             { execution: true },
@@ -122,18 +130,22 @@ async function toolsOfMode(
             session.machinery.buildToolsets(requestContext),
         ]);
         const all = new Map<string, ListedTool>();
+
         for (const tools of [agentTools, ...Object.values(toolsets)]) {
             for (const [name, tool] of Object.entries(tools)) {
                 all.set(name, tool as ListedTool);
             }
         }
+
         // A mode without a list of its own is given every tool.
         const active = session.machinery.resolveModeActiveTools(mode.id, requestContext);
         const allowed = new Set(active ?? [...all.keys()]);
         const listed: ToolModeInfo = { ...empty };
+
         for (const [name, tool] of all) {
             (allowed.has(name) ? listed.tools : listed.excluded).push(infoOf(name, tool, options.categoryOf));
         }
+
         return listed;
     } catch {
         return { ...empty, listingFailed: true };
@@ -151,9 +163,11 @@ export async function listTools(
 ): Promise<ToolListing> {
     try {
         const modes = [];
+
         for (const mode of controller.listModes()) {
             modes.push(await toolsOfMode(controller, mode, { ...options, modelId: options.modelId }));
         }
+
         return { ok: true, modes };
     } catch (error) {
         return { ok: false, reason: 'failed', detail: error instanceof Error ? error.message : String(error) };

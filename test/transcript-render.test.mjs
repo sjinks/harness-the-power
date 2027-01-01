@@ -19,6 +19,7 @@ const server = await createServer({
     server: { middlewareMode: true, hmr: false, ws: false },
     appType: 'custom',
 });
+
 after(() => server.close());
 const { Transcript } = await server.ssrLoadModule('/src/renderer/components/Transcript.tsx');
 
@@ -41,6 +42,7 @@ function renderTranscript({ messages, liveMessages = [], display = null, queuedM
     const state = { sessionActions: new Map() };
     const app = { state, store: { subscribe: () => () => {} } };
     const connection = { threadId: 'test' };
+
     return renderToStaticMarkup(createElement(Transcript, { app, connection, view }));
 }
 
@@ -52,6 +54,7 @@ test('queued messages show cancel and steer actions and disable them during a pe
             { id: 'second', text: 'Run the checks', pending: true },
         ],
     });
+
     assert.match(html, /aria-label="Steer with queued message: Review the draft">Steer/);
     assert.match(html, /aria-label="Cancel queued message: Review the draft">Cancel/);
     assert.match(html, /aria-label="Steer with queued message: Run the checks" disabled="">Steer/);
@@ -63,6 +66,7 @@ test('a failed steer says the message will only send if retried', () => {
         messages: [],
         queuedMessages: [{ id: 'failed', text: 'Review the draft', pending: false, retry: true }],
     });
+
     assert.match(html, /will not send automatically\. Choose Steer to retry or Cancel to remove it/);
     assert.doesNotMatch(html, /Queued for after this turn/);
 });
@@ -77,6 +81,7 @@ test('reasoning text takes precedence over details', () => {
         reasoning: 'Primary reasoning',
         details: [{ type: 'text', text: 'Fallback detail' }],
     });
+
     assert.match(html, /Primary reasoning/);
     assert.doesNotMatch(html, /Fallback detail/);
 });
@@ -87,6 +92,7 @@ test('empty reasoning falls back to textual details', () => {
         reasoning: '   ',
         details: [{ type: 'text', text: 'Fallback detail' }],
     });
+
     assert.match(html, /Fallback detail/);
 });
 
@@ -113,6 +119,7 @@ test('a running subagent card shows the model from the start event', () => {
             'agent-call': { agentType: 'generic', task: 'Review a change', status: 'running', modelId: 'mock/live' },
         },
     });
+
     assert.match(html, />mock\/live<\/span>/);
     assert.doesNotMatch(html, /mock\/requested/);
 });
@@ -121,6 +128,7 @@ test('a saved subagent card shows the recorded model', () => {
     const html = renderPart(
         delegation({ content: 'Review complete', subagentUsage: { modelId: 'mock/saved', usage: {}, children: [] } }),
     );
+
     assert.match(html, />mock\/saved<\/span>/);
     assert.doesNotMatch(html, /mock\/requested/);
 });
@@ -137,6 +145,7 @@ test('a completed invocation that returns a subagent error shows failure', () =>
             'agent-call': { agentType: 'generic', task: 'Review a change', status: 'error' },
         },
     });
+
     assert.match(html, /cyber-icon--error/);
     assert.doesNotMatch(html, /cyber-icon--check/);
 });
@@ -155,6 +164,7 @@ test('subagent details stay with the tool call when the message moves from strea
             },
         },
     };
+
     for (const view of [
         { messages: [later], liveMessages: [call], display },
         { messages: [call, later], display },
@@ -178,5 +188,6 @@ test('a subagent without a matching message appears at its start time', () => {
             },
         },
     });
+
     assert.match(html, /Before nested delegation[\s\S]*Nested task details[\s\S]*After nested delegation/);
 });

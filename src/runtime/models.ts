@@ -34,20 +34,25 @@ export class OllamaGateway implements MastraModelGatewayInterface {
         if (this.#cache && Date.now() - this.#cache.at < CACHE_TTL_MS) {
             return { reachable: this.#cache.reachable, models: [...this.#cache.models] };
         }
+
         try {
             const response = await fetch(`${this.baseUrl}/api/tags`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status}`);
             }
+
             const body = (await response.json()) as { models?: { name?: string }[] };
             const models = (body.models ?? [])
                 .map((model) => model.name)
                 .filter((name): name is string => typeof name === 'string' && name.length > 0)
                 .sort((a, b) => Number(a > b) - Number(a < b));
+
             this.#cache = { at: Date.now(), models, reachable: true };
         } catch {
             this.#cache = { at: Date.now(), models: [], reachable: false };
         }
+
         return { reachable: this.#cache.reachable, models: [...this.#cache.models] };
     }
 
@@ -61,23 +66,31 @@ export class OllamaGateway implements MastraModelGatewayInterface {
         if (!this.handlesModel(modelId)) {
             return undefined;
         }
+
         if (!this.#runningContexts || Date.now() >= this.#runningContexts.expires) {
             this.#runningContexts = { expires: Date.now() + CACHE_TTL_MS, values: this.#probeRunningContexts() };
         }
+
         const contexts = await this.#runningContexts.values;
+
         return contexts.get(modelId.slice(this.id.length + 1));
     }
 
     async #probeRunningContexts(): Promise<Map<string, number>> {
         const contexts = new Map<string, number>();
+
         try {
             const response = await fetch(`${this.baseUrl}/api/ps`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+
             if (!response.ok) {
                 return contexts;
             }
+
             const body = await response.json();
+
             for (const candidate of runningModels.parse(body).models) {
                 const parsed = runningModel.safeParse(candidate);
+
                 if (parsed.success) {
                     contexts.set(parsed.data.model, parsed.data.context_length);
                 }
@@ -85,6 +98,7 @@ export class OllamaGateway implements MastraModelGatewayInterface {
         } catch {
             // Older servers or unloaded models use the catalog or configured fallback.
         }
+
         return contexts;
     }
 
@@ -94,9 +108,11 @@ export class OllamaGateway implements MastraModelGatewayInterface {
 
     public async fetchProviders(): Promise<Record<string, ProviderConfig>> {
         const { models } = await this.listModels();
+
         if (models.length === 0) {
             return {};
         }
+
         return {
             [OLLAMA_PROVIDER_ID]: {
                 name: 'Ollama',
@@ -140,6 +156,7 @@ export class OllamaGateway implements MastraModelGatewayInterface {
                 gateway: this.id,
             },
         });
+
         return delegate.resolveLanguageModel({ modelId, providerId, apiKey, headers: {} });
     }
 

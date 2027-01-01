@@ -13,6 +13,7 @@ export function fileLinkLocation(fragment: string): string | undefined {
             return undefined;
         }
     }
+
     return undefined;
 }
 
@@ -24,24 +25,31 @@ export interface FilePosition {
 /** Accepts Markdown file targets such as readme.txt:35 and src/main.ts#L12. */
 export function parseFileLink(location: string): { path: string; position?: FilePosition } | undefined {
     let target = location;
+
     if (/^file:/iu.test(target)) {
         const url = URL.parse(target);
+
         if (!url || url.hostname) {
             return undefined;
         }
+
         target = url.pathname.replace(/^\/(?=[a-zA-Z]:\/)/u, '') + url.hash;
     }
+
     const fragment = /#L(\d+)(?:C(\d+))?(?:-L\d+(?:C\d+)?)?$/iu.exec(target);
     const suffix = /:(\d+)(?::(\d+))?$/u.exec(target);
     const position = fragment ?? suffix;
     const encodedPath = position ? target.slice(0, position.index) : target;
     let path: string;
+
     try {
         path = decodeURIComponent(encodedPath).replaceAll('\\', '/');
     } catch {
         return undefined;
     }
+
     const windowsAbsolute = /^[a-zA-Z]:\//u.test(path);
+
     if (
         !path ||
         /[\r\n#?]/u.test(path) ||
@@ -52,12 +60,15 @@ export function parseFileLink(location: string): { path: string; position?: File
     ) {
         return undefined;
     }
+
     if (!position) {
         return { path };
     }
+
     const line = Number(position[1]);
     const columnText = position.at(2);
     const column = columnText === undefined ? undefined : Number(columnText);
+
     if (
         !Number.isSafeInteger(line) ||
         line < 1 ||
@@ -65,6 +76,7 @@ export function parseFileLink(location: string): { path: string; position?: File
     ) {
         return undefined;
     }
+
     return { path, position: { line, column } };
 }
 
@@ -72,14 +84,18 @@ export function resolveFileLinkPath(path: string, workspace?: string): string | 
     if (path.startsWith('/') || /^[a-zA-Z]:\//u.test(path)) {
         return path;
     }
+
     if (!workspace) {
         return undefined;
     }
+
     const relative: string[] = [];
+
     for (const segment of path.split('/')) {
         if (!segment || segment === '.') {
             continue;
         }
+
         if (segment === '..') {
             if (relative.pop() === undefined) {
                 return undefined;
@@ -88,5 +104,6 @@ export function resolveFileLinkPath(path: string, workspace?: string): string | 
             relative.push(segment);
         }
     }
+
     return relative.length ? `${workspace.replaceAll('\\', '/').replace(/\/$/u, '')}/${relative.join('/')}` : undefined;
 }

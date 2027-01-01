@@ -45,15 +45,18 @@ export async function startRuntime({ env = {}, nodeArgs = [] } = {}) {
         const timer = setTimeout(() => reject(new Error(`Runtime did not start.\n${log}`)), 30000);
         const onData = (chunk) => {
             const match = String(chunk).match(/"type":"ready".*"port":(\d+)/);
+
             if (match) {
                 clearTimeout(timer);
                 resolve(Number(match[1]));
             }
+
             if (String(chunk).includes('"type":"error"')) {
                 clearTimeout(timer);
                 reject(new Error(`Runtime failed to start.\n${log}`));
             }
         };
+
         child.stdout.on('data', onData);
         child.stderr.on('data', onData);
         child.once('exit', (code) => {
@@ -72,25 +75,31 @@ export async function startRuntime({ env = {}, nodeArgs = [] } = {}) {
         });
         const text = await response.text();
         let parsed;
+
         try {
             parsed = text ? JSON.parse(text) : undefined;
         } catch {
             parsed = text;
         }
+
         return raw ? { status: response.status, body: parsed } : parsed;
     };
     const client = new MastraClient({ baseUrl, headers: { Authorization: `Bearer ${TOKEN}` }, retries: 0 });
     const stop = async () => {
         child.kill('SIGTERM');
+
         for (let attempt = 0; attempt < 40 && child.exitCode === null && child.signalCode === null; attempt += 1) {
             await delay(100);
         }
+
         if (child.exitCode === null && child.signalCode === null) {
             child.kill('SIGKILL');
         }
+
         await closed;
         // The database of a run is of no use afterwards, and runs add up.
         rmSync(dataDir, { recursive: true, force: true });
+
         if (log.includes(EXTERNAL_FETCH_MARKER)) {
             throw new Error(
                 log
@@ -99,8 +108,10 @@ export async function startRuntime({ env = {}, nodeArgs = [] } = {}) {
                     .join('\n'),
             );
         }
+
         return log;
     };
+
     return {
         baseUrl,
         call,
@@ -132,9 +143,11 @@ export function observe(client, controllerId, threadId) {
     const waitFor = async (predicate, { timeoutMs = 20000, label = 'event' } = {}) => {
         await ready;
         const existing = events.find(predicate);
+
         if (existing) {
             return existing;
         }
+
         return new Promise((resolve, reject) => {
             const finish = (error, event) => {
                 clearTimeout(timer);
@@ -156,10 +169,12 @@ export function observe(client, controllerId, threadId) {
                     ),
                 );
             }, timeoutMs);
+
             waiters.add(onEvent);
         });
     };
     const close = () => subscription?.unsubscribe();
+
     return { events, waitFor, close };
 }
 

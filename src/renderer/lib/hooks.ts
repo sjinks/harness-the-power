@@ -6,6 +6,7 @@ export function useLatest<T>(value: T): RefObject<T> {
     useEffect(() => {
         ref.current = value;
     }, [value]);
+
     return ref;
 }
 
@@ -14,14 +15,17 @@ export function useDebouncedEffect(effect: EffectCallback, delay: number, depend
     useEffect(() => {
         const timer = setTimeout(() => {
             const cleanup = effect();
+
             if (cleanup) {
                 return (): void => {
                     clearTimeout(timer);
                     cleanup();
                 };
             }
+
             return undefined;
         }, delay);
+
         return (): void => clearTimeout(timer);
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the caller decides what triggers the effect
     }, dependencies);
@@ -37,7 +41,9 @@ export function useShortcut(matches: (event: KeyboardEvent) => boolean, handler:
                 handlerRef.current(event);
             }
         };
+
         window.addEventListener('keydown', listener, true);
+
         return (): void => window.removeEventListener('keydown', listener, true);
         // The two refs are the same objects for the life of the component, so the listener is set up once.
     }, [handlerRef, matchesRef]);

@@ -9,6 +9,7 @@ const { contextBridge, ipcRenderer } = require('electron') as typeof import('ele
 function subscribe(channel: string, handler: (payload: unknown) => void): () => void {
     const listener = (_event: IpcRendererEvent, payload: unknown): void => handler(payload);
     ipcRenderer.on(channel, listener);
+
     return (): void => {
         ipcRenderer.removeListener(channel, listener);
     };

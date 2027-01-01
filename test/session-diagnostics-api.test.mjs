@@ -39,6 +39,7 @@ test('diagnostic endpoint exports a real tool conversation with native recorded 
         undefined,
         { raw: true },
     );
+
     assert.equal(response.status, 200);
     const bundle = response.body;
     assert.equal(bundle.format, 'htp-session-diagnostics');
@@ -50,6 +51,7 @@ test('diagnostic endpoint exports a real tool conversation with native recorded 
     const inferences = bundle.traces
         .flatMap((trace) => trace.spans)
         .filter((span) => span.spanType === SpanType.MODEL_INFERENCE);
+
     assert.ok(
         inferences.some((span) => Array.isArray(span.input)),
         'actual recorded model inputs must be exported',
@@ -57,6 +59,7 @@ test('diagnostic endpoint exports a real tool conversation with native recorded 
     const wrongWorkspace = await runtime.call('GET', `/htp/sessions/${session.id}/diagnostics`, undefined, {
         raw: true,
     });
+
     assert.equal(wrongWorkspace.status, 404);
     await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
         workspacePath: workspace,
@@ -67,34 +70,43 @@ test('diagnostic endpoint exports a real tool conversation with native recorded 
         'GET',
         `/htp/sessions/${session.id}/diagnostics?workspace=${encodeURIComponent(workspace)}`,
     );
+
     assert.ok(partial.runningAtStart || partial.runningAtEnd);
     assert.ok(partial.completeness.some((issue) => issue.code === 'running-turn'));
     const deleted = await runtime.call(
         'DELETE',
         `/htp/sessions/${session.id}?workspace=${encodeURIComponent(workspace)}`,
     );
+
     assert.deepEqual(deleted, { ok: true });
     const sql = createClient({ url: pathToFileURL(join(runtime.dataDir, 'htp-telemetry.db')).href });
     const primary = createClient({ url: pathToFileURL(join(runtime.dataDir, 'htp.db')).href });
+
     try {
         let pending;
         const deadline = Date.now() + 5000;
+
         do {
             ({ rows: pending } = await primary.execute({
                 sql: 'SELECT threadId FROM htp_trace_deletions WHERE threadId = ?',
                 args: [session.id],
             }));
+
             if (!pending.length) {
                 break;
             }
+
             await delay(25);
         } while (Date.now() < deadline);
+
         assert.deepEqual(pending, [], 'background cleanup acknowledges the deletion');
+
         for (const { traceId } of partial.traces) {
             const { rows } = await sql.execute({
                 sql: `SELECT spanId FROM "${TABLE_SPANS}" WHERE traceId = ?`,
                 args: [traceId],
             });
+
             assert.deepEqual(rows, [], `Deleted session still has trace ${traceId}`);
         }
     } finally {
@@ -169,6 +181,7 @@ test('runtime startup moves legacy traces to a separate database and applies ret
     });
     const observability = await storage.getStore('observability');
     const now = Date.now();
+
     for (const ageInDays of [1, 3]) {
         const startedAt = new Date(now - ageInDays * 86_400_000);
         await observability.createSpan({
@@ -185,18 +198,22 @@ test('runtime startup moves legacy traces to a separate database and applies ret
             },
         });
     }
+
     await storage.close();
     runtime = await startRuntime({ env: { HOME: home, COPILOT_HOME: home, HTP_DATA_DIR: home } });
     const sql = createClient({ url: pathToFileURL(join(home, 'htp-telemetry.db')).href });
     const primary = createClient({ url: pathToFileURL(path).href });
+
     try {
         const deadline = Date.now() + 10_000;
         let rows;
+
         do {
             ({ rows } = await sql.execute(`SELECT traceId FROM "${TABLE_SPANS}" ORDER BY traceId`));
             if (rows.length < 2) break;
             await delay(25);
         } while (Date.now() < deadline);
+
         assert.deepEqual(
             rows.map(({ traceId }) => traceId),
             ['1'.repeat(32)],

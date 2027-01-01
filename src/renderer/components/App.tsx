@@ -12,6 +12,7 @@ import { Alert, Icon, Spinner } from './ui';
 
 function Boot({ state }: { readonly state: AppState }): React.ReactNode {
     const failed = state.phase === 'error';
+
     return (
         <div className="htp-boot">
             <div className="htp-boot__mark" aria-hidden="true">
@@ -53,9 +54,11 @@ export function App(): React.ReactNode {
     useEffect(() => {
         void app.boot();
     }, []);
+
     if (state.phase !== 'ready') {
         return <Boot state={state} />;
     }
+
     return (
         <div className="htp-root">
             <div className="htp-body">

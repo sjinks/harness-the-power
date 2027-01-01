@@ -69,26 +69,34 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
 
     public async fetchProviders(): Promise<Record<string, ProviderConfig>> {
         const generation = this.#catalogGeneration;
+
         try {
             const access = await this.access();
+
             if (!access) {
                 return {};
             }
+
             const response = await fetch(`${API}/models`, {
                 headers: { Authorization: `Bearer ${access.accessToken}` },
                 redirect: 'error',
                 signal: AbortSignal.timeout(8_000),
             });
+
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status}`);
             }
+
             const body: unknown = await response.json();
             const catalog = modelsSchema.parse(body);
+
             if (generation !== this.#catalogGeneration) {
                 return {};
             }
+
             const models = catalog.models.filter((model) => model.visibility === 'list');
             this.#displayNames = new Map(models.map((model) => [model.slug, model.display_name]));
+
             return {
                 [PROVIDER]: {
                     name: this.name,
@@ -101,6 +109,7 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
             this.#log.warn('Could not list ChatGPT models', {
                 error: error instanceof Error ? error.name : 'Unknown error',
             });
+
             return {};
         }
     }
@@ -111,6 +120,7 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
             baseURL: API,
             fetch: async (url, init) => {
                 let target;
+
                 if (typeof url === 'string') {
                     target = url;
                 } else if (url instanceof URL) {
@@ -118,25 +128,32 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
                 } else {
                     target = url.url;
                 }
+
                 if (target !== `${API}/responses` || typeof init?.body !== 'string') {
                     throw new Error('Unexpected ChatGPT model request.');
                 }
+
                 const access = await this.access();
+
                 if (access?.accountId !== accountId) {
                     throw new Error('The ChatGPT account changed or signed out. Retry with the active account.');
                 }
+
                 const body: unknown = JSON.parse(init.body);
                 const payload = Object.fromEntries(
                     Object.entries(streamingBody.parse(body)).filter(([field]) => !unsupportedFields.has(field)),
                 );
+
                 payload.store = false;
                 const headers = new Headers(init.headers);
                 headers.set('Authorization', `Bearer ${access.accessToken}`);
+
                 return fetchWithDaybreak(url, { ...init, headers, body: JSON.stringify(payload), redirect: 'error' });
             },
         }).responses(modelId);
 
         const reasoningOverride = this.reasoningOverride;
+
         return {
             specificationVersion: model.specificationVersion,
             modelId: model.modelId,
@@ -161,6 +178,7 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
                     ...streamOptions
                 } = options;
                 const affinity = providerOptions?.htp?.chatGptSessionId;
+
                 if (typeof affinity === 'string' && /^[a-f0-9]{64}$/u.test(affinity)) {
                     // Avoid duplicate case variants when the caller already supplied this header.
                     streamOptions.headers = {
@@ -172,10 +190,12 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
                         'session-id': affinity,
                     };
                 }
+
                 const tools = options.tools?.map((tool) => {
                     if (tool.type !== 'function') {
                         return tool;
                     }
+
                     return {
                         ...tool,
                         providerOptions: {
@@ -187,6 +207,7 @@ export class ChatGptGateway implements MastraModelGatewayInterface {
                         },
                     };
                 });
+
                 return model.doStream({
                     ...daybreakCallOptions(streamOptions),
                     tools,

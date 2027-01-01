@@ -30,18 +30,22 @@ async function fixture(t, { corruptA2aStorage = false } = {}) {
     // An empty HOME and workspace avoid personal configuration, MCP servers and external bridges.
     const dataDir = join(root, 'data');
     await mkdir(dataDir);
+
     if (corruptA2aStorage) {
         await writeFile(join(dataDir, 'a2a.db'), 'Not a SQLite database');
     }
+
     runtime = await startRuntime({
         env: { HOME: home, USERPROFILE: home, HTP_PORT: '0', HTP_DATA_DIR: dataDir },
     });
+
     return { runtime, workspacePath, dataDir };
 }
 
 async function manage(runtime, method, path = adminPath, body) {
     const response = await runtime.call(method, path, body, { raw: true });
     assert.equal(response.status, 200, `${method} ${path}`);
+
     return response.body;
 }
 
@@ -56,6 +60,7 @@ async function request(baseUrl, path, { method = 'GET', token, body } = {}) {
         signal: AbortSignal.timeout(5000),
     });
     const text = await response.text();
+
     return { status: response.status, text };
 }
 
@@ -66,8 +71,10 @@ async function publish(runtime, workspacePath) {
         { path: workspacePath, trusted: true },
         { raw: true },
     );
+
     assert.equal(opened.status, 200);
     assert.equal(opened.body.trusted, true);
+
     return manage(runtime, 'POST', `${adminPath}/publications`, {
         id: 'fixture',
         workspacePath,
@@ -140,6 +147,7 @@ test('confirmed reset archives unavailable A2A storage and restores conversation
         { confirmation: 'RESET A2A STORAGE' },
         { raw: true },
     );
+
     assert.equal(duplicate.status, 409);
     assert.deepEqual(
         (await readdir(dataDir)).filter((name) => name.startsWith('a2a-reset-')),
@@ -172,12 +180,14 @@ test('runtime A2A defaults to off and every administrative endpoint requires the
         { method: 'POST', path: `${adminPath}/callers`, body: { name: 'Caller', agentIds: ['fixture'] } },
         { method: 'DELETE', path: `${adminPath}/callers/missing` },
     ];
+
     for (const operation of operations) {
         for (const token of [undefined, 'invalid-runtime-token']) {
             const response = await request(runtime.baseUrl, operation.path, { ...operation, token });
             assert.equal(response.status, 401, `${operation.method} ${operation.path}`);
         }
     }
+
     assert.deepEqual(await manage(runtime, 'GET'), status, 'denied mutations leave configuration unchanged');
     assert.equal((await request(runtime.baseUrl, cardPath)).status, 404);
     assert.equal((await request(runtime.baseUrl, rpcPath, { method: 'POST', body: {} })).status, 404);
@@ -203,6 +213,7 @@ test('runtime enables an isolated authenticated listener and disabling closes it
         assert.equal((await request(enabled.url, cardPath, { token })).status, 401);
         assert.equal((await request(enabled.url, rpcPath, { method: 'POST', token, body: {} })).status, 401);
     }
+
     const cardResponse = await request(enabled.url, cardPath, { token: caller.token });
     assert.equal(cardResponse.status, 200);
     const card = JSON.parse(cardResponse.text);
@@ -213,13 +224,16 @@ test('runtime enables an isolated authenticated listener and disabling closes it
     for (const path of [adminPath, '/htp/settings', '/api/agents', '/api/agent-controller']) {
         assert.equal((await request(enabled.url, path, { token: caller.token })).status, 404, path);
     }
+
     assert.equal((await request(runtime.baseUrl, adminPath, { token: caller.token })).status, 401);
     // Exercise the real native Mastra agent ID as well as the publication ID, with and without local authentication.
     const agents = await runtime.call('GET', '/api/agents');
     const agentIds = Object.keys(agents);
     assert.ok(agentIds.length > 0, 'the native agent router is available on the main server');
+
     for (const id of ['fixture', ...agentIds]) {
         const paths = [`/api/.well-known/${id}/agent-card.json`, `/api/a2a/${id}`];
+
         for (const path of paths) {
             const method = path.includes('/a2a/') ? 'POST' : 'GET';
             assert.equal((await request(runtime.baseUrl, path, { method })).status, 404, path);
@@ -247,6 +261,7 @@ test('runtime enables an isolated authenticated listener and disabling closes it
 test('runtime rejects remote configuration without changing its active loopback listener', async (t) => {
     const { runtime } = await fixture(t);
     const enabled = await manage(runtime, 'PUT', adminPath, configuration);
+
     for (const extra of [
         { host: '0.0.0.0' },
         { hostname: '::' },
@@ -273,6 +288,7 @@ test('runtime wires publication, caller allowlists, revocation and unpublication
         { id: 'fixture', workspacePath, name: 'Published fixture' },
         { raw: true },
     );
+
     assert.equal(unavailable.status, 404, 'a closed workspace cannot be published');
     const published = await publish(runtime, workspacePath);
     assert.deepEqual(published.publications, [
@@ -284,6 +300,7 @@ test('runtime wires publication, caller allowlists, revocation and unpublication
         { name: 'Invalid', agentIds: ['unpublished'] },
         { raw: true },
     );
+
     assert.equal(invalidCaller.status, 400);
     await manage(runtime, 'POST', `${adminPath}/publications`, {
         id: 'other',
@@ -295,6 +312,7 @@ test('runtime wires publication, caller allowlists, revocation and unpublication
         name: 'Second',
         agentIds: ['fixture', 'other'],
     });
+
     assert.match(first.token, /^htp_a2a_[\w-]{43}$/u);
     assert.notEqual(first.token, second.token);
     assert.notEqual(first.id, second.id);
@@ -315,6 +333,7 @@ test('runtime wires publication, caller allowlists, revocation and unpublication
         token: first.token,
         body: { jsonrpc: '2.0', id: 'lookup', method: 'tasks/get', params: { id: 'missing' } },
     });
+
     assert.equal(rpc.status, 200);
     const result = JSON.parse(rpc.text);
     assert.equal(result.id, 'lookup');
@@ -351,6 +370,7 @@ test('runtime blocks encoded native routes and malformed escapes but preserves v
         { method: 'GET', path: '/htp/%E0%A4' },
         { method: 'POST', path: '/api/a2a/%' },
     ];
+
     for (const { method, path } of paths) {
         assert.equal(
             (await request(runtime.baseUrl, path, { method })).status,
@@ -360,6 +380,7 @@ test('runtime blocks encoded native routes and malformed escapes but preserves v
         const authenticated = await runtime.call(method, path, method === 'POST' ? {} : undefined, { raw: true });
         assert.equal(authenticated.status, 404, `${method} ${path} authenticated`);
     }
+
     const ordinary = await runtime.call('GET', '/htp/a2a', undefined, { raw: true });
     const escaped = await runtime.call('GET', '/htp/%612a', undefined, { raw: true });
     assert.equal(ordinary.status, 200);
@@ -383,6 +404,7 @@ test('bound publication executes its configured agent and returns a completed ar
         name: 'Bound reviewer',
         internalAgentId: 'agent:reviewer',
     });
+
     assert.equal(published.publications[0].internalAgentId, 'agent:reviewer');
     const caller = await manage(runtime, 'POST', `${adminPath}/callers`, { name: 'Executor', agentIds: ['fixture'] });
     const enabled = await manage(runtime, 'PUT', adminPath, configuration);
@@ -392,10 +414,12 @@ test('bound publication executes its configured agent and returns a completed ar
             token: caller.token,
             body: { jsonrpc: '2.0', id: 'execution', method, params },
         });
+
         assert.equal(response.status, 200);
         const envelope = JSON.parse(response.text);
         assert.equal(envelope.id, 'execution');
         assert.equal(envelope.error, undefined, JSON.stringify(envelope.error));
+
         return envelope.result;
     };
     let task = await rpc('message/send', {
@@ -411,10 +435,12 @@ test('bound publication executes its configured agent and returns a completed ar
     const taskId = task.id;
     assert.equal(typeof taskId, 'string');
     const deadline = Date.now() + 20000;
+
     while (['submitted', 'working'].includes(task.status.state) && Date.now() < deadline) {
         await delay(50);
         task = await rpc('tasks/get', { id: taskId });
     }
+
     assert.equal(task.id, taskId);
     assert.equal(task.status.state, 'completed', JSON.stringify(task.status));
     assert.deepEqual(task.artifacts, [

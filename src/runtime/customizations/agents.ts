@@ -54,7 +54,9 @@ function nameList(value: unknown): string[] | undefined {
     if (value === undefined || value === null) {
         return undefined;
     }
+
     let items;
+
     if (Array.isArray(value)) {
         items = value;
     } else if (typeof value === 'string') {
@@ -62,6 +64,7 @@ function nameList(value: unknown): string[] | undefined {
     } else {
         items = [];
     }
+
     return items.map((item) => (typeof item === 'string' ? item.trim() : '')).filter((item) => item.length > 0);
 }
 
@@ -80,10 +83,13 @@ function parseToolRef(raw: string): ToolReference {
     const listed = /^([a-zA-Z0-9_-]+)\s*\((.*)\)$/su.exec(raw.trim());
     const written = (listed ? listed[1] : raw).trim().toLowerCase();
     const alias = TOOL_ALIASES[written] ?? written;
+
     if (AGENT_TOOL_ALIASES.has(alias) && listed) {
         const subagents = nameList(listed[2]) ?? [];
+
         return subagents.length > 0 ? { alias, subagents } : { alias };
     }
+
     return { alias };
 }
 
@@ -103,18 +109,23 @@ export interface AgentTools {
 function readAgentTools(data: Record<string, unknown>): AgentTools {
     const result: AgentTools = {};
     const written = nameList(data.tools);
+
     if (written !== undefined) {
         const parsed = written.map(parseToolRef);
         result.tools = parsed.map((ref) => ref.alias);
         const named = new Set(parsed.flatMap((ref) => ref.subagents ?? []));
+
         if (named.size > 0) {
             result.allowedSubagents = [...named];
         }
     }
+
     const denied = nameList(data['disallowed-tools'] ?? data.disallowedTools);
+
     if (denied !== undefined) {
         result.disallowedTools = denied.map((ref) => parseToolRef(ref).alias);
     }
+
     return result;
 }
 
@@ -123,9 +134,11 @@ function allowsAgentTool(tools: AgentTools): boolean {
     if (tools.disallowedTools?.some((alias) => AGENT_TOOL_ALIASES.has(alias))) {
         return false;
     }
+
     if (tools.tools === undefined || tools.tools.includes('*')) {
         return true;
     }
+
     return tools.tools.some((alias) => AGENT_TOOL_ALIASES.has(alias));
 }
 
@@ -136,16 +149,21 @@ export function agentRoots(
     dataDir?: string,
 ): CustomizationRoot[] {
     const roots: CustomizationRoot[] = [];
+
     for (const dir of WORKSPACE_AGENT_DIRS) {
         roots.push({ scope: 'workspace', dir: join(workspaceRoot ?? '', dir), label: dir });
     }
+
     const userDirs = [join(copilotHome, 'agents'), join(home, '.claude', 'agents')];
+
     if (dataDir) {
         userDirs.unshift(join(dataDir, 'agents'));
     }
+
     for (const dir of userDirs) {
         roots.push({ scope: 'user', dir, label: displayPath(dir, home) });
     }
+
     return workspaceRoot ? roots : roots.filter((root) => root.scope === 'user');
 }
 
@@ -164,12 +182,16 @@ function readHandoffs(value: unknown): AgentHandoff[] | undefined {
     if (!Array.isArray(value)) {
         return undefined;
     }
+
     const handoffs: AgentHandoff[] = [];
+
     for (const entry of value as unknown[]) {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
             continue;
         }
+
         const { label, agent, prompt, send, model } = entry as Record<string, unknown>;
+
         if (
             typeof label !== 'string' ||
             !label.trim() ||
@@ -182,6 +204,7 @@ function readHandoffs(value: unknown): AgentHandoff[] | undefined {
         ) {
             continue;
         }
+
         handoffs.push({
             label: label.trim(),
             agent: agent.trim(),
@@ -190,6 +213,7 @@ function readHandoffs(value: unknown): AgentHandoff[] | undefined {
             ...(typeof model === 'string' ? { model: model.trim() } : {}),
         });
     }
+
     return handoffs.length > 0 ? handoffs : undefined;
 }
 
@@ -210,15 +234,19 @@ function loadAgent(root: CustomizationRoot, file: string): LoadedAgent {
     };
     const failed = (error: string): LoadedAgent => ({ info: { ...info, error }, hooks: [], issues: [] });
     let text: string;
+
     try {
         text = readFileSync(file, 'utf8');
     } catch (error) {
         return failed(`Cannot read agent file: ${error instanceof Error ? error.message : String(error)}`);
     }
+
     const { data, content, error } = parseFrontmatter(text);
+
     if (error) {
         return failed(`Invalid frontmatter: ${error}`);
     }
+
     info.name = asString(data.name) ?? name;
     info.id = agentId(info.name);
     info.description = asString(data.description) ?? '';
@@ -240,14 +268,17 @@ function loadAgent(root: CustomizationRoot, file: string): LoadedAgent {
         scope: root.scope,
         sourceFile: file,
     });
+
     if (parsedHooks.hooks.length > 0) {
         info.hooks = [...new Set(parsedHooks.hooks.map((hook) => hook.event))];
     }
+
     if (content.trim().length === 0) {
         info.error = 'Agent file has no instructions';
     } else if (!info.description) {
         info.error = 'Agent file has no description';
     }
+
     return { info, hooks: parsedHooks.hooks, issues: parsedHooks.issues };
 }
 
@@ -263,27 +294,34 @@ export interface DiscoveredAgents {
 export function discoverAgentsWithHooks(roots: CustomizationRoot[]): DiscoveredAgents {
     const result: DiscoveredAgents = { agents: [], agentHooks: new Map(), hookIssues: [] };
     const seen = new Set<string>();
+
     for (const root of roots) {
         if (!isDirectory(root.dir)) {
             continue;
         }
+
         for (const file of readdirSync(root.dir).sort((a, b) => Number(a > b) - Number(a < b))) {
             if (!/\.(agent\.md|md)$/iu.test(file)) {
                 continue;
             }
+
             const loaded = loadAgent(root, join(root.dir, file));
+
             // The first file that names an agent wins, so what a later file with the same name declares is not its own.
             if (seen.has(loaded.info.id)) {
                 continue;
             }
+
             seen.add(loaded.info.id);
             result.agents.push(loaded.info);
             result.hookIssues.push(...loaded.issues);
+
             if (loaded.hooks.length > 0) {
                 result.agentHooks.set(loaded.info.id, loaded.hooks);
             }
         }
     }
+
     return result;
 }
 
@@ -295,6 +333,7 @@ export function readAgentInstructions(agent: AgentInfo): string | undefined {
     if (!existsSync(agent.path)) {
         return undefined;
     }
+
     try {
         return parseFrontmatter(readFileSync(agent.path, 'utf8')).content;
     } catch {

@@ -22,6 +22,7 @@ for (const outcome of ['resolve', 'reject']) {
             mcp: { onToolsChanged: () => () => undefined },
             log: { warn() {} },
         });
+
         t.after(async () => {
             await manager.shutdown();
             await rm(dir, { recursive: true, force: true });
@@ -41,6 +42,7 @@ for (const outcome of ['resolve', 'reject']) {
         const session = {
             abort: () => {
                 signalStarted();
+
                 return abortPending;
             },
             abortSettled: async () => undefined,
@@ -50,6 +52,7 @@ for (const outcome of ['resolve', 'reject']) {
             built: { controller: { getSession: async () => session, deleteSession: async () => undefined } },
             hooks: { sessionEnded: async () => undefined },
         };
+
         t.mock.method(manager, 'quick', () => workspace);
 
         const deletion = manager.deleteSession(undefined, 'thread');

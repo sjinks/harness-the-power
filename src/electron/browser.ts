@@ -42,31 +42,41 @@ export class BrowserTabs {
     public handle(owner: WebContents, window: BrowserWindow, payload: unknown): BrowserState | undefined {
         const request = requestSchema.parse(payload);
         let tab = this.#tabs.get(request.id);
+
         if (request.type === 'open') {
             if (tab && tab.owner !== owner) {
                 throw new Error('This browser belongs to another window.');
             }
+
             tab ??= this.#open(owner, window, request.id);
+
             return tab.state;
         }
+
         if (tab?.owner !== owner) {
             if (request.type === 'close' || request.type === 'bounds') {
                 return undefined;
             }
+
             throw new Error('This browser tab is no longer available. Reopen it.');
         }
+
         const contents = tab.contents;
+
         switch (request.type) {
             case 'state':
                 return tab.state;
             case 'close':
                 this.#close(tab);
+
                 return undefined;
             case 'bounds': {
                 if (!request.visible || request.width === 0 || request.height === 0) {
                     tab.view.setVisible(false);
+
                     return undefined;
                 }
+
                 const scale = owner.getZoomFactor();
                 const [width, height] = window.getContentSize();
                 const x = Math.max(0, Math.min(width, Math.round(request.x * scale)));
@@ -78,6 +88,7 @@ export class BrowserTabs {
                     height: Math.max(0, Math.min(height - y, Math.round(request.height * scale))),
                 });
                 tab.view.setVisible(true);
+
                 return undefined;
             }
             case 'navigate':
@@ -89,6 +100,7 @@ export class BrowserTabs {
                     this.#publish(tab, { loading: true, error: undefined, notice: undefined });
                     contents.navigationHistory.goBack();
                 }
+
                 break;
             case 'forward':
                 if (contents.navigationHistory.canGoForward()) {
@@ -96,6 +108,7 @@ export class BrowserTabs {
                     this.#publish(tab, { loading: true, error: undefined, notice: undefined });
                     contents.navigationHistory.goForward();
                 }
+
                 break;
             case 'reload':
                 if (tab.state.url) {
@@ -107,6 +120,7 @@ export class BrowserTabs {
                         contents.reload();
                     }
                 }
+
                 break;
             case 'stop':
                 tab.navigation += 1;
@@ -119,6 +133,7 @@ export class BrowserTabs {
             default:
                 throw new Error('Unsupported browser request.');
         }
+
         return tab.state;
     }
 
@@ -134,6 +149,7 @@ export class BrowserTabs {
         if ([...this.#tabs.values()].filter((tab) => tab.owner === owner).length >= BROWSER_TAB_LIMIT) {
             throw new Error('Close an existing browser before opening more than eight tabs.');
         }
+
         const isolated = session.fromPartition(`htp-browser-${randomUUID()}`);
         isolated.setPermissionCheckHandler(() => false);
         const view = new WebContentsView({
@@ -148,6 +164,7 @@ export class BrowserTabs {
                 navigateOnDragDrop: false,
             },
         });
+
         view.setVisible(false);
         window.contentView.addChildView(view);
         const tab: BrowserTab = {
@@ -167,6 +184,7 @@ export class BrowserTabs {
                 canGoForward: false,
             },
         };
+
         this.#tabs.set(id, tab);
         const contents = view.webContents;
         isolated.setPermissionRequestHandler((_contents, permission, callback) => {
@@ -191,8 +209,10 @@ export class BrowserTabs {
             this.#publish(tab, {
                 notice: 'Popups and new-window links are blocked. Paste the link into this address bar to open it here.',
             });
+
             return { action: 'deny' };
         });
+
         const navigation = (event: Electron.Event, url: string): void => {
             try {
                 browserAddress(url);
@@ -203,11 +223,13 @@ export class BrowserTabs {
                 });
             }
         };
+
         contents.on('will-frame-navigate', (event) => {
             if (event.isMainFrame) {
                 navigation(event, event.url);
             } else {
                 const protocol = URL.parse(event.url)?.protocol;
+
                 if (!protocol || !['http:', 'https:', 'about:', 'blob:', 'data:'].includes(protocol)) {
                     event.preventDefault();
                     this.#publish(tab, { notice: 'A frame navigation to an unsupported scheme was blocked.' });
@@ -240,6 +262,7 @@ export class BrowserTabs {
             if (input.type !== 'keyDown') {
                 return;
             }
+
             if ((input.control || input.meta) && input.key.toLowerCase() === 'l') {
                 event.preventDefault();
                 owner.focus();
@@ -248,6 +271,7 @@ export class BrowserTabs {
                 this.#send(tab, { type: 'escape', id });
             }
         });
+
         return tab;
     }
 
@@ -258,6 +282,7 @@ export class BrowserTabs {
             if (error instanceof Error && 'code' in error && error.code === 'ERR_ABORTED') {
                 return;
             }
+
             if (!tab.contents.isDestroyed() && tab.navigation === navigation && tab.state.url === url) {
                 this.#publish(tab, {
                     loading: false,
@@ -277,6 +302,7 @@ export class BrowserTabs {
         if (this.#tabs.get(tab.state.id) !== tab || tab.contents.isDestroyed()) {
             return;
         }
+
         tab.state = {
             ...tab.state,
             ...change,
@@ -289,13 +315,17 @@ export class BrowserTabs {
 
     #close(tab: BrowserTab): void {
         this.#tabs.delete(tab.state.id);
+
         if (!tab.window.isDestroyed()) {
             tab.window.contentView.removeChildView(tab.view);
         }
+
         const isolated = tab.partition;
+
         if (!tab.contents.isDestroyed()) {
             tab.contents.close({ waitForBeforeUnload: false });
         }
+
         // Each tab owns its handlers and partition. Do not retain closed-tab closures in a live Session.
         isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
         isolated.setPermissionCheckHandler(() => false);

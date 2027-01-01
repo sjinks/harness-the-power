@@ -77,11 +77,13 @@ async function run() {
     })()`);
     const waitFor = async (predicate) => {
         const deadline = Date.now() + 3000;
+
         do {
             const state = await read();
             if (predicate(state)) return state;
             await delay(20);
         } while (Date.now() < deadline);
+
         throw new Error('Tabs did not settle: ' + JSON.stringify(await read()));
     };
     const focusTab = (label) =>
@@ -94,16 +96,19 @@ async function run() {
         assert.deepEqual(state.tabStops, [state.selectedId], 'Only the selected tab is a Tab stop');
         assert.deepEqual(state.visiblePanels, [state.controlledId], 'Only the selected panel is visible');
     };
+
     try {
         await server.listen();
         await window.loadURL(server.resolvedUrls.local[0]);
         await waitFor((state) => state.tabs.length === 9);
         window.webContents.debugger.attach('1.3');
+
         const key = async (key, keyCode, modifiers = 0) => {
             const params = { key, code: key, windowsVirtualKeyCode: keyCode, modifiers };
             await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', ...params });
             await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...params });
         };
+
         await focusTab('Instructions');
         await key('ArrowRight', 39);
         let state = await waitFor((state) => state.selected?.startsWith('Skills'));

@@ -37,6 +37,7 @@ function Fixture(){
 await connection.open();
 createRoot(document.getElementById('root')).render(React.createElement(Fixture));
 `;
+
 async function run() {
     await app.whenReady();
     const { createServer } = await import('vite');
@@ -69,15 +70,18 @@ async function run() {
         height: 800,
         webPreferences: { backgroundThrottling: false },
     });
+
     window.webContents.on('console-message', (event) => console.error(event.message));
     const evaluate = (code) => window.webContents.executeJavaScript(code);
     const wait = async (code, label) => {
         const start = performance.now();
+
         while (!(await evaluate(code))) {
             if (performance.now() - start > 10000) throw new Error('Timed out waiting for ' + label);
             await delay(10);
         }
     };
+
     try {
         await server.listen();
         await window.loadURL(server.resolvedUrls.local[0]);
@@ -115,6 +119,7 @@ async function run() {
         );
         window.webContents.debugger.attach('1.3');
         await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+
         for (const type of ['keyDown', 'char', 'keyUp']) {
             await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
                 type,
@@ -124,6 +129,7 @@ async function run() {
                 ...(type === 'char' ? { text: '\r' } : {}),
             });
         }
+
         await wait('fixture.requests.length===2', 'keyboard continuation');
         await evaluate('fixture.deferred.resolve()');
         await wait(
@@ -144,6 +150,7 @@ async function run() {
         await server.close();
     }
 }
+
 run()
     .catch((error) => {
         console.error(error);

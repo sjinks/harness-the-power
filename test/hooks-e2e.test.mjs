@@ -53,16 +53,20 @@ describe('hooks in the agent runtime', () => {
      */
     async function quiet() {
         let idleSince;
+
         for (const start = performance.now(); ; await delay(150)) {
             const current = await statuses();
+
             if (current.every((status) => status === 'idle')) {
                 idleSince ??= performance.now();
+
                 if (performance.now() - idleSince > 800) {
                     return;
                 }
             } else {
                 idleSince = undefined;
             }
+
             if (performance.now() - start > 60000) {
                 throw new Error(`Timed out waiting for the sessions to be idle. Statuses: ${current.join(', ')}`);
             }
@@ -74,6 +78,7 @@ describe('hooks in the agent runtime', () => {
         await quiet();
         const result = await runtime.call('POST', '/htp/workspaces/refresh', { path: workspace.root });
         assert.equal(result.rebuilt, true, 'the workspace was rebuilt');
+
         return result;
     };
     const customizations = async () => runtime.call('GET', `/htp/customizations?workspace=${encode(workspace.root)}`);
@@ -83,8 +88,10 @@ describe('hooks in the agent runtime', () => {
         const target = file(relative);
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, typeof data === 'string' ? data : JSON.stringify(data, null, 4));
+
         try {
             await refresh();
+
             return await run();
         } finally {
             rmSync(target, { force: true });
@@ -99,6 +106,7 @@ describe('hooks in the agent runtime', () => {
     const withHooks = (name, hooksOf, run) => {
         log = join(logs, `${name}.log`);
         rmSync(log, { force: true });
+
         return withConfig(`.github/hooks/${name}.json`, { version: 1, hooks: hooksOf(log) }, run);
     };
 
@@ -111,6 +119,7 @@ describe('hooks in the agent runtime', () => {
      */
     async function turn(session, content) {
         const observed = observe(runtime.client, controllerId, session.id);
+
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                 workspacePath: workspace.root,
@@ -123,17 +132,21 @@ describe('hooks in the agent runtime', () => {
                         (event) => event.type === 'tool_approval_required' || event.type === 'agent_end',
                     );
                 const before = approvals.length;
+
                 return eventually(
                     seen,
                     (events) => events.length > before,
                     'an approval request or the end of the turn',
                 ).then((events) => events[before]);
             };
+
             for (;;) {
                 const event = await next();
+
                 if (event.type === 'agent_end') {
                     return { events: observed.events, approvals, end: event, text: await assistantText(session.id) };
                 }
+
                 approvals.push(event);
                 const response = await sessionClient(session.id).approveTool(event.toolCallId, true);
                 assert.equal(response.ok, true, `approving ${event.toolName}: ${JSON.stringify(response)}`);
@@ -145,6 +158,7 @@ describe('hooks in the agent runtime', () => {
 
     async function storedMessages(sessionId) {
         const page = await sessionClient(sessionId).listMessages(sessionId);
+
         return Array.isArray(page) ? page : page.messages;
     }
 
@@ -152,11 +166,14 @@ describe('hooks in the agent runtime', () => {
     async function assistantText(sessionId) {
         const parts = (message) => {
             const { content } = message;
+
             if (typeof content === 'string') {
                 return [content];
             }
+
             return (Array.isArray(content) ? content : (content?.parts ?? [])).map((part) => part.text ?? '');
         };
+
         return (await storedMessages(sessionId))
             .filter((message) => message.role === 'assistant')
             .flatMap((message) => parts(message))
@@ -180,6 +197,7 @@ describe('hooks in the agent runtime', () => {
     /** The status of a session as the sidebar lists it. */
     async function sessionStatus(sessionId) {
         const sessions = await runtime.call('GET', `/htp/sessions?workspace=${encode(workspace.root)}`);
+
         return sessions.find((candidate) => candidate.id === sessionId)?.status;
     }
 
@@ -187,9 +205,11 @@ describe('hooks in the agent runtime', () => {
     async function eventually(read, accepts, label, timeoutMs = 20000) {
         for (const start = performance.now(); ; await delay(150)) {
             const value = await read();
+
             if (accepts(value)) {
                 return value;
             }
+
             if (performance.now() - start > timeoutMs) {
                 throw new Error(`Timed out waiting for ${label}. Last value: ${JSON.stringify(value)}`);
             }
@@ -233,10 +253,12 @@ describe('hooks in the agent runtime', () => {
     after(async () => {
         if (runtime) {
             const output = await runtime.stop();
+
             if (process.env.HTP_TEST_LOG) {
                 console.log(output);
             }
         }
+
         for (const dir of [workspace?.root, userHome, logs]) {
             if (dir) {
                 rmSync(dir, { recursive: true, force: true });
@@ -504,6 +526,7 @@ describe('hooks in the agent runtime', () => {
                     .trim()
                     .split('\n')
                     .map((line) => JSON.parse(line));
+
                 // It is written again for each hook that asks for it, so it holds the conversation as it was then.
                 assert.deepEqual(
                     transcript.map((line) => [line.type, line.message.role]),
@@ -594,6 +617,7 @@ describe('hooks in the agent runtime', () => {
     /** Switches Code Mode on for `run`, and off again afterwards: the controllers are rebuilt either way. */
     async function withCodeMode(run) {
         await runtime.call('PUT', '/htp/settings', { codeMode: true });
+
         try {
             await run();
         } finally {
@@ -695,6 +719,7 @@ describe('hooks in the agent runtime', () => {
                 const lifecycle = async () => {
                     const { events } = await turn(session, '[mock:nesting-run]');
                     await waitIdle(session.id);
+
                     return events.filter(
                         (event) =>
                             event.agentType === 'agent:reviewer' &&
@@ -739,6 +764,7 @@ describe('hooks in the agent runtime', () => {
             'List the files of the workspace.',
             '',
         ].join('\n');
+
         await withConfig('.github/agents/hooked.agent.md', agent, async () => {
             const declared = (await customizations()).agents.find((candidate) => candidate.name === 'hooked');
             assert.deepEqual(declared.hooks, ['postToolUse']);
@@ -789,6 +815,7 @@ describe('hooks in the agent runtime', () => {
                 PreToolUse: [{ matcher: 'Read', hooks: [{ type: 'command', command: hookCommand(log, '{}') }] }],
             },
         };
+
         return withConfig('.claude/settings.json', settings, async () => {
             const session = await newSession();
             const { events } = await turn(session, 'Open it [mock:inspect] check "src/feature/feature.ts"');
@@ -849,6 +876,7 @@ describe('hooks in the agent runtime', () => {
                     (lines) => lines.length > 0,
                     'the sessionEnd hook',
                 );
+
                 assert.deepEqual(
                     inputs.map((line) => line.reason),
                     ['user_exit'],
@@ -864,6 +892,7 @@ describe('hooks in the agent runtime', () => {
             version: 1,
             hooks: { postToolUse: [{ command: hookCommand(log, '{}'), matcher: 'edit' }, { type: 'http' }] },
         };
+
         await withConfig('.github/hooks/broken.json', broken, () =>
             withConfig('.github/hooks/partly.json', partly, () =>
                 withConfig('.github/hooks/good.json', good, async () => {
@@ -902,6 +931,7 @@ describe('hooks in the agent runtime', () => {
             version: 1,
             hooks: { preToolUse: [{ matcher: 'view', command: hookCommand(log, '{"permissionDecision":"deny"}') }] },
         };
+
         await withConfig('.github/hooks/deny.json', deny, () =>
             withConfig('.github/copilot/settings.json', { disableAllHooks: true }, async () => {
                 const [row] = (await customizations()).hooks;
@@ -924,6 +954,7 @@ describe('hooks in the agent runtime', () => {
         // Such a chat has no folder, so the hooks of a folder are not its own, and it runs in the home folder.
         const session = await runtime.call('POST', '/htp/sessions', { modelId: SCRIPTED });
         const observed = observe(runtime.client, 'quick', session.id);
+
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, { content: 'Say hi' });
             await observed.waitFor((event) => event.type === 'agent_end', { label: 'turn end' });
@@ -934,6 +965,7 @@ describe('hooks in the agent runtime', () => {
         } finally {
             observed.close();
         }
+
         // Sessions of earlier tests ended too, so only the lines of this one count.
         const linesOf = () => readLog(join(logs, 'user.log')).filter((line) => line.sessionId === session.id);
         assert.deepEqual(linesOf(), [], 'nothing ended yet');
@@ -949,6 +981,7 @@ describe('hooks in the agent runtime', () => {
     it('runs nothing a folder declares until it is trusted, and names the hooks among the reasons', async () => {
         const folder = createWorkspace();
         log = join(logs, 'untrusted.log');
+
         try {
             mkdirSync(join(folder.root, '.github/hooks'), { recursive: true });
             writeFileSync(
@@ -977,6 +1010,7 @@ describe('hooks in the agent runtime', () => {
             const row = (await runtime.call('GET', `/htp/customizations?workspace=${encode(folder.root)}`)).hooks.find(
                 (candidate) => candidate.source === 'workspace',
             );
+
             assert.deepEqual(
                 [row.enabled, row.error],
                 [false, 'Waiting for you to trust this workspace before running its hooks'],
@@ -990,6 +1024,7 @@ describe('hooks in the agent runtime', () => {
                 modelId: SCRIPTED,
             });
             const observed = observe(runtime.client, controller, session.id);
+
             try {
                 await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                     workspacePath: folder.root,
@@ -1004,6 +1039,7 @@ describe('hooks in the agent runtime', () => {
             } finally {
                 observed.close();
             }
+
             assert.deepEqual(readLog(log), []);
 
             const trusted = await runtime.call('POST', '/htp/workspaces/trust', { path: folder.root, trusted: true });
@@ -1013,6 +1049,7 @@ describe('hooks in the agent runtime', () => {
                 modelId: SCRIPTED,
             });
             const again = observe(runtime.client, controller, second.id);
+
             try {
                 await runtime.call('POST', `/htp/sessions/${second.id}/messages`, {
                     workspacePath: folder.root,
@@ -1026,6 +1063,7 @@ describe('hooks in the agent runtime', () => {
             } finally {
                 again.close();
             }
+
             assert.equal(readLog(log).length, 1);
         } finally {
             await runtime.call('POST', '/htp/workspaces/close', { path: folder.root });
