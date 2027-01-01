@@ -236,12 +236,33 @@ describe('the tools of the modes', () => {
         });
         assert.deepEqual(pick(tool('build', 'lsp_diagnostics'), ['source']), { source: 'controller' });
 
-        for (const name of ['read_external_file', 'write_external_file', 'edit_external_file']) {
+        for (const [name, native] of [
+            ['read_external_file', 'view'],
+            ['write_external_file', 'write_file'],
+            ['edit_external_file', 'edit_file'],
+        ]) {
             assert.deepEqual(pick(tool('build', name), ['source', 'needsApproval']), {
                 source: 'controller',
                 needsApproval: true,
             });
+            assert.match(
+                tool('build', name).description,
+                new RegExp(`use \`${native}\` with a workspace-relative path`, 'u'),
+            );
         }
+
+        const session = await runtime.call('POST', '/htp/sessions', {
+            workspacePath: workspace.root,
+            modelId: SCRIPTED,
+            modeId: 'build',
+        });
+        const prompt = await answerOf(
+            session,
+            '[mock:prompt-count] "Use workspace-relative paths even when you receive an absolute workspace path" "These tools access the host, not the selected sandbox"',
+        );
+
+        assert.match(prompt, /"Use workspace-relative paths even when you receive an absolute workspace path": 1/u);
+        assert.match(prompt, /"These tools access the host, not the selected sandbox": 1/u);
 
         assert.match(tool('build', 'view').description, /^Read a file/);
         assert.match(tool('build', 'task_checkpoint').description, /Available only while .* has an active goal/);
