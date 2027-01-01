@@ -145,6 +145,96 @@ async function run() {
         await window.loadURL(server.resolvedUrls.local[0]);
         window.webContents.debugger.attach('1.3');
         await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+        const tablist = '[role="tablist"][aria-label="Settings sections"]';
+        await wait(`Boolean(document.querySelector('${tablist}'))`, 'settings tablist');
+        const tabState = () =>
+            evaluate(`(() => {
+            const tabs = [...document.querySelectorAll('${tablist} > [role="tab"]')];
+            const selected = tabs.find((tab) => tab.getAttribute('aria-selected') === 'true');
+            return {
+                labels: tabs.map((tab) => tab.textContent.trim()),
+                selected: selected?.textContent.trim(),
+                focus: document.activeElement?.textContent.trim(),
+                roving: tabs.filter((tab) => tab.tabIndex === 0).map((tab) => tab.textContent.trim()),
+                panelsValid: tabs.every((tab) => {
+                    const panel = document.getElementById(tab.getAttribute('aria-controls'));
+                    return panel?.getAttribute('role') === 'tabpanel'
+                        && panel.getAttribute('aria-labelledby') === tab.id
+                        && panel.hidden === (tab !== selected);
+                }),
+            };
+        })()`);
+        const labels = [
+            'Agent',
+            'System Prompt',
+            'Compaction',
+            'Models',
+            'Telegram',
+            'A2A',
+            'Mergery',
+            'Workspace & data',
+            'Sandboxes',
+            'Interface',
+        ];
+        const tabKey = (key) =>
+            evaluate(`(() => {
+            const selected = document.querySelector('${tablist} > [aria-selected="true"]');
+            selected.focus();
+            selected.dispatchEvent(new KeyboardEvent('keydown', {key: ${JSON.stringify(key)}, bubbles: true}));
+        })()`);
+
+        for (const [key, label] of [
+            ['ArrowLeft', 'Interface'],
+            ['ArrowRight', 'Agent'],
+            ['End', 'Interface'],
+            ['Home', 'Agent'],
+            ['ArrowRight', 'System Prompt'],
+        ]) {
+            await tabKey(key);
+            await wait(
+                `document.querySelector('${tablist} > [aria-selected="true"]')?.textContent.trim() === ${JSON.stringify(label)}`,
+                'keyboard-selected tab ' + label,
+            );
+            assert.deepEqual(await tabState(), {
+                labels,
+                selected: label,
+                focus: label,
+                roving: [label],
+                panelsValid: true,
+            });
+        }
+
+        await wait(
+            'Boolean(document.querySelector(\'[aria-label="Personality"] option[value="fixture-personality"]\'))',
+            'system prompt tab read',
+        );
+        await evaluate(`(() => {
+            const prompt = document.querySelector('[aria-label="Base system prompt"]');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(prompt,'Unsaved tab draft');
+            prompt.dispatchEvent(new Event('input',{bubbles:true}));
+        })()`);
+        await tabKey('ArrowRight');
+        await wait(
+            `document.querySelector('${tablist} > [aria-selected="true"]')?.textContent.trim() === 'Compaction'`,
+            'left system prompt tab',
+        );
+        await tabKey('ArrowLeft');
+        await wait(
+            `document.querySelector('${tablist} > [aria-selected="true"]')?.textContent.trim() === 'System Prompt'`,
+            'returned to system prompt tab',
+        );
+        assert.equal(
+            await evaluate('document.querySelector(\'[aria-label="Base system prompt"]\').value'),
+            'Unsaved tab draft',
+        );
+        assert.deepEqual(
+            await evaluate('fixture.requests'),
+            [],
+            'Tab navigation must not persist an unsaved prompt draft',
+        );
+        await evaluate('fixture.mount()');
+        await wait(`Boolean(document.querySelector('[data-generation="2"]'))`, 'fresh settings for original test');
+
         await openCompaction();
         await wait(`Boolean(${mode})`, 'initial settings');
         assert.equal(await evaluate(`${mode}.value`), 'auto');
@@ -180,8 +270,12 @@ async function run() {
             assert.equal(await evaluate('fixture.requests.length'), 2, 'Invalid edits must not be persisted');
         }
 
+        const beforeReopen = await evaluate('fixture.generation');
         await evaluate('fixture.mount()');
-        await wait(`Boolean(document.querySelector('[data-generation="2"]'))`, 'reopened settings');
+        await wait(
+            `Number(document.querySelector('[data-generation]').dataset.generation) > ${beforeReopen}`,
+            'reopened settings',
+        );
         await openCompaction();
         assert.equal(await evaluate(`${mode}.value`), 'custom');
         assert.equal(await evaluate(`${budget}.value`), '45000');
@@ -536,6 +630,27 @@ async function run() {
             .find((button) => button.textContent.trim() === 'Use conversation model').click()`);
         await wait(`${titlePicker}?.textContent.includes('Use conversation model')`, 'cleared title model');
         assert.equal(await evaluate('fixture.saved.titleModelId'), null);
+
+        // A request coordinator is shared across ordinary setting panels. Resolve
+        // different fields from different tabs in reverse order without losing either.
+        await openTab('Agent');
+        await evaluate('fixture.hold = true');
+        await evaluate(`(() => {
+            const author = document.querySelector('[aria-label="Commit co-author"]');
+            author.focus();
+            author.value = 'Fixture Author <fixture@example.invalid>';
+            author.blur();
+        })()`);
+        await wait('fixture.pending.length === 1', 'pending agent setting save');
+        await openTab('Interface');
+        await evaluate(`document.querySelector('[aria-label="Copy on selection"]').click()`);
+        await wait('fixture.pending.length === 2', 'pending interface setting save');
+        await evaluate('fixture.pending.splice(1,1)[0]()');
+        await evaluate('fixture.pending.splice(0,1)[0]()');
+        await wait(
+            'fixture.app.state.settings.gitCoAuthor === "Fixture Author <fixture@example.invalid>" && fixture.app.state.settings.terminalCopyOnSelection === true',
+            'cross-tab saves merged',
+        );
 
         console.log(
             'Working context settings: Auto, custom default and saved value, invalid edits, reopening and restoring Auto passed.',
