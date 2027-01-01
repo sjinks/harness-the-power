@@ -84,6 +84,7 @@ import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, trimToSn
 
 import { CATALOG_WAIT_MS, type CatalogModel, WorkspaceModelCatalog } from './workspace/model-catalog.js';
 import { WorkspaceContextReader } from './workspace/context-reader.js';
+import { ControllerSlot } from './workspace/controller-slot.js';
 import {
     MODEL_SELECTION,
     ROUTER_DECISION,
@@ -116,7 +117,8 @@ export interface OpenWorkspace {
     controllerId: string;
     /** Mastra memory resource that owns the workspace's threads. */
     resourceId: string;
-    built: BuiltController;
+    readonly controllerSlot: ControllerSlot;
+    readonly built: BuiltController;
     customizations: CustomizationSnapshot;
     mcpConfig: McpServerConfig[];
     mcpServers: McpServerInfo[];
@@ -128,7 +130,7 @@ export interface OpenWorkspace {
     isGitRepo: boolean;
     branch?: string;
     /** Runs the Copilot hooks of the workspace's sessions; replaced together with the controller. */
-    hooks: HookRuntime;
+    readonly hooks: HookRuntime;
     /**
      * The listing of {@link WorkspaceManager.toolListing} for the current controller: `undefined` until one has
      * been made, and after one that failed.
@@ -159,9 +161,8 @@ export interface OpenWorkspace {
     unsubscribers: (() => void)[];
 }
 
-/** A workspace is not published until its controller is ready, but its hooks and cleanup can run during construction. */
-function builtIfReady(workspace: { built?: BuiltController }): BuiltController | undefined {
-    return workspace.built;
+function builtIfReady(workspace: OpenWorkspace): BuiltController | undefined {
+    return workspace.controllerSlot.current?.built;
 }
 
 /** Runs synchronously after all preparation, with no await before the native handoff. */
@@ -320,10 +321,10 @@ export class WorkspaceManager {
         this.#options = options;
         this.#catalog = new WorkspaceModelCatalog({
             source: () =>
-                (this.quick() ?? [...this.#open.values()].find((candidate) => builtIfReady(candidate)))?.built
-                    .controller,
+                this.quick()?.controllerSlot.current?.built.controller ??
+                this.#readyWorkspaces()[0]?.controllerSlot.current?.built.controller,
             applyDefaultModel: (model) => {
-                for (const workspace of this.#all()) {
+                for (const workspace of this.#readyWorkspaces()) {
                     workspace.built.setDefaultModel(model);
                 }
             },
@@ -361,7 +362,7 @@ export class WorkspaceManager {
         const config = join(options.dataDir, 'mcp-config.json');
         // Watch the file path so first-time creation and editors that save by renaming are both picked up.
         const changed = (): void => {
-            const workspaces = [...this.#all(), ...this.#opening.values()];
+            const workspaces = [...this.#open.values(), ...this.#opening.values()];
 
             for (const workspace of workspaces) {
                 void Promise.resolve(workspace)
@@ -384,7 +385,7 @@ export class WorkspaceManager {
 
     /** Rebuilds every controller for Code Mode being switched on or off. One with a run going waits for its end. */
     async #codeModeChanged(): Promise<void> {
-        for (const workspace of this.#all()) {
+        for (const workspace of this.#open.values()) {
             await this.refresh(workspace, { force: true });
         }
 
@@ -471,9 +472,16 @@ export class WorkspaceManager {
         controller.__registerMastra(this.#options.mastra);
     }
 
-    async #dispose(
+    async #dispose(workspace: OpenWorkspace, kind: 'rebuilding' | 'failed' | 'closing'): Promise<void> {
+        const resources = workspace.controllerSlot.detach(kind);
+        workspace.toolListing = undefined;
+        await this.#releaseController(workspace, resources?.built, resources?.hooks);
+    }
+
+    async #releaseController(
         workspace: OpenWorkspace,
-        built: BuiltController | undefined = builtIfReady(workspace),
+        built: BuiltController | undefined,
+        hooks: HookRuntime | undefined,
     ): Promise<void> {
         await this.#runStatus.interruptResource(
             workspace.resourceId,
@@ -484,7 +492,7 @@ export class WorkspaceManager {
             unsubscribe();
         }
 
-        workspace.hooks.destroy();
+        hooks?.destroy();
 
         if (!built) {
             return;
@@ -521,6 +529,10 @@ export class WorkspaceManager {
             workspace.liveSessions.add(session);
             const toolNames = new Map<string, string>();
             session.subscribe((event) => {
+                if (builtIfReady(workspace)?.controller !== controller) {
+                    return;
+                }
+
                 this.#runStatus.event(session, event);
                 const threadId = session.thread.getId();
 
@@ -780,8 +792,8 @@ export class WorkspaceManager {
             this.#options.log.warn('Could not flush session stop status during shutdown', { error: String(error) });
         }
 
-        const open = [...this.#open.values()].filter((candidate) => builtIfReady(candidate));
-        const ends = open.flatMap((workspace) =>
+        const open = [...this.#open.values()];
+        const ends = this.#readyWorkspaces().flatMap((workspace) =>
             workspace.hookSessions.ids().map((sessionId) => workspace.hooks.sessionEnded(sessionId, 'user_exit')),
         );
 
@@ -798,7 +810,7 @@ export class WorkspaceManager {
                 } else {
                     this.#open.delete(workspace.controllerId);
                     await this.#refreshes.get(workspace)?.catch(() => undefined);
-                    await this.#dispose(workspace);
+                    await this.#dispose(workspace, 'closing');
                     await this.#options.mcp.disconnect(workspace.path);
                 }
             }),
@@ -1023,17 +1035,44 @@ export class WorkspaceManager {
         // Background discovery publishes status immediately and rebuilds the controller as tools arrive.
         workspace.mcpTools = this.#options.mcp.toolsOf(workspace.path);
         workspace.mcpServers = this.#options.mcp.statuses(workspace.path);
-        // The hooks are read again with everything else, and they need the tools their matchers are tested against.
-        workspace.hooks.destroy();
-        workspace.hooks = this.#createHooks(workspace);
-        workspace.unsubscribers.push(
-            this.#options.mcp.onStatus((changedPath, servers) => {
-                if (changedPath === workspace.path) {
-                    workspace.mcpServers = servers;
-                    runtimeEvents.emit({ type: 'mcp-status', workspacePath: workspace.path ?? '', servers });
-                }
-            }),
-        );
+        // Construct hooks only once the tools their matchers need are available.
+        const hooks = this.#createHooks(workspace);
+        let built: BuiltController | undefined;
+
+        try {
+            workspace.unsubscribers.push(
+                this.#options.mcp.onStatus((changedPath, servers) => {
+                    if (changedPath === workspace.path) {
+                        workspace.mcpServers = servers;
+                        runtimeEvents.emit({ type: 'mcp-status', workspacePath: workspace.path ?? '', servers });
+                    }
+                }),
+            );
+            const prepared = this.#createController(workspace, hooks, log);
+            built = prepared.built;
+
+            this.#register(built.controller);
+            await built.controller.init();
+            built.setDefaultModel(this.defaultModel());
+            // Publish only after preparation has finished; a failed attempt must not expose a retired controller.
+            await built.prepareCodeMode();
+            this.#watchSessions(workspace, built.controller);
+            workspace.sandboxFingerprint = prepared.sandboxFingerprint;
+            workspace.generation += 1;
+            workspace.stale = false;
+            workspace.controllerSlot.publish({ built, hooks });
+        } catch (error) {
+            await this.#releaseController(workspace, built, hooks);
+
+            throw error;
+        }
+    }
+
+    #createController(
+        workspace: OpenWorkspace,
+        hooks: HookRuntime,
+        log: Logger,
+    ): { built: BuiltController; sandboxFingerprint: string } {
         const dockerSandbox = this.#options.settings.dockerSandboxFor(workspace.path);
         const sandboxProfiles = workspace.path ? this.#options.settings.get().dockerSandboxes?.profiles : undefined;
         const built = buildController({
@@ -1054,7 +1093,7 @@ export class WorkspaceManager {
             mcpSkillServers: workspace.mcpConfig.some((config) => config.enabled)
                 ? () => this.#options.mcp.skillServersOf(workspace.path)
                 : undefined,
-            hooks: workspace.hooks,
+            hooks,
             storage: this.#options.storage,
             memory: this.#options.memory,
             modelCapabilities: this.#options.modelCapabilities,
@@ -1077,9 +1116,10 @@ export class WorkspaceManager {
             resolveAgentModel: (reference) => this.resolveModelReference(reference),
             subagentModels: () => this.models({ timeoutMs: CATALOG_WAIT_MS }),
             offerHandoff: async (offer, link, signal) => {
-                const session = await workspace.built.controller.getSession(link.sessionId);
+                const current = builtIfReady(workspace);
+                const session = await current?.controller.getSession(link.sessionId);
 
-                if (!session) {
+                if (!session || builtIfReady(workspace) !== current) {
                     return false;
                 }
 
@@ -1093,25 +1133,7 @@ export class WorkspaceManager {
             log,
         });
 
-        this.#register(built.controller);
-
-        try {
-            await built.controller.init();
-        } catch (error) {
-            await this.#dispose(workspace, built);
-
-            throw error;
-        }
-
-        const readyWorkspace = workspace;
-        readyWorkspace.built = built;
-        readyWorkspace.sandboxFingerprint = JSON.stringify([dockerSandbox, sandboxProfiles]);
-        readyWorkspace.generation += 1;
-        readyWorkspace.stale = false;
-        this.#watchSessions(readyWorkspace, built.controller);
-        built.setDefaultModel(this.defaultModel());
-        // The Code Mode tools describe themselves from the workspace's tools, which are read here, once.
-        await built.prepareCodeMode();
+        return { built, sandboxFingerprint: JSON.stringify([dockerSandbox, sandboxProfiles]) };
     }
 
     /**
@@ -1153,7 +1175,7 @@ export class WorkspaceManager {
             });
 
             // MCP discovery can replace the controller during the listing. Retry with the current controller.
-            if (workspace.built !== built || this.#refreshes.has(workspace)) {
+            if (builtIfReady(workspace) !== built || this.#refreshes.has(workspace)) {
                 continue;
             }
 
@@ -1165,7 +1187,7 @@ export class WorkspaceManager {
         }
     }
 
-    #all(): OpenWorkspace[] {
+    #readyWorkspaces(): OpenWorkspace[] {
         return [...this.#open.values()].filter((workspace) => builtIfReady(workspace));
     }
 
@@ -1201,7 +1223,7 @@ export class WorkspaceManager {
 
         this.#options.settings.update({ disabledCustomizations: [...disabled] });
 
-        for (const workspace of this.#all()) {
+        for (const workspace of this.#open.values()) {
             await this.refresh(workspace);
         }
     }
@@ -1252,7 +1274,9 @@ export class WorkspaceManager {
             running ||
             this.#mutatingWorkspaces.has(workspace) ||
             [...this.#dispatchedTurns.values()].some((entry) => entry.workspace === workspace) ||
-            workspace.built.controller.listActiveThreadRuns().some((run) => run.resourceId === workspace.resourceId)
+            builtIfReady(workspace)
+                ?.controller.listActiveThreadRuns()
+                .some((run) => run.resourceId === workspace.resourceId)
         ) {
             return 'active session';
         }
@@ -1264,7 +1288,7 @@ export class WorkspaceManager {
         const current = this.#options.settings.get().dockerSandboxes;
         const profilesChanged = JSON.stringify(current?.profiles) !== JSON.stringify(settings.profiles);
 
-        for (const workspace of this.#all()) {
+        for (const workspace of this.#readyWorkspaces()) {
             if (!workspace.path) {
                 continue;
             }
@@ -1283,6 +1307,8 @@ export class WorkspaceManager {
 
     /** A deferred rebuild must not start another run with outdated customizations. */
     #requireCurrentController(workspace: OpenWorkspace, activeThreadId?: string): void {
+        workspace.controllerSlot.require();
+
         if (!workspace.stale) {
             return;
         }
@@ -1307,7 +1333,7 @@ export class WorkspaceManager {
     }
 
     async #refresh(workspace: OpenWorkspace, options: { force?: boolean }): Promise<boolean> {
-        if (this.#shuttingDown || !builtIfReady(workspace) || this.#open.get(workspace.controllerId) !== workspace) {
+        if (this.#shuttingDown || this.#open.get(workspace.controllerId) !== workspace) {
             return false;
         }
 
@@ -1320,6 +1346,7 @@ export class WorkspaceManager {
 
         if (
             !options.force &&
+            builtIfReady(workspace) &&
             !workspace.stale &&
             !this.#sandboxChanged(workspace) &&
             before === workspace.fingerprint
@@ -1353,9 +1380,15 @@ export class WorkspaceManager {
         });
 
         try {
-            await this.#dispose(workspace);
+            await this.#dispose(workspace, 'rebuilding');
             await this.#build(workspace);
         } catch (error) {
+            workspace.controllerSlot.detach('failed');
+            workspace.stale = true;
+            workspace.mcpFingerprint = '';
+            await this.#options.mcp.disconnect(workspace.path).catch((failure: unknown) => {
+                this.#options.log.warn('Could not disconnect MCP after a failed rebuild', { error: String(failure) });
+            });
             this.#options.log.warn('Workspace controller rebuild failed', {
                 workspacePath: workspace.path,
                 previousGeneration,
@@ -1397,8 +1430,13 @@ export class WorkspaceManager {
             name,
             controllerId: keyFor(path),
             resourceId: path ? `ws:${path}` : QUICK_CONTROLLER_ID,
-            built: undefined as unknown as BuiltController,
-            hooks: undefined as unknown as HookRuntime,
+            controllerSlot: new ControllerSlot(),
+            get built() {
+                return this.controllerSlot.require().built;
+            },
+            get hooks() {
+                return this.controllerSlot.require().hooks;
+            },
             hookSessions: new HookSessions(),
             liveSessions: new Set(),
             toolListing: undefined,
@@ -1419,13 +1457,11 @@ export class WorkspaceManager {
             unsubscribers: [],
         };
 
-        workspace.hooks = this.#createHooks(workspace);
-
         try {
             this.#rescan(workspace, WorkspaceManager.#variablesFor(workspace));
             await this.#build(workspace, backgroundMcp);
         } catch (error) {
-            await this.#dispose(workspace);
+            await this.#dispose(workspace, 'failed');
             await this.#options.mcp.disconnect(workspace.path);
 
             throw error;
@@ -1470,9 +1506,15 @@ export class WorkspaceManager {
         if (existing) {
             const ready = await existing;
 
-            return path !== undefined && options.trusted !== undefined && options.trusted !== ready.trusted
-                ? this.setTrusted(path, options.trusted)
-                : ready;
+            if (path !== undefined && options.trusted !== undefined && options.trusted !== ready.trusted) {
+                return this.setTrusted(path, options.trusted);
+            }
+
+            if (!builtIfReady(ready)) {
+                await this.refresh(ready);
+            }
+
+            return ready;
         }
 
         // A second request can arrive while the first is initializing. Share the opening
@@ -1522,9 +1564,10 @@ export class WorkspaceManager {
 
         this.#open.delete(workspace.controllerId);
         await this.#refreshes.get(workspace)?.catch(() => undefined);
-        const threads = await workspace.built.controller
-            .queryThreads({ resourceId: workspace.resourceId })
-            .catch(() => []);
+        const threads =
+            (await builtIfReady(workspace)
+                ?.controller.queryThreads({ resourceId: workspace.resourceId })
+                .catch(() => [])) ?? [];
 
         for (const { id } of threads) {
             this.abortRouting(id);
@@ -1536,7 +1579,7 @@ export class WorkspaceManager {
                 .filter((pending) => pending !== undefined),
         );
 
-        await this.#dispose(workspace);
+        await this.#dispose(workspace, 'closing');
         await this.#options.mcp.disconnect(workspace.path);
         runtimeEvents.emit({ type: 'workspaces-changed' });
     }
@@ -1583,7 +1626,7 @@ export class WorkspaceManager {
             }
 
             const workspace = path ? this.find(path) : quick;
-            const live = await workspace?.built.controller.getSession(thread.id);
+            const live = await workspace?.controllerSlot.current?.built.controller.getSession(thread.id);
             summaries.push(WorkspaceManager.#sessionSummary(thread, path, live));
         }
 
@@ -2673,7 +2716,7 @@ export class WorkspaceManager {
 
         if (scheduled && (this.isRouting(threadId) || this.#conversationCommands.has(threadId))) {
             const workspace = workspacePath ? this.find(workspacePath) : this.quick();
-            const thread = await workspace?.built.controller.queryThreadById({ threadId });
+            const thread = await workspace?.controllerSlot.current?.built.controller.queryThreadById({ threadId });
 
             return workspace && thread?.resourceId === workspace.resourceId ? { kind: 'busy' } : { kind: 'missing' };
         }
@@ -2704,6 +2747,15 @@ export class WorkspaceManager {
                 }
 
                 const workspace = workspacePath ? this.find(workspacePath) : this.quick();
+
+                if (workspace && !builtIfReady(workspace)) {
+                    if (scheduled) {
+                        return { kind: 'busy' };
+                    }
+
+                    await this.refresh(workspace);
+                }
+
                 const thread = await workspace?.built.controller.queryThreadById({ threadId });
 
                 if (!workspace || thread?.resourceId !== workspace.resourceId) {

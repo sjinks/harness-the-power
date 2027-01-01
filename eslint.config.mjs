@@ -111,6 +111,19 @@ export default [
         },
     },
     {
+        files: ['src/**/*.{ts,tsx,cts,mts}'],
+        rules: {
+            'no-restricted-syntax': [
+                'error',
+                {
+                    selector:
+                        'TSAsExpression[expression.type="TSAsExpression"][expression.typeAnnotation.type="TSUnknownKeyword"]',
+                    message: 'Validate the value or use a typed boundary instead of casting through unknown.',
+                },
+            ],
+        },
+    },
+    {
         rules: {
             // Prefer inferred return types and keep sequential I/O and callback lifecycles readable.
             '@typescript-eslint/explicit-function-return-type': 'off',
