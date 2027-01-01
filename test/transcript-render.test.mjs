@@ -11,7 +11,8 @@ const server = await createServer({
         {
             name: 'test-markdown-text',
             enforce: 'pre',
-            resolveId: (source) => (source === './Markdown' ? '\0test-markdown' : undefined),
+            resolveId: (source) =>
+                source === './Markdown' || source === '../Markdown' ? '\0test-markdown' : undefined,
             load: (id) =>
                 id === '\0test-markdown' ? 'export function Markdown({ text }) { return text; }' : undefined,
         },
