@@ -126,8 +126,8 @@ class HookWorkspace extends Workspace {
         return this.agentFilesystem ?? super.filesystem;
     }
 
-    public override async resolveFilesystem(context: Parameters<Workspace['resolveFilesystem']>[0]) {
-        return this.agentFilesystem ?? super.resolveFilesystem(context);
+    public override resolveFilesystem(context: Parameters<Workspace['resolveFilesystem']>[0]) {
+        return this.agentFilesystem ? Promise.resolve(this.agentFilesystem) : super.resolveFilesystem(context);
     }
 
     public override get lsp() {
