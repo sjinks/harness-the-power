@@ -220,5 +220,5 @@ test('tool listing tolerates rejected discovery and permits retry', async (t) =>
         invalidateAvailableModelsCache: assert.fail,
     });
     await f.catalog.waitForToolListing();
-    assert.equal((await f.catalog.models())[0].id, 'ollama/local');
+    assert.equal(f.catalog.resolveModelReference('ollama/local'), 'ollama/local');
 });
