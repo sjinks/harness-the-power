@@ -35,6 +35,8 @@ async function fixture(t, version = '1.45.0') {
 const workspaceLayouts = [
     {
         name: 'workspace-a.js',
+        pathModule: 'path',
+        writeArgument: 'path$1',
         declaration: 'const writeFileTool = createTool({',
         original: 'const resolvedPath = path.isAbsolute(path$1) ? filesystem.resolveAbsolutePath?.(path$1) : void 0;',
         expected:
@@ -42,6 +44,8 @@ const workspaceLayouts = [
     },
     {
         name: 'workspace-b.cjs',
+        pathModule: 'path.default',
+        writeArgument: 'path$5',
         declaration: 'const writeFileTool = require_tool.createTool({',
         original:
             'const resolvedPath = path.default.isAbsolute(path$5) ? filesystem.resolveAbsolutePath?.(path$5) : void 0;',
@@ -50,14 +54,32 @@ const workspaceLayouts = [
     },
 ];
 
+// Include the native inspection and all automatic diagnostics call sites in
+// the same pristine workspace modules as the write receipt. These are locked
+// layout bytes, not copies of the patch implementation.
+function hostLspLayout({ pathModule, writeArgument }) {
+    return [
+        'async function getEditDiagnosticsText(workspace, filePath, content) {',
+        `const absolutePath = workspace.filesystem?.resolveAbsolutePath?.(filePath) ?? (isWindowsRoot ? ${pathModule}.win32.resolve(lspManager.root, filePath.replace(/^\\/+/, "")) : ${pathModule}.posix.resolve(lspManager.root, filePath.replace(/^\\/+/, "")));`,
+        'output += await getEditDiagnosticsText(workspace, path, modifiedContent);',
+        'output += await getEditDiagnosticsText(workspace, path, result.content);',
+        `output += await getEditDiagnosticsText(workspace, ${writeArgument}, content);`,
+        'const absolutePath = getAbsolutePath(filePath, lspManager.root, workspace.filesystem?.resolveAbsolutePath?.bind(workspace.filesystem));',
+    ].join('\n');
+}
+
 async function workspaceFixture(root, version = '1.91.0') {
     const sdk = join(root, 'node_modules/@mastra/core');
     await mkdir(join(sdk, 'dist'), { recursive: true });
     await writeFile(join(sdk, 'package.json'), JSON.stringify({ version, exports: './dist/index.js' }));
     await writeFile(join(sdk, 'dist/index.js'), '');
     const files = workspaceLayouts.map(({ name }) => join(sdk, 'dist', name));
-    const sources = workspaceLayouts.map(({ declaration, original }) => `${declaration}\n${original}\n`);
-    const expected = workspaceLayouts.map(({ declaration, expected }) => `${declaration}\n${expected}\n`);
+    const sources = workspaceLayouts.map(
+        (layout) => `${layout.declaration}\n${layout.original}\n${hostLspLayout(layout)}\n`,
+    );
+    const expected = sources.map((source, index) =>
+        source.replace(workspaceLayouts[index].original, workspaceLayouts[index].expected),
+    );
 
     for (const [index, file] of files.entries()) await writeFile(file, sources[index]);
     const script = join(root, 'workspace-patch.mjs');
@@ -66,7 +88,7 @@ async function workspaceFixture(root, version = '1.91.0') {
     return { files, sources, expected, run: () => spawnSync(process.execPath, [script], { encoding: 'utf8' }) };
 }
 
-for (const mode of ['dev', 'dev-shell', 'dev:node']) {
+for (const mode of ['dev', 'dev-shell', 'dev:node', 'build:node']) {
     test(`${mode} patches fresh SDK modules before startup and rejects an unsupported SDK`, async (t) => {
         const versions = [
             { observer: '1.45.0', workspace: '1.91.0' },
@@ -80,11 +102,22 @@ for (const mode of ['dev', 'dev-shell', 'dev:node']) {
                 workspace: '1.92.0',
                 error: /Revalidate the workspace model path compatibility patch/,
             },
+            {
+                observer: '1.45.0',
+                workspace: '1.91.0',
+                invalidLayout: true,
+                error: /Unexpected workspace host LSP layout/,
+            },
         ];
 
-        for (const { observer, workspace, error } of versions) {
+        for (const { observer, workspace, error, invalidLayout } of versions) {
             const { root } = await fixture(t, observer);
-            await workspaceFixture(root, workspace);
+            const { files, sources } = await workspaceFixture(root, workspace);
+
+            if (invalidLayout) {
+                await writeFile(files[1], sources[1].replace('path, modifiedContent', 'path, unknownContent'));
+            }
+
             const scripts = join(root, 'scripts');
             await mkdir(scripts);
 
@@ -93,6 +126,7 @@ for (const mode of ['dev', 'dev-shell', 'dev:node']) {
                 'patch-sdk-compatibility.mjs',
                 'patch-observer-continuation.mjs',
                 'patch-workspace-model-path.mjs',
+                'patch-workspace-host-lsp.mjs',
                 'copy-builtin-agents.mjs',
             ]) {
                 await writeFile(join(scripts, name), await readFile(new URL(`../scripts/${name}`, import.meta.url)));
@@ -119,9 +153,19 @@ for (const file of ['src-a.js', 'src-b.cjs']) {
         if (!source.includes('?? previousOmMetadata?.' + field)) throw new Error('UNPATCHED_RUNTIME');
     }
 }
-for (const { name, original, expected } of ${JSON.stringify(workspaceLayouts)}) {
+for (const { name, original, expected, writeArgument } of ${JSON.stringify(workspaceLayouts)}) {
     const source = readFileSync('node_modules/@mastra/core/dist/' + name, 'utf8');
     if (!source.includes(expected) || source.includes(original)) throw new Error('UNPATCHED_WORKSPACE_RECEIPT');
+    if (!source.includes('function getEditDiagnosticsText(workspace, filePath, content, requestContext)') ||
+        !source.includes('await workspace.resolveHostLspPath(filePath, requestContext)') ||
+        !source.includes('await workspace.resolveHostLspPath(filePath, context?.requestContext)')) {
+        throw new Error('UNPATCHED_WORKSPACE_LSP');
+    }
+    for (const args of ['path, modifiedContent', 'path, result.content', writeArgument + ', content']) {
+        if (!source.includes('getEditDiagnosticsText(workspace, ' + args + ', context?.requestContext)')) {
+            throw new Error('UNPATCHED_WORKSPACE_EDIT_DIAGNOSTICS');
+        }
+    }
 }
 console.log('PATCHED_STARTUP_BOUNDARY');
 process.exit(0);
@@ -151,6 +195,15 @@ process.exit(0);
             if (!error) {
                 assert.equal(outcome.status, 0, outcome.stderr);
                 assert.match(outcome.stdout, /PATCHED_STARTUP_BOUNDARY/);
+
+                const patched = await Promise.all(files.map((file) => readFile(file, 'utf8')));
+                // Re-enter through the same documented command, not a direct patch.
+                // eslint-disable-next-line sonarjs/no-os-command-from-path
+                const again = spawnSync('npm', args, { cwd: root, encoding: 'utf8', timeout: 30_000 });
+                assert.equal(again.error, undefined);
+                assert.equal(again.status, 0, again.stderr);
+                assert.match(again.stdout, /PATCHED_STARTUP_BOUNDARY/);
+                assert.deepEqual(await Promise.all(files.map((file) => readFile(file, 'utf8'))), patched);
 
                 for (const name of ['agent', 'ask', 'plan', 'explorer', 'generic']) {
                     assert.deepEqual(

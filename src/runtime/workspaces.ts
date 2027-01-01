@@ -77,7 +77,9 @@ import { DAYBREAK_SETTING } from './daybreak.js';
 import type { DiagnosticAttachmentRoot } from './session-diagnostics.js';
 import { RuntimeStorage } from './storage.js';
 import type { SettingsStore } from './settings.js';
-import { CHAT_SANDBOX_SETTING, chatSandboxSelection } from './docker-sandboxes.js';
+import { CHAT_SANDBOX_SETTING, chatSandboxSelection } from './sandbox-backends/selection.js';
+import { dockerProfileSelection } from './sandbox-backends/docker.js';
+import type { SandboxBackendRegistry } from './sandbox-backends/registry.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
 import { listTools } from './tool-listing.js';
 import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, trimToSnippet } from './util.js';
@@ -194,6 +196,7 @@ export interface WorkspaceManagerOptions {
     mcp: McpManager;
     ollama: OllamaGateway;
     gateways: MastraModelGatewayInterface[];
+    sandboxBackends?: SandboxBackendRegistry;
     includeDefaultGateways?: boolean;
     modelDisplayName?: (id: string) => string | undefined;
     providerApiKey?: (provider: string) => string | undefined;
@@ -1081,13 +1084,14 @@ export class WorkspaceManager {
             workspacePath: workspace.path,
             workspaceName: workspace.name,
             environment: workspaceToolEnvironment(workspace.workspaceVariables),
-            dockerSandbox,
-            sandboxProfiles: workspace.path ? (sandboxProfiles ?? []) : undefined,
+            sandboxBackends: this.#options.sandboxBackends,
+            defaultSandboxProfile: dockerSandbox && dockerProfileSelection(dockerSandbox),
+            sandboxProfiles: workspace.path ? (sandboxProfiles ?? []).map(dockerProfileSelection) : undefined,
             gitCoAuthor: () => this.#options.settings.get().gitCoAuthor,
             systemPrompt: () => this.#options.settings.get().systemPrompt,
             systemPromptSettings: () => this.#options.settings.get(),
             executionSettings: () => this.#options.settings.get(),
-            dockerScratchAccess: () => this.#options.settings.get().allowTemporaryDirectoryAccess === true,
+            temporaryAccessEnabled: () => this.#options.settings.get().allowTemporaryDirectoryAccess === true,
             externalFolders: (includeTemporaryDirectory) =>
                 this.#options.settings.externalFoldersFor(workspace.path, includeTemporaryDirectory),
             customizations: workspace.customizations,

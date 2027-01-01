@@ -1,6 +1,6 @@
 import { existsSync, statSync } from 'node:fs';
 import { userInfo } from 'node:os';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ApiRoute } from '@mastra/core/server';
 import type {
@@ -222,11 +222,20 @@ async function runLspQuery(services: RuntimeServices, query: LspQuery): Promise<
     const workspace = query.workspacePath ? services.workspaces.find(query.workspacePath) : undefined;
     const lsp = workspace?.built.workspace?.lsp;
 
-    if (!workspace?.path || !lsp) {
+    if (!workspace?.path || !lsp || !workspace.built.resolveEditorHostLspPath) {
         return { kind: 'error', message: 'No language servers are configured for this workspace.' };
     }
 
-    const file = workspaceFile(workspace, query.path);
+    // Keep the editor's workspace-relative containment check. The selected
+    // default binding must then authorize an actual host language-server path.
+    const relativePath = relative(workspace.path, workspaceFile(workspace, query.path));
+    let file: string;
+
+    try {
+        file = await workspace.built.resolveEditorHostLspPath(relativePath);
+    } catch (error) {
+        return { kind: 'error', message: error instanceof Error ? error.message : String(error) };
+    }
 
     if (query.kind === 'diagnostics') {
         try {

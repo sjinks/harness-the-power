@@ -71,6 +71,15 @@ The patch validates both shipped module formats before writing, is idempotent, a
 layouts. When upgrading the SDK, verify the ESM and CommonJS write/view regression in
 `test/workspace-filesystem.test.mjs` against the unpatched SDK before removing it.
 
+A separate pinned workspace host-LSP patch lets the native inspection and
+write/edit/AST-edit diagnostics consult Harness's selected sandbox binding.
+The optional request-aware mapper is authoritative: no mapping must never
+fall back to the host root. Ordinary SDK workspaces without the mapper retain
+upstream behavior. When updating `@mastra/core`, verify both SDK module
+formats in `test/sandbox-host-lsp-sdk.test.mjs` and the actual per-chat backend
+policy regression in `test/sandbox-backend-runtime.test.mjs` before removing
+the patch.
+
 ### Mastra SDK upgrades
 
 When updating the locked `@mastra/core` or `@mastra/memory` versions, verify these rolling-compaction contracts

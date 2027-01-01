@@ -30,6 +30,7 @@ import { RuntimeStorage } from './storage.js';
 import type { RuntimeServices } from './services.js';
 import { WorkspaceManager } from './workspaces.js';
 import { createBuiltinGateways } from './gateways/builtins.js';
+import { createBuiltinSandboxBackends } from './sandbox-backends/builtins.js';
 import type { ChatGptAccess } from '../shared/chatgpt.js';
 import { TelegramService } from './telegram.js';
 import { RouteError } from './util.js';
@@ -377,6 +378,7 @@ async function startInitializedRuntime(
             mcp,
             ollama,
             gateways,
+            sandboxBackends: createBuiltinSandboxBackends(),
             // Mastra adds its own live gateways (including Netlify) unless explicitly disabled.
             includeDefaultGateways: !testProviderCatalogEnabled,
             modelDisplayName: chatGpt && ((modelId) => chatGpt.displayName(modelId)),
