@@ -179,5 +179,31 @@ test(
         assert.equal(await manager.refresh(workspace), true, 'a real hook edit must refresh');
         assert.equal(workspace.generation, generation + 1);
         assert.notEqual(workspace.built.workspace.sandbox, sandbox);
+
+        const http = { type: 'http', url: 'https://hooks.example.com/x' };
+        await write({ ...http, headers: { 'X-Trace': 'a', 'X-Project': 'b' } });
+        assert.equal(await manager.refresh(workspace), true);
+        const headerGeneration = workspace.generation;
+        const headerSandbox = workspace.built.workspace.sandbox;
+
+        await write({ ...http, headers: { 'X-Project': 'b', 'X-Trace': 'a' } });
+        assert.equal(await manager.refresh(workspace), false, 'distinct header reorder must not retire the workspace');
+        assert.equal(workspace.generation, headerGeneration);
+        assert.equal(workspace.built.workspace.sandbox, headerSandbox);
+
+        await write({ ...http, headers: { 'X-Trace': 'a', 'X-Project': 'b', 'x-trace': 'c' } });
+        assert.equal(await manager.refresh(workspace), true);
+        const aliasGeneration = workspace.generation;
+        const aliasSandbox = workspace.built.workspace.sandbox;
+
+        await write({ ...http, headers: { 'X-Project': 'b', 'X-Trace': 'a', 'x-trace': 'c' } });
+        assert.equal(await manager.refresh(workspace), false, 'moving unrelated header preserves alias order');
+        assert.equal(workspace.generation, aliasGeneration);
+        assert.equal(workspace.built.workspace.sandbox, aliasSandbox);
+
+        await write({ ...http, headers: { 'X-Project': 'b', 'x-trace': 'c', 'X-Trace': 'a' } });
+        assert.equal(await manager.refresh(workspace), true, 'reordering aliases changes the request');
+        assert.equal(workspace.generation, aliasGeneration + 1);
+        assert.notEqual(workspace.built.workspace.sandbox, aliasSandbox);
     },
 );

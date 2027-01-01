@@ -56,6 +56,19 @@ function hookBehavior(hook: HookConfig): Omit<HookConfig, 'entryId' | 'toggleId'
     delete behavior.entryId;
     delete behavior.toggleId;
 
+    if (behavior.kind === 'http' && behavior.headers) {
+        // HTTP header names are case-insensitive. A stable sort moves distinct
+        // names without changing the order in which Fetch combines aliases.
+        behavior.headers = Object.fromEntries(
+            Object.entries(behavior.headers).sort(([left], [right]) => {
+                const a = left.toLowerCase();
+                const b = right.toLowerCase();
+
+                return Number(a > b) - Number(a < b);
+            }),
+        );
+    }
+
     return behavior;
 }
 
@@ -113,8 +126,9 @@ export function discoverCustomizations(sources: CustomizationSources): Customiza
     // parsed hooks and diagnostics rather than the containing files' metadata:
     // a settings rewrite must not dispose an otherwise unchanged sandbox.
     // Preserve effective disablement, execution order and matcherText (RegExp
-    // itself is not JSON). Keep env/header iteration order: case-insensitive
-    // aliases can be order-dependent. Do not migrate legacy preference IDs.
+    // itself is not JSON). Keep command environment iteration order, which
+    // spawned programs can observe, and same-name HTTP header order. Do not
+    // migrate legacy preference IDs.
 
     const hookFingerprint = createHash('sha256')
         .update(

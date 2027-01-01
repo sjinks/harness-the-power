@@ -608,6 +608,41 @@ describe('agent-scoped hooks', () => {
         assert.notEqual(snapshot().fingerprint, before.fingerprint, 'argument order is significant');
     });
 
+    it('ignores distinct HTTP header ordering but retains alias and command environment ordering', () => {
+        const home = tempDir('htp-test-hookhome-');
+        const root = tempDir('htp-test-hookws-');
+        const copilotHome = join(home, '.copilot');
+        const snapshot = (entry) => {
+            write(copilotHome, 'settings.json', { hooks: { preToolUse: [entry] } });
+
+            return discoverCustomizations({ workspaceRoot: root, copilotHome, home });
+        };
+        const http = { type: 'http', url: 'https://hooks.example.com/x' };
+        const original = snapshot({ ...http, headers: { 'X-Trace': 'a', 'X-Project': 'b' } });
+        const reordered = snapshot({ ...http, headers: { 'X-Project': 'b', 'X-Trace': 'a' } });
+
+        assert.deepEqual(
+            [...new globalThis.Headers(original.hooks.always[0].headers)],
+            [...new globalThis.Headers(reordered.hooks.always[0].headers)],
+        );
+        assert.equal(reordered.fingerprint, original.fingerprint, 'distinct header order is immaterial');
+
+        const aliases = snapshot({ ...http, headers: { 'X-Trace': 'a', 'X-Project': 'b', 'x-trace': 'c' } });
+        const moved = snapshot({ ...http, headers: { 'X-Project': 'b', 'X-Trace': 'a', 'x-trace': 'c' } });
+        const reversed = snapshot({ ...http, headers: { 'X-Project': 'b', 'x-trace': 'c', 'X-Trace': 'a' } });
+        assert.equal(new globalThis.Headers(aliases.hooks.always[0].headers).get('x-trace'), 'a, c');
+        assert.equal(new globalThis.Headers(reversed.hooks.always[0].headers).get('x-trace'), 'c, a');
+        assert.equal(moved.fingerprint, aliases.fingerprint, 'moving unrelated headers preserves alias order');
+        assert.notEqual(reversed.fingerprint, aliases.fingerprint, 'same-name header order affects the request');
+
+        // A spawned POSIX executable can read environment entries in insertion
+        // order; Windows also merges differently cased environment keys in order.
+        const command = { command: 'env' };
+        const env = snapshot({ ...command, env: { TRACE: 'a', PROJECT: 'b' } });
+        const envReordered = snapshot({ ...command, env: { PROJECT: 'b', TRACE: 'a' } });
+        assert.notEqual(envReordered.fingerprint, env.fingerprint);
+    });
+
     it('is part of what a workspace snapshot reads, as are the hook files', () => {
         const home = tempDir('htp-test-hookhome-');
         const root = tempDir('htp-test-hookws-');

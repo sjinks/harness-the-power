@@ -812,6 +812,40 @@ test(
         await assert.rejects(execute(disabledAtCreation.id, 'view', { path: delegatedFile }), {
             name: 'FileNotFoundError',
         });
+
+        phase = 'delegated native view must not fall back to a sibling with the same profile';
+        const missing = await workspaces.createSession({
+            workspacePath,
+            modelId: 'mock/scripted',
+            sandboxProfileId: configured.id,
+        });
+
+        await assert.rejects(execute(missing.id, 'view', { path: file }), { name: 'FileNotFoundError' });
+        const missingSession = await WorkspaceManager.resume(workspace, missing.id);
+        const missingEvents = [];
+        const stopMissing = missingSession.subscribe((event) => missingEvents.push(event));
+
+        try {
+            await missingSession.sendMessage({ content: '[mock:generic-scratch-io] /htp-scratch', untilIdle: true });
+        } finally {
+            stopMissing();
+        }
+
+        const missingCompleted = missingEvents.filter(
+            (event) => event.type === 'subagent_tool_end' && event.agentType === 'generic',
+        );
+
+        assert.deepEqual(
+            missingCompleted.map(({ subToolName, isError }) => [subToolName, isError]),
+            [['view', true]],
+        );
+        assert.match(missingCompleted[0].subToolResult, /File not found/i);
+        await assert.rejects(execute(missing.id, 'view', { path: delegatedFile }), { name: 'FileNotFoundError' });
+        assert.match(await execute(explicit.id, 'view', { path: file }), /separate container marker/u);
+        assert.match(
+            await execute(explicit.id, 'view', { path: delegatedFile }),
+            /delegated scratch from separate container marker/u,
+        );
         const explicitContext = await explicitSession.machinery.buildRequestContext();
         const explicitSandbox = await explicitSession
             .getWorkspace()
