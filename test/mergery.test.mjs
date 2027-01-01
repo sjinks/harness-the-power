@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MergeryClient, MergeryError } from '../dist/electron/mergery.js';
-import { recordMergeryBackgroundExit, runMergerySession } from '../dist/runtime/mergery-session.js';
+import { MergeryClient, MergeryError } from '../dist/electron/integrations/mergery/client.js';
+import { recordMergeryBackgroundExit, runMergerySession } from '../dist/runtime/integrations/mergery/session.js';
 import { MERGERY_SCRATCH_WORKSPACE } from '../dist/shared/mergery.js';
 import { observe, startRuntime } from './helpers/runtime.mjs';
 

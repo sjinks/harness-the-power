@@ -7,7 +7,7 @@ import type { RuntimePaths } from './paths.js';
 import type { AutomationService } from './automations.js';
 import type { WorkspaceManager } from './workspaces.js';
 import type { TelegramService } from './telegram.js';
-import type { A2aListener } from './a2a-listener.js';
+import type { A2aListener } from './integrations/a2a/listener.js';
 import type { AgentMemory } from './agent-memory.js';
 import type { ModelCapabilitiesStore } from './model-capabilities.js';
 

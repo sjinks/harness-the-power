@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createClient } from '@libsql/client';
-import { A2aLedger } from '../dist/runtime/a2a-ledger.js';
+import { A2aLedger } from '../dist/runtime/integrations/a2a/ledger.js';
 
 function task(overrides = {}) {
     return {

@@ -4,7 +4,7 @@ import { EXTERNAL_FILE_TOOL } from '../shared/external-file-tools.js';
 import type { PermissionPreset } from '../shared/protocol.js';
 import { REQUEST_AGENT_HANDOFF } from '../shared/handoff.js';
 import { MCP_SKILL_TOOL } from '../shared/mcp-skills.js';
-import { recordMergeryBackgroundExit } from './mergery-session.js';
+import { recordMergeryBackgroundExit } from './integrations/mergery/session.js';
 
 export const EXPLORER_SUBAGENT_ID = 'explore';
 export const GENERIC_SUBAGENT_ID = 'generic';

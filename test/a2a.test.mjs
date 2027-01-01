@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createClient } from '@libsql/client';
-import { A2aService } from '../dist/runtime/a2a.js';
-import { metadataSchema } from '../dist/runtime/a2a-ledger.js';
+import { A2aService } from '../dist/runtime/integrations/a2a/service.js';
+import { metadataSchema } from '../dist/runtime/integrations/a2a/ledger.js';
 
 const { Request } = globalThis;
 

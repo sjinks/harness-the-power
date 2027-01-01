@@ -1,10 +1,13 @@
 import { EventEmitter, once } from 'node:events';
 import type { Session } from '@mastra/core/agent-controller';
-import type { Logger } from './log.js';
-import { RouteError } from './util.js';
-import type { MergeryPreferences, MergeryRunEvent } from '../shared/mergery.js';
-import { isSteeringInterruption } from './steering.js';
-import type { OpenWorkspace, WorkspaceManager } from './workspaces.js';
+import type { Logger } from '../../log.js';
+import { RouteError } from '../../util.js';
+import type { MergeryPreferences, MergeryRunEvent } from '../../../shared/mergery.js';
+import { isSteeringInterruption } from '../../steering.js';
+import type { OpenWorkspace, WorkspaceManager } from '../../workspaces.js';
+import type { IntegrationWorkspaceSessions } from '../workspace-sessions.js';
+
+export type MergeryWorkspaceSessions = IntegrationWorkspaceSessions & Pick<WorkspaceManager, 'quick'>;
 
 const sessionPrompts = new Map<string, string>();
 const activeConversations = new Set<string>();
@@ -137,7 +140,7 @@ function observeMergeryTurn(
 }
 
 export function runMergerySession(
-    workspaces: WorkspaceManager,
+    workspaces: MergeryWorkspaceSessions,
     input: string,
     preferences: Pick<
         MergeryPreferences,
