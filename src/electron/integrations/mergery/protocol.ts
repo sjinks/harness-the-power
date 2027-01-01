@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { MERGERY_ORIGIN } from '../../../shared/mergery.js';
-import type { Job } from './assignments.js';
 import { type Login, type Profile, envelope } from './schemas.js';
 
 export class MergeryError extends Error {
@@ -94,7 +93,9 @@ export function matchAudience(saved: Profile, current: ReturnType<typeof identit
     }
 }
 
-export async function publishReply(saved: Profile, job: Job, signal?: AbortSignal) {
+type ReplyJob = Pick<NonNullable<Profile['job']>, 'source' | 'revision' | 'submissionId' | 'id' | 'draft'>;
+
+export async function publishReply(saved: Profile, job: ReplyJob, signal?: AbortSignal) {
     const current = identity(saved.login, await request(saved.login, { op: 'hello' }, signal));
 
     matchAudience(saved, current);
