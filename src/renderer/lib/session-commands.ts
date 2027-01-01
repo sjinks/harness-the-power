@@ -3,36 +3,28 @@ import { marked } from 'marked';
 import type { SessionConnection } from '../hooks/useSession';
 import type { AppController } from '../state/controller';
 import { isUserMessage, userMessageTextParts } from './messages';
+import { daybreakSlashCommands } from '../plugins/daybreak';
+import {
+    type SlashCommand,
+    type SlashCommandName,
+    collectSlashCommands,
+    slashCommandRefusal,
+} from '../plugins/slash-commands';
 
-export const SESSION_COMMANDS = [
-    {
-        id: '/context',
-        detail: 'Inspect retained context; /context copy or /context save exports JSON',
-        icon: 'file',
-        progress: 'Reading context…',
-    },
-    {
-        id: '/compact',
-        detail: 'Compact the context used for future turns',
-        icon: 'zap',
-        progress: 'Compacting conversation…',
-    },
-    { id: '/recap', detail: 'Summarize the conversation so far', icon: 'zap', progress: 'Generating recap…' },
-    {
-        id: '/copy',
-        detail: 'Copy the latest response, a code block, or a quote',
-        icon: 'copy',
-        progress: 'Preparing response to copy…',
-    },
-    {
-        id: '/export',
-        detail: 'Export as Markdown, /export jsonl, or /export debug diagnostics',
-        icon: 'file',
-        progress: 'Preparing conversation export…',
-    },
-    { id: '/daybreak', detail: 'Turn Daybreak Blue on or off', icon: 'shield', progress: 'Updating Daybreak Blue…' },
-    { id: '/goal', detail: 'Start or manage a persistent objective', icon: 'flag', progress: 'Updating goal…' },
-] as const;
+interface CommandContext {
+    readonly app: AppController;
+    readonly session?: SessionConnection;
+}
+
+type CoreCommandId = '/context' | '/compact' | '/recap' | '/copy' | '/export';
+
+function requiredSession(context: CommandContext): SessionConnection {
+    if (!context.session) {
+        throw new Error('Open a conversation first.');
+    }
+
+    return context.session;
+}
 
 export async function runGoalCommand(
     app: AppController,
@@ -263,10 +255,10 @@ function clearCommandProgress(app: AppController, threadId: string): void {
     });
 }
 
-async function executeSessionCommand(
+async function executeCoreCommand(
     app: AppController,
     session: SessionConnection,
-    name: (typeof SESSION_COMMANDS)[number]['id'],
+    name: CoreCommandId,
     args: string,
 ): Promise<void> {
     const { threadId, workspacePath } = session;
@@ -312,24 +304,6 @@ async function executeSessionCommand(
             await copyText(json);
             app.toast('success', 'Context copied as JSON');
         }
-
-        return;
-    }
-
-    if (name === '/goal') {
-        await runGoalCommand(app, session, args);
-
-        return;
-    }
-
-    if (name === '/daybreak') {
-        const { enabled, modelId } = await app.api.toggleDaybreak(threadId, workspacePath);
-        app.set((state) => ({
-            sessions: state.sessions.map((summary) =>
-                summary.id === threadId ? { ...summary, daybreakModelId: enabled ? modelId : undefined } : summary,
-            ),
-        }));
-        app.toast('success', enabled ? 'Daybreak Blue on' : 'Daybreak Blue off');
 
         return;
     }
@@ -456,18 +430,134 @@ async function executeSessionCommand(
     }
 }
 
+function coreCommand(
+    id: CoreCommandId,
+    metadata: Pick<SlashCommand<CommandContext>, 'detail' | 'icon' | 'progress'> &
+        Partial<Pick<SlashCommand<CommandContext>, 'arguments' | 'duringRun' | 'blockDuringSessionAction'>>,
+): SlashCommand<CommandContext> {
+    return {
+        kind: 'host-action',
+        id,
+        scope: 'session',
+        arguments: 'none',
+        duringRun: false,
+        blockDuringSessionAction: false,
+        ...metadata,
+        run: async (context, args) => executeCoreCommand(context.app, requiredSession(context), id, args),
+    };
+}
+
+/** Explicit composition for trusted built-ins. No command can override another contribution. */
+export const SESSION_COMMANDS = collectSlashCommands<CommandContext>([
+    {
+        id: 'htp.conversation',
+        commands: [
+            coreCommand('/context', {
+                detail: 'Inspect retained context; /context copy or /context save exports JSON',
+                icon: 'file',
+                progress: 'Reading context…',
+                arguments: 'text',
+                duringRun: true,
+            }),
+            coreCommand('/compact', {
+                detail: 'Compact the context used for future turns',
+                icon: 'zap',
+                progress: 'Compacting conversation…',
+                blockDuringSessionAction: true,
+            }),
+            coreCommand('/recap', {
+                detail: 'Summarize the conversation so far',
+                icon: 'zap',
+                progress: 'Generating recap…',
+                blockDuringSessionAction: true,
+            }),
+            coreCommand('/copy', {
+                detail: 'Copy the latest response, a code block, or a quote',
+                icon: 'copy',
+                progress: 'Preparing response to copy…',
+            }),
+            coreCommand('/export', {
+                detail: 'Export as Markdown, /export jsonl, or /export debug diagnostics',
+                icon: 'file',
+                progress: 'Preparing conversation export…',
+                arguments: 'text',
+                duringRun: (args) => args.toLowerCase() === 'debug',
+            }),
+        ],
+    },
+    daybreakSlashCommands((context: CommandContext) => {
+        const { app } = context;
+        const { threadId, workspacePath } = requiredSession(context);
+
+        return {
+            toggleDaybreak: () => app.api.toggleDaybreak(threadId, workspacePath),
+            updateModelId: (daybreakModelId) =>
+                app.set((state) => ({
+                    sessions: state.sessions.map((summary) =>
+                        summary.id === threadId ? { ...summary, daybreakModelId } : summary,
+                    ),
+                })),
+            notify: (message) => app.toast('success', message),
+        };
+    }),
+    {
+        id: 'htp.goal',
+        commands: [
+            {
+                kind: 'host-action',
+                id: '/goal',
+                detail: 'Start or manage a persistent objective',
+                icon: 'flag',
+                progress: 'Updating goal…',
+                scope: 'any',
+                arguments: 'text',
+                duringRun: true,
+                blockDuringSessionAction: false,
+                run: ({ app, session }, args) => runGoalCommand(app, session, args),
+            },
+        ],
+    },
+]);
+
 /** Shared by slash commands and direct controls, including duplicate suppression while a result dialog is open. */
 export async function runSessionCommand(
     app: AppController,
-    session: SessionConnection,
-    name: (typeof SESSION_COMMANDS)[number]['id'],
+    session: SessionConnection | undefined,
+    name: SlashCommandName,
     args: string,
 ): Promise<void> {
-    // Recap also reserves the conversation for model work. Snapshot and export reads do not.
-    if (
-        app.state.sessionActions.has(session.threadId) &&
-        (name === '/compact' || name === '/recap' || name === '/daybreak')
-    ) {
+    const command = SESSION_COMMANDS.find(({ id }) => id === name);
+
+    if (!command) {
+        throw new Error(`Unknown slash command: ${name}`);
+    }
+
+    if (session && command.blockDuringSessionAction && app.state.sessionActions.has(session.threadId)) {
+        return;
+    }
+
+    const view = session?.view.state;
+    const selection = view?.routing.selection;
+    const refused = slashCommandRefusal(
+        command,
+        {
+            hasSession: Boolean(session?.threadId),
+            running: view?.running === true || view?.submitting === true,
+            modelId: view?.modelId,
+            routerId: selection?.kind === 'router' ? selection.routerId : undefined,
+        },
+        args,
+    );
+
+    if (refused) {
+        app.toast('info', refused);
+
+        return;
+    }
+
+    if (!session) {
+        await command.run({ app }, args);
+
         return;
     }
 
@@ -483,11 +573,12 @@ export async function runSessionCommand(
     }
 
     pending.add(session.threadId);
-    const progress = SESSION_COMMANDS.find((command) => command.id === name)!.progress;
-    app.set((state) => ({ commandProgress: new Map(state.commandProgress).set(session.threadId, progress) }));
+    app.set((state) => ({
+        commandProgress: new Map(state.commandProgress).set(session.threadId, command.progress),
+    }));
 
     try {
-        await executeSessionCommand(app, session, name, args);
+        await command.run({ app, session }, args);
     } finally {
         pending.delete(session.threadId);
         clearCommandProgress(app, session.threadId);

@@ -82,11 +82,34 @@ workspace dispatch. Electron's pairing, credential storage, consent and
 publication policy remain unchanged. No connector receives the Hono app,
 whole runtime services, or a new authorization capability.
 
-No runtime plugin management, enablement UI, generic connector lifecycle
-registration, settings or slash-command execution is implemented yet.
-Extend the contract with actual consumers: A2A lifecycle composition
-without making its durable redaction optional, then typed settings and slash
-commands. No arbitrary third-party code is loaded.
+**Implemented renderer slash-command boundary:** `src/renderer/plugins/slash-commands.ts`
+collects explicitly composed `SlashCommandPlugin` contributions. Each has a
+namespaced plugin ID and an action with a unique lowercase public slash name
+(such as `/daybreak` or `/factory:review`). Registration validates the complete
+list before exposing actions, preserves menu order, and rejects malformed or
+duplicate plugin/command IDs, including a collision with a built-in command.
+Commands take an argument string and declare whether they need a session,
+accept arguments, may run during a turn, or must wait for a session action.
+The Composer uses this same registry for discovery, exact input parsing and
+dispatch. Discovery is not authorization: a hidden command may still be typed,
+and the normal API must reject operations that are not supported or authorized.
+Host actions retain precedence over colliding skill or mode suggestions; unknown
+slash text still follows the existing skill/prompt path.
+
+Daybreak is the first separate built-in action contribution
+(`src/renderer/plugins/daybreak.ts`). Its narrow host API toggles Daybreak
+for the captured conversation, updates only that conversation's summary and
+reports the result. The dispatcher retains per-session progress and duplicate
+suppression; API failures surface to the caller without automatically retrying
+a potentially committed change. The existing HTTP, trust and authorization
+checks are unchanged. Welcome-screen goal behavior and direct controls are
+preserved. This is an internal renderer contract for host actions, not a
+cross-connector protocol, a workflow engine, or a versioned public ABI.
+
+No runtime plugin management, arbitrary third-party code loading, enablement
+UI, generic connector lifecycle registration or plugin settings is implemented
+yet. Extend the contract with actual consumers rather than exposing the whole
+application controller or inventing contribution kinds in advance.
 
 Keep global provider credentials in the existing application credential
 store and configuration. Do not let plugin discovery mutate `process.env`,
