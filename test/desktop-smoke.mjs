@@ -776,9 +776,8 @@ try {
 
     // A menu of the prompt box is drawn in a layer of its own. The box used to cut it off, and so did the edge of the
     // window. Here the box is in the middle of the window, so a model menu that fits under its picker opens there.
-    // A checkout with provider keys in its `.env` lists their models as well, once the workspace is trusted above:
-    // that menu is taller than the room under the picker and opens over it, as it should. So the search of the menu,
-    // which has the keyboard from the start, narrows the list to the scripted model first.
+    // The global model catalog can be taller than the room under the picker. Search, which has the keyboard
+    // from the start, narrows the list to the scripted model first.
     const welcomePicker = await openMenu('.htp-composer--welcome .htp-model-picker .cyber-dropdown__trigger');
     welcomePicker.menu = await waitFor('the workspace draft model catalog and its reachable first option', async () => {
         const menu = await menuFacts();

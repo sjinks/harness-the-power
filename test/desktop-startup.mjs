@@ -1539,7 +1539,7 @@ try {
 
         await click('.htp-provider-keys button', 'Remove saved key');
         await waitFor('removing the saved key to restore the environment status', async () =>
-            (await text()).includes('using environment or .env'),
+            (await text()).includes('using global environment or app .env'),
         );
     } else {
         await waitFor('the unavailable keyring message', async () =>

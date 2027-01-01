@@ -170,7 +170,7 @@ function WorkspaceGroup({
     const needsTrust = !workspace.trusted;
     const trustTooltip =
         workspace.trustReasons.length > 0
-            ? `This folder has ${workspace.trustReasons.join(' and ')}. None of it starts or applies until you trust the folder; trusting it makes its variables part of this app's environment.`
+            ? `This folder has ${workspace.trustReasons.join(' and ')}. None of it starts or applies until you trust the folder; trusting it lets tools in this workspace use its variables.`
             : 'Trust this workspace to allow its customizations to run and make it available for trusted-workspace features such as A2A publication.';
 
     return (

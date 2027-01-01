@@ -270,7 +270,7 @@ describe('agent runtime', () => {
         assert.deepEqual(info.trustReasons, [
             '1 MCP server defined in this folder',
             '1 language server defined in this folder',
-            'a .env file with variables for this app',
+            'a .env file with variables for this workspace',
         ]);
 
         const custom = await customizations();
@@ -796,7 +796,7 @@ handoffs:
         assert.deepEqual((await info()).trustReasons, [
             '1 MCP server defined in this folder',
             '1 language server defined in this folder',
-            'a .env file with variables for this app',
+            'a .env file with variables for this workspace',
         ]);
 
         const before = await serverInfos();
@@ -860,13 +860,7 @@ handoffs:
             "the folder's `.env` reaches its own servers",
         );
         const viaUserAfter = await agentAnswer(await newSession(), 'Ask the user server [mock:mcp-user]');
-        // Trusting the folder makes its variables part of the environment of this run, as the prompt says, and model
-        // credentials could not reach the model layer any other way. So the user's servers see them from then on.
-        assert.match(
-            viaUserAfter,
-            /\(dotenv=from-workspace-env\)/,
-            "after trust the folder's variables are part of the environment",
-        );
+        assert.match(viaUserAfter, /\(dotenv=none\)/, "the user's servers still use only global variables after trust");
     });
 
     it('brings instruction files and skills into the conversation as the agent needs them', async () => {

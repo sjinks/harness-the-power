@@ -55,7 +55,7 @@ import type { AgentMemory } from './agent-memory.js';
 import { HookRuntime, HookSessions } from './hook-events.js';
 import { type TranscriptMessage, transcriptLines } from './hook-transcript.js';
 import { runtimeEvents } from './events.js';
-import { loadEnvFile, unloadEnvFile } from './env.js';
+import { readWorkspaceEnvironment, workspaceToolEnvironment } from './env.js';
 import { gitBranch, gitIsRepo, gitStatus } from './git.js';
 import { type LspServerConfig, loadLspServers, toMastraLspConfig } from './lsp-config.js';
 import type { Logger } from './log.js';
@@ -79,7 +79,7 @@ import type { SettingsStore } from './settings.js';
 import { CHAT_SANDBOX_SETTING, chatSandboxSelection } from './docker-sandboxes.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
 import { listTools } from './tool-listing.js';
-import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, loadDotEnv, trimToSnippet } from './util.js';
+import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, trimToSnippet } from './util.js';
 
 import { CATALOG_WAIT_MS, type CatalogModel, WorkspaceModelCatalog } from './workspace/model-catalog.js';
 import { WorkspaceContextReader } from './workspace/context-reader.js';
@@ -144,8 +144,9 @@ export interface OpenWorkspace {
     trusted: boolean;
     /** What the folder defines that waits for trust; empty once it is trusted. */
     trustReasons: string[];
-    /** The folder's `.env` file as last applied to the environment, so that it can be taken back. */
-    envFile?: { mtimeMs: number; applied: Record<string, string> };
+    /** Trusted project defaults, kept separate from the runtime environment. */
+    workspaceVariables: Record<string, string>;
+    environmentWarning?: string;
     /** Changes whenever files or settings that shape the controller change. */
     fingerprint: string;
     /** The sandbox profile used to build the current controller. */
@@ -445,45 +446,6 @@ export class WorkspaceManager {
         return { ...process.env, workspaceFolder: workspace.path };
     }
 
-    /**
-     * Applies the folder's `.env` file to the environment, or takes it back, to match whether the folder is trusted.
-     * Resolves to true when the environment changed, which can change which models have credentials.
-     */
-    static async #applyDotEnv(workspace: OpenWorkspace): Promise<boolean> {
-        if (!workspace.path) {
-            return false;
-        }
-
-        const file = join(workspace.path, '.env');
-        const mtimeMs = await stat(file)
-            .then((info) => info.mtimeMs)
-            .catch(() => undefined);
-
-        if (!workspace.trusted || mtimeMs === undefined) {
-            const applied = workspace.envFile?.applied;
-            workspace.envFile = undefined;
-
-            if (applied) {
-                unloadEnvFile(applied);
-            }
-
-            return Boolean(applied);
-        }
-
-        if (workspace.envFile?.mtimeMs === mtimeMs) {
-            return false;
-        }
-
-        if (workspace.envFile) {
-            unloadEnvFile(workspace.envFile.applied);
-        }
-
-        const applied = loadEnvFile(file);
-        workspace.envFile = { mtimeMs, applied };
-
-        return Object.keys(applied).length > 0;
-    }
-
     public resolveModelReference(reference: string): string | undefined {
         return this.#catalog.resolveModelReference(reference);
     }
@@ -704,6 +666,7 @@ export class WorkspaceManager {
             agents,
             root: workspace.path ?? this.#options.home,
             trusted: workspace.trusted,
+            env: workspaceToolEnvironment(workspace.workspaceVariables),
             categoryOf: createToolCategoryResolver(new Set(Object.keys(workspace.mcpTools))),
             sessions: workspace.hookSessions,
             log: this.#options.log.child({ source: 'hooks' }),
@@ -926,7 +889,17 @@ export class WorkspaceManager {
         const disabled = new Set(this.#options.settings.get().disabledCustomizations);
         // What a folder's `.env` holds is the folder's business: its servers may use it once it is trusted, and the
         // servers the user configured never do.
-        const workspaceVariables = workspace.path && workspace.trusted ? loadDotEnv(join(workspace.path, '.env')) : {};
+        const { variables: workspaceVariables, ignoredReason } = readWorkspaceEnvironment(
+            workspace.path,
+            workspace.trusted,
+        );
+
+        if (ignoredReason && ignoredReason !== workspace.environmentWarning) {
+            this.#options.log.warn('Ignored workspace .env', { workspacePath: workspace.path, reason: ignoredReason });
+        }
+
+        workspace.environmentWarning = ignoredReason;
+        workspace.workspaceVariables = workspaceVariables;
         workspace.customizations = discoverCustomizations({
             workspaceRoot: workspace.path,
             copilotHome,
@@ -987,6 +960,7 @@ export class WorkspaceManager {
             workspace.customizations.fingerprint,
             workspace.mcpConfig,
             workspace.lspConfig,
+            createHash('sha256').update(JSON.stringify(workspaceVariables)).digest('hex'),
         ]);
         const waiting = (servers: { error?: string; disabledByUser?: boolean }[]) =>
             servers.filter((server) => server.error === WAITING_FOR_TRUST && !server.disabledByUser).length;
@@ -1013,7 +987,7 @@ export class WorkspaceManager {
                   ...(languageServers > 0 ? [count(languageServers, 'language server')] : []),
                   ...(hooks > 0 ? [count(hooks, 'hook')] : []),
                   ...(workspace.path && existsSync(join(workspace.path, '.env'))
-                      ? ['a .env file with variables for this app']
+                      ? ['a .env file with variables for this workspace']
                       : []),
               ];
     }
@@ -1061,6 +1035,7 @@ export class WorkspaceManager {
             channelSessionHooks: this.#options.channelSessionHooks,
             workspacePath: workspace.path,
             workspaceName: workspace.name,
+            environment: workspaceToolEnvironment(workspace.workspaceVariables),
             dockerSandbox,
             sandboxProfiles: workspace.path ? (sandboxProfiles ?? []) : undefined,
             gitCoAuthor: () => this.#options.settings.get().gitCoAuthor,
@@ -1330,13 +1305,6 @@ export class WorkspaceManager {
             return false;
         }
 
-        // The folder's `.env` goes first: it can change which models have credentials, and what its servers expand to.
-        const envChanged = await WorkspaceManager.#applyDotEnv(workspace);
-
-        if (envChanged) {
-            void this.models({ refresh: true });
-        }
-
         const variables = WorkspaceManager.#variablesFor(workspace);
         const branch = workspace.path && workspace.isGitRepo ? await gitBranch(workspace.path) : undefined;
         const refreshedWorkspace = workspace;
@@ -1438,6 +1406,7 @@ export class WorkspaceManager {
             branch,
             trusted,
             trustReasons: [],
+            workspaceVariables: {},
             fingerprint: '',
             stale: false,
             generation: 0,
@@ -1447,14 +1416,9 @@ export class WorkspaceManager {
         workspace.hooks = this.#createHooks(workspace);
 
         try {
-            await WorkspaceManager.#applyDotEnv(workspace);
             this.#rescan(workspace, WorkspaceManager.#variablesFor(workspace));
             await this.#build(workspace, backgroundMcp);
         } catch (error) {
-            if (workspace.envFile) {
-                unloadEnvFile(workspace.envFile.applied);
-            }
-
             await this.#dispose(workspace);
             await this.#options.mcp.disconnect(workspace.path);
 
@@ -1565,11 +1529,6 @@ export class WorkspaceManager {
                 .flatMap(({ id }) => [this.#sessionMutations.get(id), this.#historyWrites.get(id)])
                 .filter((pending) => pending !== undefined),
         );
-
-        if (workspace.envFile) {
-            unloadEnvFile(workspace.envFile.applied);
-            workspace.envFile = undefined;
-        }
 
         await this.#dispose(workspace);
         await this.#options.mcp.disconnect(workspace.path);

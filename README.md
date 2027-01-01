@@ -74,7 +74,7 @@ It needs one of these:
   a working system keyring on Linux. This gateway supports streaming Responses API requests.
 - **A provider key** saved under **Settings → Models → API keys** in the desktop app. Choose a provider and save its key
   using Electron’s encrypted storage. A saved key takes precedence for that provider and uses its published HTTPS
-  endpoint. Removing it restores the environment or `.env` fallback. For a custom API endpoint, configure the key and
+  endpoint. Removing it restores the application environment or app-level `.env` fallback. For a custom API endpoint, configure the key and
   endpoint in the environment or `.env`. Models are written as `provider/model`.
 - **Ollama**, running locally at `OLLAMA_HOST` (default `http://127.0.0.1:11434`). Agent prompts with tools are long,
   so start the server with a larger context: `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`.
@@ -483,9 +483,17 @@ Nothing a folder defines runs in the harness until you trust it:
 - Its hooks do not run, nor do the hooks a custom agent of the folder declares.
 - Its `.env` file is not loaded.
 
-The sidebar shows a **Trust this workspace** prompt that lists what is waiting. Trusting a folder makes its `.env`
-part of the environment of that run, which is also how a folder can provide a model key. Variables that are already
-set keep their values. Trust is remembered; the workspace menu has **Stop trusting this workspace**.
+The sidebar shows a **Trust this workspace** prompt that lists what is waiting. A trusted folder's `.env` is read
+only for that folder (regular files only, no symlinks): workspace MCP and language server configurations may expand its variables, command hooks
+receive them, and local agent shells inherit only the existing allowed variable names. Existing application
+environment values take precedence for hooks and shells. User-configured MCP and language servers expand only
+global variables. A workspace cannot configure model credentials or modify the runtime process environment.
+Only trust folders whose contents and ancestor directories you control. File identity checks reject detected
+substitutions, but the cross-platform Node filesystem API does not provide a kernel-enforced directory-relative
+open; these checks are not a sandbox against a hostile concurrent writer.
+Set model keys in Settings, the shell environment, or the application's own `.env` files instead. If you previously
+kept model keys in workspace folders, move them to one of these global sources. Trust is remembered; the workspace
+menu has **Stop trusting this workspace**.
 
 ## Hooks
 
@@ -557,7 +565,7 @@ millisecond timestamp; spell it the VS Code way, `PreToolUse`, for snake_case fi
 
 - **Command hooks** run through `bash` (or `powershell` on Windows); `command` is the fallback and `windows`, `linux`
   and `osx` name a platform. `exec` with `args` runs an executable without a shell. `cwd` and `env` are applied, with
-  `${VAR}` expanded. A hook runs with the environment of the harness, which includes the keys its `.env` files hold.
+  `${VAR}` expanded. A hook runs with the application environment and the current trusted workspace's `.env` defaults, never another folder's defaults.
 - **Exit codes**: `0` is the answer. `2` denies a `preToolUse` or `permissionRequest` call, and is the guidance of a
   `postToolUseFailure` hook; elsewhere it is a warning. Any other exit denies a `preToolUse` call ("fails closed");
   elsewhere it is logged and skipped. A hook that exceeds `timeoutSec` (30 by default) is killed and counts as no
