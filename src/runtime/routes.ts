@@ -35,7 +35,7 @@ import { handoffDecisionSchema, handoffTarget } from './handoff.js';
 import { saveModelRouter } from './model-router-editor.js';
 import { ROUTER_CLASSIFIER_MODELS, eligibleModelRoutes } from './model-router.js';
 
-import { type RouteContext, body, route } from './http/route.js';
+import { type RouteContext, body, route as registerRoute } from './http/route.js';
 import { createA2aRoutes } from './integrations/a2a/routes.js';
 
 /** `undefined` for an absent or empty string, which is how a query parameter says "not given". */
@@ -327,12 +327,18 @@ function capitalize(name: string): string {
 }
 
 /** Application routes under `/htp`. Mastra's own `/api` routes serve the agent-controller session stream. */
-export function createRoutes(services: RuntimeServices): ApiRoute[] {
-    const recentWorkspaces = (): string[] =>
+export function createRoutes(getServices: () => RuntimeServices): ApiRoute[] {
+    const route = (
+        path: string,
+        method: Parameters<typeof registerRoute>[1],
+        handler: (c: RouteContext, services: RuntimeServices) => Promise<Response>,
+    ): ApiRoute => registerRoute(path, method, (c) => handler(c, getServices()));
+
+    const recentWorkspaces = (services: RuntimeServices): string[] =>
         services.settings.get().recentWorkspaces.filter((path) => existsSync(path));
 
     return [
-        route('/htp/bootstrap', 'GET', async (c) => {
+        route('/htp/bootstrap', 'GET', async (c, services) => {
             const models = await services.workspaces.models({ timeoutMs: BOOTSTRAP_MODEL_WAIT_MS });
             const providers = new Map<string, RuntimeInfo['providers'][number]>();
 
@@ -359,14 +365,14 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 providers: [...providers.values()].sort((a, b) => a.id.localeCompare(b.id)),
                 ollama: { url: services.ollama.baseUrl, reachable: ollama.reachable },
                 workspaces: services.workspaces.list().map((workspace) => WorkspaceManager.info(workspace)),
-                recentWorkspaces: recentWorkspaces(),
+                recentWorkspaces: recentWorkspaces(services),
             };
 
             return c.json(info);
         }),
 
-        route('/htp/settings', 'GET', async (c) => c.json(services.settings.get())),
-        route('/htp/settings', 'PUT', async (c) => {
+        route('/htp/settings', 'GET', async (c, services) => c.json(services.settings.get())),
+        route('/htp/settings', 'PUT', async (c, services) => {
             const { expectedTemporaryDirectory, ...patch } = await body<
                 Partial<AppSettings> & { expectedTemporaryDirectory?: string }
             >(c);
@@ -378,16 +384,16 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json(services.settings.update(patch, expectedTemporaryDirectory));
         }),
-        ...createA2aRoutes(() => services.a2a),
-        route('/htp/settings/telegram', 'GET', async (c) => c.json(services.telegram.view())),
-        route('/htp/settings/telegram', 'PUT', async (c) =>
+        ...createA2aRoutes(() => getServices().a2a),
+        route('/htp/settings/telegram', 'GET', async (c, services) => c.json(services.telegram.view())),
+        route('/htp/settings/telegram', 'PUT', async (c, services) =>
             c.json(await services.telegram.configure(await body<object>(c))),
         ),
-        route('/htp/settings/telegram/scratch-workspace', 'POST', async (c) =>
+        route('/htp/settings/telegram/scratch-workspace', 'POST', async (c, services) =>
             c.json(modeInfos(await services.telegram.openScratchWorkspace())),
         ),
 
-        route('/htp/workspaces/open', 'POST', async (c) => {
+        route('/htp/workspaces/open', 'POST', async (c, services) => {
             const { path, trusted, backgroundMcp } = await body<{
                 path?: string;
                 trusted?: boolean;
@@ -397,18 +403,18 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json(WorkspaceManager.info(workspace));
         }),
-        route('/htp/workspaces/close', 'POST', async (c) => {
+        route('/htp/workspaces/close', 'POST', async (c, services) => {
             const { path } = await body<{ path: string }>(c);
             await services.workspaces.close(path);
 
             return c.json({ ok: true });
         }),
-        route('/htp/workspaces/trust', 'POST', async (c) => {
+        route('/htp/workspaces/trust', 'POST', async (c, services) => {
             const { path, trusted } = await body<{ path: string; trusted: boolean }>(c);
 
             return c.json(WorkspaceManager.info(await services.workspaces.setTrusted(path, trusted)));
         }),
-        route('/htp/workspaces/refresh', 'POST', async (c) => {
+        route('/htp/workspaces/refresh', 'POST', async (c, services) => {
             const { path, force } = await body<{ path?: string; force?: boolean }>(c);
             const workspace = path ? services.workspaces.find(path) : services.workspaces.quick();
 
@@ -422,15 +428,17 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             });
         }),
 
-        route('/htp/settings/model-capabilities', 'GET', async (c) => c.json(services.modelCapabilities.read())),
-        route('/htp/settings/model-capabilities', 'PUT', async (c) => {
+        route('/htp/settings/model-capabilities', 'GET', async (c, services) =>
+            c.json(services.modelCapabilities.read()),
+        ),
+        route('/htp/settings/model-capabilities', 'PUT', async (c, services) => {
             const { text, expectedText } = await body<{ text?: unknown; expectedText?: unknown }>(c);
             const saved = services.modelCapabilities.save(text, expectedText);
             runtimeEvents.emit({ type: 'models-changed' });
 
             return c.json(saved);
         }),
-        route('/htp/models/selections', 'POST', async (c) => {
+        route('/htp/models/selections', 'POST', async (c, services) => {
             const { modelId } = await body<{ modelId?: unknown }>(c);
 
             if (typeof modelId !== 'string' || !modelId.trim()) {
@@ -441,7 +449,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json({ ok: true });
         }),
-        route('/htp/models', 'GET', async (c) => {
+        route('/htp/models', 'GET', async (c, services) => {
             const workspace = workspaceOf(services, c);
             const models = await services.workspaces.models({ refresh: c.req.query('refresh') === '1' });
 
@@ -453,13 +461,13 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             });
         }),
 
-        route('/htp/customizations', 'GET', async (c) => {
+        route('/htp/customizations', 'GET', async (c, services) => {
             const workspace = workspaceOf(services, c);
             await services.workspaces.refresh(workspace);
 
             return c.json(customizationView(services, workspace, await services.workspaces.toolListing(workspace)));
         }),
-        route('/htp/customizations/enabled', 'PUT', async (c) => {
+        route('/htp/customizations/enabled', 'PUT', async (c, services) => {
             const workspace = workspaceOf(services, c);
             const { id, enabled } = await body<{ id: string; enabled: boolean }>(c);
 
@@ -486,7 +494,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ ok: true });
         }),
 
-        route('/htp/sessions', 'GET', async (c) => {
+        route('/htp/sessions', 'GET', async (c, services) => {
             const sessions =
                 c.req.query('all') === '1'
                     ? await services.workspaces.allSessions()
@@ -494,10 +502,10 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json(sessions);
         }),
-        route('/htp/sessions', 'POST', async (c) =>
+        route('/htp/sessions', 'POST', async (c, services) =>
             c.json(await services.workspaces.createSession(await body<CreateSessionRequest>(c))),
         ),
-        route('/htp/sessions/:threadId', 'GET', async (c) => {
+        route('/htp/sessions/:threadId', 'GET', async (c, services) => {
             const sessions = await WorkspaceManager.sessions(workspaceOf(services, c));
             const session = sessions.find((candidate) => candidate.id === c.req.param('threadId'));
 
@@ -507,7 +515,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json(session satisfies SessionSummary);
         }),
-        route('/htp/sessions/:threadId/resume', 'POST', async (c) => {
+        route('/htp/sessions/:threadId/resume', 'POST', async (c, services) => {
             const session = await WorkspaceManager.resume(workspaceOf(services, c), c.req.param('threadId'));
 
             if (!session) {
@@ -516,7 +524,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json({ ok: true });
         }),
-        route('/htp/sessions/:threadId/messages', 'POST', async (c) => {
+        route('/htp/sessions/:threadId/messages', 'POST', async (c, services) => {
             const { workspacePath, content, steer, queue, queuedMessageId, disabledTools, images } = await body<{
                 workspacePath?: string;
                 content: string;
@@ -577,7 +585,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json({ ok: true });
         }),
-        route('/htp/sessions/:threadId/handoff', 'POST', async (c) => {
+        route('/htp/sessions/:threadId/handoff', 'POST', async (c, services) => {
             const parsed = handoffDecisionSchema.safeParse(await body<object>(c));
 
             if (!parsed.success) {
@@ -592,7 +600,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json({ ok: true });
         }),
-        route('/htp/sessions/:threadId/queued-messages/:messageId', 'DELETE', async (c) => {
+        route('/htp/sessions/:threadId/queued-messages/:messageId', 'DELETE', async (c, services) => {
             const id = c.req.param('messageId');
 
             if (!isQueuedMessageId(id)) {
@@ -603,27 +611,27 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json({ ok: true });
         }),
-        route('/htp/sessions/:threadId/queued-messages', 'GET', async (c) =>
+        route('/htp/sessions/:threadId/queued-messages', 'GET', async (c, services) =>
             c.json(await services.workspaces.queuedMessages(workspaceOf(services, c), c.req.param('threadId'))),
         ),
-        route('/htp/sessions/:threadId/reasoning', 'PUT', async (c) => {
+        route('/htp/sessions/:threadId/reasoning', 'PUT', async (c, services) => {
             const { modelId, effort } = await body<{ modelId: string; effort: string | null }>(c);
             await services.workspaces.setReasoning(workspaceOf(services, c), c.req.param('threadId'), modelId, effort);
 
             return c.json({ ok: true });
         }),
-        route('/htp/sessions/:threadId/sandbox', 'PUT', async (c) => {
+        route('/htp/sessions/:threadId/sandbox', 'PUT', async (c, services) => {
             const { selection } = await body<{ selection: unknown }>(c);
             await services.workspaces.setChatSandbox(workspaceOf(services, c), c.req.param('threadId'), selection);
 
             return c.json({ ok: true });
         }),
-        route('/htp/model-routers', 'POST', async (c) => {
+        route('/htp/model-routers', 'POST', async (c, services) => {
             const path = saveModelRouter(services.paths, await body(c));
 
             return c.json({ path });
         }),
-        route('/htp/model-routers', 'GET', async (c) => {
+        route('/htp/model-routers', 'GET', async (c, services) => {
             const workspace = workspaceOf(services, c);
             await services.workspaces.refresh(workspace);
             const models = await services.workspaces.models();
@@ -638,7 +646,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 ],
             });
         }),
-        route('/htp/classifier-models', 'GET', async (c) =>
+        route('/htp/classifier-models', 'GET', async (c, services) =>
             c.json({
                 models: ROUTER_CLASSIFIER_MODELS.map((model) => {
                     const envKey = {
@@ -662,7 +670,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 }),
             }),
         ),
-        route('/htp/sessions/:threadId/selection', 'PUT', async (c) => {
+        route('/htp/sessions/:threadId/selection', 'PUT', async (c, services) => {
             const { selection, implicit } = await body<{ selection: ModelSelection; implicit?: boolean }>(c);
 
             if (implicit !== undefined && typeof implicit !== 'boolean') {
@@ -675,13 +683,13 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json({ ok: true });
         }),
-        route('/htp/sessions/:threadId/routing', 'GET', async (c) =>
+        route('/htp/sessions/:threadId/routing', 'GET', async (c, services) =>
             c.json(await services.workspaces.routing(workspaceOf(services, c), c.req.param('threadId'))),
         ),
-        route('/htp/sessions/:threadId/run-status', 'GET', async (c) =>
+        route('/htp/sessions/:threadId/run-status', 'GET', async (c, services) =>
             c.json(await services.workspaces.runStatus(workspaceOf(services, c), c.req.param('threadId'))),
         ),
-        route('/htp/sessions/:threadId/continue', 'POST', async (c) => {
+        route('/htp/sessions/:threadId/continue', 'POST', async (c, services) => {
             const { stopId } = await body<{ stopId: unknown }>(c);
 
             if (typeof stopId !== 'string' || !stopId || stopId.length > 200) {
@@ -692,12 +700,12 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json({ ok: true });
         }),
-        route('/htp/sessions/:threadId/abort', 'POST', async (c) => {
+        route('/htp/sessions/:threadId/abort', 'POST', async (c, services) => {
             await services.workspaces.abortSession(workspaceOf(services, c), c.req.param('threadId'));
 
             return c.json({ ok: true });
         }),
-        route('/htp/sessions/:threadId/diagnostics', 'GET', async (c) =>
+        route('/htp/sessions/:threadId/diagnostics', 'GET', async (c, services) =>
             c.json(
                 await services.workspaces.sessionDiagnostics(
                     workspaceOf(services, c),
@@ -706,10 +714,10 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 ),
             ),
         ),
-        route('/htp/sessions/:threadId/goal', 'GET', async (c) =>
+        route('/htp/sessions/:threadId/goal', 'GET', async (c, services) =>
             c.json(await services.workspaces.conversationGoal(workspaceOf(services, c), c.req.param('threadId'))),
         ),
-        route('/htp/sessions/:threadId/goal', 'PUT', async (c) => {
+        route('/htp/sessions/:threadId/goal', 'PUT', async (c, services) => {
             const { action, objective } = await body<{ action?: unknown; objective?: unknown }>(c);
             const workspace = workspaceOf(services, c);
             const threadId = c.req.param('threadId');
@@ -730,19 +738,19 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json(await services.workspaces.conversationGoal(workspace, threadId, { action, objective: text }));
         }),
-        route('/htp/sessions/:threadId/daybreak', 'POST', async (c) =>
+        route('/htp/sessions/:threadId/daybreak', 'POST', async (c, services) =>
             c.json(await services.workspaces.toggleDaybreak(workspaceOf(services, c), c.req.param('threadId'))),
         ),
-        route('/htp/sessions/:threadId/system-prompt', 'GET', async (c) =>
+        route('/htp/sessions/:threadId/system-prompt', 'GET', async (c, services) =>
             c.json(await services.workspaces.recordedSystemPrompt(workspaceOf(services, c), c.req.param('threadId'))),
         ),
-        route('/htp/sessions/:threadId/context-window', 'GET', async (c) =>
+        route('/htp/sessions/:threadId/context-window', 'GET', async (c, services) =>
             c.json(await services.workspaces.contextWindow(workspaceOf(services, c), c.req.param('threadId'))),
         ),
-        route('/htp/sessions/:threadId/context', 'GET', async (c) =>
+        route('/htp/sessions/:threadId/context', 'GET', async (c, services) =>
             c.json(await services.workspaces.contextSnapshot(workspaceOf(services, c), c.req.param('threadId'))),
         ),
-        route('/htp/sessions/:threadId/compact', 'POST', async (c) =>
+        route('/htp/sessions/:threadId/compact', 'POST', async (c, services) =>
             c.json(
                 await services.workspaces.summarizeConversation(
                     workspaceOf(services, c),
@@ -751,7 +759,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 ),
             ),
         ),
-        route('/htp/sessions/:threadId/recap', 'POST', async (c) =>
+        route('/htp/sessions/:threadId/recap', 'POST', async (c, services) =>
             c.json(
                 await services.workspaces.summarizeConversation(
                     workspaceOf(services, c),
@@ -760,7 +768,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 ),
             ),
         ),
-        route('/htp/sessions/:threadId/title', 'PUT', async (c) => {
+        route('/htp/sessions/:threadId/title', 'PUT', async (c, services) => {
             const { title } = await body<{ title: string }>(c);
 
             if (typeof title !== 'string' || !title.trim()) {
@@ -771,18 +779,18 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json({ ok: true });
         }),
-        route('/htp/sessions/:threadId/done', 'POST', async (c) => {
+        route('/htp/sessions/:threadId/done', 'POST', async (c, services) => {
             const { workspacePath, done } = await body<{ workspacePath?: string; done: boolean }>(c);
             await services.workspaces.markDone(workspacePath, c.req.param('threadId'), done);
 
             return c.json({ ok: true });
         }),
-        route('/htp/sessions/:threadId/edits', 'GET', async (c) => {
+        route('/htp/sessions/:threadId/edits', 'GET', async (c, services) => {
             const edits = await services.workspaces.sessionEdits(queryWorkspace(c), c.req.param('threadId'));
 
             return c.json(edits satisfies GitFileInfo[]);
         }),
-        route('/htp/sessions/:threadId/plan', 'GET', async (c) => {
+        route('/htp/sessions/:threadId/plan', 'GET', async (c, services) => {
             // A plan of a workspace lives in that workspace, under a path relative to it; a plan of a quick chat
             // lives in the runtime's data folder, under a path relative to that.
             const workspace = workspaceOf(services, c);
@@ -795,7 +803,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json({ path: file, plan: readFileContent(file).content });
         }),
-        route('/htp/sessions/:threadId', 'DELETE', async (c) => {
+        route('/htp/sessions/:threadId', 'DELETE', async (c, services) => {
             const requestedPath = queryWorkspace(c);
             const workspacePath = requestedPath
                 ? (services.workspaces.find(requestedPath)?.path ?? requestedPath)
@@ -811,7 +819,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ ok: true });
         }),
 
-        route('/htp/mcp/authenticate', 'POST', async (c) => {
+        route('/htp/mcp/authenticate', 'POST', async (c, services) => {
             const { workspacePath, name } = await body<{ workspacePath?: string; name: string }>(c);
             // The browser round trip takes minutes; progress arrives on the event stream instead of this response.
             void services.mcp
@@ -822,7 +830,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json({ started: true });
         }),
-        route('/htp/mcp/lifecycle', 'POST', async (c) => {
+        route('/htp/mcp/lifecycle', 'POST', async (c, services) => {
             const { workspacePath, name, action } = await body<{
                 workspacePath?: string;
                 name: string;
@@ -843,12 +851,12 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
         // Whether a path exists is a question with an answer, not a failed request: a missing file is what a caller
         // may be asking about, as before making a file.
-        route('/htp/fs/exists', 'GET', async (c) => {
+        route('/htp/fs/exists', 'GET', async (c, services) => {
             const path = editableFile(services, c.req.query('path') ?? '');
 
             return c.json({ exists: existsSync(path) });
         }),
-        route('/htp/fs/context', 'POST', async (c) => {
+        route('/htp/fs/context', 'POST', async (c, services) => {
             const workspace = workspaceOf(services, c);
 
             if (!workspace.path) {
@@ -859,7 +867,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json(await collectFileContext(workspace.path, paths));
         }),
-        route('/htp/fs/tree', 'GET', async (c) => {
+        route('/htp/fs/tree', 'GET', async (c, services) => {
             const directory = editableFile(services, c.req.query('path') ?? '');
 
             if (!existsSync(directory) || !statSync(directory).isDirectory()) {
@@ -868,7 +876,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json(listDirectory(directory, c.req.query('followSymlinks') !== 'false'));
         }),
-        route('/htp/fs/read', 'GET', async (c) => {
+        route('/htp/fs/read', 'GET', async (c, services) => {
             const file = editableFile(services, c.req.query('path') ?? '');
 
             if (!existsSync(file) || !statSync(file).isFile()) {
@@ -877,7 +885,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json(readFileContent(file));
         }),
-        route('/htp/fs/write', 'PUT', async (c) => {
+        route('/htp/fs/write', 'PUT', async (c, services) => {
             const { path, content, encoding } = await body<{
                 path: string;
                 content: string;
@@ -888,7 +896,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json({ ok: true });
         }),
-        route('/htp/fs/create', 'POST', async (c) => {
+        route('/htp/fs/create', 'POST', async (c, services) => {
             const { path, type, content, createParents } = await body<{
                 path: string;
                 type: 'file' | 'directory';
@@ -913,7 +921,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json({ ok: true });
         }),
-        route('/htp/fs/delete', 'POST', async (c) => {
+        route('/htp/fs/delete', 'POST', async (c, services) => {
             const { path, tabs } = await body<{ path: string; tabs?: unknown }>(c);
             const result = mutateEntry(
                 editableFile(services, path),
@@ -924,7 +932,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
 
             return c.json({ ok: true, ...result });
         }),
-        route('/htp/fs/rename', 'POST', async (c) => {
+        route('/htp/fs/rename', 'POST', async (c, services) => {
             const { path, newPath, tabs } = await body<{ path: string; newPath: string; tabs?: unknown }>(c);
             const result = mutateEntry(
                 editableFile(services, path),
@@ -936,12 +944,12 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json({ ok: true, ...result });
         }),
 
-        route('/htp/git/status', 'GET', async (c) => {
+        route('/htp/git/status', 'GET', async (c, services) => {
             const workspace = workspaceOf(services, c);
 
             return c.json(workspace.path ? await gitStatus(workspace.path) : { isRepo: false, files: [] });
         }),
-        route('/htp/git/diff', 'GET', async (c) => {
+        route('/htp/git/diff', 'GET', async (c, services) => {
             const workspace = workspaceOf(services, c);
             const relativePath = c.req.query('path') ?? '';
             const root = workspace.path;
@@ -962,12 +970,14 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             return c.json(result);
         }),
 
-        route('/htp/lsp/query', 'POST', async (c) => c.json(await runLspQuery(services, await body<LspQuery>(c)))),
+        route('/htp/lsp/query', 'POST', async (c, services) =>
+            c.json(await runLspQuery(services, await body<LspQuery>(c))),
+        ),
 
-        route('/htp/memories/owners', 'GET', async (c) =>
+        route('/htp/memories/owners', 'GET', async (c, services) =>
             c.json(await services.agentMemory.owners(workspaceOf(services, c).resourceId)),
         ),
-        route('/htp/memories', 'GET', async (c) =>
+        route('/htp/memories', 'GET', async (c, services) =>
             c.json({
                 notes: await services.agentMemory.read(
                     workspaceOf(services, c).resourceId,
@@ -975,7 +985,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 ),
             }),
         ),
-        route('/htp/memories', 'PUT', async (c) => {
+        route('/htp/memories', 'PUT', async (c, services) => {
             const input = await body<{ key: string; value: string | null }>(c);
 
             return c.json({
@@ -987,7 +997,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 ),
             });
         }),
-        route('/htp/memories', 'DELETE', async (c) =>
+        route('/htp/memories', 'DELETE', async (c, services) =>
             c.json({
                 notes: await services.agentMemory.clear(
                     workspaceOf(services, c).resourceId,
@@ -995,10 +1005,10 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 ),
             }),
         ),
-        route('/htp/automations', 'GET', async (c) =>
+        route('/htp/automations', 'GET', async (c, services) =>
             c.json((await services.automations.list()) satisfies ScheduleInfo[]),
         ),
-        route('/htp/automations', 'POST', async (c) => {
+        route('/htp/automations', 'POST', async (c, services) => {
             const request = await body<Partial<CreateScheduleRequest>>(c);
             const name = request.name?.trim() ?? '';
             const prompt = request.prompt?.trim() ?? '';
@@ -1029,22 +1039,22 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
                 throw new RouteError(error instanceof Error ? error.message : String(error), 400);
             }
         }),
-        route('/htp/automations/:id/pause', 'POST', async (c) => {
+        route('/htp/automations/:id/pause', 'POST', async (c, services) => {
             await services.automations.pause(c.req.param('id'));
 
             return c.json({ ok: true });
         }),
-        route('/htp/automations/:id/resume', 'POST', async (c) => {
+        route('/htp/automations/:id/resume', 'POST', async (c, services) => {
             await services.automations.resume(c.req.param('id'));
 
             return c.json({ ok: true });
         }),
-        route('/htp/automations/:id/run', 'POST', async (c) => {
+        route('/htp/automations/:id/run', 'POST', async (c, services) => {
             await services.automations.runNow(c.req.param('id'));
 
             return c.json({ ok: true });
         }),
-        route('/htp/automations/:id', 'DELETE', async (c) => {
+        route('/htp/automations/:id', 'DELETE', async (c, services) => {
             await services.automations.remove(c.req.param('id'));
 
             return c.json({ ok: true });

@@ -11,7 +11,7 @@ import type { A2aListener } from './integrations/a2a/listener.js';
 import type { AgentMemory } from './agent-memory.js';
 import type { ModelCapabilitiesStore } from './model-capabilities.js';
 
-/** Everything the HTTP routes need. Created once per runtime process and handed to the routes before Mastra exists. */
+/** Everything the HTTP routes need, published only when runtime initialization is complete. */
 export interface RuntimeServices {
     appVersion: string;
     paths: RuntimePaths;
