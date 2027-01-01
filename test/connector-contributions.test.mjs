@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { collectConnectorSessionHooks } from '../dist/runtime/plugins/connectors.js';
+import { createTelegramConnector } from '../dist/runtime/plugins/telegram.js';
+import { createLogger } from '../dist/runtime/log.js';
+import { TelegramService } from '../dist/runtime/telegram.js';
 
 test('connector registration validates all identities before invoking any session hooks', () => {
     const connector = {
@@ -122,4 +128,31 @@ test('the process-exit observer contract rejects asynchronous callbacks at compi
 
     assert.equal(result.error, undefined);
     assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+test('Telegram contribution owns a background startup rejection without logging its details', async (t) => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'htp-telegram-connector-'));
+    const logs = [];
+    const pending = Promise.withResolvers();
+    const start = t.mock.method(TelegramService.prototype, 'start', () => pending.promise);
+    const connector = createTelegramConnector({ dataDir, log: createLogger('fixture', {}, (line) => logs.push(line)) });
+
+    try {
+        const service = await connector.start({});
+        assert.ok(service instanceof TelegramService);
+        assert.equal(start.mock.callCount(), 1);
+        assert.deepEqual(logs, []);
+
+        // The runtime must already be able to publish readiness even though
+        // connection startup is still pending. Its later rejection is owned.
+        pending.reject(new Error('synthetic credential in rejected error'));
+        await Promise.resolve();
+        assert.equal(logs.length, 1);
+        assert.match(logs[0], /Telegram connector startup failed/u);
+        assert.doesNotMatch(logs[0], /synthetic credential/u);
+    } finally {
+        pending.resolve();
+        await connector.close();
+        await rm(dataDir, { recursive: true, force: true });
+    }
 });
