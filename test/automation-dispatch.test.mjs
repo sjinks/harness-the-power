@@ -260,3 +260,38 @@ test('a deferred controller rebuild makes the scheduled session skip instead of 
     assert.equal(manager.dispatchGeneration(session), generation);
     workspace.stale = false;
 });
+
+test(
+    'steering a scheduled startup does not report the cancelled workflow as started',
+    { timeout: 15_000 },
+    async (t) => {
+        const { runtime, manager, path, session, threadId } = await fixture(t);
+        const entered = Promise.withResolvers();
+        const cancelled = Promise.withResolvers();
+        t.mock.method(session, 'sendMessage', async () => {
+            entered.resolve();
+            await cancelled.promise;
+
+            throw new SessionStartupCancelledError();
+        });
+        const steer = t.mock.method(session, 'steer', async () => {
+            cancelled.resolve();
+        });
+
+        const workflow = runtime.mastra.getWorkflow(AUTOMATION_WORKFLOW_ID);
+        const run = await workflow.createRun();
+        const execution = run.start({ inputData: { workspacePath: path, threadId, prompt: 'Scheduled startup' } });
+
+        try {
+            await entered.promise;
+            await manager.sendMessage(path, threadId, 'Steer the startup', undefined, { steer: true });
+            assert.equal(steer.mock.callCount(), 1);
+        } finally {
+            cancelled.resolve();
+        }
+
+        const outcome = await execution;
+        assert.equal(outcome.status, 'success');
+        assert.equal(outcome.result.started, false);
+    },
+);

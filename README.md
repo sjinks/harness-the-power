@@ -488,6 +488,9 @@ only for that folder (regular files only, no symlinks): workspace MCP and langua
 receive them, and local agent shells inherit only the existing allowed variable names. Existing application
 environment values take precedence for hooks and shells. User-configured MCP and language servers expand only
 global variables. A workspace cannot configure model credentials or modify the runtime process environment.
+Only trust folders whose contents and ancestor directories you control. File identity checks reject detected
+substitutions, but the cross-platform Node filesystem API does not provide a kernel-enforced directory-relative
+open; these checks are not a sandbox against a hostile concurrent writer.
 Set model keys in Settings, the shell environment, or the application's own `.env` files instead. If you previously
 kept model keys in workspace folders, move them to one of these global sources. Trust is remembered; the workspace
 menu has **Stop trusting this workspace**.

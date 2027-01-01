@@ -202,7 +202,8 @@ test('two trusted workspaces, untrusted workspaces, and quick chat never share d
     assert.equal(deepseek?.hasApiKey, true, 'the global key still enables its model');
 
     writeEnv(a, 'alpha-updated');
-    await runtime.call('POST', '/htp/workspaces/refresh', { path: a, force: false });
+    const refreshed = await runtime.call('POST', '/htp/workspaces/refresh', { path: a, force: false });
+    assert.equal(refreshed.rebuilt, true, 'the explicit non-forced refresh observes the changed environment');
     await checkSession(a, 'alpha-updated');
     await checkSession(b, 'beta');
 
