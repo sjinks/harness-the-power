@@ -197,7 +197,8 @@ test('A2A route registration is lazy and preserves all existing route methods', 
     );
 });
 
-test('built-in adapters preserve order, per-runtime identity and explicit mock/ChatGPT selection', () => {
+test('built-in adapters preserve order, per-runtime identity and explicit mock/ChatGPT selection', (t) => {
+    const fetch = t.mock.method(globalThis, 'fetch', async () => assert.fail('Gateway construction must not fetch'));
     const options = { reasoningOverride: assert.fail, mockModel: false, testProviderCatalogEnabled: false };
     const standard = createBuiltinGateways(options);
     assert.deepEqual(
@@ -221,6 +222,7 @@ test('built-in adapters preserve order, per-runtime identity and explicit mock/C
     assert.equal(demo.chatGpt, demo.gateways[3]);
     assert.notEqual(demo.ollama, standard.ollama);
     assert.notEqual(demo.gateways[1], standard.gateways[1]);
+    assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('the explicit fixture catalog excludes live discovery independently of the mock model', async (t) => {

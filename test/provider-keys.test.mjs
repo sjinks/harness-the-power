@@ -93,6 +93,10 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
             });
         }
 
+        if (target.href === 'https://vireonix.ai/v1/models') {
+            return Response.json({ object: 'list', data: [{ id: 'fixture-model', object: 'model' }] });
+        }
+
         if (target.hostname === 'api.netlify.com') {
             return Response.json({ providers: {} });
         }
@@ -125,6 +129,7 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
         appRoot: dir,
         rendererOrigin: 'http://localhost',
         providerApiKey: (provider) => (provider === 'openai' ? saved : undefined),
+        testProviderCatalogEnabled: false,
     });
     const call = (route, body) =>
         fetch(`${runtime.url}/htp/${route}`, {
@@ -137,6 +142,12 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
     const model = models.find(({ id }) => id === 'openai/gpt-5');
     assert.ok(model?.hasApiKey);
     assert.equal(model.apiKeyProviderName, 'OpenAI');
+
+    // Exercise registration through the production composition and HTTP model picker.
+    const vireonix = models.find(({ id }) => id === 'vireonix/fixture-model');
+    assert.ok(vireonix?.hasApiKey);
+    assert.equal(vireonix.apiKeyEnvVar, undefined);
+    assert.equal(vireonix.apiKeyProviderName, undefined);
     assert.ok(!JSON.stringify(models).includes(saved));
     const created = await call('sessions', { modelId: model.id });
     assert.equal(created.status, 200);

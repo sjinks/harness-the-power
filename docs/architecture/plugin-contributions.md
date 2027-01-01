@@ -42,6 +42,36 @@ its specific contribution needs. Its lifecycle cannot bypass the workspace
 manager or mandatory A2A deletion/redaction. A connector cannot create an
 authorized session just because it can receive a message.
 
+**Implemented first boundary:** the internal `BuiltinPlugin` contract and
+`collectModelGateways` in `src/runtime/plugins/registry.ts`. A plugin has a
+namespaced ID (such as `htp.vireonix`) and contributes existing
+`MastraModelGatewayInterface` instances. The stable contribution identity
+is `<plugin-id>/model-gateway/<gateway-id>`; the SDK gateway and model IDs
+remain unchanged. Built-in gateway IDs start with a lowercase ASCII letter
+and may contain lowercase letters, digits, dots, underscores and hyphens.
+The composition root selects enabled built-ins explicitly,
+and does not construct excluded modules. Vireonix is an independent factory in
+`src/runtime/plugins/vireonix.ts`; the other existing adapters are wrapped at
+their existing composition boundary.
+
+Registration is synchronous and ordered, does not start discovery or call
+credential callbacks, and returns a fresh ordered list of the same gateway
+instances on each call. Invalid or duplicate plugin IDs and duplicate public
+gateway IDs (even from different plugins) fail startup with a diagnostic
+before the SDK can overwrite a gateway or discover models. No retry,
+partial registration or replacement occurs. The registry validates the host
+built-ins only; the existing deliberate replacement of the SDK's
+`models.dev` gateway is unchanged. Construction must remain side-effect-free
+with respect to external resources; discovery and network failure behavior
+remain the responsibility of the existing gateway implementation. Host-owned
+Ollama and ChatGPT instance references are retained without a service locator.
+
+No runtime plugin management, enablement UI, connector or lifecycle registration,
+settings or slash-command execution is implemented by this boundary. Extend
+the contract with actual consumers as the next steps: Mergery/A2A connector
+composition and lifecycle, then typed settings and slash-command contributions.
+No arbitrary third-party code is loaded.
+
 Keep global provider credentials in the existing application credential
 store and configuration. Do not let plugin discovery mutate `process.env`,
 read another workspace's environment, or advertise synthetic secrets as
