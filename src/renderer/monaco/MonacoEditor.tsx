@@ -126,18 +126,37 @@ function registerLanguageFeatures(monaco: typeof Monaco, language: string): void
     });
 }
 
+interface DiagnosticDefaults {
+    setDiagnosticsOptions(options: Record<string, unknown>): void;
+}
+
+function hasDiagnosticsOptions(value: unknown): value is DiagnosticDefaults {
+    return (
+        typeof value === 'object' &&
+        value !== null &&
+        'setDiagnosticsOptions' in value &&
+        typeof value.setDiagnosticsOptions === 'function'
+    );
+}
+
 /** Monaco's optional built-in TypeScript checker, when that contribution is present. */
 function typescriptDefaults(
     monaco: typeof Monaco,
     name: 'typescriptDefaults' | 'javascriptDefaults',
-): { setDiagnosticsOptions(options: Record<string, unknown>): void } | undefined {
-    const contribution = (
-        monaco.languages as unknown as {
-            typescript?: Record<string, { setDiagnosticsOptions(options: Record<string, unknown>): void } | undefined>;
-        }
-    ).typescript;
+): DiagnosticDefaults | undefined {
+    // The AMD bundle exposes an optional contribution at runtime. Modern Monaco puts it at the top level;
+    // older bundles used the languages namespace.
+    const current: unknown = Reflect.get(monaco, 'typescript');
+    const legacy: unknown = Reflect.get(monaco.languages, 'typescript');
+    const contribution = current ?? legacy;
 
-    return contribution?.[name];
+    if (typeof contribution !== 'object' || contribution === null || !(name in contribution)) {
+        return undefined;
+    }
+
+    const defaults: unknown = Reflect.get(contribution, name);
+
+    return hasDiagnosticsOptions(defaults) ? defaults : undefined;
 }
 
 function configureModelLanguage(

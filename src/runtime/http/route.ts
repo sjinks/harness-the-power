@@ -1,6 +1,7 @@
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { RouteError } from '../util.js';
 
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -13,13 +14,29 @@ export interface RouteContext {
         json: () => Promise<unknown>;
         raw: Request;
     };
-    json: (data: unknown, status?: number) => Response;
+    json: (data: unknown, status?: ContentfulStatusCode) => Response;
 }
 
 type Handler = (c: RouteContext) => Promise<Response>;
 
 function asRouteContext(c: Context): RouteContext {
-    return c as unknown as RouteContext;
+    return {
+        req: {
+            param: (name) => {
+                const value = c.req.param(name);
+
+                if (value === undefined) {
+                    throw new RouteError(`Missing path parameter: ${name}`, 400);
+                }
+
+                return value;
+            },
+            query: (name) => c.req.query(name),
+            json: () => c.req.json<unknown>(),
+            raw: c.req.raw,
+        },
+        json: (data, status) => c.body(JSON.stringify(data), status, { 'Content-Type': 'application/json' }),
+    };
 }
 
 export function route(path: string, method: Method, handler: Handler): ApiRoute {

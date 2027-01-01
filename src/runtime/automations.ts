@@ -1,3 +1,4 @@
+import type { AnySchedule, WorkflowSchedule } from '@mastra/core/schedules';
 import type { Mastra } from '@mastra/core/mastra';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
@@ -39,21 +40,16 @@ export function createAutomationWorkflow(post: (input: z.infer<typeof automation
         .commit();
 }
 
-interface ScheduleRow {
-    id: string;
-    workflowId?: string;
-    agentId?: string;
-    cron?: string;
-    status?: string;
-    createdAt?: Date | string | number;
-    updatedAt?: Date | string | number;
-    /** When a one-off schedule is due. */
-    runAt?: number;
-    /** Epoch milliseconds of the last and next time Mastra claims an occurrence. */
-    lastFireAt?: number;
-    nextFireAt?: number;
-    inputData?: { prompt?: string; workspacePath?: string; threadId?: string } | null;
-    metadata?: Record<string, unknown>;
+const scheduleInputSchema = automationInputSchema.partial();
+
+function isAutomationSchedule(row: AnySchedule | null): row is WorkflowSchedule {
+    return row?.workflowId === AUTOMATION_WORKFLOW_ID;
+}
+
+function scheduleInput(row: WorkflowSchedule) {
+    const parsed = scheduleInputSchema.safeParse(row.inputData ?? {});
+
+    return parsed.success ? parsed.data : {};
 }
 
 function iso(value: Date | string | number | null | undefined): string | undefined {
@@ -116,30 +112,31 @@ export class AutomationService {
     }
 
     public async list(): Promise<ScheduleInfo[]> {
-        const rows = (await this.#mastra.schedules.list({
+        const rows = await this.#mastra.schedules.list({
             workflowId: AUTOMATION_WORKFLOW_ID,
             status: 'active',
-        })) as unknown as ScheduleRow[];
-        const paused = (await this.#mastra.schedules.list({
+        });
+        const paused = await this.#mastra.schedules.list({
             workflowId: AUTOMATION_WORKFLOW_ID,
             status: 'paused',
-        })) as unknown as ScheduleRow[];
+        });
 
         return [...rows, ...paused]
+            .filter(isAutomationSchedule)
             .map((row) => AutomationService.#view(row))
             .sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
     }
 
     /** Latest of two epoch times, as an ISO date; `undefined` when there is none. */
-    static #lastRun(row: ScheduleRow): string | undefined {
+    static #lastRun(row: WorkflowSchedule): string | undefined {
         const manual = typeof row.metadata?.lastManualRunAt === 'number' ? row.metadata.lastManualRunAt : undefined;
         const times = [row.lastFireAt, manual].filter((time): time is number => typeof time === 'number' && time > 0);
 
         return times.length > 0 ? iso(Math.max(...times)) : undefined;
     }
 
-    static #view(row: ScheduleRow): ScheduleInfo {
-        const input = row.inputData ?? {};
+    static #view(row: WorkflowSchedule): ScheduleInfo {
+        const input = scheduleInput(row);
 
         return {
             id: row.id,
@@ -152,7 +149,7 @@ export class AutomationService {
             createdAt: iso(row.createdAt),
             updatedAt: iso(row.updatedAt),
             lastRunAt: AutomationService.#lastRun(row),
-            nextRunAt: iso(row.nextFireAt ?? row.runAt),
+            nextRunAt: iso(row.nextFireAt) ?? iso(row.runAt),
         };
     }
 
@@ -178,12 +175,12 @@ export class AutomationService {
         }
 
         const timing = request.runAt ? { runAt: new Date(request.runAt) } : { cron: request.cron };
-        const row = (await this.#mastra.schedules.create({
+        const row = await this.#mastra.schedules.create({
             workflowId: AUTOMATION_WORKFLOW_ID,
             ...timing,
             inputData: { workspacePath: request.workspacePath, threadId: session.id, prompt: request.prompt },
             metadata: { name: request.name },
-        })) as unknown as ScheduleRow;
+        });
 
         return AutomationService.#view(row);
     }
@@ -199,20 +196,21 @@ export class AutomationService {
     public async runNow(id: string): Promise<void> {
         await this.#mastra.schedules.run(id);
         // A run on demand bypasses the scheduler, which is the only thing that records when a schedule last fired.
-        const row = (await this.#mastra.schedules.get(id)) as unknown as ScheduleRow | null;
+        const row = await this.#mastra.schedules.get(id);
 
-        if (row) {
+        if (isAutomationSchedule(row)) {
             await this.#mastra.schedules.update(id, { metadata: { ...row.metadata, lastManualRunAt: Date.now() } });
         }
     }
 
     public async remove(id: string): Promise<void> {
-        const row = (await this.#mastra.schedules.get(id)) as unknown as ScheduleRow | undefined;
+        const row = await this.#mastra.schedules.get(id);
         await this.#mastra.schedules.delete(id);
-        const threadId = row?.inputData?.threadId;
+        const input = isAutomationSchedule(row) ? scheduleInput(row) : {};
+        const threadId = input.threadId;
 
         if (threadId) {
-            await this.#workspaces.markDone(row.inputData?.workspacePath, threadId, true).catch(() => undefined);
+            await this.#workspaces.markDone(input.workspacePath, threadId, true).catch(() => undefined);
         }
     }
 }

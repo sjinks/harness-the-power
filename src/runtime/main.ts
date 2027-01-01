@@ -4,13 +4,8 @@ import { startRuntime } from './runtime.js';
 /** Messages exchanged with the Electron shell over the utility-process channel. */
 export type RuntimeMessageToParent = { type: 'ready'; port: number; url: string } | { type: 'error'; message: string };
 
-interface ParentPort {
-    postMessage(message: unknown): void;
-    on(event: 'message', listener: (event: { data: unknown }) => void): unknown;
-    once(event: 'disconnect', listener: () => void): unknown;
-}
-
-const parentPort = (process as unknown as { parentPort?: ParentPort }).parentPort;
+// Electron supplies this port only in a utility process. The standalone Node entry point has no port.
+const parentPort = 'parentPort' in process ? process.parentPort : undefined;
 
 function report(message: RuntimeMessageToParent): void {
     if (parentPort) {
@@ -125,7 +120,8 @@ parentPort?.on('message', (event) => {
         runtime.refreshProviderModels();
     }
 });
-parentPort?.once('disconnect', () => {
+const lifecyclePort: NodeJS.EventEmitter | undefined = parentPort;
+lifecyclePort?.once('disconnect', () => {
     shutdownAndExit();
 });
 
