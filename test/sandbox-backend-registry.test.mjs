@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { Workspace, createWorkspaceTools } from '@mastra/core/workspace';
 import { z } from 'zod';
+import { createBuiltinSandboxBackends } from '../dist/runtime/sandbox-backends/builtins.js';
 import { localSandboxBackend } from '../dist/runtime/sandbox-backends/local.js';
 import { SandboxBackendRegistry, defineSandboxBackend } from '../dist/runtime/sandbox-backends/registry.js';
 import { workspaceToolsConfig } from '../dist/runtime/tools.js';
@@ -22,7 +24,7 @@ function mockBinding() {
         sandbox: {
             id: 'fixture-sandbox',
             executeCommand: assert.fail,
-            processes: {},
+            processes: { spawn: assert.fail, get: assert.fail, kill: assert.fail },
         },
         filesystem: { id: 'fixture-filesystem' },
         filePolicy: { isolation: 'isolated', temporaryAccess: 'none', hostLsp: 'unavailable' },
@@ -108,6 +110,20 @@ test('a missing, unavailable or incomplete sandbox never falls back to local exe
         () => registry.create('htp.incomplete', context, undefined),
         /must support commands and managed processes/u,
     );
+
+    for (const missing of ['spawn', 'get', 'kill']) {
+        const binding = mockBinding();
+        binding.sandbox.processes[missing] = {};
+
+        const partial = new SandboxBackendRegistry([
+            defineSandboxBackend({ id: 'htp.partial', configSchema: z.undefined(), create: () => binding }),
+        ]);
+
+        assert.throws(
+            () => partial.create('htp.partial', context, undefined),
+            /must support commands and managed processes/u,
+        );
+    }
 });
 
 async function localFixture(t) {
@@ -206,4 +222,27 @@ test('disposing a dynamic pending Local binding is coalesced and does not retire
     await disposal;
     assert.equal(first.sandbox.status, 'destroyed');
     assert.equal(second.sandbox.status, 'pending');
+});
+
+test('both real built-in sandbox providers supply the SDK managed process methods before startup', async (t) => {
+    const { localContext } = await localFixture(t);
+    const registry = createBuiltinSandboxBackends();
+    const local = registry.create('htp.local', localContext, undefined);
+    const docker = registry.create('htp.docker', localContext, {
+        id: randomUUID(),
+        name: 'fixture',
+        image: 'node:24-bookworm-slim',
+        mounts: [],
+        env: {},
+    });
+
+    t.after(() => Promise.all([local.dispose(), docker.dispose()]));
+
+    for (const binding of [local, docker]) {
+        assert.equal(binding.sandbox.status, 'pending');
+
+        for (const method of ['spawn', 'get', 'kill']) {
+            assert.equal(typeof binding.sandbox.processes[method], 'function');
+        }
+    }
 });

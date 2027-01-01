@@ -100,8 +100,15 @@ export class SandboxBackendRegistry {
     public create(id: string, context: SandboxContext, config: unknown): SandboxBinding {
         const binding = this.#backend(id).create(context, config);
 
-        // The agent's execution and background-process tools both use this SDK interface.
-        if (typeof binding.sandbox.executeCommand !== 'function' || !binding.sandbox.processes) {
+        // Check the methods the SDK's foreground/background, output and kill tools actually call.
+        const processes = binding.sandbox.processes;
+
+        if (
+            typeof binding.sandbox.executeCommand !== 'function' ||
+            typeof processes?.spawn !== 'function' ||
+            typeof processes.get !== 'function' ||
+            typeof processes.kill !== 'function'
+        ) {
             throw new Error(`Sandbox backend ${id} must support commands and managed processes.`);
         }
 

@@ -1,6 +1,10 @@
 import type { SandboxBackendRegistry, SandboxBinding, SandboxContext, SandboxOwner } from './registry.js';
 import { CHAT_SANDBOX_SETTING, type SandboxProfileSelection } from './selection.js';
 
+// Mastra rebuilds its controller entry for forked transcripts. This independent
+// host-owned context entry retains the owning chat and its live setting reader.
+export const SANDBOX_OWNER_CONTEXT = 'htpSandboxOwner';
+
 interface SandboxSelectionSource {
     readonly threadId?: string | null;
     readonly sandboxThreadId?: string;

@@ -13,7 +13,6 @@ import { createCodingAgent } from '@mastra/core/coding-agent';
 import {
     type WorkspaceFilesystem as AgentWorkspaceFilesystem,
     type CustomLSPServer,
-    PermissionError,
     Workspace,
     type WorkspaceConfig,
     callLifecycle,
@@ -87,9 +86,10 @@ import { SUBAGENT_USAGE, addModelUsage, subagentUsage } from './token-usage.js';
 import { firstNonEmpty } from './util.js';
 import { WorkspaceFilesystem } from './workspace-filesystem.js';
 import { createBuiltinSandboxBackends } from './sandbox-backends/builtins.js';
-import { type SandboxBackendRegistry, type SandboxBinding } from './sandbox-backends/registry.js';
+import type { SandboxBackendRegistry } from './sandbox-backends/registry.js';
 import type { SandboxProfileSelection } from './sandbox-backends/selection.js';
-import { WorkspaceSandboxBindings } from './sandbox-backends/workspace-bindings.js';
+import { SANDBOX_OWNER_CONTEXT, WorkspaceSandboxBindings } from './sandbox-backends/workspace-bindings.js';
+import { type ResolveSandboxBinding, resolveHostLspPath } from './sandbox-backends/host-lsp.js';
 import {
     CODE_MODE_TOOLS,
     EXPLORER_SUBAGENT_ID,
@@ -117,6 +117,8 @@ class HookWorkspace extends Workspace {
 
     public constructor(
         config: WorkspaceConfig,
+        private readonly workspacePath: string,
+        private readonly resolveLspBinding: ResolveSandboxBinding,
         private readonly sharedLsp?: Workspace,
         private readonly agentFilesystem?: AgentWorkspaceFilesystem,
     ) {
@@ -148,6 +150,11 @@ class HookWorkspace extends Workspace {
         }
     }
 
+    /** The pinned SDK uses this optional mapping for native inspection and diagnostics after edits. */
+    public async resolveHostLspPath(path: string, requestContext?: RequestContext): Promise<string> {
+        return resolveHostLspPath(await this.resolveLspBinding(requestContext), this.workspacePath, path);
+    }
+
     public override getToolsConfig() {
         const config = super.getToolsConfig();
 
@@ -170,8 +177,9 @@ class HookWorkspace extends Workspace {
 class ChatHookWorkspace extends HookWorkspace {
     public constructor(
         config: WorkspaceConfig,
+        workspacePath: string,
         sharedLsp: Workspace,
-        private readonly resolveBinding: (requestContext: RequestContext) => Promise<SandboxBinding>,
+        private readonly resolveBinding: ResolveSandboxBinding,
     ) {
         super(
             {
@@ -180,6 +188,8 @@ class ChatHookWorkspace extends HookWorkspace {
                 sandbox: async ({ requestContext }) => (await resolveBinding(requestContext)).sandbox,
                 instructions: { dynamicSandbox: 'resolve' },
             },
+            workspacePath,
+            resolveBinding,
             sharedLsp,
         );
     }
@@ -527,7 +537,7 @@ const diagnosticsOutputSchema = z.object({
     error: z.string().optional(),
 });
 
-function createLspDiagnosticsTool() {
+function createLspDiagnosticsTool(workspacePath: string, resolveBinding: ResolveSandboxBinding) {
     return createTool({
         id: TOOL.lspDiagnostics,
         description:
@@ -547,23 +557,13 @@ function createLspDiagnosticsTool() {
                 };
             }
 
-            const filesystem =
-                workspace.filesystem ?? (await workspace.resolveFilesystem({ requestContext: context.requestContext }));
+            const binding = await resolveBinding(context.requestContext);
             const files: z.infer<typeof diagnosticsOutputSchema>['files'][number][] = [];
 
             for (const path of input.paths) {
                 try {
-                    if (!filesystem) {
-                        throw new Error('No filesystem is configured for this workspace.');
-                    }
-
-                    const absolutePath = filesystem.resolveAbsolutePath?.(path);
-
-                    if (!absolutePath) {
-                        throw new PermissionError(path, 'resolve a mapped host path for language servers');
-                    }
-
-                    const content = await filesystem.readFile(path);
+                    const absolutePath = resolveHostLspPath(binding, workspacePath, path);
+                    const content = await binding.filesystem.readFile(path);
                     const text = typeof content === 'string' ? content : content.toString('utf8');
                     const diagnostics = await lsp.getDiagnosticsMulti(absolutePath, text);
                     files.push({
@@ -628,7 +628,14 @@ function createPlanWriterTool(plans: { directory: string; base: string }) {
  */
 export function buildController(inputs: ControllerInputs): BuiltController {
     const { workspacePath, customizations } = inputs;
-    let sandboxFor: ((requestContext?: RequestContext) => Promise<SandboxBinding>) | undefined;
+    let sandboxFor: ResolveSandboxBinding | undefined;
+    const requireSandboxBinding: ResolveSandboxBinding = (requestContext) => {
+        if (!sandboxFor) {
+            return Promise.reject(new Error('No sandbox binding is configured for this workspace.'));
+        }
+
+        return sandboxFor(requestContext);
+    };
     const externalFileTools = workspacePath
         ? createExternalFileTools(workspacePath, async (requestContext) =>
               inputs.externalFolders((await sandboxFor?.(requestContext))?.filePolicy.temporaryAccess === 'host-grant'),
@@ -696,7 +703,9 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         ...(inputs.extraTools ?? {}),
         ...inputs.agentMemory.tools(),
         [TOOL.taskCheckpoint]: progress.tool(),
-        ...(workspacePath ? { [TOOL.lspDiagnostics]: createLspDiagnosticsTool() } : {}),
+        ...(workspacePath
+            ? { [TOOL.lspDiagnostics]: createLspDiagnosticsTool(workspacePath, requireSandboxBinding) }
+            : {}),
         ...(inputs.plans ? { [TOOL.writePlan]: createPlanWriterTool(inputs.plans) } : {}),
     };
     const mcpToolNames = Object.keys(inputs.mcpTools);
@@ -806,7 +815,9 @@ export function buildController(inputs: ControllerInputs): BuiltController {
 
             return {
                 ...(await toolWorkspace?.plainTools().catch(() => ({}))),
-                ...(workspacePath ? { [TOOL.lspDiagnostics]: createLspDiagnosticsTool() } : {}),
+                ...(workspacePath
+                    ? { [TOOL.lspDiagnostics]: createLspDiagnosticsTool(workspacePath, requireSandboxBinding) }
+                    : {}),
             };
         })();
 
@@ -837,8 +848,11 @@ export function buildController(inputs: ControllerInputs): BuiltController {
 
         sandboxBindings = workspaceSandboxes;
         const defaultBinding = workspaceSandboxes.default;
-        const resolveBinding = (requestContext?: RequestContext) =>
-            workspaceSandboxes.resolve(controllerOf(requestContext), requestContext);
+        const resolveBinding = (requestContext?: RequestContext) => {
+            const owner: ControllerLink | undefined = requestContext?.get(SANDBOX_OWNER_CONTEXT);
+
+            return workspaceSandboxes.resolve(owner ?? controllerOf(requestContext), requestContext);
+        };
 
         sandboxFor = resolveBinding;
         const workspaceConfig = {
@@ -857,9 +871,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         // Skills belong to the host project, not a chat's selected command sandbox.
         const skillSource = new WorkspaceFilesystem(workspacePath, () => inputs.externalFolders(false));
         const agentFilesystem = defaultBinding.filesystem;
-        const lspEnabled = inputs.lsp && defaultBinding.filePolicy.hostLsp !== 'unavailable';
         const lspHostFilesystem =
-            lspEnabled && defaultBinding.filePolicy.hostLsp === 'project-only' ? skillSource : undefined;
+            inputs.lsp && defaultBinding.filePolicy.hostLsp !== 'agent-filesystem' ? skillSource : undefined;
 
         hookWorkspace = new HookWorkspace(
             {
@@ -867,7 +880,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 skillSource,
                 filesystem: lspHostFilesystem ?? agentFilesystem,
                 sandbox: defaultBinding.sandbox,
-                ...(lspEnabled && inputs.lsp
+                ...(inputs.lsp
                     ? {
                           lsp: {
                               root: inputs.lsp.root,
@@ -881,12 +894,19 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                       }
                     : {}),
             },
+            workspacePath,
+            resolveBinding,
             undefined,
             lspHostFilesystem ? agentFilesystem : undefined,
         );
 
         if (inputs.sandboxProfiles) {
-            chatWorkspace = new ChatHookWorkspace({ ...workspaceConfig, skillSource }, hookWorkspace, resolveBinding);
+            chatWorkspace = new ChatHookWorkspace(
+                { ...workspaceConfig, skillSource },
+                workspacePath,
+                hookWorkspace,
+                resolveBinding,
+            );
         }
     }
 
@@ -1020,8 +1040,23 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                     };
                                 }
 
-                                if (input.forked && toolContext.requestContext instanceof RequestContext) {
+                                if (toolContext.requestContext instanceof RequestContext) {
                                     const forkContext = new RequestContext(toolContext.requestContext.entries());
+                                    const owner = controllerOf(forkContext);
+
+                                    if (owner && !forkContext.get(SANDBOX_OWNER_CONTEXT)) {
+                                        const threadId = owner.sandboxThreadId ?? owner.threadId;
+
+                                        if (threadId) {
+                                            // The SDK can rebuild the controller entry for the fork's transcript.
+                                            // Retain the owning chat and its live selection reader separately.
+                                            forkContext.set(SANDBOX_OWNER_CONTEXT, {
+                                                sandboxThreadId: threadId,
+                                                getThreadSetting: owner.getThreadSetting,
+                                            });
+                                        }
+                                    }
+
                                     const modelId = sessionModel(forkContext);
 
                                     if (

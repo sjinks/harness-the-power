@@ -26,6 +26,10 @@ A binding pairs the exact Mastra `WorkspaceSandbox` and its
   implicitly grant the host temporary directory.
 - Host language servers need an explicitly mapped host project path.
   Container-only or unmapped files must not fall back to a host path.
+  Native LSP inspection, implicit diagnostics after edits, and custom
+  diagnostics enforce the selected binding's policy. An isolated project-only mapping must resolve
+  to an existing canonical host path within the workspace project; a
+  backend that disallows host LSP cannot access the default host server.
 
 The host owns workspace trust, session selection, grants, and approval
 policy. The backend gets the selected workspace and owner, a local shell
@@ -43,7 +47,11 @@ resources when registered or constructed.
 
 The controller owns one workspace-default binding and independent
 per-chat override bindings. A nested agent uses its owning chat's binding;
-profile IDs are configuration identities, not sandbox instance IDs. Both
+profile IDs are configuration identities, not sandbox instance IDs.
+Native forks retain a separate host-owned owner context entry (including the
+live selection reader), because the SDK rebuilds its controller entry for
+the fork transcript. The owning chat's provider pair and generation stay
+authoritative; retiring it invalidates previously resolved fork contexts. Both
 SDK resolvers must return providers from the same binding. Dynamic workspaces
 check the owning chat's generation on every provider resolution, rather than
 using the SDK's per-request provider caches after a selection is changed. Settings changes
