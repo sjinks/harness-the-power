@@ -566,13 +566,30 @@ test(
         );
         const workspace = await workspaces.open(workspacePath, { trusted: true });
         const inherited = await workspaces.createSession({ workspacePath, modelId: 'mock/scripted' });
+        const inheritedSandboxId = workspace.built.workspace.sandbox.id;
+        let phase = 'command creates scratch file';
         const execute = async (threadId, name, input) => {
             const session = await WorkspaceManager.resume(workspace, threadId);
             const requestContext = await session.machinery.buildRequestContext();
             const toolWorkspace = session.getWorkspace();
             const tools = await createWorkspaceTools(toolWorkspace, { requestContext });
+            const sandbox = await toolWorkspace.resolveSandbox({ requestContext });
 
-            return tools[name].execute(input, { requestContext, workspace: toolWorkspace });
+            if (threadId === inherited.id) {
+                assert.equal(sandbox.id, inheritedSandboxId, `${phase}: inherited sandbox identity changed`);
+            }
+
+            try {
+                return await tools[name].execute(input, { requestContext, workspace: toolWorkspace });
+            } catch (error) {
+                // The CI dot reporter omits the async caller below helper errors.
+                // Preserve the error type/code for expected denial assertions.
+                if (error instanceof Error) {
+                    error.message = `${phase} / ${name} (sandbox ${sandbox.id}): ${error.message}`;
+                }
+
+                throw error;
+            }
         };
         const scratch = '/htp-scratch';
         const file = `${scratch}/notes.txt`;
@@ -580,8 +597,14 @@ test(
         const call = (name, input) => execute(inherited.id, name, input);
 
         assert.equal((await command('printenv TMPDIR')).trim(), scratch);
-        await command('printf "command marker" > "$TMPDIR/notes.txt"');
+        assert.equal(
+            (await command('printf "command marker" > "$TMPDIR/notes.txt" && cat "$TMPDIR/notes.txt"')).trim(),
+            'command marker',
+            'shell creates and reads the file in its selected container',
+        );
+        phase = 'native view of command-created file';
         assert.match(await call('view', { path: file }), /command marker/u);
+        phase = 'native write and edit';
         const receipt = await call('write_file', { path: file, content: 'native marker' });
         assert.equal(receipt, `Wrote 13 bytes to ${file}`);
         assert.equal((await command('cat "$TMPDIR/notes.txt"')).trim(), 'native marker');
@@ -592,10 +615,12 @@ test(
         assert.match(await call('find_files', { path: scratch }), /notes\.txt/u);
         assert.match(await call('search_content', { path: scratch, pattern: 'edited' }), /edited marker/u);
         assert.match(await call('file_info', { path: file }), /Type: file/u);
+        phase = 'native directory creation and removal';
         await call('mkdir', { path: `${scratch}/sub`, recursive: true });
         await call('write_file', { path: `${scratch}/sub/temporary`, content: 'temporary' });
         await call('delete_path', { path: `${scratch}/sub`, recursive: true });
         await assert.rejects(call('view', { path: `${scratch}/sub/temporary` }), { name: 'FileNotFoundError' });
+        phase = 'literal tmp and namespace boundary';
         await command('printf "literal tmp marker" > /tmp/htp-literal-marker');
         const containerTemp = '/tmp';
         const literalTmp = `${containerTemp}/htp-literal-marker`;
@@ -603,8 +628,14 @@ test(
         await assert.rejects(call('view', { path: hostScratch }), { name: 'PermissionError' });
         await assert.rejects(call('view', { path: `${scratch}/../workspace/src/marker.txt` }), /canonical path/u);
 
-        await command(
-            'ln -s /workspace/src/marker.txt "$TMPDIR/link" && mkdir "$TMPDIR/dir" && ln -s /workspace "$TMPDIR/dir/linked" && mkfifo "$TMPDIR/fifo" && ln "$TMPDIR/notes.txt" "$TMPDIR/hardlink"',
+        phase = 'unsafe entry rejection';
+        assert.equal(
+            (
+                await command(
+                    'ln -s /workspace/src/marker.txt "$TMPDIR/link" && mkdir "$TMPDIR/dir" && ln -s /workspace "$TMPDIR/dir/linked" && mkfifo "$TMPDIR/fifo" && ln "$TMPDIR/notes.txt" "$TMPDIR/hardlink" && printf created',
+                )
+            ).trim(),
+            'created',
         );
 
         for (const path of [
@@ -620,13 +651,23 @@ test(
 
         assert.equal(await readFile(projectMarker, 'utf8'), 'project marker');
         assert.equal(await readFile(hostScratch, 'utf8'), 'host marker');
-        await command('rm -f "$TMPDIR/link" "$TMPDIR/dir/linked" "$TMPDIR/fifo" "$TMPDIR/hardlink"');
+        phase = 'cleanup of unsafe entries';
+        assert.equal(
+            (
+                await command(
+                    'rm -f "$TMPDIR/link" "$TMPDIR/dir/linked" "$TMPDIR/fifo" "$TMPDIR/hardlink" && cat "$TMPDIR/notes.txt"',
+                )
+            ).trim(),
+            'edited marker',
+        );
         const { HostConfig } = await workspace.built.workspace.sandbox.container.inspect();
         assert.match(HostConfig.Tmpfs[scratch], /nodev/u);
 
+        phase = 'live revoke';
         settings.update({ allowTemporaryDirectoryAccess: false });
         await assert.rejects(call('view', { path: file }), /enable temporary directory access/u);
         assert.equal((await command('cat "$TMPDIR/notes.txt"')).trim(), 'edited marker');
+        phase = 'disabled-at-creation sandbox';
         const disabledAtCreation = await workspaces.createSession({
             workspacePath,
             modelId: 'mock/scripted',
@@ -639,12 +680,16 @@ test(
             execute(disabledAtCreation.id, 'view', { path: file }),
             /enable temporary directory access/u,
         );
+        phase = 'enable while disabled-at-creation sandbox is running';
         settings.update({ allowTemporaryDirectoryAccess: true }, hostTemp);
         assert.equal((await disabledCommand('printf "TMPDIR=%s" "${TMPDIR-}"')).trim(), existingTemp);
         await execute(disabledAtCreation.id, 'write_file', { path: file, content: 'enabled later' });
         assert.equal((await disabledCommand('cat /htp-scratch/notes.txt')).trim(), 'enabled later');
+        phase = 'inherited scratch survives second sandbox and live grant';
+        assert.equal((await command('cat "$TMPDIR/notes.txt"')).trim(), 'edited marker');
         assert.match(await call('view', { path: file }), /edited marker/u);
 
+        phase = 'new explicit sandbox isolation';
         const explicit = await workspaces.createSession({
             workspacePath,
             modelId: 'mock/scripted',
@@ -653,6 +698,8 @@ test(
 
         await assert.rejects(execute(explicit.id, 'view', { path: file }), { name: 'FileNotFoundError' });
         await execute(explicit.id, 'write_file', { path: file, content: 'separate container marker' });
+        phase = 'explicit scratch does not alter inherited scratch';
+        assert.equal((await command('cat "$TMPDIR/notes.txt"')).trim(), 'edited marker');
         assert.match(await call('view', { path: file }), /edited marker/u);
         const explicitSession = await WorkspaceManager.resume(workspace, explicit.id);
         const explicitContext = await explicitSession.machinery.buildRequestContext();
@@ -660,9 +707,11 @@ test(
             .getWorkspace()
             .resolveSandbox({ requestContext: explicitContext });
         const oldContainer = explicitSandbox.container;
+        phase = 'explicit scratch destroyed on local switch';
         await workspaces.setChatSandbox(workspace, explicit.id, null);
         await assert.rejects(oldContainer.inspect(), { statusCode: 404 });
         assert.match(await execute(explicit.id, 'view', { path: hostScratch }), /host marker/u);
+        phase = 'fresh explicit sandbox after local switch';
         await workspaces.setChatSandbox(workspace, explicit.id, configured.id);
         await assert.rejects(execute(explicit.id, 'view', { path: file }), { name: 'FileNotFoundError' });
     },
