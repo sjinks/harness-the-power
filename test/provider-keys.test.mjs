@@ -50,7 +50,7 @@ test('provider keys are stored through secure storage and restored without retur
 
 test('saved API keys use the published endpoint and removal restores dotenv routing', async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'htp-provider-requests-'));
-    const names = ['COPILOT_HOME', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OLLAMA_HOST'];
+    const names = ['COPILOT_HOME', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OLLAMA_HOST', 'MASTRA_GATEWAY_API_KEY'];
     const original = names.map((name) => process.env[name]);
     let runtime;
     let session;
@@ -77,6 +77,8 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
     process.env.OLLAMA_HOST = 'http://127.0.0.1:1';
     delete process.env.OPENAI_API_KEY;
     delete process.env.OPENAI_BASE_URL;
+    // A credential enables the SDK's default Mastra gateway, including v2 model discovery.
+    delete process.env.MASTRA_GATEWAY_API_KEY;
     await writeFile(
         join(dir, '.env'),
         'OPENAI_API_KEY=fixture-dotenv\nOPENAI_BASE_URL=https://proxy.example.test/v1\n',
