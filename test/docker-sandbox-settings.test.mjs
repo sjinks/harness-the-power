@@ -163,11 +163,25 @@ test('scratch grants follow the selected sandbox without using the host temp dir
     );
     const workspace = await workspaces.open(workspacePath, { trusted: true });
     const defaultChat = await workspaces.createSession({ workspacePath, modelId: 'mock/scripted' });
+    const initialGeneration = workspace.generation;
+    const initialSandboxId = workspace.built.workspace.sandbox.id;
+    // The fixture uses one directory as COPILOT_HOME and the Harness data
+    // directory. An unrelated app settings rewrite must not trigger controller
+    // reconstruction when another chat is opened.
+    settings.update({ allowTemporaryDirectoryAccess: false });
+    await workspaces.createSession({ workspacePath, modelId: 'mock/scripted', sandboxProfileId: profile.id });
+    assert.equal(workspace.generation, initialGeneration, 'revocation must not rebuild the workspace controller');
+    assert.equal(workspace.built.workspace.sandbox.id, initialSandboxId);
+    settings.update({ allowTemporaryDirectoryAccess: true }, await realpath(tmpdir()));
     const localChat = await workspaces.createSession({
         workspacePath,
         modelId: 'mock/scripted',
         sandboxProfileId: null,
     });
+
+    assert.equal(workspace.generation, initialGeneration, 'renewing access must not rebuild the workspace controller');
+    assert.equal(workspace.built.workspace.sandbox.id, initialSandboxId);
+
     const resolveTools = async (threadId) => {
         const session = await WorkspaceManager.resume(workspace, threadId);
         const requestContext = await session.machinery.buildRequestContext();
