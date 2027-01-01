@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { WorkspaceModelCatalog } from '../dist/runtime/workspace/model-catalog.js';
 
 const model = (id, hasApiKey = true) => ({
@@ -164,4 +165,60 @@ test('a failed older load cannot discard a newer in-flight discovery', async () 
     newer.resolve([model('ollama/new')]);
     assert.deepEqual(await third, await refreshed);
     assert.equal(f.catalog.defaultModel(), 'ollama/new');
+});
+
+test('tool listing waits at most eight seconds for pending discovery', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture();
+    const pending = Promise.withResolvers();
+    f.setSource({
+        listAvailableModels: () => pending.promise,
+        invalidateAvailableModelsCache: assert.fail,
+    });
+    let finished = false;
+    const listing = f.catalog.waitForToolListing().then(() => {
+        finished = true;
+    });
+
+    t.mock.timers.tick(7999);
+    await setImmediate();
+    assert.equal(finished, false);
+
+    t.mock.timers.tick(1);
+    await listing;
+    assert.equal(finished, true);
+
+    pending.resolve([model('ollama/local')]);
+    assert.equal((await f.catalog.models())[0].id, 'ollama/local');
+});
+
+test('tool listing does not wait when no controller is available', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture();
+
+    await f.catalog.waitForToolListing();
+    assert.equal(f.catalog.hasLoad, false);
+});
+
+test('tool listing tolerates rejected discovery and permits retry', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture();
+    const pending = Promise.withResolvers();
+    f.setSource({
+        listAvailableModels: () => pending.promise,
+        invalidateAvailableModelsCache: assert.fail,
+    });
+    const listing = f.catalog.waitForToolListing();
+
+    pending.reject(new Error('fixture discovery failure'));
+    await listing;
+    assert.equal(f.catalog.hasLoad, false);
+    assert.deepEqual(f.warnings, ['Could not load the model catalog']);
+
+    f.setSource({
+        listAvailableModels: async () => [model('ollama/local')],
+        invalidateAvailableModelsCache: assert.fail,
+    });
+    await f.catalog.waitForToolListing();
+    assert.equal((await f.catalog.models())[0].id, 'ollama/local');
 });

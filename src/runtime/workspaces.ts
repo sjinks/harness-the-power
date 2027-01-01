@@ -1075,10 +1075,15 @@ export class WorkspaceManager {
         return this.#catalog.defaultModel();
     }
 
+    /**
+     * Returns the runtime-wide model catalog. The default wait is unbounded; a finite timeout returns known results.
+     * Explicit refresh invalidates the controller's cached discovery.
+     */
     public async models(options: { timeoutMs?: number; refresh?: boolean } = {}): Promise<CatalogModel[]> {
         return this.#catalog.models(options);
     }
 
+    /** Records one accepted draft picker choice; session creation must not count the same choice again. */
     public async recordModelSelection(modelId: string): Promise<void> {
         await this.#catalog.recordModelSelection(modelId);
     }
