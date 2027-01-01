@@ -60,7 +60,7 @@ import { ExecutionProgressProcessor, GOAL_MAX_RUNS, NATIVE_EXECUTION_MAX_STEPS }
 import { GoalProgress, GoalProgressProcessor } from './goal-progress.js';
 import { CompletionEvidence } from './completion-evidence.js';
 import type { CompactionMemory } from './compaction.js';
-import { mergerySessionPrompt } from './integrations/mergery/session.js';
+import type { ChannelSessionHooks } from './channel-session-hooks.js';
 import type { ModelCapabilitiesStore } from './model-capabilities.js';
 import { createCodeModeTools } from './code-mode.js';
 import { readAgentInstructions } from './customizations/agents.js';
@@ -169,6 +169,7 @@ export interface ModelUseCounts {
 
 export interface ControllerInputs {
     controllerId: string;
+    channelSessionHooks?: ChannelSessionHooks;
     workspacePath?: string;
     workspaceName: string;
     dockerSandbox?: DockerSandboxProfile;
@@ -732,7 +733,10 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 .filter((skill) => skill.scope === 'workspace' && !skill.disabledByUser && !skill.error)
                 .map((skill) => relative(workspacePath, join(skill.path, 'SKILL.md'))),
             checkSkillFileMtime: true,
-            tools: { ...workspaceToolsConfig(), ...inputs.hooks.workspaceToolConfig() },
+            tools: {
+                ...workspaceToolsConfig(inputs.channelSessionHooks?.backgroundProcessExited),
+                ...inputs.hooks.workspaceToolConfig(),
+            },
         };
         hookWorkspace = new HookWorkspace({
             ...workspaceConfig,
@@ -1167,8 +1171,9 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 disabledSections,
                 sectionText,
             });
-            const mergeryPrompt = mergerySessionPrompt(sessionId);
-            return mergeryPrompt ? [basePrompt, mergeryPrompt].join('\n\n') : basePrompt;
+            const channelPrompt = inputs.channelSessionHooks?.promptForSession?.(sessionId);
+
+            return channelPrompt ? [basePrompt, channelPrompt].join('\n\n') : basePrompt;
         },
         workspace: undefined,
         skills: userSkillDirs,

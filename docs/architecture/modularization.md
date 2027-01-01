@@ -88,3 +88,18 @@ contract: enable/disable persistence, trust of installed modules, permissions,
 ABI compatibility, unload and failure isolation. A2A deletion redaction must
 stay fail-closed even if the listener isn't enabled; it is not safe to make
 that callback an optional best-effort notification.
+
+### Channel hooks
+
+The controller depends on optional, narrowly scoped session hooks rather than
+the Mergery module. The runtime explicitly supplies the built-in integration's
+prompt lookup and background-exit notification. Exit notifications carry only
+thread ID, PID and exit code, not command output or credentials. A missing hook
+means no extra prompt or observer. A Mergery runtime instance owns its private
+prompt, conversation reservation and background-job state; separate runtimes
+cannot read or modify one another's state. Session cleanup releases the state as
+before. This is not an authorization mechanism or a public plugin ABI.
+
+The core still enforces the Mergery assignment's selected mode/model/router and
+restores permission policy (not delegated to arbitrary extension callbacks).
+A2A's mandatory deletion redaction remains synchronous and fail-closed.

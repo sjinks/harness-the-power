@@ -1,10 +1,15 @@
 import type { PermissionRules, ToolCategory } from '@mastra/core/agent-controller';
-import { WORKSPACE_TOOLS, type WorkspaceToolName, type WorkspaceToolsConfig } from '@mastra/core/workspace';
+import {
+    type BackgroundProcessExitMeta,
+    WORKSPACE_TOOLS,
+    type WorkspaceToolName,
+    type WorkspaceToolsConfig,
+} from '@mastra/core/workspace';
 import { EXTERNAL_FILE_TOOL } from '../shared/external-file-tools.js';
 import type { PermissionPreset } from '../shared/protocol.js';
 import { REQUEST_AGENT_HANDOFF } from '../shared/handoff.js';
 import { MCP_SKILL_TOOL } from '../shared/mcp-skills.js';
-import { recordMergeryBackgroundExit } from './integrations/mergery/session.js';
+import type { ChannelSessionHooks } from './channel-session-hooks.js';
 
 export const EXPLORER_SUBAGENT_ID = 'explore';
 export const GENERIC_SUBAGENT_ID = 'generic';
@@ -150,13 +155,22 @@ const CATEGORIES: Partial<Record<string, ToolCategory>> = {
     [TOOL.codeMode]: 'read',
 };
 
-export function workspaceToolsConfig(): WorkspaceToolsConfig {
+export function workspaceToolsConfig(
+    backgroundProcessExited?: ChannelSessionHooks['backgroundProcessExited'],
+): WorkspaceToolsConfig {
     const config: Record<string, ToolOptions> = {};
     for (const [canonical, name] of Object.entries(RENAMES) as [WorkspaceToolName, string][]) {
         config[canonical] = {
             ...config[canonical],
             name,
-            ...(name === TOOL.executeCommand ? { backgroundProcesses: { onExit: recordMergeryBackgroundExit } } : {}),
+            ...(name === TOOL.executeCommand && backgroundProcessExited
+                ? {
+                      backgroundProcesses: {
+                          onExit: ({ threadId, pid, exitCode }: BackgroundProcessExitMeta) =>
+                              backgroundProcessExited({ threadId, pid, exitCode }),
+                      },
+                  }
+                : {}),
             ...(OUTPUT_LIMITED_TOOLS.has(name) ? { maxOutputTokens: WORKSPACE_PREVIEW_TOKENS } : {}),
         };
     }

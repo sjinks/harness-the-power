@@ -1,4 +1,4 @@
-import { EventEmitter, once } from 'node:events';
+import { once } from 'node:events';
 import type { Session } from '@mastra/core/agent-controller';
 import type { Logger } from '../../log.js';
 import { RouteError } from '../../util.js';
@@ -6,30 +6,12 @@ import type { MergeryPreferences, MergeryRunEvent } from '../../../shared/merger
 import { isSteeringInterruption } from '../../steering.js';
 import type { OpenWorkspace, WorkspaceManager } from '../../workspaces.js';
 import type { IntegrationWorkspaceSessions } from '../workspace-sessions.js';
+import type { BackgroundJobs, MergerySessionState } from './session-state.js';
 
 export type MergeryWorkspaceSessions = IntegrationWorkspaceSessions & Pick<WorkspaceManager, 'quick'>;
 
-const sessionPrompts = new Map<string, string>();
-const activeConversations = new Set<string>();
-
-interface BackgroundExit {
-    threadId?: string;
-    pid: string;
-    exitCode: number;
-}
-
-const backgroundJobs = new Map<string, { exits: Map<string, number>; events: EventEmitter }>();
-
-export function recordMergeryBackgroundExit({ threadId, pid, exitCode }: BackgroundExit): void {
-    const jobs = threadId ? backgroundJobs.get(threadId) : undefined;
-    if (jobs) {
-        jobs.exits.set(pid, exitCode);
-        jobs.events.emit('exit');
-    }
-}
-
 async function backgroundExitCodes(
-    jobs: { exits: Map<string, number>; events: EventEmitter },
+    jobs: BackgroundJobs,
     pending: Set<string>,
     signal: AbortSignal,
     timeoutMs: number,
@@ -47,10 +29,6 @@ async function backgroundExitCodes(
         throw error;
     }
     return Array.from(pending, (process) => ({ process, exitCode: jobs.exits.get(process)! }));
-}
-
-export function mergerySessionPrompt(sessionId?: string): string | undefined {
-    return sessionId ? sessionPrompts.get(sessionId) : undefined;
 }
 
 interface MergeryTurnResult {
@@ -140,6 +118,7 @@ function observeMergeryTurn(
 }
 
 export function runMergerySession(
+    state: MergerySessionState,
     workspaces: MergeryWorkspaceSessions,
     input: string,
     preferences: Pick<
@@ -179,13 +158,10 @@ export function runMergerySession(
                 const conversation =
                     preferences.conversationKey &&
                     JSON.stringify([workspace.resourceId, preferences.conversationKey, preferences.modelId]);
-                if (conversation && activeConversations.has(conversation)) {
+                if (!state.reserveConversation(conversation)) {
                     emit({ type: 'error', message: 'This Mergery conversation is already running.' });
                     controller.close();
                     return;
-                }
-                if (conversation) {
-                    activeConversations.add(conversation);
                 }
                 const heartbeat = setInterval(() => emit({ type: 'heartbeat' }), 25000);
                 let sessionId: string | undefined;
@@ -236,7 +212,7 @@ export function runMergerySession(
                         ));
                     sessionId = session.id;
                     signal.throwIfAborted();
-                    sessionPrompts.set(
+                    const jobs = state.beginSession(
                         sessionId,
                         [
                             '## Mergery assignment',
@@ -253,8 +229,6 @@ export function runMergerySession(
                             .filter(Boolean)
                             .join('\n\n'),
                     );
-                    const jobs = { exits: new Map<string, number>(), events: new EventEmitter() };
-                    backgroundJobs.set(session.id, jobs);
                     const pending = new Set<string>();
                     emit({ type: 'session', id: session.id });
                     const turn = async (message: string) => {
@@ -393,12 +367,9 @@ export function runMergerySession(
                             .catch(() => undefined);
                     }
                     if (sessionId) {
-                        sessionPrompts.delete(sessionId);
-                        backgroundJobs.delete(sessionId);
+                        state.finishSession(sessionId);
                     }
-                    if (conversation) {
-                        activeConversations.delete(conversation);
-                    }
+                    state.releaseConversation(conversation);
                     if (!lifetime.signal.aborted) {
                         controller.close();
                     }
