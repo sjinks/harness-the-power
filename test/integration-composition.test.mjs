@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ReadableStream } from 'node:stream/web';
 import { TextEncoder } from 'node:util';
+import { ModelsDevGateway } from '@mastra/core/llm';
 import { createMergeryReply } from '../dist/electron/integrations/mergery/reply.js';
 import { MergeryError } from '../dist/electron/integrations/mergery/client.js';
 import { createBuiltinGateways } from '../dist/runtime/gateways/builtins.js';
@@ -211,6 +212,35 @@ test('built-in adapters preserve order, per-runtime identity and explicit mock/C
     assert.equal(demo.chatGpt, demo.gateways[3]);
     assert.notEqual(demo.ollama, standard.ollama);
     assert.notEqual(demo.gateways[1], standard.gateways[1]);
+});
+
+test('the fixture provider catalog requires both explicit test switches', async (t) => {
+    const discovered = { fixture: { name: 'Discovered catalog' } };
+    const discovery = t.mock.method(ModelsDevGateway.prototype, 'fetchProviders', async () => discovered);
+
+    for (const mockModel of [false, true]) {
+        for (const testProviderCatalogEnabled of [false, true]) {
+            const { gateways } = createBuiltinGateways({
+                reasoningOverride: assert.fail,
+                mockModel,
+                testProviderCatalogEnabled,
+            });
+            const gateway = gateways.find(({ id }) => id === 'models.dev');
+            const previousCalls = discovery.mock.callCount();
+
+            assert.ok(gateway);
+            const catalog = await gateway.fetchProviders();
+
+            if (mockModel && testProviderCatalogEnabled) {
+                assert.deepEqual(Object.keys(catalog), ['openai']);
+                assert.deepEqual(catalog.openai.models, ['gpt-5.1']);
+                assert.equal(discovery.mock.callCount(), previousCalls);
+            } else {
+                assert.deepEqual(catalog, discovered);
+                assert.equal(discovery.mock.callCount(), previousCalls + 1);
+            }
+        }
+    }
 });
 
 test('Mergery session state does not cross runtime instances, and releases completed sessions', () => {
