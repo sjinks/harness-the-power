@@ -539,6 +539,35 @@ describe('agent-scoped hooks', () => {
         assert.deepEqual(parseAgentHooks({ hooks: {} }, agent), { hooks: [], issues: [] });
     });
 
+    it('fingerprints inline hook behavior, not unrelated settings or formatting', () => {
+        const home = tempDir('htp-test-hookhome-');
+        const root = tempDir('htp-test-hookws-');
+        const copilotHome = join(home, '.copilot');
+        const settings = 'settings.json';
+        const snapshot = () => discoverCustomizations({ workspaceRoot: root, copilotHome, home }).fingerprint;
+        const before = snapshot();
+        write(copilotHome, settings, { allowTemporaryDirectoryAccess: true });
+        assert.equal(snapshot(), before, 'an unrelated settings file must not change the hook fingerprint');
+        const hooks = { preToolUse: [{ command: 'echo before', matcher: 'bash' }] };
+        write(copilotHome, settings, { allowTemporaryDirectoryAccess: true, hooks });
+        const enabled = snapshot();
+        assert.notEqual(enabled, before, 'adding a real hook must change the fingerprint');
+        write(copilotHome, settings, JSON.stringify({ allowTemporaryDirectoryAccess: false, hooks }, null, 4));
+        assert.equal(snapshot(), enabled, 'an unrelated rewrite must not invalidate existing hooks');
+        write(copilotHome, settings, { hooks: { preToolUse: [{ command: 'echo after', matcher: 'bash' }] } });
+        const changed = snapshot();
+        assert.notEqual(changed, enabled, 'changing a hook command must change the fingerprint');
+        write(copilotHome, settings, { hooks: { preToolUse: [{ command: 'echo after', matcher: 'read' }] } });
+        const matcherChanged = snapshot();
+        assert.notEqual(matcherChanged, changed, 'changing a matcher must change the fingerprint');
+        write(copilotHome, settings, { hooks, disableAllHooks: true });
+        assert.notEqual(snapshot(), enabled, 'disabling hooks must change the fingerprint');
+        write(copilotHome, settings, { hooks: { notAnEvent: [{ command: 'echo bad' }] } });
+        assert.notEqual(snapshot(), before, 'invalid hook diagnostics must change the fingerprint');
+        write(copilotHome, settings, { allowTemporaryDirectoryAccess: true });
+        assert.equal(snapshot(), before, 'removing hooks and diagnostics returns to the original fingerprint');
+    });
+
     it('is part of what a workspace snapshot reads, as are the hook files', () => {
         const home = tempDir('htp-test-hookhome-');
         const root = tempDir('htp-test-hookws-');

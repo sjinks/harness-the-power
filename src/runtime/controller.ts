@@ -86,6 +86,7 @@ import { SUBAGENT_USAGE, addModelUsage, subagentUsage } from './token-usage.js';
 import { firstNonEmpty } from './util.js';
 import { WorkspaceFilesystem } from './workspace-filesystem.js';
 import { CHAT_SANDBOX_SETTING, createDockerSandbox } from './docker-sandboxes.js';
+import { DockerScratchFilesystem } from './docker-scratch/filesystem.js';
 import { DOCKER_WORKSPACE_DIRECTORY, type DockerSandboxProfile } from '../shared/docker-sandboxes.js';
 import {
     CODE_MODE_TOOLS,
@@ -191,6 +192,7 @@ export interface ControllerInputs {
     >;
     executionSettings?: () => ExecutionSettings;
     externalFolders: (includeTemporaryDirectory?: boolean) => readonly ExternalFolderGrant[];
+    dockerScratchAccess?: () => boolean;
     customizations: CustomizationSnapshot;
     mcpTools: ToolsInput;
     mcpSkillServers?: () => McpSkillServer[];
@@ -514,6 +516,10 @@ function createLspDiagnosticsTool(workspacePath: string) {
                         throw new Error('No filesystem is configured for this workspace.');
                     }
 
+                    if (filesystem instanceof WorkspaceFilesystem && filesystem.isContainerOnlyPath(path)) {
+                        throw new Error('Language servers are unavailable for container-only Docker scratch files.');
+                    }
+
                     const content = await filesystem.readFile(path);
                     const text = typeof content === 'string' ? content : content.toString('utf8');
                     const absolutePath = filesystem.resolveAbsolutePath?.(path) ?? resolve(workspacePath, path);
@@ -745,9 +751,16 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     let hookWorkspace: HookWorkspace | undefined;
     let chatWorkspace: HookWorkspace | undefined;
     const chatSandboxes = new Map<string, LocalSandbox | ReturnType<typeof createDockerSandbox>>();
+    const dockerFilesystems = new WeakMap<ReturnType<typeof createDockerSandbox>, WorkspaceFilesystem>();
+    const releasedDockerSandboxes = new WeakSet<ReturnType<typeof createDockerSandbox>>();
     const releaseChatSandbox = async (threadId: string): Promise<void> => {
         const sandbox = chatSandboxes.get(threadId);
         chatSandboxes.delete(threadId);
+
+        if (sandbox?.provider === 'docker') {
+            releasedDockerSandboxes.add(sandbox);
+            dockerFilesystems.get(sandbox)?.revokeDockerScratch();
+        }
 
         if (sandbox && sandbox.status !== 'pending') {
             await sandbox._destroy().catch(() => inputs.log.warn('Could not remove chat sandbox', { threadId }));
@@ -785,7 +798,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 timeout: 600_000,
             });
         const defaultSandbox = inputs.dockerSandbox
-            ? createDockerSandbox(workspacePath, inputs.dockerSandbox)
+            ? createDockerSandbox(workspacePath, inputs.dockerSandbox, inputs.dockerScratchAccess?.())
             : local();
         const workspaceConfig = {
             id: `ws:${inputs.controllerId}`,
@@ -801,13 +814,29 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         };
 
         const localFilesystem = new WorkspaceFilesystem(workspacePath, inputs.externalFolders);
-        const dockerFilesystem = new WorkspaceFilesystem(
-            workspacePath,
-            () => inputs.externalFolders(false),
-            DOCKER_WORKSPACE_DIRECTORY,
-        );
-        const filesystemFor = (sandbox: LocalSandbox | ReturnType<typeof createDockerSandbox>) =>
-            sandbox.provider === 'docker' ? dockerFilesystem : localFilesystem;
+        const filesystemFor = (sandbox: LocalSandbox | ReturnType<typeof createDockerSandbox>) => {
+            if (sandbox.provider !== 'docker') {
+                return localFilesystem;
+            }
+
+            let filesystem = dockerFilesystems.get(sandbox);
+
+            if (!filesystem) {
+                filesystem = new WorkspaceFilesystem(
+                    workspacePath,
+                    () => inputs.externalFolders(false),
+                    DOCKER_WORKSPACE_DIRECTORY,
+                    new DockerScratchFilesystem(
+                        sandbox,
+                        sandbox.scratchProvisioned,
+                        () => !releasedDockerSandboxes.has(sandbox) && inputs.dockerScratchAccess?.() === true,
+                    ),
+                );
+                dockerFilesystems.set(sandbox, filesystem);
+            }
+
+            return filesystem;
+        };
 
         // Skills belong to the host project, not a chat's selected command sandbox.
         const skillSource = new WorkspaceFilesystem(workspacePath, () => inputs.externalFolders(false));
@@ -865,7 +894,10 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                     throw new Error('This chat’s Docker profile is unavailable. Choose an available sandbox.');
                 }
 
-                const sandbox = profile ? createDockerSandbox(workspacePath, profile) : local();
+                const sandbox = profile
+                    ? createDockerSandbox(workspacePath, profile, inputs.dockerScratchAccess?.())
+                    : local();
+
                 chatSandboxes.set(threadId, sandbox);
 
                 return sandbox;
@@ -1267,12 +1299,16 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 guidance.push(LSP_DIAGNOSTICS_GUIDANCE);
             }
 
-            const docker = (await sandboxFor?.(requestContext))?.provider === 'docker';
+            const activeSandbox = await sandboxFor?.(requestContext);
+            const docker = activeSandbox?.provider === 'docker';
             const folders = inputs.externalFolders(!docker);
 
             if (docker) {
                 guidance.push(
-                    '- Docker /tmp belongs to the container and is not available through host file tools. Use execute_command inside the sandbox, or save scratch files in /workspace and use workspace-relative paths with file tools.',
+                    '- Docker /tmp remains command-only. Use /workspace for project files, or the dedicated container-owned /htp-scratch for temporary files.',
+                    activeSandbox.scratchProvisioned && inputs.dockerScratchAccess?.()
+                        ? '- Docker scratch file tools are enabled for /htp-scratch (Linux Node 22+ required). It is shared with this sandbox’s commands; inspect TMPDIR before using it. LSP does not support container-only scratch files.'
+                        : '- Docker scratch file tools are disabled or unavailable; use sandbox commands or workspace-relative paths.',
                 );
             }
 

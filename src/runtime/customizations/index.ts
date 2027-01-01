@@ -31,7 +31,7 @@ export interface CustomizationSnapshot {
     hooks: HookSet;
     /** Hooks the custom agents declare in their front matter, by agent id. */
     agentHooks: Map<string, HookConfig[]>;
-    /** Changes whenever a customization file is added, removed or edited. */
+    /** Changes when discovered customizations or their watched file metadata change. */
     fingerprint: string;
 }
 
@@ -96,11 +96,26 @@ export function discoverCustomizations(sources: CustomizationSources): Customiza
         ...instructions.files.map((file) => file.path),
         ...skills.map((skill) => join(skill.path, 'SKILL.md')),
         ...agents.map((agent) => agent.path),
-        ...hooks.files,
         ...hooks.dirs,
         ...routers.files,
         ...routers.dirs,
     ]);
+    // Inline hook settings also contain unrelated preferences. Fingerprint the
+    // parsed hooks and diagnostics rather than the containing files' metadata:
+    // a settings rewrite must not dispose an otherwise unchanged sandbox.
+    // Preserve execution order and matcherText (RegExp itself is not JSON).
+    const hookFingerprint = createHash('sha256')
+        .update(
+            JSON.stringify([
+                hooks.always,
+                hooks.workspace,
+                hooks.disabled,
+                hooks.allDisabled,
+                hooks.errors,
+                hooks.dropped,
+            ]),
+        )
+        .digest('hex');
     const preferences = [
         ...instructions.files,
         ...skills,
@@ -122,6 +137,7 @@ export function discoverCustomizations(sources: CustomizationSources): Customiza
         fingerprint: JSON.stringify([
             fingerprint,
             preferences,
+            hookFingerprint,
             createHash('sha256').update(JSON.stringify(personalities)).digest('hex'),
         ]),
     };

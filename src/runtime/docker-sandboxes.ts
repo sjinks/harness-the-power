@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, posix } from 'node:path';
-import { DockerSandbox } from '@mastra/docker';
+import { DockerSandbox, type DockerSandboxOptions } from '@mastra/docker';
 import { z } from 'zod';
+import { SCRATCH_ROOT } from './docker-scratch/helper.js';
 import { DOCKER_WORKSPACE_DIRECTORY, type DockerSandboxProfile } from '../shared/docker-sandboxes.js';
 
 export const CHAT_SANDBOX_SETTING = 'htpSandboxProfileId';
@@ -69,23 +70,53 @@ export const dockerSandboxSettingsSchema = z
         }
     });
 
-export function createDockerSandbox(workspacePath: string, profile: DockerSandboxProfile): DockerSandbox {
-    const sandbox = new DockerSandbox({
-        id: `htp-${randomUUID()}`,
-        image: profile.image,
-        workingDirectory: DOCKER_WORKSPACE_DIRECTORY,
-        mounts: [
-            { type: 'bind', source: workspacePath, target: DOCKER_WORKSPACE_DIRECTORY },
-            ...profile.mounts.map((mount) => ({ type: 'bind' as const, ...mount })),
-        ],
-        env: profile.env,
-        memory: profile.memoryMiB === undefined ? undefined : profile.memoryMiB * 1024 ** 2,
-        cpuPeriod: profile.cpus === undefined ? undefined : 100_000,
-        cpuQuota: profile.cpus === undefined ? undefined : Math.round(profile.cpus * 100_000),
-        pidsLimit: profile.pidsLimit,
-        securityOpt: ['no-new-privileges:true'],
-        timeout: 600_000,
-    });
+function conflictsWithScratch(target: string): boolean {
+    const path = posix.normalize(target);
+
+    return [SCRATCH_ROOT, '/proc'].some(
+        (reserved) =>
+            path === reserved || path.startsWith(`${reserved}/`) || reserved.startsWith(`${path}/`) || path === '/',
+    );
+}
+
+export class HarnessDockerSandbox extends DockerSandbox {
+    public constructor(
+        options: DockerSandboxOptions,
+        public readonly scratchProvisioned: boolean,
+    ) {
+        super(options);
+    }
+}
+
+export function createDockerSandbox(
+    workspacePath: string,
+    profile: DockerSandboxProfile,
+    defaultScratchTemp = false,
+): HarnessDockerSandbox {
+    // Existing custom mounts remain valid, but a conflict means scratch cannot
+    // be safely provisioned. Never replace /tmp or an explicit profile mount.
+    const scratch = !profile.mounts.some(({ target }) => conflictsWithScratch(target));
+    const sandbox = new HarnessDockerSandbox(
+        {
+            id: `htp-${randomUUID()}`,
+            image: profile.image,
+            workingDirectory: DOCKER_WORKSPACE_DIRECTORY,
+            mounts: [
+                { type: 'bind', source: workspacePath, target: DOCKER_WORKSPACE_DIRECTORY },
+                ...profile.mounts.map((mount) => ({ type: 'bind' as const, ...mount })),
+            ],
+            env: scratch && defaultScratchTemp ? { TMPDIR: SCRATCH_ROOT, ...profile.env } : profile.env,
+            tmpfs: scratch ? { [SCRATCH_ROOT]: 'rw,nosuid,nodev,noexec,size=64m,mode=1777' } : undefined,
+            capDrop: scratch ? ['SYS_ADMIN'] : undefined,
+            memory: profile.memoryMiB === undefined ? undefined : profile.memoryMiB * 1024 ** 2,
+            cpuPeriod: profile.cpus === undefined ? undefined : 100_000,
+            cpuQuota: profile.cpus === undefined ? undefined : Math.round(profile.cpus * 100_000),
+            pidsLimit: profile.pidsLimit,
+            securityOpt: ['no-new-privileges:true'],
+            timeout: 600_000,
+        },
+        scratch,
+    );
     const spawn = sandbox.processes.spawn.bind(sandbox.processes);
     sandbox.processes.spawn = (command, options) =>
         spawn(command, {

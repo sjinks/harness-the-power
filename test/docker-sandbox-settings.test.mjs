@@ -1,12 +1,18 @@
 import './helpers/offline-sdk.mjs';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { createWorkspaceTools } from '@mastra/core/workspace';
+import { createWorkspaceTools, Workspace } from '@mastra/core/workspace';
 import { DockerSandbox } from '@mastra/docker';
+import { createDockerSandbox } from '../dist/runtime/docker-sandboxes.js';
+import { DockerScratchFilesystem } from '../dist/runtime/docker-scratch/filesystem.js';
+import { WorkspaceFilesystem } from '../dist/runtime/workspace-filesystem.js';
+import { workspaceToolsConfig } from '../dist/runtime/tools.js';
 import { startRuntime } from '../dist/runtime/runtime.js';
 import { SettingsStore } from '../dist/runtime/settings.js';
 import { WorkspaceManager } from '../dist/runtime/workspaces.js';
@@ -157,11 +163,25 @@ test('scratch grants follow the selected sandbox without using the host temp dir
     );
     const workspace = await workspaces.open(workspacePath, { trusted: true });
     const defaultChat = await workspaces.createSession({ workspacePath, modelId: 'mock/scripted' });
+    const initialGeneration = workspace.generation;
+    const initialSandboxId = workspace.built.workspace.sandbox.id;
+    // The fixture uses one directory as COPILOT_HOME and the Harness data
+    // directory. An unrelated app settings rewrite must not trigger controller
+    // reconstruction when another chat is opened.
+    settings.update({ allowTemporaryDirectoryAccess: false });
+    await workspaces.createSession({ workspacePath, modelId: 'mock/scripted', sandboxProfileId: profile.id });
+    assert.equal(workspace.generation, initialGeneration, 'revocation must not rebuild the workspace controller');
+    assert.equal(workspace.built.workspace.sandbox.id, initialSandboxId);
+    settings.update({ allowTemporaryDirectoryAccess: true }, await realpath(tmpdir()));
     const localChat = await workspaces.createSession({
         workspacePath,
         modelId: 'mock/scripted',
         sandboxProfileId: null,
     });
+
+    assert.equal(workspace.generation, initialGeneration, 'renewing access must not rebuild the workspace controller');
+    assert.equal(workspace.built.workspace.sandbox.id, initialSandboxId);
+
     const resolveTools = async (threadId) => {
         const session = await WorkspaceManager.resume(workspace, threadId);
         const requestContext = await session.machinery.buildRequestContext();
@@ -499,5 +519,268 @@ test(
         await runtime.shutdown();
         await assert.rejects(workspaceContainer.inspect(), { statusCode: 404 });
         await assert.rejects(overrideContainer.inspect(), { statusCode: 404 });
+    },
+);
+
+test(
+    'Docker scratch file tools and commands share the selected container, obey revocation and reject unsafe files',
+    {
+        skip: process.env.HTP_TEST_DOCKER !== '1' && 'Requires local Docker and node:24-bookworm-slim',
+        timeout: 120_000,
+    },
+    async (t) => {
+        const { directory, workspacePath, profile } = await fixture(t);
+        const configured = { ...profile, memoryMiB: 256, pidsLimit: 64 };
+        const hostScratch = join(directory, 'host-marker.txt');
+        const projectMarker = join(workspacePath, 'src', 'marker.txt');
+        await writeFile(hostScratch, 'host marker');
+        await writeFile(projectMarker, 'project marker');
+        const env = {
+            HOME: directory,
+            COPILOT_HOME: directory,
+            HTP_MOCK_MODEL: '1',
+            OLLAMA_HOST: 'http://127.0.0.1:1',
+        };
+        const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+        Object.assign(process.env, env);
+        const unexpectedFetch = [];
+        t.mock.method(
+            globalThis,
+            'fetch',
+            guardFetch(fetch, (message) => unexpectedFetch.push(message)),
+        );
+        let runtime;
+        t.after(async () => {
+            try {
+                await runtime?.shutdown();
+            } finally {
+                for (const [key, value] of Object.entries(previous)) {
+                    if (value === undefined) delete process.env[key];
+                    else process.env[key] = value;
+                }
+            }
+
+            assert.deepEqual(unexpectedFetch, []);
+        });
+        runtime = await startRuntime({
+            token: 'docker-native-scratch-fixture',
+            testProviderCatalogEnabled: true,
+            rendererOrigin: 'http://localhost',
+            dataDir: directory,
+            appRoot: directory,
+        });
+        const { settings, workspaces } = runtime.services;
+        const hostTemp = await realpath(tmpdir());
+        settings.update(
+            {
+                dockerSandboxes: { profiles: [configured], assignments: [{ workspacePath, profileId: configured.id }] },
+                allowTemporaryDirectoryAccess: true,
+            },
+            hostTemp,
+        );
+        const workspace = await workspaces.open(workspacePath, { trusted: true });
+        const inherited = await workspaces.createSession({ workspacePath, modelId: 'mock/scripted' });
+        const inheritedSandboxId = workspace.built.workspace.sandbox.id;
+        let phase = 'command creates scratch file';
+        const execute = async (threadId, name, input) => {
+            const session = await WorkspaceManager.resume(workspace, threadId);
+            const requestContext = await session.machinery.buildRequestContext();
+            const toolWorkspace = session.getWorkspace();
+            const tools = await createWorkspaceTools(toolWorkspace, { requestContext });
+            const sandbox = await toolWorkspace.resolveSandbox({ requestContext });
+
+            if (threadId === inherited.id) {
+                assert.equal(sandbox.id, inheritedSandboxId, `${phase}: inherited sandbox identity changed`);
+            }
+
+            try {
+                return await tools[name].execute(input, { requestContext, workspace: toolWorkspace });
+            } catch (error) {
+                // The CI dot reporter omits the async caller below helper errors.
+                // Preserve the error type/code for expected denial assertions.
+                if (error instanceof Error) {
+                    error.message = `${phase} / ${name} (sandbox ${sandbox.id}): ${error.message}`;
+                }
+
+                throw error;
+            }
+        };
+        const scratch = '/htp-scratch';
+        const file = `${scratch}/notes.txt`;
+        const command = (text) => execute(inherited.id, 'execute_command', { command: text });
+        const call = (name, input) => execute(inherited.id, name, input);
+
+        assert.equal((await command('printenv TMPDIR')).trim(), scratch);
+        assert.equal(
+            (await command('printf "command marker" > "$TMPDIR/notes.txt" && cat "$TMPDIR/notes.txt"')).trim(),
+            'command marker',
+            'shell creates and reads the file in its selected container',
+        );
+        phase = 'native view of command-created file';
+        assert.match(await call('view', { path: file }), /command marker/u);
+        phase = 'native write and edit';
+        const receipt = await call('write_file', { path: file, content: 'native marker' });
+        assert.equal(receipt, `Wrote 13 bytes to ${file}`);
+        assert.equal((await command('cat "$TMPDIR/notes.txt"')).trim(), 'native marker');
+        await command('chmod 664 "$TMPDIR/notes.txt"');
+        await call('edit_file', { path: file, old_string: 'native marker', new_string: 'edited marker' });
+        assert.equal((await command('stat -c %a "$TMPDIR/notes.txt"')).trim(), '664');
+        assert.equal((await command('cat "$TMPDIR/notes.txt"')).trim(), 'edited marker');
+        assert.match(await call('find_files', { path: scratch }), /notes\.txt/u);
+        assert.match(await call('search_content', { path: scratch, pattern: 'edited' }), /edited marker/u);
+        assert.match(await call('file_info', { path: file }), /Type: file/u);
+        phase = 'native directory creation and removal';
+        await call('mkdir', { path: `${scratch}/sub`, recursive: true });
+        await call('write_file', { path: `${scratch}/sub/temporary`, content: 'temporary' });
+        await call('delete_path', { path: `${scratch}/sub`, recursive: true });
+        await assert.rejects(call('view', { path: `${scratch}/sub/temporary` }), { name: 'FileNotFoundError' });
+        phase = 'literal tmp and namespace boundary';
+        await command('printf "literal tmp marker" > /tmp/htp-literal-marker');
+        const containerTemp = '/tmp';
+        const literalTmp = `${containerTemp}/htp-literal-marker`;
+        await assert.rejects(call('view', { path: literalTmp }), /Docker \/tmp/u);
+        await assert.rejects(call('view', { path: hostScratch }), { name: 'PermissionError' });
+        await assert.rejects(call('view', { path: `${scratch}/../workspace/src/marker.txt` }), /canonical path/u);
+
+        phase = 'unsafe entry rejection';
+        assert.equal(
+            (
+                await command(
+                    'ln -s /workspace/src/marker.txt "$TMPDIR/link" && mkdir "$TMPDIR/dir" && ln -s /workspace "$TMPDIR/dir/linked" && mkfifo "$TMPDIR/fifo" && ln "$TMPDIR/notes.txt" "$TMPDIR/hardlink" && printf created',
+                )
+            ).trim(),
+            'created',
+        );
+
+        for (const path of [
+            `${scratch}/link`,
+            `${scratch}/dir/linked/src/marker.txt`,
+            `${scratch}/fifo`,
+            `${scratch}/hardlink`,
+        ]) {
+            await assert.rejects(call('view', { path }), { name: 'PermissionError' });
+            await assert.rejects(call('write_file', { path, content: 'unsafe' }), { name: 'PermissionError' });
+            await assert.rejects(call('delete_path', { path }), { name: 'PermissionError' });
+        }
+
+        assert.equal(await readFile(projectMarker, 'utf8'), 'project marker');
+        assert.equal(await readFile(hostScratch, 'utf8'), 'host marker');
+        phase = 'cleanup of unsafe entries';
+        assert.equal(
+            (
+                await command(
+                    'rm -f "$TMPDIR/link" "$TMPDIR/dir/linked" "$TMPDIR/fifo" "$TMPDIR/hardlink" && cat "$TMPDIR/notes.txt"',
+                )
+            ).trim(),
+            'edited marker',
+        );
+        const { HostConfig } = await workspace.built.workspace.sandbox.container.inspect();
+        assert.match(HostConfig.Tmpfs[scratch], /nodev/u);
+
+        phase = 'live revoke';
+        settings.update({ allowTemporaryDirectoryAccess: false });
+        await assert.rejects(call('view', { path: file }), /enable temporary directory access/u);
+        assert.equal((await command('cat "$TMPDIR/notes.txt"')).trim(), 'edited marker');
+        phase = 'disabled-at-creation sandbox';
+        const disabledAtCreation = await workspaces.createSession({
+            workspacePath,
+            modelId: 'mock/scripted',
+            sandboxProfileId: configured.id,
+        });
+        const disabledCommand = (text) => execute(disabledAtCreation.id, 'execute_command', { command: text });
+        const existingTemp = (await disabledCommand('printf "TMPDIR=%s" "${TMPDIR-}"')).trim();
+        assert.notEqual(existingTemp, `TMPDIR=${scratch}`);
+        await assert.rejects(
+            execute(disabledAtCreation.id, 'view', { path: file }),
+            /enable temporary directory access/u,
+        );
+        phase = 'enable while disabled-at-creation sandbox is running';
+        settings.update({ allowTemporaryDirectoryAccess: true }, hostTemp);
+        assert.equal((await disabledCommand('printf "TMPDIR=%s" "${TMPDIR-}"')).trim(), existingTemp);
+        await execute(disabledAtCreation.id, 'write_file', { path: file, content: 'enabled later' });
+        assert.equal((await disabledCommand('cat /htp-scratch/notes.txt')).trim(), 'enabled later');
+        phase = 'inherited scratch survives second sandbox and live grant';
+        assert.equal((await command('cat "$TMPDIR/notes.txt"')).trim(), 'edited marker');
+        assert.match(await call('view', { path: file }), /edited marker/u);
+
+        phase = 'new explicit sandbox isolation';
+        const explicit = await workspaces.createSession({
+            workspacePath,
+            modelId: 'mock/scripted',
+            sandboxProfileId: configured.id,
+        });
+
+        await assert.rejects(execute(explicit.id, 'view', { path: file }), { name: 'FileNotFoundError' });
+        await execute(explicit.id, 'write_file', { path: file, content: 'separate container marker' });
+        phase = 'explicit scratch does not alter inherited scratch';
+        assert.equal((await command('cat "$TMPDIR/notes.txt"')).trim(), 'edited marker');
+        assert.match(await call('view', { path: file }), /edited marker/u);
+        const explicitSession = await WorkspaceManager.resume(workspace, explicit.id);
+        const explicitContext = await explicitSession.machinery.buildRequestContext();
+        const explicitSandbox = await explicitSession
+            .getWorkspace()
+            .resolveSandbox({ requestContext: explicitContext });
+        const oldContainer = explicitSandbox.container;
+        phase = 'explicit scratch destroyed on local switch';
+        await workspaces.setChatSandbox(workspace, explicit.id, null);
+        await assert.rejects(oldContainer.inspect(), { statusCode: 404 });
+        assert.match(await execute(explicit.id, 'view', { path: hostScratch }), /host marker/u);
+        phase = 'fresh explicit sandbox after local switch';
+        await workspaces.setChatSandbox(workspace, explicit.id, configured.id);
+        await assert.rejects(execute(explicit.id, 'view', { path: file }), { name: 'FileNotFoundError' });
+    },
+);
+
+test(
+    'Docker scratch works in a non-root Node image and preserves a custom TMPDIR',
+    {
+        skip: process.env.HTP_TEST_DOCKER !== '1' && 'Requires local Docker and node:24-bookworm-slim',
+        timeout: 180_000,
+    },
+    async (t) => {
+        const { workspacePath, profile } = await fixture(t);
+        const image = `htp-scratch-nonroot-${randomUUID()}`;
+        // eslint-disable-next-line sonarjs/no-os-command-from-path
+        const built = spawnSync('docker', ['build', '--pull=false', '-t', image, '-'], {
+            input: 'FROM node:24-bookworm-slim\nUSER node\n',
+            encoding: 'utf8',
+            timeout: 120_000,
+        });
+
+        assert.equal(built.status, 0, built.stderr);
+        const sandbox = createDockerSandbox(workspacePath, {
+            ...profile,
+            image,
+            memoryMiB: 256,
+            env: { TMPDIR: '/tmp' },
+        });
+
+        t.after(async () => {
+            try {
+                await sandbox._destroy();
+            } finally {
+                // eslint-disable-next-line sonarjs/no-os-command-from-path
+                spawnSync('docker', ['image', 'rm', '-f', image], { encoding: 'utf8', timeout: 30_000 });
+            }
+        });
+        const filesystem = new WorkspaceFilesystem(
+            workspacePath,
+            () => [],
+            '/workspace',
+            new DockerScratchFilesystem(sandbox, sandbox.scratchProvisioned, () => true),
+        );
+        const workspace = new Workspace({ filesystem, sandbox, tools: workspaceToolsConfig() });
+        const tools = await createWorkspaceTools(workspace);
+        const context = { workspace };
+        const command = async (text) => (await tools.execute_command.execute({ command: text }, context)).trim();
+        assert.notEqual(await command('id -u'), '0');
+        assert.equal(await command('printenv TMPDIR'), '/tmp');
+        assert.equal(
+            await tools.write_file.execute({ path: '/htp-scratch/user.txt', content: 'non-root marker' }, context),
+            'Wrote 15 bytes to /htp-scratch/user.txt',
+        );
+        assert.equal(await command('cat /htp-scratch/user.txt'), 'non-root marker');
+        await command('printf "command-side marker" > /htp-scratch/user.txt');
+        assert.match(await tools.view.execute({ path: '/htp-scratch/user.txt' }, context), /command-side marker/u);
     },
 );

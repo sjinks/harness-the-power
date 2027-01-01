@@ -1087,6 +1087,7 @@ export class WorkspaceManager {
             systemPrompt: () => this.#options.settings.get().systemPrompt,
             systemPromptSettings: () => this.#options.settings.get(),
             executionSettings: () => this.#options.settings.get(),
+            dockerScratchAccess: () => this.#options.settings.get().allowTemporaryDirectoryAccess === true,
             externalFolders: (includeTemporaryDirectory) =>
                 this.#options.settings.externalFoldersFor(workspace.path, includeTemporaryDirectory),
             customizations: workspace.customizations,
