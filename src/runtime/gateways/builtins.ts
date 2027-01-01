@@ -1,10 +1,11 @@
-import type { ProviderConfig } from '@mastra/core/llm';
+import type { MastraModelGatewayInterface, ProviderConfig } from '@mastra/core/llm';
 import type { ChatGptAccess } from '../../shared/chatgpt.js';
 import { OllamaGateway } from '../models.js';
 import { ScriptedMockGateway } from '../mock-model.js';
 import { ChatGptGateway } from './chatgpt.js';
 import { ProviderApiKeyGateway } from './provider-api-keys.js';
-import { VireonixGateway } from './vireonix.js';
+import { type BuiltinPlugin, type BuiltinPluginId, collectModelGateways } from '../plugins/registry.js';
+import { createVireonixPlugin } from '../plugins/vireonix.js';
 
 interface GatewayOptions {
     chatGptAccess?: () => Promise<ChatGptAccess | undefined>;
@@ -12,6 +13,10 @@ interface GatewayOptions {
     reasoningOverride: (id: string) => string[] | undefined;
     mockModel: boolean;
     testProviderCatalogEnabled: boolean;
+}
+
+function gatewayPlugin(id: BuiltinPluginId, gateway: MastraModelGatewayInterface): BuiltinPlugin {
+    return { id, modelGateways: [gateway] };
 }
 
 /** Built-in model adapters are selected once, without discovery or credential access. */
@@ -46,13 +51,16 @@ export function createBuiltinGateways({
           }
         : undefined;
     // The scripted model exists for deterministic tests and demos; it is never registered otherwise.
-    const gateways = [
-        ollama,
-        ...(testProviderCatalogEnabled ? [] : [new VireonixGateway()]),
-        new ProviderApiKeyGateway(providerApiKey ?? (() => undefined), testProviderCatalog),
-        ...(chatGpt ? [chatGpt] : []),
-        ...(mockModel ? [new ScriptedMockGateway()] : []),
+    const plugins = [
+        gatewayPlugin('htp.ollama', ollama),
+        ...(testProviderCatalogEnabled ? [] : [createVireonixPlugin()]),
+        gatewayPlugin(
+            'htp.models-dev',
+            new ProviderApiKeyGateway(providerApiKey ?? (() => undefined), testProviderCatalog),
+        ),
+        ...(chatGpt ? [gatewayPlugin('htp.chatgpt', chatGpt)] : []),
+        ...(mockModel ? [gatewayPlugin('htp.mock', new ScriptedMockGateway())] : []),
     ];
 
-    return { ollama, chatGpt, gateways };
+    return { ollama, chatGpt, gateways: collectModelGateways(plugins) };
 }

@@ -50,10 +50,11 @@ test('provider keys are stored through secure storage and restored without retur
 
 test('saved API keys use the published endpoint and removal restores dotenv routing', async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'htp-provider-requests-'));
-    const names = ['COPILOT_HOME', 'OPENAI_API_KEY', 'OPENAI_BASE_URL'];
+    const names = ['COPILOT_HOME', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OLLAMA_HOST', 'MASTRA_GATEWAY_API_KEY'];
     const original = names.map((name) => process.env[name]);
     let runtime;
     let session;
+    const unexpected = [];
     t.after(async () => {
         await runtime?.services.workspaces
             .quick()
@@ -68,10 +69,16 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
                 process.env[name] = original[index];
             }
         }
+
+        // Discovery can catch fetch errors; fail on any attempted unexpected request after teardown as well.
+        assert.deepEqual(unexpected, [], 'Unexpected provider fixture requests');
     });
     process.env.COPILOT_HOME = dir;
+    process.env.OLLAMA_HOST = 'http://127.0.0.1:1';
     delete process.env.OPENAI_API_KEY;
     delete process.env.OPENAI_BASE_URL;
+    // A credential enables the SDK's default Mastra gateway, including v2 model discovery.
+    delete process.env.MASTRA_GATEWAY_API_KEY;
     await writeFile(
         join(dir, '.env'),
         'OPENAI_API_KEY=fixture-dotenv\nOPENAI_BASE_URL=https://proxy.example.test/v1\n',
@@ -83,8 +90,12 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
     t.mock.method(globalThis, 'fetch', async (url, init) => {
         const target = new URL(typeof url === 'string' || url instanceof URL ? url : url.url);
 
-        if (target.hostname === '127.0.0.1') {
-            return fetchLoopback(url, init);
+        if (target.origin === runtime?.url) {
+            return fetchLoopback(url, { ...init, redirect: 'error' });
+        }
+
+        if (target.href === 'http://127.0.0.1:1/api/tags') {
+            return Response.json({ models: [] });
         }
 
         if (target.href === 'https://models.dev/api.json') {
@@ -93,11 +104,18 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
             });
         }
 
-        if (target.hostname === 'api.netlify.com') {
+        if (target.href === 'https://vireonix.ai/v1/models') {
+            return Response.json({ object: 'list', data: [{ id: 'fixture-model', object: 'model' }] });
+        }
+
+        if (target.href === 'https://api.netlify.com/api/v1/ai-gateway/providers') {
             return Response.json({ providers: {} });
         }
 
-        if (target.pathname === '/v1/responses') {
+        if (
+            target.href === 'https://api.openai.com/v1/responses' ||
+            target.href === 'https://proxy.example.test/v1/responses'
+        ) {
             outbound.push({
                 prompt: JSON.stringify(JSON.parse(init.body).input?.at(-1)?.content),
                 url: target.href,
@@ -117,7 +135,10 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
             );
         }
 
-        return new Response(null, { status: 503 });
+        const destination = target.origin + target.pathname;
+        unexpected.push(destination);
+
+        throw new Error(`Unexpected provider fixture request: ${destination}`);
     });
     runtime = await startRuntime({
         token: 'fixture-token',
@@ -125,6 +146,7 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
         appRoot: dir,
         rendererOrigin: 'http://localhost',
         providerApiKey: (provider) => (provider === 'openai' ? saved : undefined),
+        testProviderCatalogEnabled: false,
     });
     const call = (route, body) =>
         fetch(`${runtime.url}/htp/${route}`, {
@@ -137,6 +159,12 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
     const model = models.find(({ id }) => id === 'openai/gpt-5');
     assert.ok(model?.hasApiKey);
     assert.equal(model.apiKeyProviderName, 'OpenAI');
+
+    // Exercise registration through the production composition and HTTP model picker.
+    const vireonix = models.find(({ id }) => id === 'vireonix/fixture-model');
+    assert.ok(vireonix?.hasApiKey);
+    assert.equal(vireonix.apiKeyEnvVar, undefined);
+    assert.equal(vireonix.apiKeyProviderName, undefined);
     assert.ok(!JSON.stringify(models).includes(saved));
     const created = await call('sessions', { modelId: model.id });
     assert.equal(created.status, 200);

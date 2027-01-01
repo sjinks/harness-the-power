@@ -3,7 +3,9 @@ import test from 'node:test';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import { ModelRouterLanguageModel } from '@mastra/core/llm';
-import { VireonixGateway, vireonixFetch } from '../dist/runtime/gateways/vireonix.js';
+import { vireonixFetch } from '../dist/runtime/gateways/vireonix.js';
+import { collectModelGateways } from '../dist/runtime/plugins/registry.js';
+import { createVireonixPlugin } from '../dist/runtime/plugins/vireonix.js';
 
 const { Headers, Response, TextEncoder, ReadableStream } = globalThis;
 
@@ -58,10 +60,14 @@ test('Vireonix uses gateway-owned auth for the SDK catalog and model resolution 
         );
     });
 
-    const gateway = new VireonixGateway();
+    const plugin = createVireonixPlugin();
+    const gateways = collectModelGateways([plugin]);
+    const [gateway] = gateways;
+    assert.equal(plugin.id, 'htp.vireonix');
+    assert.equal(gateway.id, 'vireonix');
     // The legacy SDK fallback cannot satisfy auth. The gateway hook must do so.
     const legacyAuth = t.mock.method(gateway, 'getApiKey', async () => '');
-    const another = new VireonixGateway();
+    const [another] = collectModelGateways([createVireonixPlugin()]);
     const agent = new Agent({
         id: 'fixture',
         name: 'Fixture',
@@ -74,7 +80,7 @@ test('Vireonix uses gateway-owned auth for the SDK catalog and model resolution 
         defaultModeId: 'ask',
         modes: [{ id: 'ask', name: 'Ask' }],
         includeDefaultGateways: false,
-        gateways: [gateway],
+        gateways,
     });
 
     t.after(async () => {
@@ -89,7 +95,7 @@ test('Vireonix uses gateway-owned auth for the SDK catalog and model resolution 
     assert.equal(process.env.VIREONIX_READY, undefined);
     assert.equal(entry?.apiKeyEnvVar, undefined, 'the UI must not show a synthetic environment variable');
 
-    const router = new ModelRouterLanguageModel('vireonix/fixture-model', [gateway]);
+    const router = new ModelRouterLanguageModel('vireonix/fixture-model', gateways);
     assert.equal(await router.resolveApiProviderId(), 'vireonix.chat');
     const { stream } = await router.doStream({
         prompt: [{ role: 'user', content: [{ type: 'text', text: 'Fixture prompt' }] }],
