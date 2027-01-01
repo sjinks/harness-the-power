@@ -40,7 +40,7 @@ const app = {
     loadModels() {},
     loadModelRouters() {},
     api: {
-        models(path) {
+        modes(path) {
             return new Promise((resolve) => fixture.requests.push({path: path ?? 'global', resolve}));
         },
     },
@@ -49,15 +49,17 @@ const modes = (id, name) => [
     { id: 'agent-router', name: 'Router only', kind: 'builtin' },
     { id, name, kind: 'custom-agent' },
 ];
-fixture.resolve = (index, id, name) => fixture.requests[index].resolve({modes: modes(id, name)});
+fixture.resolve = (index, id, name) => fixture.requests[index].resolve(modes(id, name));
 const workspaces = [
     { path: '/fixture/a', name: 'Project A', controllerId: 'a', trusted: true },
     { path: '/fixture/b', name: 'Project B', controllerId: 'b', trusted: true },
     { path: '/fixture/untrusted', name: 'Untrusted', controllerId: 'untrusted', trusted: false },
 ];
-createRoot(document.getElementById('root')).render(
-    React.createElement(MergerySettings, { app, workspaces, models: [], routers: [] }),
-);
+const root = createRoot(document.getElementById('root'));
+fixture.render = (targets = workspaces) =>
+    root.render(React.createElement(MergerySettings, { app, workspaces: targets, models: [], routers: [] }));
+fixture.workspaces = workspaces;
+fixture.render();
 `;
 
 async function run() {
@@ -151,10 +153,21 @@ async function run() {
         await wait(`${mode}.value === 'agent:only-b'`, 'saved custom selection restored');
         assert.equal(await evaluate(`${mode}.selectedOptions[0].textContent`), 'Only B');
 
+        // Same controller ID after reopening is not proof that the old catalog is fresh.
+        await evaluate("fixture.render(fixture.workspaces.filter(w => w.path !== '/fixture/b'))");
+        await wait(`${mode}.selectedOptions[0].textContent.includes('unavailable')`, 'closed target');
+        await evaluate('fixture.render()');
+        await wait('fixture.requests.length === 4', 'reopened workspace request');
+        assert.equal(await evaluate(`${mode}.value`), '');
+        assert.match(await evaluate(`${mode}.selectedOptions[0].textContent`), /Loading saved agent/);
+        await evaluate("fixture.resolve(3, 'agent:only-b', 'Updated B')");
+        await wait(`${mode}.value === 'agent:only-b'`, 'reopened updated agent');
+        assert.equal(await evaluate(`${mode}.selectedOptions[0].textContent`), 'Updated B');
+
         // A missing saved agent remains identifiable, but cannot silently save Ask.
         await evaluate("fixture.pairing = {...fixture.pairing, modeId: 'agent:removed'}");
-        await wait('fixture.requests.length === 4', 'removed-agent status revision');
-        await evaluate("fixture.resolve(3, 'agent:only-b', 'Only B')");
+        await wait('fixture.requests.length === 5', 'removed-agent status revision');
+        await evaluate("fixture.resolve(4, 'agent:only-b', 'Only B')");
         await wait(`${mode}.selectedOptions[0].textContent.includes('unavailable')`, 'unavailable saved agent');
         assert.match(await evaluate(`${mode}.selectedOptions[0].textContent`), /agent:removed/);
         await save();
@@ -164,15 +177,15 @@ async function run() {
 
         // Quick Chat and private Scratch use the global-only agent catalog.
         await select(workspace, '');
-        await wait('fixture.requests.length === 5', 'Quick Chat catalog');
-        assert.equal(await evaluate('fixture.requests[4].path'), 'global');
-        await evaluate("fixture.resolve(4, 'agent:global', 'Global agent')");
+        await wait('fixture.requests.length === 6', 'Quick Chat catalog');
+        assert.equal(await evaluate('fixture.requests[5].path'), 'global');
+        await evaluate("fixture.resolve(5, 'agent:global', 'Global agent')");
         await wait(`${mode}.querySelector('option[value="agent:global"]')`, 'global custom agent');
         assert.deepEqual(await evaluate(options), [...builtins, ['agent:global', 'Global agent']]);
         await select(workspace, 'mergery:scratch');
-        await wait('fixture.requests.length === 6', 'Scratch catalog');
-        assert.equal(await evaluate('fixture.requests[5].path'), 'global');
-        await evaluate("fixture.resolve(5, 'agent:global', 'Global agent')");
+        await wait('fixture.requests.length === 7', 'Scratch catalog');
+        assert.equal(await evaluate('fixture.requests[6].path'), 'global');
+        await evaluate("fixture.resolve(6, 'agent:global', 'Global agent')");
         await wait(`${mode}.querySelector('option[value="agent:global"]')`, 'Scratch global custom agent');
         assert.deepEqual(await evaluate(options), [...builtins, ['agent:global', 'Global agent']]);
         console.log('Mergery custom agents: workspace scope, stale response, saved and unavailable modes passed.');

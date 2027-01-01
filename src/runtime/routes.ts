@@ -438,6 +438,29 @@ export function createRoutes(getServices: () => RuntimeServices, connectorRoutes
             });
         }),
 
+        route('/htp/modes', 'GET', async (c, services) => {
+            const workspace = workspaceOf(services, c);
+
+            if (workspace.path && !workspace.trusted) {
+                throw new RouteError('Trust the selected workspace before selecting custom agents.', 403);
+            }
+
+            await services.workspaces.refresh(workspace);
+
+            if (workspace.path && services.workspaces.find(workspace.path) !== workspace) {
+                throw new RouteError('The selected workspace closed before loading the agent catalog.', 409);
+            }
+
+            if (workspace.path && !workspace.trusted) {
+                throw new RouteError('Trust the selected workspace before selecting custom agents.', 403);
+            }
+
+            if (workspace.stale) {
+                throw new RouteError('Finish active sessions before loading the updated agent catalog.', 409);
+            }
+
+            return c.json(modeInfos(workspace));
+        }),
         route('/htp/customizations', 'GET', async (c, services) => {
             const workspace = workspaceOf(services, c);
             await services.workspaces.refresh(workspace);

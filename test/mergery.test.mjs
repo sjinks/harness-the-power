@@ -1083,7 +1083,7 @@ test(
 
         await writeAgent(join(other, '.github', 'agents'), 'Other Reviewer', 'other-agent-marker');
         await writeAgent(join(untrusted, '.github', 'agents'), 'Project Reviewer', 'untrusted-agent-marker');
-        await writeAgent(join(copilotHome, 'agents'), 'Global Reviewer', 'global-agent-marker');
+        const globalAgent = await writeAgent(join(copilotHome, 'agents'), 'Global Reviewer', 'global-agent-marker');
 
         const runtime = await startRuntime({ env: { HOME: home, USERPROFILE: home, COPILOT_HOME: copilotHome } });
         t.after(async () => {
@@ -1100,7 +1100,7 @@ test(
             trusted: false,
         });
         const prompt =
-            '[mock:prompt] "project-agent-marker" "other-agent-marker" "global-agent-marker" "untrusted-agent-marker"';
+            '[mock:prompt] "project-agent-marker" "other-agent-marker" "global-agent-marker" "untrusted-agent-marker" "scratch-shadow-marker"';
 
         async function assignment(workspacePath, modeId, extra = {}) {
             const response = await fetch(runtime.baseUrl + '/htp/mergery/reply', {
@@ -1142,6 +1142,83 @@ test(
             assert.match(answer, /"project-agent-marker": absent/u);
             assert.match(answer, /"other-agent-marker": absent/u);
         }
+
+        // A trusted pairing-specific scratch directory can have its own
+        // local agents. They must never shadow a global selection in settings.
+        const scratchKey = 'a'.repeat(64);
+        const scratchPath = join(runtime.dataDir, 'mergery-scratch', scratchKey);
+        const scratchConversation = { scratchKey, conversationKey: 'c'.repeat(64) };
+        const originalScratch = await assignment(
+            MERGERY_SCRATCH_WORKSPACE,
+            'agent:global-reviewer',
+            scratchConversation,
+        );
+
+        assert.match(
+            originalScratch.events.find(({ type }) => type === 'done').text,
+            /"global-agent-marker": present/u,
+        );
+        const shadowFile = await writeAgent(
+            join(scratchPath, '.github', 'agents'),
+            'Global Reviewer',
+            'scratch-shadow-marker',
+        );
+        const untrustedScratch = await assignment(
+            MERGERY_SCRATCH_WORKSPACE,
+            'agent:global-reviewer',
+            scratchConversation,
+        );
+
+        assert.deepEqual(
+            untrustedScratch.events.map(({ type }) => type),
+            ['error'],
+            JSON.stringify(untrustedScratch.events),
+        );
+        assert.match(untrustedScratch.events[0].message, /Mergery agent mode is unavailable/u);
+        await runtime.call('POST', '/htp/workspaces/open', { path: scratchPath, trusted: true });
+        const shadowBefore = (await sessions()).map(({ id }) => id).sort();
+        const shadow = await assignment(MERGERY_SCRATCH_WORKSPACE, 'agent:global-reviewer', { scratchKey });
+        assert.deepEqual(
+            shadow.events.map(({ type }) => type),
+            ['error'],
+            JSON.stringify(shadow.events),
+        );
+        assert.match(shadow.events[0].message, /Mergery agent mode is unavailable/u);
+        assert.deepEqual((await sessions()).map(({ id }) => id).sort(), shadowBefore);
+
+        const shadowFollowup = await assignment(
+            MERGERY_SCRATCH_WORKSPACE,
+            'agent:global-reviewer',
+            scratchConversation,
+        );
+
+        assert.deepEqual(
+            shadowFollowup.events.map(({ type }) => type),
+            ['error'],
+        );
+        assert.match(shadowFollowup.events[0].message, /Mergery agent mode is unavailable/u);
+        await rm(globalAgent);
+        const deletedGlobal = await assignment(MERGERY_SCRATCH_WORKSPACE, 'agent:global-reviewer', { scratchKey });
+        assert.deepEqual(
+            deletedGlobal.events.map(({ type }) => type),
+            ['error'],
+        );
+        assert.match(deletedGlobal.events[0].message, /Mergery agent mode is unavailable/u);
+        assert.deepEqual((await sessions()).map(({ id }) => id).sort(), shadowBefore);
+
+        await rm(shadowFile);
+        await writeAgent(join(copilotHome, 'agents'), 'Global Reviewer', 'global-agent-marker');
+        const restoredGlobal = await assignment(
+            MERGERY_SCRATCH_WORKSPACE,
+            'agent:global-reviewer',
+            scratchConversation,
+        );
+
+        assert.equal(
+            restoredGlobal.events.find(({ type }) => type === 'session').id,
+            originalScratch.events.find(({ type }) => type === 'session').id,
+        );
+        assert.match(restoredGlobal.events.find(({ type }) => type === 'done').text, /"global-agent-marker": present/u);
 
         const before = (await sessions()).map(({ id }) => id).sort();
 
@@ -1196,3 +1273,29 @@ test(
         assert.deepEqual((await sessions()).map(({ id }) => id).sort(), before);
     },
 );
+
+test('Mergery mode selector refreshes only the selected trusted workspace', async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'htp-mergery-mode-selector-'));
+    const project = join(home, 'project');
+    const agents = join(project, '.github', 'agents');
+    await mkdir(agents, { recursive: true });
+    const runtime = await startRuntime({ env: { HOME: home, USERPROFILE: home, COPILOT_HOME: join(home, 'copilot') } });
+    t.after(async () => {
+        await runtime.stop();
+        await rm(home, { recursive: true, force: true });
+    });
+    const { path } = await runtime.call('POST', '/htp/workspaces/open', { path: project, trusted: true });
+    const endpoint = '/htp/modes?workspace=' + encodeURIComponent(path);
+    await writeFile(
+        join(agents, 'Late.agent.md'),
+        '---\nname: Late Reviewer\ndescription: Fixture agent\n---\nReview.\n',
+    );
+    const { status, body: modes } = await runtime.call('GET', endpoint, undefined, { raw: true });
+    assert.equal(status, 200);
+    assert.ok(modes.some(({ id, name }) => id === 'agent:late-reviewer' && name === 'Late Reviewer'));
+    assert.ok(!(await runtime.call('GET', '/htp/modes')).some(({ id }) => id === 'agent:late-reviewer'));
+    const unauthenticated = await fetch(runtime.baseUrl + endpoint);
+    assert.equal(unauthenticated.status, 401);
+    await runtime.call('POST', '/htp/workspaces/trust', { path, trusted: false });
+    assert.equal((await runtime.call('GET', endpoint, undefined, { raw: true })).status, 403);
+});

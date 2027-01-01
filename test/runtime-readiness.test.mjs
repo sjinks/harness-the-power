@@ -85,7 +85,7 @@ test('HTTP remains unavailable until complete services are published', { timeout
         assert.equal(earlyNative.status, 503);
         assert.deepEqual(await earlyNative.json(), { error: 'Runtime is starting or stopping.' });
 
-        for (const path of ['/htp/a2a', '/htp/settings/telegram']) {
+        for (const path of ['/htp/a2a', '/htp/settings/telegram', '/htp/modes']) {
             const earlyConnector = await request(path);
             assert.equal(earlyConnector.status, 503);
             assert.deepEqual(await earlyConnector.json(), { error: 'Runtime is starting or stopping.' });
@@ -117,7 +117,7 @@ test('HTTP remains unavailable until complete services are published', { timeout
         assert.equal(settings.tokenConfigured, false);
         assert.equal(Object.hasOwn(settings, 'botToken'), false);
 
-        for (const path of ['/htp/a2a', '/htp/settings/telegram']) {
+        for (const path of ['/htp/a2a', '/htp/settings/telegram', '/htp/modes']) {
             const unauthorized = await request(path, { headers: { Authorization: 'Bearer incorrect' } });
             assert.equal(unauthorized.status, 401);
         }
@@ -243,7 +243,7 @@ test(
             assert.ok(protocolUrl);
             assert.equal((await fetch(protocolUrl + '/unknown')).status, 404);
 
-            for (const path of ['/htp/a2a', '/htp/settings/telegram']) {
+            for (const path of ['/htp/a2a', '/htp/settings/telegram', '/htp/modes']) {
                 assert.equal((await request(path)).status, 503);
             }
         } finally {

@@ -30,6 +30,14 @@ export function MergeryModeFields({
     const target = globalOnly ? undefined : workspaces.find(({ path, trusted }) => path === workspacePath && trusted);
     const targetAvailable = globalOnly || target !== undefined;
     const controllerId = target?.controllerId;
+    const [wasAvailable, setWasAvailable] = useState(targetAvailable);
+
+    // Controller IDs are stable across reopening. Do not reuse an earlier
+    // catalog when a closed or untrusted workspace becomes available again.
+    if (wasAvailable !== targetAvailable) {
+        setWasAvailable(targetAvailable);
+        setCatalog(undefined);
+    }
 
     useEffect(() => {
         if (!targetAvailable) {
@@ -40,8 +48,8 @@ export function MergeryModeFields({
         // Scratch has a private, pairing-specific folder not known to this
         // form. Quick Chat's user-agent catalog is safe for its global choices;
         // the runtime validates the actual effective scratch workspace again.
-        void app.api.models(globalOnly ? undefined : workspacePath).then(
-            ({ modes }) => {
+        void app.api.modes(globalOnly ? undefined : workspacePath).then(
+            (modes) => {
                 if (current) {
                     setCatalog({ workspacePath, controllerId, modes });
                 }

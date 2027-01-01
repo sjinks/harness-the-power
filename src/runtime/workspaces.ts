@@ -181,7 +181,7 @@ interface MessageDispatchOptions {
     interactive?: boolean;
     disabledTools?: readonly string[];
     images?: ChatImage[];
-    mergeryPolicy?: { modeId: string; modelId: string; routerId?: string };
+    mergeryPolicy?: { modeId: string; modelId: string; routerId?: string; globalAgentOnly: boolean };
 }
 
 type BeforeSend = ((session: Session) => void | Promise<void>) | SessionDispatchGuard;
@@ -1791,7 +1791,7 @@ export class WorkspaceManager {
         );
         const mode =
             tags?.channel === 'mergery' && request.modeId
-                ? requireMergeryMode(workspace.built.modes, request.modeId)
+                ? requireMergeryMode(workspace, request.modeId, tags.mergeryGlobalAgentOnly === 'true')
                 : workspace.built.modes.find((candidate) => candidate.id === (disabledAgent ? 'ask' : request.modeId));
         const router =
             selection?.kind === 'router' ? WorkspaceManager.#selectedRouter(workspace, selection.routerId) : undefined;
@@ -2643,9 +2643,9 @@ export class WorkspaceManager {
     async #applyMergeryPolicy(
         workspace: OpenWorkspace,
         session: Session,
-        { modeId, modelId, routerId }: { modeId: string; modelId: string; routerId?: string },
+        { modeId, modelId, routerId, globalAgentOnly }: NonNullable<MessageDispatchOptions['mergeryPolicy']>,
     ): Promise<void> {
-        const mode = requireMergeryMode(workspace.built.modes, modeId);
+        const mode = requireMergeryMode(workspace, modeId, globalAgentOnly);
 
         if (session.mode.get() !== modeId) {
             await session.mode.switch({ modeId });
