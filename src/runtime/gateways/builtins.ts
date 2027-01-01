@@ -35,6 +35,14 @@ export function createBuiltinGateways({
                   models: ['gpt-5.1'],
                   gateway: 'models.dev',
               },
+              deepseek: {
+                  name: 'DeepSeek',
+                  url: 'https://api.deepseek.com/v1',
+                  apiKeyEnvVar: 'DEEPSEEK_API_KEY',
+                  apiKeyHeader: 'Authorization',
+                  models: ['deepseek-v4-pro'],
+                  gateway: 'models.dev',
+              },
           }
         : undefined;
     // The scripted model exists for deterministic tests and demos; it is never registered otherwise.

@@ -57,8 +57,13 @@ test('subprocess fixture catalog is deterministic on discovery and refresh with 
                 const ids = models.map(({ id }) => id);
 
                 assert.ok(ids.includes('openai/gpt-5.1'));
+                assert.ok(ids.includes('deepseek/deepseek-v4-pro'));
                 assert.equal(ids.includes('mock/scripted'), mockModel === '1');
-                assert.ok(ids.every((id) => id === 'openai/gpt-5.1' || id.startsWith('mock/')));
+                assert.ok(
+                    ids.every(
+                        (id) => ['openai/gpt-5.1', 'deepseek/deepseek-v4-pro'].includes(id) || id.startsWith('mock/'),
+                    ),
+                );
                 assert.ok(!runtime.log.includes(EXTERNAL_FETCH_MARKER));
             }
         } finally {

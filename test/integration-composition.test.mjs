@@ -241,8 +241,9 @@ test('the explicit fixture catalog excludes live discovery independently of the 
                     gateways.some(({ id }) => id === 'vireonix' || id === 'chatgpt'),
                     false,
                 );
-                assert.deepEqual(Object.keys(catalog), ['openai']);
+                assert.deepEqual(Object.keys(catalog), ['openai', 'deepseek']);
                 assert.deepEqual(catalog.openai.models, ['gpt-5.1']);
+                assert.deepEqual(catalog.deepseek.models, ['deepseek-v4-pro']);
                 assert.equal(discovery.mock.callCount(), previousCalls);
             } else {
                 assert.equal(
