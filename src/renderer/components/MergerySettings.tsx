@@ -218,7 +218,9 @@ export function MergerySettings({
                 const next = await bridge.mergery(action);
                 setView(next);
                 setAudienceReview(next.audienceReview);
-                setSelectedAudiences(next.audienceReview?.changes.map(({ id }) => id) ?? []);
+                setSelectedAudiences(
+                    action.type === 'review-audiences' ? (next.audienceReview?.changes.map(({ id }) => id) ?? []) : [],
+                );
                 if (action.type === 'connect') {
                     setSelected(action.id ?? next.pairings.at(-1)?.id);
                 }

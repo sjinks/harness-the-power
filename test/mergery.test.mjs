@@ -313,6 +313,17 @@ test('Mergery refreshes only selected pairings after reviewing the current reade
         [true, false],
     );
     assert.equal(updated.pairings[0].job.draft, 'Keep this draft');
+    assert.deepEqual(
+        updated.audienceReview.changes.map(({ id }) => id),
+        [secondId],
+    );
+    const completed = await f.client.handle({
+        type: 'confirm-audiences',
+        token: updated.audienceReview.token,
+        ids: [secondId],
+    });
+    assert.equal(completed.audienceReview, undefined);
+    assert.deepEqual(completed.pairings[1].readers, ['Reader', 'New reader', 'Later reader']);
     assert.equal(f.remote.submissions.length, 0);
     f.client.close();
     const restored = f.makeClient();
@@ -320,7 +331,7 @@ test('Mergery refreshes only selected pairings after reviewing the current reade
     const restoredPairings = (await restored.handle({ type: 'status' })).pairings;
     assert.deepEqual(
         restoredPairings.map(({ readers }) => readers),
-        updated.pairings.map(({ readers }) => readers),
+        completed.pairings.map(({ readers }) => readers),
     );
 });
 
