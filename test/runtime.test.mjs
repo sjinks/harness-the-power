@@ -1222,7 +1222,7 @@ handoffs:
         const session = await newSession({ permissions: 'allow-all' });
         const client = runtime.client.getAgentController(open.controllerId).session(session.id);
 
-        async function externalTurn(operation, target, approved, beforeApproval) {
+        async function externalTurn(operation, target, approved, beforeApproval, expectedError) {
             const observed = observe(runtime.client, open.controllerId, session.id);
 
             try {
@@ -1239,6 +1239,12 @@ handoffs:
                 beforeApproval?.();
                 assert.equal((await client.approveTool(approval.toolCallId, approved)).ok, true);
                 await observed.waitFor((event) => event.type === 'agent_end', { label: 'external file turn end' });
+
+                if (expectedError) {
+                    const result = observed.events.find((event) => event.type === 'tool_end' && event.isError);
+                    assert.ok(result, 'the external-file operation must fail after approval');
+                    assert.match(JSON.stringify(result.result), expectedError);
+                }
 
                 return toolsRun(observed.events);
             } finally {
@@ -1265,9 +1271,37 @@ handoffs:
         symlinkSync(path, link);
         assert.deepEqual(await externalTurn('write', link, true), ['call-external-write:error']);
         assert.equal(readFileSync(path, 'utf8'), 'edited external-file fixture');
-        const inside = join(realpathSync(workspace.root), 'external-tool-must-not-create.txt');
-        assert.deepEqual(await externalTurn('write', inside, true), ['call-external-write:error']);
-        assert.equal(existsSync(inside), false);
+        const inside = join(realpathSync(workspace.root), 'src', 'external-tool-must-not-edit.txt');
+        writeFileSync(inside, 'external-file fixture');
+
+        for (const [operation, nativeTool] of [
+            ['read', 'view'],
+            ['write', 'write_file'],
+            ['edit', 'edit_file'],
+        ]) {
+            const guidance = new RegExp(
+                `Use the workspace file tool \`${nativeTool}\` with workspace-relative path .*src/external-tool-must-not-edit.txt`,
+                'u',
+            );
+
+            assert.deepEqual(await externalTurn(operation, inside, true, undefined, guidance), [
+                `call-external-${operation}:error`,
+            ]);
+        }
+
+        assert.equal(readFileSync(inside, 'utf8'), 'external-file fixture');
+        const absent = join(realpathSync(workspace.root), 'missing-external-parent', 'never.txt');
+        assert.deepEqual(
+            await externalTurn(
+                'write',
+                absent,
+                true,
+                undefined,
+                /Use the workspace file tool `write_file` with workspace-relative path .*missing-external-parent\/never.txt/u,
+            ),
+            ['call-external-write:error'],
+        );
+        assert.equal(existsSync(absent), false);
 
         const readOnlyFolder = join(realpathSync(userHome), 'read-only');
         const readOnlyFile = join(readOnlyFolder, 'note.txt');

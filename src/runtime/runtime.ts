@@ -10,7 +10,6 @@ import { Mastra } from '@mastra/core/mastra';
 import { SimpleAuth } from '@mastra/core/server';
 import { MastraStorageExporter, Observability, SamplingStrategyType } from '@mastra/observability';
 import { AgentMemory } from './agent-memory.js';
-import { A2aListener } from './integrations/a2a/listener.js';
 import { AutomationService } from './automations.js';
 import { CompactionMemory } from './compaction.js';
 import { ModelCapabilitiesStore } from './model-capabilities.js';
@@ -28,11 +27,12 @@ import { RuntimeStorage } from './storage.js';
 import type { RuntimeServices } from './services.js';
 import { WorkspaceManager } from './workspaces.js';
 import { createBuiltinGateways } from './gateways/builtins.js';
+import { createA2aConnector } from './plugins/a2a.js';
 import { collectConnectorSessionHooks } from './plugins/connectors.js';
 import { createMergeryConnector } from './plugins/mergery.js';
+import { createTelegramConnector } from './plugins/telegram.js';
 import { createBuiltinSandboxBackends } from './sandbox-backends/builtins.js';
 import type { ChatGptAccess } from '../shared/chatgpt.js';
-import { TelegramService } from './telegram.js';
 import { RouteError } from './util.js';
 import { type DiagnosticAttachmentRoot, initializeDiagnosticAttachmentRoot } from './session-diagnostics.js';
 import { DEFAULT_TRACE_RETENTION_DAYS } from '../shared/protocol.js';
@@ -103,7 +103,20 @@ async function startInitializedRuntime(
         log,
         getWorkspaces: () => getServices().workspaces,
     });
-    const channelSessionHooks = collectConnectorSessionHooks([mergery]);
+    const a2aConnector = createA2aConnector({
+        dataDir: paths.dataDir,
+        log: log.child({ source: 'a2a' }),
+    });
+    const telegramConnector = createTelegramConnector({
+        dataDir: paths.dataDir,
+        log: log.child({ source: 'telegram' }),
+        apiUrl: options.telegramApiUrl,
+    });
+    const channelSessionHooks = collectConnectorSessionHooks([mergery, a2aConnector, telegramConnector]);
+    const connectorRoutes = [
+        ...a2aConnector.administrationRoutes(() => getServices().a2a),
+        ...telegramConnector.administrationRoutes(() => getServices().telegram),
+    ];
 
     const settings = new SettingsStore(join(paths.dataDir, 'settings.json'));
     const modelCapabilities = new ModelCapabilitiesStore(join(paths.dataDir, 'models.json'), log);
@@ -131,7 +144,7 @@ async function startInitializedRuntime(
     );
     const appVersion = readAppVersion(paths.appRoot);
     const agentMemory = new AgentMemory(storage, join(paths.dataDir, 'htp.db'));
-    const started: Partial<Pick<RuntimeServices, 'workspaces' | 'a2a' | 'telegram'>> = {};
+    let startedWorkspaces: WorkspaceManager | undefined;
 
     const mastra = new Mastra({
         storage,
@@ -155,7 +168,7 @@ async function startInitializedRuntime(
                 tokens: { [options.token]: { id: 'local-user', name: 'Local user' } },
                 protected: ['/api/', '/htp/'],
             }),
-            apiRoutes: createRoutes(getServices),
+            apiRoutes: createRoutes(getServices, connectorRoutes),
             handleShutdownSignals: false,
         },
     });
@@ -392,24 +405,10 @@ async function startInitializedRuntime(
             log,
         });
 
-        started.workspaces = workspaces;
+        startedWorkspaces = workspaces;
         await workspaces.open(undefined, { backgroundMcp: true });
-        const a2a = await A2aListener.createRecoverable({
-            dataDir: paths.dataDir,
-            workspaces,
-            log: log.child({ source: 'a2a' }),
-        });
-
-        started.a2a = a2a;
-        const telegram = new TelegramService(
-            join(paths.dataDir, 'telegram.json'),
-            workspaces,
-            log.child({ source: 'telegram' }),
-            options.telegramApiUrl,
-        );
-
-        started.telegram = telegram;
-        void telegram.start();
+        const a2a = await a2aConnector.start(workspaces);
+        const telegram = await telegramConnector.start(workspaces);
         const automations = new AutomationService(mastra, workspaces, log.child({ source: 'automations' }));
         automations.register();
         // Schedules only fire in a process whose background workers run.
@@ -474,8 +473,8 @@ async function startInitializedRuntime(
                     await tracePrune;
                     const failures: unknown[] = [];
                     // Stop protocol ingress and drain A2A persistence before tearing down its workspace dependency.
-                    await services.a2a.close().catch((error: unknown) => failures.push(error));
-                    await services.telegram.shutdown().catch((error: unknown) => failures.push(error));
+                    await a2aConnector.close().catch((error: unknown) => failures.push(error));
+                    await telegramConnector.close().catch((error: unknown) => failures.push(error));
                     await services.workspaces.shutdown().catch(() => undefined);
                     await mastra.shutdown().catch(() => undefined);
                     await new Promise<void>((resolve) => {
@@ -532,9 +531,9 @@ async function startInitializedRuntime(
         };
 
         readyServices = undefined;
-        await cleanup(async () => started.a2a?.close());
-        await cleanup(async () => started.telegram?.shutdown());
-        await cleanup(async () => started.workspaces?.shutdown());
+        await cleanup(() => a2aConnector.close());
+        await cleanup(() => telegramConnector.close());
+        await cleanup(async () => startedWorkspaces?.shutdown());
         await cleanup(() => mastra.shutdown());
         const listener = http;
 

@@ -160,7 +160,9 @@ While this option is active
 for local execution, a read-only or removed folder grant inside the temp directory still leaves that folder writable
 under the global grant. Turn off the option to rely on individual folder grants again.
 
-For one-off access to a host file, give the agent its full host path. In a workspace chat, `read_external_file`,
+For project files, use the normal workspace tools `view`, `write_file`, and `edit_file` with workspace-relative paths,
+even if the original input is an absolute path. For one-off access to a host file outside the current workspace,
+give the agent its canonical absolute host path, not a container-only path. In a workspace chat, `read_external_file`,
 `write_external_file`, and `edit_external_file` ask for confirmation for each operation, including with **Allow All**
 enabled. Ask, Plan and Review offer the read tool. Writes and edits respect read-only folder grants unless the
 local-execution temporary-directory grant covers the file. In Docker chats, normal file tools cannot use `/tmp`

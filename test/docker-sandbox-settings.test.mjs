@@ -313,6 +313,25 @@ test('scratch grants follow the selected sandbox without using the host temp dir
     assert.match((await inspect('/workspace/src/marker.txt')).error, /No language server available/u);
     assert.match((await inspect(scratch)).error, /Could not read file/u);
     assert.deepEqual(inspectionCalls, [{ path: workspaceFile, content: 'updated workspace' }]);
+
+    // The external host wrappers must not bypass the selected Docker workspace
+    // mapping for a canonical host project path, even when approval was granted.
+    for (const [name, nativeName, args] of [
+        ['read_external_file', 'view', {}],
+        ['write_external_file', 'write_file', { content: 'do not overwrite' }],
+        ['edit_external_file', 'edit_file', { old_string: 'updated workspace', new_string: 'do not edit' }],
+    ]) {
+        assert.equal(controllerTools[name].requireApproval, true);
+        await assert.rejects(controllerTools[name].execute({ path: workspaceFile, ...args }, context), {
+            message: `Use the workspace file tool \`${nativeName}\` with workspace-relative path "src/marker.txt". External file tools only access host files outside the current workspace.`,
+        });
+    }
+
+    assert.equal(await readFile(workspaceFile, 'utf8'), 'updated workspace');
+    assert.match(
+        await controllerTools.read_external_file.execute({ path: approvedFile }, context),
+        /approved host marker/u,
+    );
     assert.equal(controllerTools.write_external_file.requireApproval, true);
     await assert.rejects(
         controllerTools.write_external_file.execute({ path: approvedFile, content: 'do not overwrite' }, context),

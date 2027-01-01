@@ -1,9 +1,20 @@
+import type { ApiRoute } from '@mastra/core/server';
 import type { ChannelSessionHooks } from '../channel-session-hooks.js';
+import type { WorkspaceManager } from '../workspaces.js';
 import { type BuiltinPluginId, addBuiltinPluginId } from './registry.js';
 
 export interface BuiltinConnector {
     readonly id: BuiltinPluginId;
     readonly channelSessionHooks: ChannelSessionHooks;
+}
+
+/** Trusted built-ins with runtime-owned service lifetimes and fixed administration routes. */
+export interface ManagedBuiltinConnector<Service> extends BuiltinConnector {
+    /** Called once, after the host has opened Quick Chat. */
+    start(workspaces: WorkspaceManager): Promise<Service>;
+    /** Close any acquired service, including after partially failed startup. */
+    close(): Promise<void>;
+    administrationRoutes(getReadyService: () => Service): ApiRoute[];
 }
 
 /** Collect only the channel hooks the host already supports, without granting connectors new capabilities. */
