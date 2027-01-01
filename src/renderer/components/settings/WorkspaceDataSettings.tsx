@@ -28,7 +28,7 @@ export function WorkspaceDataSettings({
             <Section title="External folders">
                 <Row
                     label="Allow access to the system temporary directory"
-                    hint="Grants read/write access to the entire system temporary directory in every workspace, even if a folder inside it is listed as read-only or has no individual grant. If the directory changes, turn this off and back on to approve the new location."
+                    hint="Grants read/write access to the entire system temporary directory for local execution in every workspace, even if a folder inside it is listed as read-only or has no individual grant. Docker container temporary directories are only accessible through sandbox commands. If the host directory changes, turn this off and back on to approve the new location."
                 >
                     <label className="cyber-switch">
                         <input

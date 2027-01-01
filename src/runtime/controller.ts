@@ -115,8 +115,19 @@ class HookWorkspace extends Workspace {
     public constructor(
         config: WorkspaceConfig,
         private readonly sharedLsp?: Workspace,
+        private readonly agentFilesystem?: WorkspaceFilesystem,
     ) {
         super(config);
+    }
+
+    // The SDK constructs its LSP manager with the static filesystem in config.
+    // Keep that host-project view separate from Docker's agent path namespace.
+    public override get filesystem() {
+        return this.agentFilesystem ?? super.filesystem;
+    }
+
+    public override resolveFilesystem(context: Parameters<Workspace['resolveFilesystem']>[0]) {
+        return this.agentFilesystem ? Promise.resolve(this.agentFilesystem) : super.resolveFilesystem(context);
     }
 
     public override get lsp() {
@@ -179,7 +190,7 @@ export interface ControllerInputs {
         'disabledSystemPromptSections' | 'personalityId' | 'systemPromptSectionText'
     >;
     executionSettings?: () => ExecutionSettings;
-    externalFolders: () => readonly ExternalFolderGrant[];
+    externalFolders: (includeTemporaryDirectory?: boolean) => readonly ExternalFolderGrant[];
     customizations: CustomizationSnapshot;
     mcpTools: ToolsInput;
     mcpSkillServers?: () => McpSkillServer[];
@@ -493,13 +504,20 @@ function createLspDiagnosticsTool(workspacePath: string) {
                 };
             }
 
+            const filesystem =
+                workspace.filesystem ?? (await workspace.resolveFilesystem({ requestContext: context.requestContext }));
             const files: z.infer<typeof diagnosticsOutputSchema>['files'][number][] = [];
 
             for (const path of input.paths) {
                 try {
-                    const content = await workspace.filesystem?.readFile(path);
-                    const text = typeof content === 'string' ? content : Buffer.from(content ?? '').toString('utf8');
-                    const diagnostics = await lsp.getDiagnosticsMulti(resolve(workspacePath, path), text);
+                    if (!filesystem) {
+                        throw new Error('No filesystem is configured for this workspace.');
+                    }
+
+                    const content = await filesystem.readFile(path);
+                    const text = typeof content === 'string' ? content : content.toString('utf8');
+                    const absolutePath = filesystem.resolveAbsolutePath?.(path) ?? resolve(workspacePath, path);
+                    const diagnostics = await lsp.getDiagnosticsMulti(absolutePath, text);
                     files.push({
                         path,
                         // Mastra reports positions counted from 1, as the model expects them.
@@ -562,7 +580,14 @@ function createPlanWriterTool(plans: { directory: string; base: string }) {
  */
 export function buildController(inputs: ControllerInputs): BuiltController {
     const { workspacePath, customizations } = inputs;
-    const externalFileTools = workspacePath ? createExternalFileTools(workspacePath, inputs.externalFolders) : {};
+    let sandboxFor:
+        | ((requestContext?: RequestContext) => Promise<LocalSandbox | ReturnType<typeof createDockerSandbox>>)
+        | undefined;
+    const externalFileTools = workspacePath
+        ? createExternalFileTools(workspacePath, async (requestContext) =>
+              inputs.externalFolders((await sandboxFor?.(requestContext))?.provider !== 'docker'),
+          )
+        : {};
     const mcpSkillTools = inputs.mcpSkillServers ? createMcpSkillTools(inputs.mcpSkillServers) : undefined;
     const progress = new GoalProgress(inputs.storage);
     const goalProgressProcessor = new GoalProgressProcessor(progress);
@@ -775,70 +800,90 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             },
         };
 
-        hookWorkspace = new HookWorkspace({
-            ...workspaceConfig,
-            filesystem: new WorkspaceFilesystem(
-                workspacePath,
-                inputs.externalFolders,
-                inputs.dockerSandbox && DOCKER_WORKSPACE_DIRECTORY,
-            ),
-            sandbox: defaultSandbox,
-            ...(inputs.lsp
-                ? {
-                      lsp: {
-                          root: inputs.lsp.root,
-                          servers: inputs.lsp.servers,
-                          binaryOverrides: inputs.lsp.binaryOverrides,
-                          disableServers: inputs.lsp.disableServers,
-                          searchPaths: inputs.lspSearchPaths,
-                          maxOpenClients: 4,
-                          diagnosticTimeout: 4_000,
-                      },
-                  }
-                : {}),
-        });
+        const localFilesystem = new WorkspaceFilesystem(workspacePath, inputs.externalFolders);
+        const dockerFilesystem = new WorkspaceFilesystem(
+            workspacePath,
+            () => inputs.externalFolders(false),
+            DOCKER_WORKSPACE_DIRECTORY,
+        );
+        const filesystemFor = (sandbox: LocalSandbox | ReturnType<typeof createDockerSandbox>) =>
+            sandbox.provider === 'docker' ? dockerFilesystem : localFilesystem;
+
+        // Skills belong to the host project, not a chat's selected command sandbox.
+        const skillSource = new WorkspaceFilesystem(workspacePath, () => inputs.externalFolders(false));
+        const agentFilesystem = filesystemFor(defaultSandbox);
+        const lspHostFilesystem = inputs.lsp && defaultSandbox.provider === 'docker' ? skillSource : undefined;
+        hookWorkspace = new HookWorkspace(
+            {
+                ...workspaceConfig,
+                skillSource,
+                filesystem: lspHostFilesystem ?? agentFilesystem,
+                sandbox: defaultSandbox,
+                ...(inputs.lsp
+                    ? {
+                          lsp: {
+                              root: inputs.lsp.root,
+                              servers: inputs.lsp.servers,
+                              binaryOverrides: inputs.lsp.binaryOverrides,
+                              disableServers: inputs.lsp.disableServers,
+                              searchPaths: inputs.lspSearchPaths,
+                              maxOpenClients: 4,
+                              diagnosticTimeout: 4_000,
+                          },
+                      }
+                    : {}),
+            },
+            undefined,
+            lspHostFilesystem ? agentFilesystem : undefined,
+        );
 
         if (inputs.sandboxProfiles) {
             const profiles = inputs.sandboxProfiles;
+            const resolveSandbox = async (requestContext?: RequestContext) => {
+                const source = controllerOf(requestContext);
+                const threadId = source?.sandboxThreadId ?? source?.threadId;
+
+                if (!threadId || !source?.getThreadSetting) {
+                    return defaultSandbox;
+                }
+
+                const selection = await source.getThreadSetting(CHAT_SANDBOX_SETTING);
+
+                if (selection === undefined || selection === 'workspace') {
+                    return defaultSandbox;
+                }
+
+                const existing = chatSandboxes.get(threadId);
+
+                if (existing) {
+                    return existing;
+                }
+
+                const profile = profiles.find(({ id }) => id === selection);
+
+                if (selection !== null && !profile) {
+                    throw new Error('This chat’s Docker profile is unavailable. Choose an available sandbox.');
+                }
+
+                const sandbox = profile ? createDockerSandbox(workspacePath, profile) : local();
+                chatSandboxes.set(threadId, sandbox);
+
+                return sandbox;
+            };
+
+            sandboxFor = resolveSandbox;
             chatWorkspace = new HookWorkspace(
                 {
                     ...workspaceConfig,
-                    filesystem: new WorkspaceFilesystem(workspacePath, inputs.externalFolders),
-                    sandbox: async ({ requestContext }) => {
-                        const source = controllerOf(requestContext);
-                        const threadId = source?.sandboxThreadId ?? source?.threadId;
-
-                        if (!threadId || !source?.getThreadSetting) {
-                            return defaultSandbox;
-                        }
-
-                        const selection = await source.getThreadSetting(CHAT_SANDBOX_SETTING);
-
-                        if (selection === undefined || selection === 'workspace') {
-                            return defaultSandbox;
-                        }
-
-                        const existing = chatSandboxes.get(threadId);
-
-                        if (existing) {
-                            return existing;
-                        }
-
-                        const profile = profiles.find(({ id }) => id === selection);
-
-                        if (selection !== null && !profile) {
-                            throw new Error('This chat’s Docker profile is unavailable. Choose an available sandbox.');
-                        }
-
-                        const sandbox = profile ? createDockerSandbox(workspacePath, profile) : local();
-                        chatSandboxes.set(threadId, sandbox);
-
-                        return sandbox;
-                    },
+                    skillSource,
+                    filesystem: async ({ requestContext }) => filesystemFor(await resolveSandbox(requestContext)),
+                    sandbox: ({ requestContext }) => resolveSandbox(requestContext),
                     instructions: { dynamicSandbox: 'resolve' },
                 },
                 hookWorkspace,
             );
+        } else {
+            sandboxFor = async () => defaultSandbox;
         }
     }
 
@@ -1222,7 +1267,14 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 guidance.push(LSP_DIAGNOSTICS_GUIDANCE);
             }
 
-            const folders = inputs.externalFolders();
+            const docker = (await sandboxFor?.(requestContext))?.provider === 'docker';
+            const folders = inputs.externalFolders(!docker);
+
+            if (docker) {
+                guidance.push(
+                    '- Docker /tmp belongs to the container and is not available through host file tools. Use execute_command inside the sandbox, or save scratch files in /workspace and use workspace-relative paths with file tools.',
+                );
+            }
 
             if (workspacePath && !requestContext?.get(FORKED_SUBAGENT)) {
                 guidance.push(EXTERNAL_FILE_GUIDANCE);

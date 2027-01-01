@@ -17,7 +17,7 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import './patch-observer-continuation.mjs';
+import './patch-sdk-compatibility.mjs';
 import './copy-builtin-agents.mjs';
 import { createServer } from 'vite';
 

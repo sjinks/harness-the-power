@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, parse } from 'node:path';
 import { test } from 'node:test';
@@ -189,3 +190,76 @@ test('invalid folder grants leave the previous permissions intact', async (t) =>
 
     assert.deepEqual(settings.get().externalFolderGrants, [grant]);
 });
+
+test(
+    'Docker namespace wins over absolute paths that overlap the host project',
+    { skip: process.platform === 'win32' },
+    async (t) => {
+        const { project } = await fixture(t);
+        // The synthetic mount parent's host path models /workspace and the project
+        // models /workspace/project without creating files in a fixed system folder.
+        const dockerMount = dirname(project);
+        const nested = join(project, 'project');
+        await mkdir(nested);
+        const hostNotes = join(project, 'notes.txt');
+        const nestedNotes = join(nested, 'notes.txt');
+        await writeFile(hostNotes, 'host root marker');
+        await writeFile(nestedNotes, 'nested container marker');
+
+        const filesystem = new WorkspaceFilesystem(project, () => [], dockerMount);
+        const workspace = new Workspace({ filesystem, tools: workspaceToolsConfig() });
+        const tools = await createWorkspaceTools(workspace);
+        const context = { workspace };
+        assert.match(await tools.view.execute({ path: 'notes.txt' }, context), /host root marker/u);
+        assert.match(await tools.view.execute({ path: hostNotes }, context), /nested container marker/u);
+        assert.equal(filesystem.resolveAbsolutePath(hostNotes), nestedNotes);
+        const receipt = await tools.write_file.execute({ path: hostNotes, content: 'updated nested marker' }, context);
+        assert.equal(receipt, `Wrote 21 bytes to ${hostNotes}`);
+        const reportedPath = receipt.slice('Wrote 21 bytes to '.length);
+        assert.match(await tools.view.execute({ path: reportedPath }, context), /updated nested marker/u);
+        assert.equal(await readFile(hostNotes, 'utf8'), 'host root marker');
+        assert.equal(await readFile(nestedNotes, 'utf8'), 'updated nested marker');
+
+        const unnormalized = `${dockerMount}/project/./notes.txt`;
+        const normalizedReceipt = await tools.write_file.execute(
+            { path: unnormalized, content: 'canonical marker' },
+            context,
+        );
+
+        assert.equal(normalizedReceipt, `Wrote 16 bytes to ${unnormalized} (resolved to ${hostNotes})`);
+        assert.match(await tools.view.execute({ path: hostNotes }, context), /canonical marker/u);
+        const relativeReceipt = await tools.write_file.execute(
+            { path: 'notes.txt', content: 'relative root marker' },
+            context,
+        );
+
+        assert.equal(relativeReceipt, 'Wrote 20 bytes to notes.txt');
+        assert.match(await tools.view.execute({ path: 'notes.txt' }, context), /relative root marker/u);
+
+        // Verify the independently shipped CommonJS SDK implementation, not only ESM.
+        const { Workspace: CommonWorkspace, createWorkspaceTools: createCommonWorkspaceTools } = createRequire(
+            import.meta.url,
+        )('@mastra/core/workspace');
+        const commonWorkspace = new CommonWorkspace({ filesystem, tools: workspaceToolsConfig() });
+        const commonTools = await createCommonWorkspaceTools(commonWorkspace);
+        const commonContext = { workspace: commonWorkspace };
+        assert.equal(
+            await commonTools.write_file.execute({ path: hostNotes, content: 'commonjs marker' }, commonContext),
+            `Wrote 15 bytes to ${hostNotes}`,
+        );
+        assert.match(await commonTools.view.execute({ path: hostNotes }, commonContext), /commonjs marker/u);
+
+        // Internal LSP's host filesystem is distinct from the agent-visible Docker namespace.
+        const hostFilesystem = new WorkspaceFilesystem(project, () => []);
+        assert.equal(await hostFilesystem.readFile(hostNotes, { encoding: 'utf8' }), 'relative root marker');
+        const localWorkspace = new Workspace({ filesystem: hostFilesystem, tools: workspaceToolsConfig() });
+        const localTools = await createWorkspaceTools(localWorkspace);
+        const localPath = `${project}/./notes.txt`;
+        const localReceipt = await localTools.write_file.execute(
+            { path: localPath, content: 'local marker' },
+            { workspace: localWorkspace },
+        );
+
+        assert.equal(localReceipt, `Wrote 12 bytes to ${localPath} (resolved to ${hostNotes})`);
+    },
+);
