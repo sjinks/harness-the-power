@@ -145,7 +145,7 @@ async function run() {
         await window.loadURL(server.resolvedUrls.local[0]);
         window.webContents.debugger.attach('1.3');
         await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
-        const tablist = '[aria-label="Settings sections"]';
+        const tablist = '[role="tablist"][aria-label="Settings sections"]';
         await wait(`Boolean(document.querySelector('${tablist}'))`, 'settings tablist');
         const tabState = () =>
             evaluate(`(() => {
