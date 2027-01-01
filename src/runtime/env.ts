@@ -38,7 +38,11 @@ function sameFile(left: BigIntStats, right: BigIntStats): boolean {
     return left.dev === right.dev && left.ino === right.ino;
 }
 
-/** Read a regular, non-linked dotenv entry from the canonical workspace root established by open(). */
+/**
+ * Read a regular, non-linked dotenv entry from the canonical workspace root established by open().
+ * The descriptor checks detect substitutions but are not a kernel-enforced directory-relative open.
+ * A trusted folder and its ancestors must not be concurrently controlled by an untrusted writer.
+ */
 export function readWorkspaceEnvironment(root: string | undefined, trusted: boolean): WorkspaceEnvironmentRead {
     if (!root || !trusted) {
         return { variables: {} };
