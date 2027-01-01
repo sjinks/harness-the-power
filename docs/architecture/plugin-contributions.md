@@ -49,6 +49,9 @@ namespaced ID (such as `htp.vireonix`) and contributes existing
 is `<plugin-id>/model-gateway/<gateway-id>`; the SDK gateway and model IDs
 remain unchanged. Built-in gateway IDs start with a lowercase ASCII letter
 and may contain lowercase letters, digits, dots, underscores and hyphens.
+Mastra still uses the optional legacy `getId()` for routing and discovery;
+if supplied, this must be a stable, side-effect-free getter returning the
+same ID (or a nullish value that falls back to `id`).
 The composition root selects enabled built-ins explicitly,
 and does not construct excluded modules. Vireonix is an independent factory in
 `src/runtime/plugins/vireonix.ts`; the other existing adapters are wrapped at

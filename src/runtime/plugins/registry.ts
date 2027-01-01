@@ -36,6 +36,22 @@ export function collectModelGateways(plugins: readonly BuiltinPlugin[]): MastraM
                 throw new Error(`Invalid model gateway ID in plugin ${plugin.id}: ${JSON.stringify(gateway.id)}`);
             }
 
+            // Mastra still uses the legacy getter for discovery and routing. It must agree with the public ID.
+            // eslint-disable-next-line @typescript-eslint/no-deprecated -- Match the pinned SDK's identity contract.
+            const effectiveId = gateway.getId?.() ?? gateway.id;
+
+            if (!gatewayIdPattern.test(effectiveId)) {
+                throw new Error(
+                    `Invalid effective model gateway ID in plugin ${plugin.id}: ${JSON.stringify(effectiveId)}`,
+                );
+            }
+
+            if (effectiveId !== gateway.id) {
+                throw new Error(
+                    `Conflicting model gateway IDs in plugin ${plugin.id}: declared "${gateway.id}", effective "${effectiveId}"`,
+                );
+            }
+
             const contributionId = `${plugin.id}/model-gateway/${gateway.id}`;
             const owner = gatewayOwners.get(gateway.id);
 

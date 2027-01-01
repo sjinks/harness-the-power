@@ -53,6 +53,46 @@ test('duplicate SDK gateway IDs cannot silently override model resolution across
     );
 });
 
+test('the SDK legacy getId hook cannot make distinct declared IDs collide', () => {
+    const first = gateway('first');
+    const second = { ...gateway('second'), getId: () => 'first' };
+
+    assert.throws(
+        () =>
+            collectModelGateways([
+                { id: 'htp.first', modelGateways: [first] },
+                { id: 'htp.second', modelGateways: [second] },
+            ]),
+        /Conflicting model gateway IDs in plugin htp\.second/u,
+    );
+});
+
+test('legacy gateway IDs must agree with the declared ID and cannot bypass its validation', (t) => {
+    const same = {
+        ...gateway('fixture'),
+        getId() {
+            return this.id;
+        },
+    };
+    const getId = t.mock.method(same, 'getId');
+    const absent = { ...gateway('optional'), getId: () => undefined };
+    const nullish = { ...gateway('nullish'), getId: () => null };
+    const plugin = { id: 'htp.fixture', modelGateways: [same, absent, nullish] };
+
+    assert.deepEqual(collectModelGateways([plugin]), [same, absent, nullish]);
+    assert.equal(getId.mock.callCount(), 1);
+
+    for (const effectiveId of ['', 'fixture\n', 'fixture\u0000']) {
+        assert.throws(
+            () =>
+                collectModelGateways([
+                    { id: 'htp.fixture', modelGateways: [{ ...gateway('fixture'), getId: () => effectiveId }] },
+                ]),
+            /Invalid effective model gateway ID in plugin htp\.fixture/u,
+        );
+    }
+});
+
 test('duplicate contributions are also rejected within a plugin', () => {
     assert.throws(
         () => collectModelGateways([{ id: 'htp.first', modelGateways: [gateway('duplicate'), gateway('duplicate')] }]),
