@@ -1,5 +1,19 @@
 # Contributing
 
+## Code organization and readability
+
+Prefer modules with one responsibility and named functions for distinct operations.
+Keep composition roots focused on wiring rather than domain or transport logic.
+Use blank lines between logical blocks (preparation, validation, execution, and
+handling results), group related declarations, and explain invariants and
+non-obvious decisions rather than restating individual statements. Prettier
+preserves deliberate blank lines.
+
+File length is a signal to examine responsibilities, not a target that justifies
+arbitrary splits. Preserve existing behavior and APIs during mechanical moves;
+separate behavioral changes into reviewable commits with regression tests. Do
+not reformat unrelated files as part of a feature change.
+
 ## Local validation
 
 Use Node.js 24 LTS and install the committed dependency graph with `npm ci`. Linux installation needs Python 3,

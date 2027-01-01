@@ -2,13 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { AgentsMDInjector } from '@mastra/core/processors';
 import { DEFAULT_GOAL_JUDGE_PROMPT, type ToolExecuteContext, createTool } from '@mastra/core/tools';
-import type {
-    AgentControllerEvent,
-    AgentControllerMode,
-    AvailableModel,
-    CustomAvailableModel,
-    PermissionRules,
-} from '@mastra/core/agent-controller';
+import type { AgentControllerEvent, AgentControllerMode, PermissionRules } from '@mastra/core/agent-controller';
 import { AgentController } from '@mastra/core/agent-controller';
 import type { ToolsInput } from '@mastra/core/agent';
 import type { MastraCompositeStore } from '@mastra/core/storage';
@@ -1360,30 +1354,4 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         },
     };
     return built;
-}
-
-/**
- * Picks the model a new session starts with: the saved choice, else the most used, else a local Ollama model
- * (usable without credentials), else the newest model of a provider whose key is configured.
- */
-export function pickDefaultModel(
-    models: (AvailableModel | CustomAvailableModel)[],
-    saved?: string,
-): string | undefined {
-    const available = models.filter((model) => model.hasApiKey);
-    if (saved && available.some((model) => model.id === saved)) {
-        return saved;
-    }
-    const scripted = available.find((model) => model.id.startsWith('mock/'));
-    if (scripted) {
-        // The scripted model only exists in test runs, where it is always the one to use.
-        return scripted.id;
-    }
-    const used = available
-        .filter((model): model is AvailableModel => 'useCount' in model)
-        .filter((model) => model.useCount > 0)
-        .sort((a, b) => b.useCount - a.useCount);
-    const local = available.find((model) => model.id.startsWith('ollama/'));
-    const newest = [...available].sort((a, b) => (b.releaseDate ?? '').localeCompare(a.releaseDate ?? ''));
-    return used.at(0)?.id ?? local?.id ?? newest.at(0)?.id;
 }
