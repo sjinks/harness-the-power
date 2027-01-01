@@ -568,6 +568,81 @@ describe('agent-scoped hooks', () => {
         assert.equal(snapshot(), before, 'removing hooks and diagnostics returns to the original fingerprint');
     });
 
+    it('ignores raw hook field order but retains effective disablement, hook order and argument order', () => {
+        const home = tempDir('htp-test-hookhome-');
+        const root = tempDir('htp-test-hookws-');
+        const copilotHome = join(home, '.copilot');
+        const settings = 'settings.json';
+        const snapshot = (disabled = new Set()) =>
+            discoverCustomizations({ workspaceRoot: root, copilotHome, home, disabled });
+        const writeHooks = (preToolUse) => write(copilotHome, settings, { hooks: { preToolUse } });
+        const first = { command: 'echo before', matcher: 'bash' };
+        const second = { exec: 'echo', args: ['first', 'second'], matcher: 'bash' };
+        writeHooks([first, second]);
+        const before = snapshot();
+        const [oldHook] = before.hooks.always;
+        const oldDisabled = snapshot(new Set([oldHook.toggleId]));
+        assert.equal(oldDisabled.hooks.always[0].disabledByUser, true);
+        assert.notEqual(oldDisabled.fingerprint, before.fingerprint);
+
+        writeHooks([{ matcher: 'bash', command: 'echo before' }, second]);
+        const reordered = snapshot();
+        assert.equal(reordered.fingerprint, before.fingerprint, 'reordering entry fields is not a behavior change');
+        const [newHook] = reordered.hooks.always;
+        assert.notEqual(newHook.toggleId, oldHook.toggleId, 'legacy persisted hook IDs remain unchanged in format');
+        assert.equal(
+            snapshot(new Set([newHook.toggleId])).fingerprint,
+            oldDisabled.fingerprint,
+            'equivalent effective disablement has the same fingerprint despite different legacy IDs',
+        );
+
+        // No migration of persisted IDs is attempted: if an old ID does not
+        // match the edited file, the effective enablement change is detected.
+        const noLongerDisabled = snapshot(new Set([oldHook.toggleId]));
+        assert.equal(noLongerDisabled.hooks.always[0].disabledByUser, false);
+        assert.notEqual(noLongerDisabled.fingerprint, oldDisabled.fingerprint);
+
+        writeHooks([second, first]);
+        assert.notEqual(snapshot().fingerprint, before.fingerprint, 'execution order is significant');
+        writeHooks([first, { ...second, args: ['second', 'first'] }]);
+        assert.notEqual(snapshot().fingerprint, before.fingerprint, 'argument order is significant');
+    });
+
+    it('ignores distinct HTTP header ordering but retains alias and command environment ordering', () => {
+        const home = tempDir('htp-test-hookhome-');
+        const root = tempDir('htp-test-hookws-');
+        const copilotHome = join(home, '.copilot');
+        const snapshot = (entry) => {
+            write(copilotHome, 'settings.json', { hooks: { preToolUse: [entry] } });
+
+            return discoverCustomizations({ workspaceRoot: root, copilotHome, home });
+        };
+        const http = { type: 'http', url: 'https://hooks.example.com/x' };
+        const original = snapshot({ ...http, headers: { 'X-Trace': 'a', 'X-Project': 'b' } });
+        const reordered = snapshot({ ...http, headers: { 'X-Project': 'b', 'X-Trace': 'a' } });
+
+        assert.deepEqual(
+            [...new globalThis.Headers(original.hooks.always[0].headers)],
+            [...new globalThis.Headers(reordered.hooks.always[0].headers)],
+        );
+        assert.equal(reordered.fingerprint, original.fingerprint, 'distinct header order is immaterial');
+
+        const aliases = snapshot({ ...http, headers: { 'X-Trace': 'a', 'X-Project': 'b', 'x-trace': 'c' } });
+        const moved = snapshot({ ...http, headers: { 'X-Project': 'b', 'X-Trace': 'a', 'x-trace': 'c' } });
+        const reversed = snapshot({ ...http, headers: { 'X-Project': 'b', 'x-trace': 'c', 'X-Trace': 'a' } });
+        assert.equal(new globalThis.Headers(aliases.hooks.always[0].headers).get('x-trace'), 'a, c');
+        assert.equal(new globalThis.Headers(reversed.hooks.always[0].headers).get('x-trace'), 'c, a');
+        assert.equal(moved.fingerprint, aliases.fingerprint, 'moving unrelated headers preserves alias order');
+        assert.notEqual(reversed.fingerprint, aliases.fingerprint, 'same-name header order affects the request');
+
+        // A spawned POSIX executable can read environment entries in insertion
+        // order; Windows also merges differently cased environment keys in order.
+        const command = { command: 'env' };
+        const env = snapshot({ ...command, env: { TRACE: 'a', PROJECT: 'b' } });
+        const envReordered = snapshot({ ...command, env: { PROJECT: 'b', TRACE: 'a' } });
+        assert.notEqual(envReordered.fingerprint, env.fingerprint);
+    });
+
     it('is part of what a workspace snapshot reads, as are the hook files', () => {
         const home = tempDir('htp-test-hookhome-');
         const root = tempDir('htp-test-hookws-');

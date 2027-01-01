@@ -175,6 +175,32 @@ describe('an agent starting other agents', () => {
         assert.match(readFileSync(join(workspace.root, 'mock-note.md'), 'utf8'), /^# Mock note\n/);
     });
 
+    it('a delegated native view must find its parent marker before the delegated write', async () => {
+        const notes = join(workspace.root, 'notes.txt');
+        const delegated = join(workspace.root, 'delegated.txt');
+        writeFileSync(notes, 'separate container marker');
+        const events = [];
+
+        try {
+            await answerOf(await newSession({ permissions: 'manual' }), '[mock:generic-scratch-io] .', events);
+            const completed = events.filter(
+                (event) => event.type === 'subagent_tool_end' && event.agentType === 'generic',
+            );
+
+            assert.deepEqual(
+                completed.map(({ subToolName, isError }) => [subToolName, isError]),
+                [
+                    ['view', false],
+                    ['write_file', false],
+                ],
+            );
+            assert.equal(readFileSync(delegated, 'utf8'), 'delegated scratch from separate container marker');
+        } finally {
+            rmSync(notes, { force: true });
+            rmSync(delegated, { force: true });
+        }
+    });
+
     it('reports a fast tool as executed before a sibling subagent finishes', async () => {
         const events = [];
         const answer = await answerOf(

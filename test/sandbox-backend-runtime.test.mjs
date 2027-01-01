@@ -204,6 +204,51 @@ test('a native SDK fork uses the owning chat command and file binding, and retir
     await assert.rejects(fork.tools.execute_command.execute(command, fork.context), /retired or changed/u);
 });
 
+test('a delegated native read cannot fall back to a sibling sandbox with the same profile', async (t) => {
+    const { openSession, created } = await fixture(t);
+    const sibling = await openSession('fork');
+    const siblingNative = await nativeTools(sibling);
+    const marker = 'separate container marker';
+    await siblingNative.tools.write_file.execute({ path: 'notes.txt', content: marker }, siblingNative.context);
+    assert.match(
+        await siblingNative.tools.view.execute({ path: 'notes.txt' }, siblingNative.context),
+        /separate container marker/u,
+    );
+
+    const parent = await openSession('fork');
+    const parentNative = await nativeTools(parent);
+    await assert.rejects(parentNative.tools.view.execute({ path: 'notes.txt' }, parentNative.context), {
+        name: 'FileNotFoundError',
+    });
+    assert.equal(created.length, 2, 'the same profile must allocate independent bindings');
+
+    const events = [];
+    const unsubscribe = parent.subscribe((event) => events.push(event));
+
+    try {
+        await parent.sendMessage({ content: '[mock:generic-scratch-io] .', untilIdle: true });
+    } finally {
+        unsubscribe();
+    }
+
+    const completed = events.filter((event) => event.type === 'subagent_tool_end' && event.agentType === 'generic');
+    assert.deepEqual(
+        completed.map(({ subToolName, isError }) => [subToolName, isError]),
+        [['view', true]],
+    );
+    assert.match(completed[0].subToolResult, /File not found/i);
+    assert.equal(created.length, 2, 'delegation must not allocate a replacement binding');
+
+    for (const { tools, context } of [parentNative, siblingNative]) {
+        await assert.rejects(tools.view.execute({ path: 'delegated.txt' }, context), { name: 'FileNotFoundError' });
+    }
+
+    assert.match(
+        await siblingNative.tools.view.execute({ path: 'notes.txt' }, siblingNative.context),
+        /separate container marker/u,
+    );
+});
+
 test('selected host-LSP policy and explicit project mappings gate native and custom tools', async (t) => {
     const { workspace, openSession, mappedPath } = await fixture(t);
     const nativeCalls = [];

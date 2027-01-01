@@ -422,6 +422,20 @@ test(
     },
 );
 
+test('scratch TMPDIR default never overwrites an explicit profile value', async (t) => {
+    const { project } = await fixture(t);
+    const profile = { id: 'fixture', name: 'fixture', image: 'node:24-bookworm-slim', env: {}, mounts: [] };
+    const defaultDisabled = createDockerSandbox(project, profile, false);
+    const defaultEnabled = createDockerSandbox(project, profile, true);
+    const explicit = createDockerSandbox(project, { ...profile, env: { TMPDIR: '/tmp' } }, true);
+
+    assert.equal(defaultDisabled.getEnv().TMPDIR, undefined);
+    assert.equal(defaultEnabled.getEnv().TMPDIR, SCRATCH_ROOT);
+    assert.equal(explicit.getEnv().TMPDIR, '/tmp');
+    assert.equal(explicit.scratchProvisioned, true);
+    assert.equal(explicit.status, 'pending');
+});
+
 test('profiles with scratch or procfs mount conflicts keep their commands but cannot provision scratch', async (t) => {
     const { project, root } = await fixture(t);
     const profile = {

@@ -178,6 +178,13 @@ const MOCK_QUESTION = {
     reply: (output) => `You chose **${asText(output).trim()}**. Noted.`,
 } satisfies Scenario;
 
+/** Use a fixed fixture file in Docker scratch, or the local workspace for the offline delegation regression. */
+function scratchFixturePath(text: string, name: string): string {
+    const root = text.includes('/htp-scratch') ? '/htp-scratch' : '.';
+
+    return `${root}/${name}`;
+}
+
 const SCENARIOS: Record<string, Scenario> = {
     'image-input': { reply: (output) => `Received image: ${String(output)}` },
     files: {
@@ -406,6 +413,19 @@ const SCENARIOS: Record<string, Scenario> = {
     'generic-command': {
         tool: 'subagent',
         args: { agentType: 'generic', task: '[mock:command]' },
+        reply: asText,
+    },
+    'generic-scratch-io': {
+        tool: 'subagent',
+        args: (text) => ({
+            agentType: 'generic',
+            task: text.replace('[mock:generic-scratch-io]', '[mock:scratch-io]'),
+        }),
+        reply: asText,
+    },
+    'scratch-io': {
+        tool: 'view',
+        args: (text) => ({ path: scratchFixturePath(text, 'notes.txt') }),
         reply: asText,
     },
     'generic-skill': {
@@ -858,6 +878,22 @@ export class ScriptedMockGateway implements MastraModelGatewayInterface {
                     : answer('Missing result ID in model preview.');
             } else if (scenarioName === 'code-pages' && steps > 1) {
                 chunks = answer(toolResultText(prompt, 'call-page'));
+            } else if (scenarioName === 'scratch-io' && steps === 1) {
+                // Only create the output if the actual delegated native view
+                // reached the parent's unique marker, not another sandbox.
+                const observed = toolResultText(prompt, 'call-scratch-io');
+                chunks = observed.includes('separate container marker')
+                    ? [
+                          start,
+                          ...toolCallParts('call-scratch-write', 'write_file', {
+                              path: scratchFixturePath(userText, 'delegated.txt'),
+                              content: 'delegated scratch from separate container marker',
+                          }),
+                          finishChunk('tool-calls', 24),
+                      ]
+                    : answer('The parent scratch marker was not found.');
+            } else if (scenarioName === 'scratch-io' && steps > 1) {
+                chunks = answer(toolResultText(prompt, 'call-scratch-write'));
             } else if (steps === 0 || steps < (scenario.repeatSteps ?? 0)) {
                 chunks = [
                     start,

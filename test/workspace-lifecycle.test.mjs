@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { DockerSandbox } from '@mastra/docker';
 import test from 'node:test';
 import { AgentController } from '@mastra/core/agent-controller';
 import { WorkspaceManager } from '../dist/runtime/workspaces.js';
@@ -136,5 +140,70 @@ test(
 
         assert.throws(() => quick.built, { status: 409 });
         assert.deepEqual(await history(), expected);
+    },
+);
+
+test(
+    'equivalent inline hook rewrites preserve the idle workspace Docker sandbox; real edits rebuild it',
+    { timeout: 20000 },
+    async (t) => {
+        t.mock.method(DockerSandbox.prototype, 'start', async () => assert.fail('Unexpected Docker start'));
+        t.mock.method(DockerSandbox.prototype, 'destroy', async () => assert.fail('Unexpected Docker destroy'));
+        t.mock.method(DockerSandbox.prototype, 'stop', async () => assert.fail('Unexpected Docker stop'));
+        const { runtime, manager, workspace, path } = await fixture(t);
+        const profile = { id: randomUUID(), name: 'fixture', image: 'node:24-bookworm-slim', mounts: [], env: {} };
+        const directory = join(path, '.github', 'copilot');
+        await mkdir(directory, { recursive: true });
+        const file = join(directory, 'settings.json');
+        const write = (entry) => writeFile(file, JSON.stringify({ hooks: { preToolUse: [entry] } }));
+        await write({ command: 'echo original', matcher: 'bash' });
+        runtime.services.settings.update({
+            dockerSandboxes: {
+                profiles: [profile],
+                assignments: [{ workspacePath: workspace.path, profileId: profile.id }],
+            },
+        });
+        assert.equal(await manager.refresh(workspace), true);
+        const generation = workspace.generation;
+        const sandbox = workspace.built.workspace.sandbox;
+        assert.equal(sandbox.provider, 'docker');
+        assert.equal(sandbox.status, 'pending');
+
+        await write({ matcher: 'bash', command: 'echo original' });
+        assert.equal(await manager.refresh(workspace), false, 'equivalent reorder must not retire the workspace');
+        assert.equal(workspace.generation, generation);
+        assert.equal(workspace.built.workspace.sandbox, sandbox);
+        assert.equal(sandbox.status, 'pending');
+
+        await write({ matcher: 'bash', command: 'echo changed' });
+        assert.equal(await manager.refresh(workspace), true, 'a real hook edit must refresh');
+        assert.equal(workspace.generation, generation + 1);
+        assert.notEqual(workspace.built.workspace.sandbox, sandbox);
+
+        const http = { type: 'http', url: 'https://hooks.example.com/x' };
+        await write({ ...http, headers: { 'X-Trace': 'a', 'X-Project': 'b' } });
+        assert.equal(await manager.refresh(workspace), true);
+        const headerGeneration = workspace.generation;
+        const headerSandbox = workspace.built.workspace.sandbox;
+
+        await write({ ...http, headers: { 'X-Project': 'b', 'X-Trace': 'a' } });
+        assert.equal(await manager.refresh(workspace), false, 'distinct header reorder must not retire the workspace');
+        assert.equal(workspace.generation, headerGeneration);
+        assert.equal(workspace.built.workspace.sandbox, headerSandbox);
+
+        await write({ ...http, headers: { 'X-Trace': 'a', 'X-Project': 'b', 'x-trace': 'c' } });
+        assert.equal(await manager.refresh(workspace), true);
+        const aliasGeneration = workspace.generation;
+        const aliasSandbox = workspace.built.workspace.sandbox;
+
+        await write({ ...http, headers: { 'X-Project': 'b', 'X-Trace': 'a', 'x-trace': 'c' } });
+        assert.equal(await manager.refresh(workspace), false, 'moving unrelated header preserves alias order');
+        assert.equal(workspace.generation, aliasGeneration);
+        assert.equal(workspace.built.workspace.sandbox, aliasSandbox);
+
+        await write({ ...http, headers: { 'X-Project': 'b', 'x-trace': 'c', 'X-Trace': 'a' } });
+        assert.equal(await manager.refresh(workspace), true, 'reordering aliases changes the request');
+        assert.equal(workspace.generation, aliasGeneration + 1);
+        assert.notEqual(workspace.built.workspace.sandbox, aliasSandbox);
     },
 );

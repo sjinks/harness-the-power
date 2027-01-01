@@ -543,6 +543,9 @@ hooks file from a template.
 
 An open folder reads its hooks again before each message you send. A chat without a folder reads your hooks when the
 app starts, so a hook you add while it runs reaches those chats after a restart.
+Reordering equivalent fields of an enabled inline hook does not rebuild an idle workspace. Existing saved per-hook
+disable preferences still identify the raw definition; after editing a disabled hook, including changing field order,
+verify that its **Enabled** checkbox remains off before running another turn.
 
 ```json
 {
