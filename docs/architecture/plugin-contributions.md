@@ -70,7 +70,7 @@ remain the responsibility of the existing gateway implementation. Host-owned
 Ollama and ChatGPT instance references are retained without a service locator.
 
 **Implemented connector boundary:** `src/runtime/plugins/connectors.ts`
-and the Mergery runtime contribution in `src/runtime/plugins/mergery.ts`.
+and the Mergery, A2A and Telegram runtime contributions in `src/runtime/plugins/`.
 A trusted built-in connector contributes narrow channel-session hooks.
 The host validates namespaced IDs before collecting callbacks, rejects
 competing nonempty session prompts, and notifies synchronous exit observers in
@@ -82,11 +82,20 @@ workspace dispatch. Electron's pairing, credential storage, consent and
 publication policy remain unchanged. No connector receives the Hono app,
 whole runtime services, or a new authorization capability.
 
-No runtime plugin management, enablement UI, generic connector lifecycle
-registration, settings or slash-command execution is implemented yet.
-Extend the contract with actual consumers: A2A lifecycle composition
-without making its durable redaction optional, then typed settings and slash
-commands. No arbitrary third-party code is loaded.
+A2A and Telegram also contribute fixed administration route definitions and
+own their service lifetimes. The host validates all connector IDs and prepares
+route definitions before allocating runtime resources. It starts A2A and then
+Telegram after Quick Chat opens, publishes readiness only after worker startup,
+and closes both connectors before workspace and Mastra teardown, including
+startup failure. Telegram polling remains non-blocking. The host owns bearer
+authentication, readiness middleware, and A2A's direct mandatory durable
+session-deletion redaction, even when A2A ingress is disabled or unavailable.
+The connector factories have no Hono app or runtime service locator.
+
+No runtime plugin management, enablement UI, generic dynamic lifecycle
+registration, settings or slash-command execution is implemented yet. Extend
+the contract with actual consumers: typed settings and slash commands. No
+arbitrary third-party code is loaded.
 
 Keep global provider credentials in the existing application credential
 store and configuration. Do not let plugin discovery mutate `process.env`,

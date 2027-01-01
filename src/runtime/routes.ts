@@ -12,7 +12,6 @@ import type {
     GitFileInfo,
     LspQuery,
     LspQueryResult,
-    ModeInfo,
     RuntimeInfo,
     ScheduleInfo,
     SessionSummary,
@@ -36,7 +35,7 @@ import { saveModelRouter } from './model-router-editor.js';
 import { ROUTER_CLASSIFIER_MODELS, eligibleModelRoutes } from './model-router.js';
 
 import { type RouteContext, body, route as registerRoute } from './http/route.js';
-import { createA2aRoutes } from './integrations/a2a/routes.js';
+import { modeInfos } from './workspace/mode-info.js';
 
 /** `undefined` for an absent or empty string, which is how a query parameter says "not given". */
 function blankToUndefined(value: string | undefined): string | undefined {
@@ -130,30 +129,6 @@ function customizationView(
             };
         }),
     };
-}
-
-function modeInfos(workspace: OpenWorkspace): ModeInfo[] {
-    const { modes } = workspace.built;
-    const agents = new Map(workspace.customizations.agents.map((agent) => [agent.path, agent]));
-
-    return modes.map((mode) => ({
-        id: mode.id,
-        name: mode.name ?? mode.id,
-        description: mode.description ?? '',
-        isDefault: mode.metadata?.default === true,
-        kind: mode.metadata?.kind === 'custom-agent' ? 'custom-agent' : 'builtin',
-        path: typeof mode.metadata?.path === 'string' ? mode.metadata.path : undefined,
-        argumentHint: typeof mode.metadata?.argumentHint === 'string' ? mode.metadata.argumentHint : undefined,
-        modelId: mode.defaultModelId,
-        handoffs:
-            typeof mode.metadata?.path === 'string'
-                ? agents.get(mode.metadata.path)?.handoffs?.flatMap(({ agent, ...handoff }) => {
-                      const target = handoffTarget(modes, agent);
-
-                      return target ? [{ ...handoff, modeId: target.id }] : [];
-                  })
-                : undefined,
-    }));
 }
 
 function renderHover(hover: unknown): string | null {
@@ -336,7 +311,7 @@ function capitalize(name: string): string {
 }
 
 /** Application routes under `/htp`. Mastra's own `/api` routes serve the agent-controller session stream. */
-export function createRoutes(getServices: () => RuntimeServices): ApiRoute[] {
+export function createRoutes(getServices: () => RuntimeServices, connectorRoutes: readonly ApiRoute[]): ApiRoute[] {
     const route = (
         path: string,
         method: Parameters<typeof registerRoute>[1],
@@ -393,14 +368,7 @@ export function createRoutes(getServices: () => RuntimeServices): ApiRoute[] {
 
             return c.json(services.settings.update(patch, expectedTemporaryDirectory));
         }),
-        ...createA2aRoutes(() => getServices().a2a),
-        route('/htp/settings/telegram', 'GET', async (c, services) => c.json(services.telegram.view())),
-        route('/htp/settings/telegram', 'PUT', async (c, services) =>
-            c.json(await services.telegram.configure(await body<object>(c))),
-        ),
-        route('/htp/settings/telegram/scratch-workspace', 'POST', async (c, services) =>
-            c.json(modeInfos(await services.telegram.openScratchWorkspace())),
-        ),
+        ...connectorRoutes,
 
         route('/htp/workspaces/open', 'POST', async (c, services) => {
             const { path, trusted, backgroundMcp } = await body<{
