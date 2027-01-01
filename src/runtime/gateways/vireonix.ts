@@ -169,11 +169,9 @@ export class VireonixGateway implements MastraModelGatewayInterface {
             return {};
         }
 
-        process.env.VIREONIX_READY = 'true';
-
         return {
             [VIREONIX_PROVIDER_ID]: {
-                apiKeyEnvVar: 'VIREONIX_READY',
+                apiKeyEnvVar: '',
                 name: 'Vireonix',
                 gateway: this.id,
                 models,
@@ -186,7 +184,12 @@ export class VireonixGateway implements MastraModelGatewayInterface {
     }
 
     public async getApiKey(): Promise<string> {
-        return 'vireonix';
+        return this.id;
+    }
+
+    /** The gateway needs no credential. The SDK uses this local marker to resolve model auth and cache instances. */
+    public async resolveAuth(): Promise<{ apiKey: string; source: 'gateway' }> {
+        return { apiKey: this.id, source: 'gateway' };
     }
 
     public async resolveLanguageModel(args: {
