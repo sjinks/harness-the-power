@@ -22,6 +22,7 @@ test('lists assigned tools independently of provider model resolution', async ()
         },
     });
     const controller = new AgentController({
+        includeDefaultGateways: false,
         id: 'inventory-controller',
         agent,
         defaultModeId: 'inventory',

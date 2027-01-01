@@ -280,6 +280,7 @@ test('production controller exposes recall in read-capable modes and honors cust
             tools: {},
         },
         gateways: [gateway],
+        includeDefaultGateways: false,
         modelUseCount: { counts: {}, track() {} },
         hooks,
         lspSearchPaths: [],

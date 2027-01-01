@@ -118,13 +118,14 @@ export function createWorkspace() {
         "---\nname: ghost\ndescription: May start an agent that does not exist\ntools: ['read', 'Agent(nobody)']\n---\nDelegate.\n",
     );
     // Both files are JSON with comments and trailing commas, which VS Code accepts in the files users edit by hand.
+    // The HTTP server intentionally fails to connect on a forbidden loopback port, without external DNS or traffic.
     write(
         '.mcp.json',
         `{
     // Servers the project needs.
     "mcpServers": {
         "localServer": { "type": "stdio", "command": "node", "args": ["mcp-server.cjs"], "env": { "GREETING": "dotenv=\${HTP_TEST_DOTENV:-none}" }, },
-        "remoteServer": { "type": "http", "url": "https://example.invalid/mcp" },
+        "remoteServer": { "type": "http", "url": "http://127.0.0.1:1/mcp" },
     },
 }
 `,

@@ -71,6 +71,29 @@ test('compaction uses provider-specific limits, the configured fallback and Olla
     assert.equal(await threshold('first/fixture'), 5_100);
 });
 
+test('fixture context limits do not fetch models.dev for a non-mock model', async (context) => {
+    const { settings, storage } = await fixture(context);
+    settings.update({ compactionContextTokens: 8_000, compactionThresholdPercent: 50 });
+    const external = context.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+    const memory = new CompactionMemory(
+        storage,
+        settings,
+        new OllamaGateway('http://127.0.0.1:1'),
+        [],
+        undefined,
+        false,
+    );
+    const threadId = 'fixture-context';
+    const resourceId = 'fixture-resource';
+
+    await (await memory.forModel('openai/gpt-5.1')).createThread({ threadId, resourceId });
+    const usage = await memory.contextWindow(threadId, resourceId, 'openai/gpt-5.1');
+
+    assert.equal(usage.contextWindowTokens, 8_000);
+    assert.equal(usage.limitSource, 'fallback');
+    assert.equal(external.mock.callCount(), 0);
+});
+
 test('context overrides replace catalog input caps and respect live Ollama allocations', async (context) => {
     const { settings, settingsFile, storage } = await fixture(context);
     const models = new ModelCapabilitiesStore(join(settingsFile, '..', 'models.json'));
@@ -403,6 +426,7 @@ test('automatic and manual compaction use the configured summarizer and keep the
     const progress = new GoalProgress(storage);
     const checkpoints = new GoalProgressProcessor(progress);
     const controller = new AgentController({
+        includeDefaultGateways: false,
         id: 'compaction-controller',
         storage,
         gateways: [gateway],

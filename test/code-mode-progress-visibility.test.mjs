@@ -180,6 +180,7 @@ for (const mode of ['hidden', 'body', 'index', 'page']) {
                 tools: {},
             },
             gateways: [gateway],
+            includeDefaultGateways: false,
             modelUseCount: { counts: {}, track() {} },
             hooks,
             lspSearchPaths: [],
