@@ -121,8 +121,8 @@ for chats that inherit that workspace’s default.
 In a workspace chat, the **Chat sandbox** picker offers **Workspace default**, **Local (host)**, and saved Docker
 profiles. You can choose before the first message or change the choice when the chat is idle. The selection is
 saved per chat and applies to agent shell commands, including those run by subagents. Workspace file tools still use
-the host-mounted project (relative paths, `/workspace/...`, or absolute paths within the host project), and the
-desktop terminal still uses the host. Container-only paths such as `/tmp` are not supported by the file tools; use sandbox
+the host-mounted project (relative paths or `/workspace/...`), and the desktop terminal still uses the host.
+The Docker `/workspace` namespace takes precedence over host paths of the same name. Container-only paths such as `/tmp` are not supported by the file tools; use sandbox
 commands for those paths, or create scratch files under the mounted project.
 
 ### External folders
@@ -140,7 +140,7 @@ For one-off access to a host file, give the agent its full host path. In a works
 `write_external_file`, and `edit_external_file` ask for confirmation for each operation, including with **Allow All**
 enabled. Ask, Plan and Review offer the read tool. Writes and edits respect read-only folder grants unless the
 local-execution temporary-directory grant covers the file. In Docker chats, normal file tools cannot use `/tmp`
-for host paths outside the project, even with an explicit grant; use an external-file tool for an explicitly confirmed host operation.
+for host paths, even with an explicit grant; use an external-file tool for an explicitly confirmed host operation.
 
 ### Agent memory
 

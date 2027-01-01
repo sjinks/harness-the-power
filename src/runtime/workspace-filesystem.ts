@@ -39,10 +39,13 @@ export class WorkspaceFilesystem extends LocalFilesystem {
         const containerPath = posix.normalize(path);
         const within = (root: string, candidate: string) => candidate === root || candidate.startsWith(`${root}/`);
 
-        // LSP clients use absolute host project paths. They remain scoped to the
-        // mounted project, even when the project itself is stored under host /tmp.
-        if (within(this.basePath, path) && within(this.basePath, containerPath)) {
-            return path;
+        // Docker's mounted workspace namespace takes precedence over all host absolute paths.
+        if (within(this.dockerWorkspaceDirectory, path) || within(this.dockerWorkspaceDirectory, containerPath)) {
+            if (!within(this.dockerWorkspaceDirectory, containerPath) || path.includes('\\')) {
+                throw new PermissionError(path, 'access (use a path contained in the Docker workspace)');
+            }
+
+            return posix.relative(this.dockerWorkspaceDirectory, containerPath) || '.';
         }
 
         if (within('/tmp', path) || within('/tmp', containerPath)) {
@@ -50,14 +53,6 @@ export class WorkspaceFilesystem extends LocalFilesystem {
                 path,
                 'access (Docker /tmp is not available to host file tools; use execute_command inside the sandbox or a workspace-relative path)',
             );
-        }
-
-        if (within(this.dockerWorkspaceDirectory, path) || within(this.dockerWorkspaceDirectory, containerPath)) {
-            if (!within(this.dockerWorkspaceDirectory, containerPath) || path.includes('\\')) {
-                throw new PermissionError(path, 'access (use a path contained in the Docker workspace)');
-            }
-
-            return posix.relative(this.dockerWorkspaceDirectory, containerPath) || '.';
         }
 
         return path;

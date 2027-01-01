@@ -115,8 +115,19 @@ class HookWorkspace extends Workspace {
     public constructor(
         config: WorkspaceConfig,
         private readonly sharedLsp?: Workspace,
+        private readonly agentFilesystem?: WorkspaceFilesystem,
     ) {
         super(config);
+    }
+
+    // The SDK constructs its LSP manager with the static filesystem in config.
+    // Keep that host-project view separate from Docker's agent path namespace.
+    public override get filesystem() {
+        return this.agentFilesystem ?? super.filesystem;
+    }
+
+    public override async resolveFilesystem(context: Parameters<Workspace['resolveFilesystem']>[0]) {
+        return this.agentFilesystem ?? super.resolveFilesystem(context);
     }
 
     public override get lsp() {
@@ -800,25 +811,30 @@ export function buildController(inputs: ControllerInputs): BuiltController {
 
         // Skills belong to the host project, not a chat's selected command sandbox.
         const skillSource = new WorkspaceFilesystem(workspacePath, () => inputs.externalFolders(false));
-        hookWorkspace = new HookWorkspace({
-            ...workspaceConfig,
-            skillSource,
-            filesystem: filesystemFor(defaultSandbox),
-            sandbox: defaultSandbox,
-            ...(inputs.lsp
-                ? {
-                      lsp: {
-                          root: inputs.lsp.root,
-                          servers: inputs.lsp.servers,
-                          binaryOverrides: inputs.lsp.binaryOverrides,
-                          disableServers: inputs.lsp.disableServers,
-                          searchPaths: inputs.lspSearchPaths,
-                          maxOpenClients: 4,
-                          diagnosticTimeout: 4_000,
-                      },
-                  }
-                : {}),
-        });
+        const agentFilesystem = filesystemFor(defaultSandbox);
+        hookWorkspace = new HookWorkspace(
+            {
+                ...workspaceConfig,
+                skillSource,
+                filesystem: inputs.lsp ? skillSource : agentFilesystem,
+                sandbox: defaultSandbox,
+                ...(inputs.lsp
+                    ? {
+                          lsp: {
+                              root: inputs.lsp.root,
+                              servers: inputs.lsp.servers,
+                              binaryOverrides: inputs.lsp.binaryOverrides,
+                              disableServers: inputs.lsp.disableServers,
+                              searchPaths: inputs.lspSearchPaths,
+                              maxOpenClients: 4,
+                              diagnosticTimeout: 4_000,
+                          },
+                      }
+                    : {}),
+            },
+            undefined,
+            inputs.lsp ? agentFilesystem : undefined,
+        );
 
         if (inputs.sandboxProfiles) {
             const profiles = inputs.sandboxProfiles;

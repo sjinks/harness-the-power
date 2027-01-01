@@ -189,3 +189,35 @@ test('invalid folder grants leave the previous permissions intact', async (t) =>
 
     assert.deepEqual(settings.get().externalFolderGrants, [grant]);
 });
+
+test(
+    'Docker namespace wins over absolute paths that overlap the host project',
+    { skip: process.platform === 'win32' },
+    async (t) => {
+        const { project } = await fixture(t);
+        // The synthetic mount parent's host path models /workspace and the project
+        // models /workspace/project without creating files in a fixed system folder.
+        const dockerMount = dirname(project);
+        const nested = join(project, 'project');
+        await mkdir(nested);
+        const hostNotes = join(project, 'notes.txt');
+        const nestedNotes = join(nested, 'notes.txt');
+        await writeFile(hostNotes, 'host root marker');
+        await writeFile(nestedNotes, 'nested container marker');
+
+        const filesystem = new WorkspaceFilesystem(project, () => [], dockerMount);
+        const workspace = new Workspace({ filesystem, tools: workspaceToolsConfig() });
+        const tools = await createWorkspaceTools(workspace);
+        const context = { workspace };
+        assert.match(await tools.view.execute({ path: 'notes.txt' }, context), /host root marker/u);
+        assert.match(await tools.view.execute({ path: hostNotes }, context), /nested container marker/u);
+        assert.equal(filesystem.resolveAbsolutePath(hostNotes), nestedNotes);
+        await tools.write_file.execute({ path: hostNotes, content: 'updated nested marker' }, context);
+        assert.equal(await readFile(hostNotes, 'utf8'), 'host root marker');
+        assert.equal(await readFile(nestedNotes, 'utf8'), 'updated nested marker');
+
+        // Internal LSP's host filesystem is distinct from the agent-visible Docker namespace.
+        const hostFilesystem = new WorkspaceFilesystem(project, () => []);
+        assert.equal(await hostFilesystem.readFile(hostNotes, { encoding: 'utf8' }), 'host root marker');
+    },
+);

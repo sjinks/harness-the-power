@@ -212,9 +212,35 @@ test('scratch grants follow the selected sandbox without using the host temp dir
     const { filesystem } = context.workspace;
     assert.equal(filesystem, undefined, 'chat filesystem is resolved per request');
     const effectiveFilesystem = await context.workspace.resolveFilesystem({ requestContext: context.requestContext });
-    assert.equal(await effectiveFilesystem.exists(workspaceFile), true);
+    assert.equal(await effectiveFilesystem.exists('/workspace/src/marker.txt'), true);
     assert.equal(await effectiveFilesystem.exists(scratch), false);
-    assert.equal(await effectiveFilesystem.readFile(workspaceFile, { encoding: 'utf8' }), 'updated workspace');
+    const staticWorkspace = workspace.built.workspace;
+    const staticFilesystem = await staticWorkspace.resolveFilesystem({ requestContext: context.requestContext });
+    assert.equal(staticFilesystem, staticWorkspace.filesystem);
+    assert.equal(
+        await staticFilesystem.readFile('/workspace/src/marker.txt', { encoding: 'utf8' }),
+        'updated workspace',
+    );
+    await assert.rejects(async () => staticFilesystem.readFile(scratch), { name: 'PermissionError' });
+    const rawTools = await staticWorkspace.plainTools();
+    assert.match(await rawTools.view.execute({ path: '/workspace/src/marker.txt' }), /updated workspace/u);
+    await assert.rejects(rawTools.view.execute({ path: scratch }), { name: 'PermissionError' });
+    assert.equal(
+        await effectiveFilesystem.readFile('/workspace/src/marker.txt', { encoding: 'utf8' }),
+        'updated workspace',
+    );
+
+    if (workspaceFile.startsWith(`${containerTemp}/`)) {
+        assert.equal(await effectiveFilesystem.exists(workspaceFile), false);
+        await assert.rejects(async () => effectiveFilesystem.readFile(workspaceFile), /Docker \/tmp/u);
+    }
+
+    // Verify the real SDK LSP manager can still resolve host project markers and content.
+    // These pinned SDK methods do not start a language server or sandbox.
+    const nativeLsp = workspace.built.workspace.lsp;
+    assert.ok(nativeLsp);
+    assert.equal(await nativeLsp.resolveRoot(workspaceFile, ['marker.txt']), join(workspacePath, 'src'));
+    assert.equal(await nativeLsp.readFileContent(workspaceFile), 'updated workspace');
     assert.ok(await context.workspace.skills.has('scratch-fixture'));
     assert.match((await context.workspace.skills.get('scratch-fixture')).instructions, /Workspace skill marker/u);
     assert.match(
@@ -223,6 +249,7 @@ test('scratch grants follow the selected sandbox without using the host temp dir
     );
 
     const diagnosticsCalls = [];
+    const inspectionCalls = [];
     t.mock.getter(workspace.built.workspace, 'lsp', () => ({
         root: workspacePath,
         getDiagnosticsMulti: async (path, content) => {
@@ -230,23 +257,31 @@ test('scratch grants follow the selected sandbox without using the host temp dir
 
             return [];
         },
+        prepareQuery: async (path, content) => {
+            inspectionCalls.push({ path, content });
+
+            return null;
+        },
     }));
     const toolsets = await session.machinery.buildToolsets(context.requestContext);
     const controllerTools = Object.assign({}, ...Object.values(toolsets));
     const diagnostics = await controllerTools.lsp_diagnostics.execute(
-        { paths: ['/workspace/src/marker.txt', 'src/marker.txt', workspaceFile, scratch] },
+        { paths: ['/workspace/src/marker.txt', 'src/marker.txt', scratch] },
         context,
     );
 
     assert.deepEqual(diagnosticsCalls, [
         { path: workspaceFile, content: 'updated workspace' },
         { path: workspaceFile, content: 'updated workspace' },
-        { path: workspaceFile, content: 'updated workspace' },
     ]);
     assert.deepEqual(diagnostics.files[0], { path: '/workspace/src/marker.txt', diagnostics: [] });
     assert.deepEqual(diagnostics.files[1], { path: 'src/marker.txt', diagnostics: [] });
-    assert.deepEqual(diagnostics.files[2], { path: workspaceFile, diagnostics: [] });
-    assert.match(diagnostics.files[3].error, /Permission denied/u);
+    assert.match(diagnostics.files[2].error, /Permission denied/u);
+    const inspect = (path) => execute(defaultChat.id, 'lsp_inspect', { path, line: 1, match: '<<<updated workspace' });
+
+    assert.match((await inspect('/workspace/src/marker.txt')).error, /No language server available/u);
+    assert.match((await inspect(scratch)).error, /Could not read file/u);
+    assert.deepEqual(inspectionCalls, [{ path: workspaceFile, content: 'updated workspace' }]);
     assert.equal(controllerTools.write_external_file.requireApproval, true);
     await assert.rejects(
         controllerTools.write_external_file.execute({ path: approvedFile, content: 'do not overwrite' }, context),
@@ -259,8 +294,29 @@ test('scratch grants follow the selected sandbox without using the host temp dir
     await workspaces.setChatSandbox(workspace, defaultChat.id, null);
     assert.match(await execute(defaultChat.id, 'view', { path: scratch }), /host-only marker/u);
 
+    // A profile that is *not* the workspace default must determine the chat's file namespace.
+    settings.update({ dockerSandboxes: { profiles: [profile], assignments: [] } });
+    assert.equal(await workspaces.refresh(workspace), true);
+    assert.equal(workspace.built.workspace.sandbox.provider, 'local');
+    const inheritedLocal = await workspaces.createSession({ workspacePath, modelId: 'mock/scripted' });
+    assert.match(await execute(inheritedLocal.id, 'view', { path: scratch }), /host-only marker/u);
+
+    const selectedSandbox = async (threadId) => {
+        const { context } = await resolveTools(threadId);
+
+        return (await context.workspace.resolveSandbox({ requestContext: context.requestContext })).provider;
+    };
+
+    assert.equal(await selectedSandbox(inheritedLocal.id), 'local');
+    await workspaces.setChatSandbox(workspace, inheritedLocal.id, profile.id);
+    assert.equal(await selectedSandbox(inheritedLocal.id), 'docker');
+    await assert.rejects(execute(inheritedLocal.id, 'view', { path: scratch }), { name: 'PermissionError' });
+    await workspaces.setChatSandbox(workspace, inheritedLocal.id, null);
+    assert.equal(await selectedSandbox(inheritedLocal.id), 'local');
+    assert.match(await execute(inheritedLocal.id, 'view', { path: scratch }), /host-only marker/u);
+
     settings.update({ allowTemporaryDirectoryAccess: false });
-    await assert.rejects(execute(defaultChat.id, 'view', { path: scratch }), { name: 'PermissionError' });
+    await assert.rejects(execute(inheritedLocal.id, 'view', { path: scratch }), { name: 'PermissionError' });
 });
 
 test(
