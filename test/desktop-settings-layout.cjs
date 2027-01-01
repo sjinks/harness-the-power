@@ -63,6 +63,14 @@ Object.defineProperty(controller,'api',{value:{
 controller.set({settings:structuredClone(fixture.saved),workspaces:[{path},{path:other}]});
 root.render(React.createElement('div',{className:'htp-main__pane',style:{height:'100%'}},
   React.createElement(SettingsView,{app:controller})));
+fixture.seedAssignments = (count) => {
+  const assignments = [
+    {workspacePath:path,profileId:sandbox.id},
+    ...Array.from({length:count},(_,index)=>({workspacePath:'/fixture/assignment-'+index,profileId:sandbox.id}))
+  ];
+  fixture.saved.dockerSandboxes = {...fixture.saved.dockerSandboxes,assignments};
+  controller.set({settings:structuredClone(fixture.saved)});
+};
 fixture.mountDropdown = () => root.render(React.createElement(Dropdown,{label:'Fixture menu'},
   (close)=>React.createElement(DropdownItem,{onSelect:()=>{fixture.picked=true;close();}},'Fixture option')));
 `;
@@ -169,7 +177,24 @@ async function run() {
     const findButton = (label) =>
         `[...(${activePanel}).querySelectorAll('button')].find(btn=>btn.textContent.trim()===${JSON.stringify(label)})`;
     const profileFeedback = `document.querySelector('[aria-label="Docker sandbox profiles"] [role="status"]')`;
-    const assignmentFeedback = `document.querySelector('[aria-label="Workspace assignment"] [role="status"]')`;
+    const assignmentFeedback = `document.querySelector('[aria-label="Workspace assignment"] > [role="status"]')`;
+    const chooser = `document.querySelector('[aria-label="Workspace assignment"] select:nth-of-type(1)')`;
+    const execution = `document.querySelectorAll('[aria-label="Workspace assignment"] select')[1]`;
+    const firstRow = `document.querySelector('[aria-label="Current sandbox assignments"] tbody tr')`;
+    const assertVisible = async (selector) => {
+        assert.equal(
+            await evaluate(`(() => {
+            const element = (${selector});
+            if (!element) return false;
+            const rect = element.getBoundingClientRect();
+            const panel = (${activePanel}).getBoundingClientRect();
+            return rect.height > 0 && rect.top >= Math.max(panel.top, 0)
+              && rect.bottom <= Math.min(panel.bottom, innerHeight);
+        })()`),
+            true,
+            'feedback is within the visible settings panel',
+        );
+    };
 
     try {
         await server.listen();
@@ -286,13 +311,87 @@ async function run() {
         assert.equal(await evaluate(`${assignmentFeedback}?.textContent`), '');
         assert.equal(await evaluate('fixture.saved.dockerSandboxes.assignments.length'), 1);
 
+        await evaluate(`${findButton('Add mount')}.click()`);
+        await wait(`document.querySelectorAll('.htp-sandbox-mount').length === 2`, 'new mount to persist');
+        await evaluate(`(() => {
+            const fields = [...document.querySelectorAll('.htp-sandbox-mount')].at(-1).querySelectorAll('input:not([type=checkbox])');
+            const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            for (const [index, value] of ['/fixture/readonly', '/readonly'].entries()) {
+                setValue.call(fields[index], value);
+                fields[index].dispatchEvent(new Event('input', {bubbles:true}));
+            }
+        })()`);
         await evaluate(`${findButton('Save profile')}.click()`);
         await wait(`${profileFeedback}?.textContent === 'Profile saved.'`, 'profile save feedback');
+        const expectedMount = { source: '/fixture/readonly', target: '/readonly', readOnly: true };
+        const expectedProfile = await evaluate('fixture.sandbox');
+        expectedProfile.mounts.push(expectedMount);
         assert.deepEqual(
             await evaluate('fixture.saved.dockerSandboxes.profiles[0]'),
-            await evaluate('fixture.sandbox'),
+            expectedProfile,
+            'a new mount persists with its default read-only flag',
+        );
+        await evaluate(`(() => {
+            const select = document.querySelector('[aria-label="Docker sandbox profiles"] select');
+            select.value = '';
+            select.dispatchEvent(new Event('change', {bubbles:true}));
+        })()`);
+        await wait(`document.querySelectorAll('.htp-sandbox-mount').length === 0`, 'new profile draft');
+        await evaluate(`(() => {
+            const select = document.querySelector('[aria-label="Docker sandbox profiles"] select');
+            select.value = fixture.sandbox.id;
+            select.dispatchEvent(new Event('change', {bubbles:true}));
+        })()`);
+        await wait(`document.querySelectorAll('.htp-sandbox-mount').length === 2`, 'saved profile reopened');
+        assert.deepEqual(
+            await evaluate(`(() => {
+            const fields = [...document.querySelectorAll('.htp-sandbox-mount')].at(-1).querySelectorAll('input');
+            return {source:fields[0].value,target:fields[1].value,readOnly:fields[2].checked};
+        })()`),
+            expectedMount,
+            'reopened mount preserves its values and checked state',
         );
         assert.equal(await evaluate('fixture.saved.dockerSandboxes.assignments.length'), 1);
+
+        await evaluate('fixture.seedAssignments(12)');
+        await wait(
+            `document.querySelectorAll('[aria-label="Current sandbox assignments"] tbody tr').length === 13`,
+            'long assignment list',
+        );
+        await evaluate(`(() => {
+            const select = ${chooser};
+            select.value = fixture.other;
+            select.dispatchEvent(new Event('change', {bubbles:true}));
+            (${execution}).scrollIntoView({block:'center'});
+        })()`);
+        await wait(`${execution}.value === ''`, 'unassigned workspace selected');
+        await evaluate(`(() => {
+            fixture.rejectNext = true;
+            const select = ${execution};
+            select.value = fixture.sandbox.id;
+            select.dispatchEvent(new Event('change', {bubbles:true}));
+        })()`);
+        const chooserAlert = `document.querySelector('[aria-label="Workspace assignment"] > [role="alert"]')`;
+        await wait(`${chooserAlert}?.textContent === 'Fixture storage error'`, 'chooser failure');
+        await assertVisible(chooserAlert);
+        assert.equal(await evaluate(`${execution}.value`), '', 'failed save keeps the prior command target');
+        assert.equal(await evaluate('fixture.saved.dockerSandboxes.assignments.length'), 13);
+
+        await evaluate(`(() => {
+            const button = (${firstRow}).querySelector('button');
+            button.scrollIntoView({block:'center'});
+            fixture.rejectNext = true;
+            button.click();
+        })()`);
+        const rowAlert = `(${firstRow}).querySelector('[role="alert"]')`;
+        await wait(`${rowAlert}?.textContent === 'Fixture storage error'`, 'row failure');
+        await assertVisible(rowAlert);
+        assert.equal(await evaluate('fixture.saved.dockerSandboxes.assignments.length'), 13);
+        await evaluate('fixture.seedAssignments(0)');
+        await wait(
+            `document.querySelectorAll('[aria-label="Current sandbox assignments"] tbody tr').length === 1`,
+            'original assignment list restored',
+        );
 
         assert.equal(
             await evaluate(`${findButton('Unassign')}.getAttribute('aria-label')`),
@@ -300,7 +399,10 @@ async function run() {
             'the accessible name starts with the visible action and identifies the workspace',
         );
         await evaluate(`${findButton('Unassign')}.click()`);
-        await wait(`${assignmentFeedback}?.textContent === 'Workspace assignment saved.'`, 'assignment save feedback');
+        await wait(
+            `${assignmentFeedback}?.textContent === 'Unassigned sandbox for ' + fixture.path + '.'`,
+            'assignment save feedback',
+        );
         assert.equal(await evaluate('fixture.saved.dockerSandboxes.assignments.length'), 0);
         assert.equal(await evaluate('fixture.saved.dockerSandboxes.profiles.length'), 1);
         assert.equal(await evaluate(`${findButton('Delete profile')}.disabled`), false);

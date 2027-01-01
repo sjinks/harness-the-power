@@ -7,7 +7,7 @@ import {
 } from '../../shared/docker-sandboxes';
 import { BindMountFields, ResourceLimitFields } from './sandboxes/ProfileFields';
 
-type SandboxSection = 'profile' | 'assignment';
+type SandboxTarget = 'profile' | 'assignment' | `row:${string}`;
 
 const newProfile = (): DockerSandboxProfile => ({
     id: crypto.randomUUID(),
@@ -48,8 +48,8 @@ export function DockerSandboxSettings({
     const [draft, setDraft] = useState(newProfile);
     const [environment, setEnvironment] = useState('');
     const [selectedWorkspace, selectWorkspace] = useState<string>();
-    const [saving, setSaving] = useState<SandboxSection>();
-    const [status, setStatus] = useState<{ section: SandboxSection; message: string; error?: boolean }>();
+    const [saving, setSaving] = useState<SandboxTarget>();
+    const [status, setStatus] = useState<{ target: SandboxTarget; message: string; error?: boolean }>();
     const editing = profiles.some(({ id }) => id === draft.id);
     const assigned = assignments.some(({ profileId }) => profileId === draft.id);
     const paths = [...new Set([...workspacePaths, ...assignments.map(({ workspacePath }) => workspacePath)])];
@@ -67,37 +67,42 @@ export function DockerSandboxSettings({
     };
 
     const save = async (
-        section: SandboxSection,
+        target: SandboxTarget,
         next: Configuration,
-        message = section === 'profile' ? 'Profile saved.' : 'Workspace assignment saved.',
+        message = target === 'profile' ? 'Profile saved.' : 'Workspace assignment saved.',
     ): Promise<boolean> => {
-        setSaving(section);
+        setSaving(target);
         setStatus(undefined);
         try {
             await onSave(next);
-            setStatus({ section, message });
+            // A successful unassign removes its row, so announce it at the chooser.
+            setStatus({ target: target.startsWith('row:') ? 'assignment' : target, message });
             return true;
         } catch (error) {
-            setStatus({ section, message: error instanceof Error ? error.message : String(error), error: true });
+            setStatus({ target, message: error instanceof Error ? error.message : String(error), error: true });
             return false;
         } finally {
             setSaving(undefined);
         }
     };
-    const assign = (workspacePath: string, profileId = ''): void => {
+    const assign = (workspacePath: string, profileId = '', target: SandboxTarget = 'assignment'): void => {
         const remaining = assignments.filter((entry) => entry.workspacePath !== workspacePath);
-        void save('assignment', {
-            profiles,
-            assignments: profileId ? [...remaining, { workspacePath, profileId }] : remaining,
-        });
+        void save(
+            target,
+            {
+                profiles,
+                assignments: profileId ? [...remaining, { workspacePath, profileId }] : remaining,
+            },
+            target === 'assignment' ? 'Workspace assignment saved.' : `Unassigned sandbox for ${workspacePath}.`,
+        );
     };
 
-    const feedback = (section: SandboxSection): ReactNode => {
-        const current = status?.section === section ? status : undefined;
+    const feedback = (target: SandboxTarget): ReactNode => {
+        const current = status?.target === target ? status : undefined;
 
         return (
             <div className="htp-sandbox-feedback" role={current?.error ? 'alert' : 'status'}>
-                {saving === section ? 'Saving…' : current?.message}
+                {saving === target ? 'Saving…' : current?.message}
             </div>
         );
     };
@@ -123,7 +128,7 @@ export function DockerSandboxSettings({
                                 assignments,
                             });
                         } catch (error) {
-                            setStatus({ section: 'profile', message: String(error), error: true });
+                            setStatus({ target: 'profile', message: String(error), error: true });
                         }
                     }}
                 >
@@ -229,7 +234,10 @@ export function DockerSandboxSettings({
                             <select
                                 className="cyber-select cyber-select--sm"
                                 value={workspace}
-                                onChange={(event) => selectWorkspace(event.target.value)}
+                                onChange={(event) => {
+                                    selectWorkspace(event.target.value);
+                                    setStatus(undefined);
+                                }}
                             >
                                 {paths.map((path) => (
                                     <option key={path} value={path}>
@@ -261,6 +269,7 @@ export function DockerSandboxSettings({
                 ) : (
                     <p className="htp-text-muted">Open a workspace to assign a sandbox.</p>
                 )}
+                {feedback('assignment')}
                 {assignments.length > 0 ? (
                     <div className="cyber-table-wrapper htp-sandbox-assignments">
                         <table className="cyber-table cyber-table--stacked" aria-label="Current sandbox assignments">
@@ -284,10 +293,11 @@ export function DockerSandboxSettings({
                                                 className="cyber-btn cyber-btn--sm"
                                                 aria-label={`Unassign sandbox for ${workspacePath}`}
                                                 disabled={saving !== undefined}
-                                                onClick={() => assign(workspacePath)}
+                                                onClick={() => assign(workspacePath, '', `row:${workspacePath}`)}
                                             >
                                                 Unassign
                                             </button>
+                                            {feedback(`row:${workspacePath}`)}
                                         </td>
                                     </tr>
                                 ))}
@@ -297,7 +307,6 @@ export function DockerSandboxSettings({
                 ) : (
                     <p className="htp-text-muted">No workspaces are assigned a sandbox.</p>
                 )}
-                {feedback('assignment')}
             </section>
         </div>
     );
