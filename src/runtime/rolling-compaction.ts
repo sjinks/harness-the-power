@@ -149,7 +149,16 @@ function checkpointFor(threadMetadata: unknown, strategy: RollingCompactionStrat
         return undefined;
     }
 
-    return value as unknown as CompactionCheckpoint;
+    return {
+        version: 1,
+        strategy,
+        boundaryMessageId: value.boundaryMessageId,
+        summarizedMessageIds: value.summarizedMessageIds,
+        summaryDigest: value.summaryDigest,
+        digestVersion: value.digestVersion,
+        summary: value.summary,
+        updatedAt: value.updatedAt,
+    };
 }
 
 function isUserTurn(message: MastraDBMessage): boolean {
@@ -423,13 +432,13 @@ function digestMessages(messages: MastraDBMessage[], digestVersion: 2 | undefine
 
     const transcript = messages.map((message) => ({
         ...message,
-        metadata: transcriptMetadata((message as unknown as Record<string, unknown>).metadata),
+        metadata: transcriptMetadata('metadata' in message ? message.metadata : undefined),
         content: {
             ...message.content,
             metadata: transcriptMetadata(message.content.metadata),
             parts: message.content.parts.map((part) => ({
                 ...part,
-                providerMetadata: transcriptMetadata((part as unknown as Record<string, unknown>).providerMetadata),
+                providerMetadata: transcriptMetadata('providerMetadata' in part ? part.providerMetadata : undefined),
             })),
         },
     }));
