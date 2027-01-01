@@ -13,6 +13,22 @@ export const MERGERY_MODES = [
     { id: 'review', label: 'Review' },
 ] as const;
 
+export type MergeryModeId = (typeof MERGERY_MODES)[number]['id'] | `agent:${string}`;
+
+/** Built-ins or the canonical IDs generated for user-invocable custom agents. */
+export function isMergeryModeId(value: unknown): value is MergeryModeId {
+    if (typeof value !== 'string' || value.length > 1024) {
+        return false;
+    }
+
+    const slug = value.slice('agent:'.length);
+
+    return (
+        MERGERY_MODES.some(({ id }) => id === value) ||
+        (value.startsWith('agent:') && slug.length > 0 && !/[^a-z0-9_-]/u.test(slug))
+    );
+}
+
 export interface MergeryPreferences {
     workspacePath: string;
     autoApprove: boolean;
@@ -21,7 +37,7 @@ export interface MergeryPreferences {
     instructions: string;
     modelId: string;
     routerId?: string;
-    modeId: (typeof MERGERY_MODES)[number]['id'];
+    modeId: MergeryModeId;
 }
 
 export type MergeryAction =

@@ -1027,3 +1027,172 @@ test('Mergery restores legacy pairing records with blank global instructions', a
     assert.equal(view.globalInstructions, '');
     assert.equal(view.pairings[0].id, f.id);
 });
+
+test('Mergery saves and restores the selected custom agent ID and dispatches it unchanged', async (t) => {
+    const dispatched = [];
+    const f = await fixture(t, {
+        reply: async (_input, _signal, prefs) => {
+            dispatched.push({ workspacePath: prefs.workspacePath, modeId: prefs.modeId });
+
+            return 'Fixture response';
+        },
+    });
+    const settings = { ...preferences, workspacePath: '/fixture/project', modeId: 'agent:project-reviewer' };
+    await f.configure(settings);
+
+    for (const modeId of ['agent-router', 'agent:', 'agent:bad\n', 'unknown-mode']) {
+        await assert.rejects(f.configure({ ...settings, modeId }));
+    }
+
+    assert.equal((await f.read()).modeId, settings.modeId);
+    f.client.close();
+    const restored = f.makeClient();
+    await restored.restore();
+    const status = (await restored.handle({ type: 'status' })).pairings[0];
+    assert.equal(status.modeId, settings.modeId);
+    assert.equal(status.workspacePath, settings.workspacePath);
+    await restored.handle({ type: 'enable', id: status.id });
+    await eventually(
+        async () => (await restored.handle({ type: 'status' })).pairings[0],
+        (pairing) => pairing.job?.stage === 'sharing',
+    );
+    assert.deepEqual(dispatched, [{ workspacePath: settings.workspacePath, modeId: settings.modeId }]);
+});
+
+test(
+    'Mergery runs only the selected workspace agent, including global agents in Quick Chat and Scratch',
+    { timeout: 30_000 },
+    async (t) => {
+        const home = await mkdtemp(join(tmpdir(), 'htp-mergery-custom-mode-'));
+        const copilotHome = join(home, 'copilot');
+        const project = join(home, 'project');
+        const other = join(home, 'other');
+        const untrusted = join(home, 'untrusted');
+        const writeAgent = async (dir, name, marker) => {
+            await mkdir(dir, { recursive: true });
+            const path = join(dir, name + '.agent.md');
+            await writeFile(path, `---\nname: ${name}\ndescription: Fixture agent\n---\nFollow ${marker}.\n`);
+
+            return path;
+        };
+        const reviewer = await writeAgent(
+            join(project, '.github', 'agents'),
+            'Project Reviewer',
+            'project-agent-marker',
+        );
+
+        await writeAgent(join(other, '.github', 'agents'), 'Other Reviewer', 'other-agent-marker');
+        await writeAgent(join(untrusted, '.github', 'agents'), 'Project Reviewer', 'untrusted-agent-marker');
+        await writeAgent(join(copilotHome, 'agents'), 'Global Reviewer', 'global-agent-marker');
+
+        const runtime = await startRuntime({ env: { HOME: home, USERPROFILE: home, COPILOT_HOME: copilotHome } });
+        t.after(async () => {
+            await runtime.stop();
+            await rm(home, { recursive: true, force: true });
+        });
+        const { path: projectPath, controllerId } = await runtime.call('POST', '/htp/workspaces/open', {
+            path: project,
+            trusted: true,
+        });
+        const { path: otherPath } = await runtime.call('POST', '/htp/workspaces/open', { path: other, trusted: true });
+        const { path: untrustedPath } = await runtime.call('POST', '/htp/workspaces/open', {
+            path: untrusted,
+            trusted: false,
+        });
+        const prompt =
+            '[mock:prompt] "project-agent-marker" "other-agent-marker" "global-agent-marker" "untrusted-agent-marker"';
+
+        async function assignment(workspacePath, modeId, extra = {}) {
+            const response = await fetch(runtime.baseUrl + '/htp/mergery/reply', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+                body: JSON.stringify({ input: prompt, workspacePath, modeId, modelId: 'mock/scripted', ...extra }),
+            });
+
+            return { status: response.status, events: (await response.text()).trim().split('\n').map(JSON.parse) };
+        }
+
+        const sessions = () => runtime.call('GET', '/htp/sessions?all=1');
+        const conversationKey = 'b'.repeat(64);
+        const projectResult = await assignment(projectPath, 'agent:project-reviewer', { conversationKey });
+        assert.equal(projectResult.status, 200, JSON.stringify(projectResult.events));
+        const result = projectResult.events.find(({ type }) => type === 'done');
+        assert.ok(result, JSON.stringify(projectResult.events));
+        assert.match(result.text, /"project-agent-marker": present/u);
+        assert.match(result.text, /"other-agent-marker": absent/u);
+        const projectSession = projectResult.events.find(({ type }) => type === 'session').id;
+        await runtime.client.getAgentController(controllerId).session(projectSession).switchMode('build');
+        const followup = await assignment(projectPath, 'agent:project-reviewer', { conversationKey });
+        assert.equal(followup.events.find(({ type }) => type === 'session').id, projectSession);
+        assert.match(followup.events.find(({ type }) => type === 'done').text, /"project-agent-marker": present/u);
+
+        const otherResult = await assignment(otherPath, 'agent:other-reviewer');
+        assert.equal(otherResult.status, 200);
+        assert.match(otherResult.events.find(({ type }) => type === 'done').text, /"other-agent-marker": present/u);
+        assert.match(otherResult.events.find(({ type }) => type === 'done').text, /"project-agent-marker": absent/u);
+
+        for (const [workspacePath, extra] of [
+            ['', {}],
+            [MERGERY_SCRATCH_WORKSPACE, { scratchKey: 'a'.repeat(64) }],
+        ]) {
+            const globalResult = await assignment(workspacePath, 'agent:global-reviewer', extra);
+            assert.equal(globalResult.status, 200, JSON.stringify(globalResult.events));
+            const answer = globalResult.events.find(({ type }) => type === 'done').text;
+            assert.match(answer, /"global-agent-marker": present/u);
+            assert.match(answer, /"project-agent-marker": absent/u);
+            assert.match(answer, /"other-agent-marker": absent/u);
+        }
+
+        const before = (await sessions()).map(({ id }) => id).sort();
+
+        for (const [workspacePath, modeId, extra, error] of [
+            [projectPath, 'agent:other-reviewer', {}, /Mergery agent mode is unavailable/u],
+            ['', 'agent:project-reviewer', {}, /Mergery agent mode is unavailable/u],
+            [
+                MERGERY_SCRATCH_WORKSPACE,
+                'agent:project-reviewer',
+                { scratchKey: 'a'.repeat(64) },
+                /Mergery agent mode is unavailable/u,
+            ],
+            [untrustedPath, 'agent:project-reviewer', {}, /Trust the selected workspace/u],
+        ]) {
+            const denied = await assignment(workspacePath, modeId, extra);
+            assert.equal(denied.status, 200);
+            assert.deepEqual(
+                denied.events.map(({ type }) => type),
+                ['error'],
+            );
+            assert.match(denied.events[0].message, error);
+        }
+
+        const customizations = '/htp/customizations?workspace=' + encodeURIComponent(projectPath);
+        const inspector = await runtime.call('GET', customizations);
+        const agent = inspector.agents.find(({ id }) => id === 'agent:project-reviewer');
+        assert.ok(agent?.toggleId);
+        const toggle = '/htp/customizations/enabled?workspace=' + encodeURIComponent(projectPath);
+        await runtime.call('PUT', toggle, { id: agent.toggleId, enabled: false });
+        const disabled = await assignment(projectPath, 'agent:project-reviewer', { conversationKey });
+        assert.deepEqual(
+            disabled.events.map(({ type }) => type),
+            ['error'],
+        );
+        assert.match(disabled.events[0].message, /Mergery agent mode is unavailable/u);
+        await runtime.call('PUT', toggle, { id: agent.toggleId, enabled: true });
+
+        await rm(reviewer);
+        const deleted = await assignment(projectPath, 'agent:project-reviewer', { conversationKey });
+        assert.equal(deleted.status, 200);
+        assert.deepEqual(
+            deleted.events.map(({ type }) => type),
+            ['error'],
+        );
+        assert.match(deleted.events[0].message, /Mergery agent mode is unavailable/u);
+        assert.deepEqual((await sessions()).map(({ id }) => id).sort(), before);
+
+        for (const modeId of ['agent-router', 'agent:', 'agent:bad\n', 'unknown-mode']) {
+            assert.equal((await assignment(projectPath, modeId)).status, 400);
+        }
+
+        assert.deepEqual((await sessions()).map(({ id }) => id).sort(), before);
+    },
+);

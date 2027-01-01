@@ -21,6 +21,7 @@ import { GOAL_CONTINUATION_PROMPT } from './prompts/guidance.js';
 import { RunStatusJournal } from './run-status.js';
 import type { HandoffDecision, HandoffOffer } from '../shared/handoff.js';
 import { INTERACTIVE_HANDOFFS } from './handoff.js';
+import { requireMergeryMode } from './integrations/mergery/mode.js';
 import type { ChatImage } from '../shared/file-context.js';
 import { messageWithImages } from './chat-images.js';
 import { DISABLED_REQUEST_TOOLS, disabledRequestTools } from './request-tools.js';
@@ -1788,9 +1789,10 @@ export class WorkspaceManager {
         const disabledAgent = workspace.customizations.agents.some(
             (agent) => agent.id === request.modeId && agent.disabledByUser,
         );
-        const mode = workspace.built.modes.find(
-            (candidate) => candidate.id === (disabledAgent ? 'ask' : request.modeId),
-        );
+        const mode =
+            tags?.channel === 'mergery' && request.modeId
+                ? requireMergeryMode(workspace.built.modes, request.modeId)
+                : workspace.built.modes.find((candidate) => candidate.id === (disabledAgent ? 'ask' : request.modeId));
         const router =
             selection?.kind === 'router' ? WorkspaceManager.#selectedRouter(workspace, selection.routerId) : undefined;
         let modelId: string;
@@ -2643,11 +2645,7 @@ export class WorkspaceManager {
         session: Session,
         { modeId, modelId, routerId }: { modeId: string; modelId: string; routerId?: string },
     ): Promise<void> {
-        const mode = workspace.built.modes.find(({ id }) => id === modeId);
-
-        if (!mode) {
-            throw new RouteError('The configured Mergery agent mode is unavailable.', 400);
-        }
+        const mode = requireMergeryMode(workspace.built.modes, modeId);
 
         if (session.mode.get() !== modeId) {
             await session.mode.switch({ modeId });

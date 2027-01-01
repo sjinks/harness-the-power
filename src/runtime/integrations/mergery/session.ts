@@ -7,6 +7,7 @@ import { isSteeringInterruption } from '../../steering.js';
 import type { OpenWorkspace, WorkspaceManager } from '../../workspaces.js';
 import type { IntegrationWorkspaceSessions } from '../workspace-sessions.js';
 import type { BackgroundJobs, MergerySessionState } from './session-state.js';
+import { requireMergeryMode } from './mode.js';
 
 export type MergeryWorkspaceSessions = IntegrationWorkspaceSessions & Pick<WorkspaceManager, 'quick'>;
 
@@ -200,8 +201,14 @@ export function runMergerySession(
                         ? { channel: 'mergery', mergeryConversation: conversation }
                         : { channel: 'mergery' };
 
-                    if (conversation) {
+                    if (conversation || preferences.modeId.startsWith('agent:')) {
                         await workspaces.refresh(workspace);
+                    }
+
+                    // Never create a fallback session for a missing or disabled
+                    // custom agent. The dispatcher rechecks this after refresh.
+                    if (preferences.modeId.startsWith('agent:')) {
+                        requireMergeryMode(workspace.built.modes, preferences.modeId);
                     }
 
                     const existing = conversation
