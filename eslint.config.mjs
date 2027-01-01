@@ -88,6 +88,14 @@ export default [
                 { blankLine: 'always', prev: ['multiline-const', 'multiline-let', 'multiline-var'], next: '*' },
                 { blankLine: 'any', prev: ['const', 'let', 'var'], next: ['const', 'let', 'var'] },
                 { blankLine: 'any', prev: 'function-overload', next: ['function-overload', 'function'] },
+                {
+                    blankLine: 'any',
+                    prev: { selector: 'ExportNamedDeclaration[declaration.type="TSDeclareFunction"]' },
+                    next: [
+                        { selector: 'ExportNamedDeclaration[declaration.type="TSDeclareFunction"]' },
+                        { selector: 'ExportNamedDeclaration[declaration.type="FunctionDeclaration"]' },
+                    ],
+                },
                 { blankLine: 'any', prev: 'case', next: ['case', 'default'] },
             ],
             '@stylistic/lines-between-class-members': [

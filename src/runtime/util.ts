@@ -24,7 +24,6 @@ export class RouteError extends Error {
 /** The first value that is neither missing nor empty. A string is certain when the last candidate is one. */
 export function firstNonEmpty(...values: [string | undefined, string, ...(string | undefined)[]]): string;
 export function firstNonEmpty(...values: (string | undefined)[]): string | undefined;
-
 export function firstNonEmpty(...values: (string | undefined)[]): string | undefined {
     return values.find((value) => value !== undefined && value !== '');
 }
