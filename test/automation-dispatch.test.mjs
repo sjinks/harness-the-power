@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startRuntime } from '../dist/runtime/runtime.js';
+import { SessionStartupCancelledError } from '@mastra/core/agent-controller';
+import { WorkspaceManager } from '../dist/runtime/workspaces.js';
+import { RUN_STATUS_KEY } from '../dist/shared/run-status.js';
 import { AUTOMATION_WORKFLOW_ID } from '../dist/runtime/automations.js';
 import { guardFetch } from './helpers/guarded-fetch.mjs';
 
@@ -43,20 +46,37 @@ async function fixture(t) {
             }
         }
     });
-    runtime = await startRuntime({
-        token: 'automation-fixture',
-        rendererOrigin: 'http://localhost',
-        dataDir: directory,
-        appRoot: directory,
-        testProviderCatalogEnabled: true,
-    });
+    const start = () =>
+        startRuntime({
+            token: 'automation-fixture',
+            rendererOrigin: 'http://localhost',
+            dataDir: directory,
+            appRoot: directory,
+            testProviderCatalogEnabled: true,
+        });
+
+    runtime = await start();
     const manager = runtime.services.workspaces;
     const workspace = await manager.open(path, { trusted: true });
     const created = await manager.createSession({ workspacePath: path, modelId: 'mock/scripted' });
     const session = await workspace.built.controller.getSession(created.id);
     assert.ok(session);
 
-    return { runtime, manager, workspace, path, session, threadId: created.id };
+    const restart = async () => {
+        await runtime.shutdown();
+        runtime = await start();
+        const next = runtime.services.workspaces;
+        const opened = await next.open(path, { trusted: true });
+
+        return {
+            runtime,
+            manager: next,
+            workspace: opened,
+            session: await WorkspaceManager.resume(opened, created.id),
+        };
+    };
+
+    return { runtime, manager, workspace, path, session, threadId: created.id, restart };
 }
 
 async function eventually(check) {
@@ -153,4 +173,90 @@ test('registered automation workflow respects a suspended question and completes
     await eventually(
         async () => (await workflows.listWorkflowRuns({ workflowName: 'agentic-loop' })).runs.length === 0,
     );
+});
+
+test('a restored suspended journal prevents a new turn after runtime restart', { timeout: 20_000 }, async (t) => {
+    const f = await fixture(t);
+    assert.equal(await f.manager.runScheduledMessage(f.path, f.threadId, 'Ask a question [mock:ask]'), 'started');
+    await eventually(async () => (await f.manager.runStatus(f.workspace, f.threadId)).current?.state === 'suspended');
+    const before = await f.manager.runStatus(f.workspace, f.threadId);
+    const restarted = await f.restart();
+    assert.ok(restarted.session);
+    // Graceful fixture shutdown cancels the SDK suspension. Restore its actual suspended journal
+    // to model an abrupt exit that persisted the question but lost the in-memory suspension.
+    await restarted.session.thread.setSetting({ key: RUN_STATUS_KEY, value: before });
+    assert.deepEqual(await restarted.manager.runStatus(restarted.workspace, f.threadId), before);
+    t.mock.method(restarted.session.suspensions, 'hasPending', () => false);
+    const native = t.mock.method(restarted.session, 'sendMessage', async () =>
+        assert.fail('Unanswered question superseded'),
+    );
+
+    assert.equal(await restarted.manager.runScheduledMessage(f.path, f.threadId, 'Must not send'), 'busy');
+    assert.equal(native.mock.callCount(), 0);
+    assert.deepEqual(await restarted.manager.runStatus(restarted.workspace, f.threadId), before);
+});
+
+test(
+    'scheduled admission skips a pending routing reservation and cancellation is not a workflow failure',
+    { timeout: 15_000 },
+    async (t) => {
+        const { manager, path, threadId } = await fixture(t);
+        const reached = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const original = manager.refresh.bind(manager);
+        t.mock.method(manager, 'refresh', async (...args) => {
+            reached.resolve();
+            await release.promise;
+
+            return original(...args);
+        });
+        const first = manager.runScheduledMessage(path, threadId, 'Cancelled admission');
+
+        try {
+            await reached.promise;
+            assert.equal(await manager.runScheduledMessage(path, threadId, 'Must not queue'), 'busy');
+            manager.abortRouting(threadId);
+        } finally {
+            release.resolve();
+        }
+
+        assert.equal(await first, 'busy');
+        assert.equal(manager.isRouting(threadId), false);
+    },
+);
+
+test('scheduled native rejection propagates, startup cancellation skips, and subsequent admission works', async (t) => {
+    const { manager, path, session, threadId } = await fixture(t);
+    let call = 0;
+    t.mock.method(session, 'sendMessage', async () => {
+        call += 1;
+
+        if (call === 1) {
+            throw new Error('fixture native rejection');
+        }
+
+        if (call === 2) {
+            throw new SessionStartupCancelledError();
+        }
+    });
+
+    assert.equal(await manager.runScheduledMessage(path, 'missing-thread', 'Missing'), 'missing');
+    assert.equal(await manager.runScheduledMessage(undefined, threadId, 'Foreign'), 'missing');
+    await assert.rejects(manager.runScheduledMessage(path, threadId, 'Native failure'), /fixture native rejection/);
+    assert.equal(await manager.runScheduledMessage(path, threadId, 'Cancelled startup'), 'busy');
+    assert.equal(await manager.runScheduledMessage(path, threadId, 'Next occurrence'), 'started');
+    assert.equal(call, 3);
+});
+
+test('a deferred controller rebuild makes the scheduled session skip instead of failing', async (t) => {
+    const { manager, path, workspace, session, threadId } = await fixture(t);
+    const generation = manager.dispatchGeneration(session);
+    t.mock.method(manager, 'refresh', async () => {
+        workspace.stale = true;
+
+        return false;
+    });
+    assert.equal(await manager.runScheduledMessage(path, threadId, 'Stale controller'), 'busy');
+    assert.equal(manager.dispatchGeneration(session), generation);
+    workspace.stale = false;
 });

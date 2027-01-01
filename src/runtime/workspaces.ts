@@ -4,11 +4,12 @@ import { mkdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { MessageList, type ToolsInput } from '@mastra/core/agent';
 import { TITLE_PINNED_THREAD_METADATA_KEY, isThreadTitlePinned } from '@mastra/core/memory';
-import type {
-    AgentController,
-    AgentControllerThinkingLevel,
-    PermissionPolicy,
-    Session,
+import {
+    type AgentController,
+    type AgentControllerThinkingLevel,
+    type PermissionPolicy,
+    type Session,
+    isSessionStartupCancelledError,
 } from '@mastra/core/agent-controller';
 import type { Mastra } from '@mastra/core/mastra';
 import type { MastraModelGatewayInterface } from '@mastra/core/llm';
@@ -55,7 +56,7 @@ import type { AgentMemory } from './agent-memory.js';
 import { HookRuntime, HookSessions } from './hook-events.js';
 import { type TranscriptMessage, transcriptLines } from './hook-transcript.js';
 import { runtimeEvents } from './events.js';
-import { loadWorkspaceEnvironment, workspaceToolEnvironment } from './env.js';
+import { readWorkspaceEnvironment, workspaceToolEnvironment } from './env.js';
 import { gitBranch, gitIsRepo, gitStatus } from './git.js';
 import { type LspServerConfig, loadLspServers, toMastraLspConfig } from './lsp-config.js';
 import type { Logger } from './log.js';
@@ -146,6 +147,7 @@ export interface OpenWorkspace {
     trustReasons: string[];
     /** Trusted project defaults, kept separate from the runtime environment. */
     workspaceVariables: Record<string, string>;
+    environmentWarning?: string;
     /** Changes whenever files or settings that shape the controller change. */
     fingerprint: string;
     /** The sandbox profile used to build the current controller. */
@@ -893,7 +895,16 @@ export class WorkspaceManager {
         const disabled = new Set(this.#options.settings.get().disabledCustomizations);
         // What a folder's `.env` holds is the folder's business: its servers may use it once it is trusted, and the
         // servers the user configured never do.
-        const workspaceVariables = loadWorkspaceEnvironment(workspace.path, workspace.trusted);
+        const { variables: workspaceVariables, ignoredReason } = readWorkspaceEnvironment(
+            workspace.path,
+            workspace.trusted,
+        );
+
+        if (ignoredReason && ignoredReason !== workspace.environmentWarning) {
+            this.#options.log.warn('Ignored workspace .env', { workspacePath: workspace.path, reason: ignoredReason });
+        }
+
+        workspace.environmentWarning = ignoredReason;
         workspace.workspaceVariables = workspaceVariables;
         workspace.customizations = discoverCustomizations({
             workspaceRoot: workspace.path,
@@ -2620,7 +2631,15 @@ export class WorkspaceManager {
         const outcome = await this.#dispatchMessage(workspacePath, threadId, prompt, undefined, {}, 'automation');
 
         if (outcome.kind === 'started') {
-            await outcome.settled;
+            try {
+                await outcome.settled;
+            } catch (error) {
+                if (isSessionStartupCancelledError(error)) {
+                    return 'busy';
+                }
+
+                throw error;
+            }
 
             return 'started';
         }
@@ -2651,6 +2670,13 @@ export class WorkspaceManager {
             images,
             mergeryPolicy,
         } = options;
+
+        if (scheduled && (this.isRouting(threadId) || this.#conversationCommands.has(threadId))) {
+            const workspace = workspacePath ? this.find(workspacePath) : this.quick();
+            const thread = await workspace?.built.controller.queryThreadById({ threadId });
+
+            return workspace && thread?.resourceId === workspace.resourceId ? { kind: 'busy' } : { kind: 'missing' };
+        }
 
         if (this.#conversationCommands.has(threadId)) {
             if (scheduled) {
@@ -2691,7 +2717,11 @@ export class WorkspaceManager {
                 if (scheduled) {
                     const active = await workspace.built.controller.getSession(threadId);
 
-                    if (active && this.#hasActiveTurn(active, threadId)) {
+                    if (
+                        active?.thread.getId() === threadId &&
+                        active.identity.getResourceId() === workspace.resourceId &&
+                        this.#hasActiveTurn(active, threadId)
+                    ) {
                         return { kind: 'busy' };
                     }
                 }
@@ -2704,6 +2734,10 @@ export class WorkspaceManager {
                     }
 
                     throw new RouteError('The workspace closed before the message could run.', 409);
+                }
+
+                if (scheduled && workspace.stale) {
+                    return { kind: 'busy' };
                 }
 
                 this.#requireCurrentController(workspace, threadId);
@@ -2719,8 +2753,15 @@ export class WorkspaceManager {
                         throw new RouteError('Session not found', 404);
                     }
 
-                    if (scheduled && this.#hasActiveTurn(session, threadId)) {
-                        return { kind: 'busy' };
+                    if (scheduled) {
+                        // Parked SDK state can be absent from a newly reconstructed live session after restart.
+                        // Do not supersede a durable suspended journal entry with a new scheduled turn.
+                        if (
+                            this.#hasActiveTurn(session, threadId) ||
+                            (await this.#runStatus.read(session)).current?.state === 'suspended'
+                        ) {
+                            return { kind: 'busy' };
+                        }
                     }
 
                     if (mergeryPolicy) {
@@ -2964,7 +3005,7 @@ export class WorkspaceManager {
                             images,
                         );
                     } else {
-                        turn = guardSessionStartup(session, () =>
+                        const nativeSend = () =>
                             queue
                                 ? session.followUp({ content, requestContext, files: images })
                                 : session.sendMessage({
@@ -2974,8 +3015,9 @@ export class WorkspaceManager {
                                       ...(decision
                                           ? { tracingOptions: { metadata: { routerDecision: decision } } }
                                           : {}),
-                                  }),
-                        );
+                                  });
+
+                        turn = scheduled ? nativeSend() : guardSessionStartup(session, nativeSend);
                     }
 
                     // The turn runs on the session event stream, without delaying the HTTP acknowledgement.
@@ -2993,6 +3035,10 @@ export class WorkspaceManager {
                         await dispatched;
                     } else {
                         void dispatched.catch((error: unknown) => {
+                            if (scheduled && isSessionStartupCancelledError(error)) {
+                                return;
+                            }
+
                             session.emit({
                                 type: 'error',
                                 error: error instanceof Error ? error : new Error(String(error)),
@@ -3005,6 +3051,12 @@ export class WorkspaceManager {
             });
         } catch (error) {
             if (abort.signal.aborted) {
+                if (scheduled) {
+                    const workspace = workspacePath ? this.find(workspacePath) : this.quick();
+
+                    return workspace && !this.#shuttingDown ? { kind: 'busy' } : { kind: 'missing' };
+                }
+
                 throw new RouteError('Model routing or message dispatch was cancelled.', 409);
             }
 

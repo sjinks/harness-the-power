@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { environmentValue, mergeEnvironment } from './env.js';
 import type { CustomizationScope, CustomizationToggle, McpTransport } from '../shared/protocol.js';
 import { WAITING_FOR_TRUST, parseJsonc } from './util.js';
 
@@ -51,7 +52,7 @@ export function expandVariables(value: string, variables: ConfigVariables): stri
             name = name.replace(/^env[:.]/u, '');
         }
 
-        return variables[name] ?? fallback ?? '';
+        return environmentValue(variables, name) ?? fallback ?? '';
     });
 }
 
@@ -80,7 +81,7 @@ function toServer(
     workspaceVariables: ConfigVariables,
     trusted: boolean,
 ): McpServerConfig {
-    const variables = scope === 'workspace' ? { ...userVariables, ...workspaceVariables } : userVariables;
+    const variables = scope === 'workspace' ? mergeEnvironment([userVariables, workspaceVariables]) : userVariables;
     const expand = (value: string): string => expandVariables(value, variables);
     const declaredType = typeof raw.type === 'string' ? raw.type.toLowerCase() : undefined;
     let transport: McpTransport;

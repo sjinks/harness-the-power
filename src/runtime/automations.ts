@@ -40,16 +40,18 @@ export function createAutomationWorkflow(post: (input: z.infer<typeof automation
         .commit();
 }
 
-const scheduleInputSchema = automationInputSchema.partial();
+const scheduleIdentitySchema = automationInputSchema.pick({ workspacePath: true, threadId: true }).partial();
+const schedulePromptSchema = automationInputSchema.pick({ prompt: true }).partial();
 
 function isAutomationSchedule(row: AnySchedule | null): row is WorkflowSchedule {
     return row?.workflowId === AUTOMATION_WORKFLOW_ID;
 }
 
 function scheduleInput(row: WorkflowSchedule) {
-    const parsed = scheduleInputSchema.safeParse(row.inputData ?? {});
+    const identity = scheduleIdentitySchema.safeParse(row.inputData ?? {});
+    const prompt = schedulePromptSchema.safeParse(row.inputData ?? {});
 
-    return parsed.success ? parsed.data : {};
+    return { ...identity.data, ...prompt.data };
 }
 
 function iso(value: Date | string | number | null | undefined): string | undefined {
@@ -92,7 +94,9 @@ export class AutomationService {
             }
 
             if (result === 'busy') {
-                this.#log.info('Automation skipped because its session is still active', { threadId: input.threadId });
+                this.#log.info('Automation skipped because its session or workspace is busy', {
+                    threadId: input.threadId,
+                });
 
                 return false;
             }

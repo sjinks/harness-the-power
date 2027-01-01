@@ -126,58 +126,12 @@ function registerLanguageFeatures(monaco: typeof Monaco, language: string): void
     });
 }
 
-interface DiagnosticDefaults {
-    setDiagnosticsOptions(options: Record<string, unknown>): void;
-}
-
-function hasDiagnosticsOptions(value: unknown): value is DiagnosticDefaults {
-    return (
-        typeof value === 'object' &&
-        value !== null &&
-        'setDiagnosticsOptions' in value &&
-        typeof value.setDiagnosticsOptions === 'function'
-    );
-}
-
-/** Monaco's optional built-in TypeScript checker, when that contribution is present. */
-function typescriptDefaults(
-    monaco: typeof Monaco,
-    name: 'typescriptDefaults' | 'javascriptDefaults',
-): DiagnosticDefaults | undefined {
-    // The AMD bundle exposes an optional contribution at runtime. Modern Monaco puts it at the top level;
-    // older bundles used the languages namespace.
-    const current: unknown = Reflect.get(monaco, 'typescript');
-    const legacy: unknown = Reflect.get(monaco.languages, 'typescript');
-    const contribution = current ?? legacy;
-
-    if (typeof contribution !== 'object' || contribution === null || !(name in contribution)) {
-        return undefined;
-    }
-
-    const defaults: unknown = Reflect.get(contribution, name);
-
-    return hasDiagnosticsOptions(defaults) ? defaults : undefined;
-}
-
-function configureModelLanguage(
-    monaco: typeof Monaco,
-    model: Monaco.editor.ITextModel,
-    path: string,
-    hasLsp: boolean,
-): void {
+function configureModelLanguage(monaco: typeof Monaco, model: Monaco.editor.ITextModel, path: string): void {
     const language = languageForPath(path);
     monaco.editor.setModelLanguage(model, language);
 
-    if (language === 'typescript' || language === 'javascript') {
-        // The workspace server reports these diagnostics; avoid duplicate checkers.
-        const defaults = typescriptDefaults(
-            monaco,
-            language === 'typescript' ? 'typescriptDefaults' : 'javascriptDefaults',
-        );
-
-        defaults?.setDiagnosticsOptions({ noSemanticValidation: hasLsp, noSyntaxValidation: hasLsp });
-    }
-
+    // Monaco diagnostics options apply to the whole language, not this model. Leave the built-in
+    // checker enabled even when an individual workspace also supplies LSP markers.
     registerLanguageFeatures(monaco, language);
 }
 
@@ -198,7 +152,6 @@ export function MonacoEditor({
     const editor = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
     const [error, setError] = useState<string>();
     const [editorReady, setEditorReady] = useState(false);
-    const hasLsp = Boolean(lsp);
     const latest = useRef({ value, path, onChange, readOnly, lsp, onOpenFile });
     // Published after each render instead of during it. Providers and handlers read it in between renders only.
     useEffect(() => {
@@ -235,7 +188,7 @@ export function MonacoEditor({
                 // renamed editor that still owns its original model/undo stack.
                 const uri = monaco.Uri.file(initial.path).with({ query: `htp-editor=${encodeURIComponent(identity)}` });
                 const model = monaco.editor.createModel(initial.value, language, uri);
-                configureModelLanguage(monaco, model, initial.path, Boolean(initial.lsp));
+                configureModelLanguage(monaco, model, initial.path);
                 const created = monaco.editor.create(container.current, {
                     model,
                     theme: 'htp-cyber',
@@ -292,8 +245,8 @@ export function MonacoEditor({
             return;
         }
 
-        configureModelLanguage(monaco, model, path, hasLsp);
-    }, [path, editorReady, hasLsp]);
+        configureModelLanguage(monaco, model, path);
+    }, [path, editorReady]);
 
     useEffect(() => {
         const instance = editor.current;

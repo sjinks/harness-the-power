@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { loadWorkspaceEnvironment, workspaceToolEnvironment } from '../dist/runtime/env.js';
+import { readWorkspaceEnvironment, workspaceToolEnvironment, environmentValue } from '../dist/runtime/env.js';
+import { sandboxEnvironment } from '../dist/runtime/sandbox-env.js';
 import { startRuntime } from './helpers/runtime.mjs';
 
 function fixture(t) {
@@ -14,7 +25,7 @@ function fixture(t) {
 }
 
 test('the trusted workspace reader is pure and refuses a linked file outside the workspace', (t) => {
-    const root = fixture(t);
+    const root = realpathSync(fixture(t));
     const a = join(root, 'a');
     const b = join(root, 'b');
     mkdirSync(a);
@@ -24,9 +35,9 @@ test('the trusted workspace reader is pure and refuses a linked file outside the
 
     const original = process.env.HTP_ENV_FIXTURE;
 
-    assert.deepEqual(loadWorkspaceEnvironment(a, false), {});
-    assert.deepEqual(loadWorkspaceEnvironment(a, true), { HTP_ENV_FIXTURE: 'alpha' });
-    assert.deepEqual(loadWorkspaceEnvironment(b, true), { HTP_ENV_FIXTURE: 'beta' });
+    assert.deepEqual(readWorkspaceEnvironment(a, false).variables, {});
+    assert.deepEqual(readWorkspaceEnvironment(a, true).variables, { HTP_ENV_FIXTURE: 'alpha' });
+    assert.deepEqual(readWorkspaceEnvironment(b, true).variables, { HTP_ENV_FIXTURE: 'beta' });
     assert.equal(process.env.HTP_ENV_FIXTURE, original);
     assert.deepEqual(workspaceToolEnvironment({ HTP_ENV_FIXTURE: 'alpha' }, { HTP_ENV_FIXTURE: 'global' }), {
         HTP_ENV_FIXTURE: 'global',
@@ -37,7 +48,57 @@ test('the trusted workspace reader is pure and refuses a linked file outside the
         symlinkSync(join(b, '.env'), join(a, '.env'));
     }
 
-    assert.deepEqual(loadWorkspaceEnvironment(a, true), {});
+    assert.deepEqual(readWorkspaceEnvironment(a, true).variables, {});
+
+    if (process.platform !== 'win32') {
+        assert.match(readWorkspaceEnvironment(a, true).ignoredReason, /regular .env/);
+        rmSync(a, { recursive: true, force: true });
+        symlinkSync(b, a, 'dir');
+        const read = readWorkspaceEnvironment(a, true);
+        assert.deepEqual(read.variables, {});
+        assert.match(read.ignoredReason, /root has changed/);
+    }
+});
+
+test('dotenv is not parsed if the entry changes between validation and open', (t) => {
+    const root = realpathSync(fixture(t));
+    const file = join(root, '.env');
+    writeFileSync(file, 'HTP_ENV_FIXTURE=original\n');
+    const originalOpen = fs.openSync;
+
+    t.mock.method(fs, 'openSync', function (path, ...args) {
+        if (path === file) {
+            fs.renameSync(file, join(root, 'original'));
+            writeFileSync(file, 'HTP_ENV_FIXTURE=replacement\n');
+        }
+
+        return originalOpen(path, ...args);
+    });
+    syncBuiltinESMExports();
+
+    try {
+        const read = readWorkspaceEnvironment(root, true);
+        assert.deepEqual(read.variables, {});
+        assert.match(read.ignoredReason, /changed during opening/);
+    } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+    }
+});
+
+test('Windows environment precedence and allowlisting preserve the host Path', () => {
+    const merged = workspaceToolEnvironment(
+        { PATH: 'project', pythonpath: 'project', secret: 'not for the shell' },
+        { Path: 'host', PythonPath: 'host-python', npm_config_registry: 'fixture' },
+        'win32',
+    );
+
+    assert.equal(environmentValue(merged, 'Path', 'win32'), 'host');
+    assert.deepEqual(sandboxEnvironment(merged, 'win32'), {
+        PATH: 'host',
+        PYTHONPATH: 'host-python',
+        NPM_CONFIG_REGISTRY: 'fixture',
+    });
 });
 
 test('two trusted workspaces, untrusted workspaces, and quick chat never share dotenv defaults or model keys', async (t) => {
@@ -84,6 +145,7 @@ test('two trusted workspaces, untrusted workspaces, and quick chat never share d
 
     runtime = await startRuntime({
         env: {
+            HTP_APP_ROOT: root,
             HOME: home,
             COPILOT_HOME: copilot,
             HTP_ENV_FIXTURE: undefined,
@@ -140,7 +202,7 @@ test('two trusted workspaces, untrusted workspaces, and quick chat never share d
     assert.equal(deepseek?.hasApiKey, true, 'the global key still enables its model');
 
     writeEnv(a, 'alpha-updated');
-    await runtime.call('POST', '/htp/workspaces/refresh', { path: a });
+    await runtime.call('POST', '/htp/workspaces/refresh', { path: a, force: false });
     await checkSession(a, 'alpha-updated');
     await checkSession(b, 'beta');
 
