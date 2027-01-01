@@ -84,6 +84,27 @@ async function startInitializedRuntime(
     loadEnvFile(join(paths.appRoot, '.env'));
     loadEnvFile(join(paths.dataDir, '.env'));
 
+    // Routes are registered before the controller registry exists. Publish a complete, typed service
+    // object only after startup, and make it unavailable again before shutdown begins.
+    let readyServices: RuntimeServices | undefined;
+    const getServices = (): RuntimeServices => {
+        if (!readyServices) {
+            throw new RouteError('Runtime is starting or stopping.', 503);
+        }
+
+        return readyServices;
+    };
+
+    // Connector composition may reject invalid registrations. Complete it before
+    // allocating storage, Mastra, or any other runtime-owned service.
+    const mergery = createMergeryConnector({
+        token: options.token,
+        dataDir: paths.dataDir,
+        log,
+        getWorkspaces: () => getServices().workspaces,
+    });
+    const channelSessionHooks = collectConnectorSessionHooks([mergery]);
+
     const settings = new SettingsStore(join(paths.dataDir, 'settings.json'));
     const modelCapabilities = new ModelCapabilitiesStore(join(paths.dataDir, 'models.json'), log);
     const testProviderCatalogEnabled =
@@ -110,16 +131,6 @@ async function startInitializedRuntime(
     );
     const appVersion = readAppVersion(paths.appRoot);
     const agentMemory = new AgentMemory(storage, join(paths.dataDir, 'htp.db'));
-    // Routes are registered before the controller registry exists. Publish a complete, typed service
-    // object only after startup, and make it unavailable again before shutdown begins.
-    let readyServices: RuntimeServices | undefined;
-    const getServices = (): RuntimeServices => {
-        if (!readyServices) {
-            throw new RouteError('Runtime is starting or stopping.', 503);
-        }
-
-        return readyServices;
-    };
     const started: Partial<Pick<RuntimeServices, 'workspaces' | 'a2a' | 'telegram'>> = {};
 
     const mastra = new Mastra({
@@ -149,13 +160,6 @@ async function startInitializedRuntime(
         },
     });
 
-    const mergery = createMergeryConnector({
-        token: options.token,
-        dataDir: paths.dataDir,
-        log,
-        getWorkspaces: () => getServices().workspaces,
-    });
-    const channelSessionHooks = collectConnectorSessionHooks([mergery]);
     const app = new Hono<{ Bindings: HonoBindings; Variables: HonoVariables }>();
     // Native Mastra A2A must never bypass HtP publication, ownership, and caller checks.
     // Register directly before MastraServer.init(): configured middleware skips framework-public routes.

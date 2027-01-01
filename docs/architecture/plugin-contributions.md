@@ -73,7 +73,7 @@ Ollama and ChatGPT instance references are retained without a service locator.
 and the Mergery runtime contribution in `src/runtime/plugins/mergery.ts`.
 A trusted built-in connector contributes narrow channel-session hooks.
 The host validates namespaced IDs before collecting callbacks, rejects
-competing nonempty session prompts, and notifies exit observers in
+competing nonempty session prompts, and notifies synchronous exit observers in
 registration order. Each Mergery contribution owns fresh in-flight state
 and provides its existing reply handler. The host still mounts the fixed
 HTTP route after readiness and security middleware; the handler retains

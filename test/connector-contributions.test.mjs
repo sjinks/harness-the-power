@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { collectConnectorSessionHooks } from '../dist/runtime/plugins/connectors.js';
 
 test('connector registration validates all identities before invoking any session hooks', () => {
@@ -93,4 +96,30 @@ test('process-exit notification preserves event identity and order even if an ob
             return true;
         },
     );
+});
+
+test('the process-exit observer contract rejects asynchronous callbacks at compile time', () => {
+    const require = createRequire(import.meta.url);
+    const result = spawnSync(
+        process.execPath,
+        [
+            require.resolve('typescript/bin/tsc'),
+            '--noEmit',
+            '--allowJs',
+            '--checkJs',
+            '--strict',
+            '--skipLibCheck',
+            '--module',
+            'NodeNext',
+            '--moduleResolution',
+            'NodeNext',
+            '--target',
+            'ES2023',
+            fileURLToPath(new URL('./helpers/connector-sync-contract.mjs', import.meta.url)),
+        ],
+        { encoding: 'utf8' },
+    );
+
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
 });

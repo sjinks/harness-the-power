@@ -11,5 +11,6 @@ export interface BackgroundProcessExit {
 
 export interface ChannelSessionHooks {
     promptForSession?: (sessionId?: string) => string | undefined;
-    backgroundProcessExited?: (exit: BackgroundProcessExit) => void;
+    /** Process-exit notifications are synchronous; observers own any work they schedule. */
+    backgroundProcessExited?: (exit: BackgroundProcessExit) => undefined;
 }
