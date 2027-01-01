@@ -5,7 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createMemoryState } from '@chat-adapter/state-memory';
 import type { AgentControllerEvent, Session } from '@mastra/core/agent-controller';
-import { type AdapterPostableMessage, Chat, ConsoleLogger } from 'chat';
+import { type AdapterPostableMessage, Chat, ConsoleLogger, type Message } from 'chat';
 import { z } from 'zod';
 import { DeliveryTelegramAdapter, TelegramDeliveryError } from './telegram-delivery.js';
 import type { TelegramSettingsView } from '../shared/telegram.js';
@@ -55,6 +55,7 @@ interface PendingQuestion extends PendingInteraction {
     options: string[];
     multiple: boolean;
     skillApproval: boolean;
+    deliveredMessageId?: number;
 }
 interface Connection {
     chat: Chat;
@@ -74,10 +75,12 @@ const COMMAND_MESSAGE = z.object({
     date: z.number(),
     chat: z.object({ id: z.number(), type: z.literal('private') }),
 });
+const TEXT_MESSAGE = COMMAND_MESSAGE.extend({ text: z.string() });
 const QUESTION_HEADING = 'The agent is waiting for input.';
 const DESKTOP_INPUT_NOTICE =
     'The agent is waiting for input or approval. Open its session in Harness the Power to continue.';
 const QUESTION_REFERENCE = /\nQuestion reference: ([a-f0-9-]{36})$/u;
+const NUMBERED_ANSWER = /^\d+(?:\s*,\s*\d+)*$/u;
 const questionSchema = z.object({
     question: z.string().min(1),
     options: z
@@ -85,6 +88,22 @@ const questionSchema = z.object({
         .optional(),
     selectionMode: z.enum(['single_select', 'multi_select']).optional(),
 });
+
+function standaloneAnswer(message: Message, owner: string): { messageId: number; content: string } | undefined {
+    if (message.replyTo) {
+        return undefined;
+    }
+
+    const raw = TEXT_MESSAGE.safeParse(message.raw);
+
+    if (!raw.success || String(raw.data.chat.id) !== owner) {
+        return undefined;
+    }
+
+    const content = raw.data.text.trim();
+
+    return NUMBERED_ANSWER.test(content) ? { messageId: raw.data.message_id, content } : undefined;
+}
 
 function watchTask(
     session: Session,
@@ -369,7 +388,7 @@ export class TelegramService {
             const startedAt = Math.floor(Date.now() / 1_000) * 1_000;
             const allowed = new Set(senderIds);
             const botId = botToken.split(':', 1)[0];
-            chat.onDirectMessage(async (thread, message) => {
+            chat.onDirectMessage(async (thread, message, _channel, context) => {
                 const owner = message.author.userId;
 
                 if (
@@ -379,6 +398,27 @@ export class TelegramService {
                     message.metadata.dateSent.getTime() < startedAt
                 ) {
                     return;
+                }
+
+                // Chat coalesces queued DMs into the last message. Do not silently lose
+                // a possible answer, and do not replay skipped messages as new turns.
+                for (const skipped of context?.skipped ?? []) {
+                    if (
+                        skipped.author.userId === owner &&
+                        !skipped.author.isBot &&
+                        skipped.threadId === thread.id &&
+                        skipped.metadata.dateSent.getTime() >= startedAt &&
+                        standaloneAnswer(skipped, owner)
+                    ) {
+                        await this.#deliver(
+                            connection,
+                            thread.id,
+                            'Your numbered answer was skipped while the bot was busy. If it is still pending, resend your answer using Telegram Reply on the original question.',
+                            async (reply) => {
+                                await adapter.postMessage(thread.id, reply, skipped.id);
+                            },
+                        );
+                    }
                 }
 
                 const content = message.text.trim();
@@ -396,6 +436,21 @@ export class TelegramService {
                     ) {
                         const reference = QUESTION_REFERENCE.exec(target.text)?.[1];
                         await this.#answerQuestion(connection, owner, thread.id, reference, content, send);
+
+                        return;
+                    }
+
+                    const numbered = standaloneAnswer(message, owner);
+
+                    if (numbered) {
+                        await this.#answerStandaloneQuestion(
+                            connection,
+                            owner,
+                            thread.id,
+                            numbered.messageId,
+                            numbered.content,
+                            send,
+                        );
 
                         return;
                     }
@@ -583,6 +638,58 @@ export class TelegramService {
         }
     }
 
+    async #answerStandaloneQuestion(
+        connection: Connection,
+        owner: string,
+        threadId: string,
+        messageId: number,
+        content: string,
+        send: TelegramReply,
+    ): Promise<void> {
+        const post = (message: string) => this.#deliver(connection, threadId, message, send);
+        const questions = [...connection.questions].filter(
+            (question) => question.owner === owner && question.telegramThreadId === threadId,
+        );
+        const active = connection.jobs.has(owner);
+
+        if (!questions.length || !active) {
+            // A bare number is an answer, not a new model turn after an old
+            // question has been answered, cancelled or lost on restart.
+            await post(
+                active
+                    ? 'Finish the current turn before sending another message.'
+                    : 'No numbered question is pending. Reply to the question or send a new request with context.',
+            );
+
+            return;
+        }
+
+        const [question] = questions;
+        const state = question.session.displayState.get();
+
+        if (
+            questions.length !== 1 ||
+            state.pendingSuspensions.size !== 1 ||
+            state.pendingApprovals.size > 0 ||
+            question.skillApproval ||
+            !question.options.length ||
+            question.deliveredMessageId === undefined ||
+            messageId <= question.deliveredMessageId
+        ) {
+            await post('Use Telegram Reply on the specific question to answer it.');
+
+            return;
+        }
+
+        if (!question.multiple && content.includes(',')) {
+            await post('Choose one option number, or reply to the question with a written answer.');
+
+            return;
+        }
+
+        await this.#answerQuestion(connection, owner, threadId, question.id, content, send);
+    }
+
     async #answerQuestion(
         connection: Connection,
         owner: string,
@@ -604,7 +711,7 @@ export class TelegramService {
         }
 
         let answer: string | string[] = content;
-        const numbered = question.multiple ? /^\d+(?:\s*,\s*\d+)*$/u : /^\d+$/u;
+        const numbered = question.multiple ? NUMBERED_ANSWER : /^\d+$/u;
 
         if (question.skillApproval) {
             const choice = content.trim().toLowerCase();
@@ -657,7 +764,17 @@ export class TelegramService {
         }
 
         const send: TelegramReply = async (message) => {
-            await connection.adapter.postMessage(pending.telegramThreadId, message);
+            const sent = await connection.adapter.postMessage(pending.telegramThreadId, message);
+            const receipt = COMMAND_MESSAGE.safeParse(sent.raw);
+
+            if (
+                receipt.success &&
+                String(receipt.data.chat.id) === pending.owner &&
+                sent.threadId === pending.telegramThreadId &&
+                connection.questions.has(pending)
+            ) {
+                pending.deliveredMessageId = receipt.data.message_id;
+            }
         };
 
         try {
@@ -953,6 +1070,9 @@ export class TelegramService {
 
                         if (skillApproval) {
                             instruction = 'Reply to this message with Yes or No, or choose 1 or 2.';
+                        } else if (options.length) {
+                            instruction +=
+                                ' You can also send just the option number(s) if this is your only pending question.';
                         }
 
                         const id = randomUUID();
