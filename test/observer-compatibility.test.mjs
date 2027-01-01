@@ -30,14 +30,71 @@ async function fixture(t, version = '1.45.0') {
     return { root, files, run: () => spawnSync(process.execPath, [script], { encoding: 'utf8' }) };
 }
 
+// Independent locked-layout fixture for the workspace write receipt patch.
+// The native Docker write/view test exercises behavior against the real SDK.
+const workspaceLayouts = [
+    {
+        name: 'workspace-a.js',
+        declaration: 'const writeFileTool = createTool({',
+        original: 'const resolvedPath = path.isAbsolute(path$1) ? filesystem.resolveAbsolutePath?.(path$1) : void 0;',
+        expected:
+            'const resolvedPath = path.isAbsolute(path$1) ? (typeof filesystem.resolveModelPath === "function" ? filesystem.resolveModelPath(path$1) : filesystem.resolveAbsolutePath?.(path$1)) : void 0;',
+    },
+    {
+        name: 'workspace-b.cjs',
+        declaration: 'const writeFileTool = require_tool.createTool({',
+        original:
+            'const resolvedPath = path.default.isAbsolute(path$5) ? filesystem.resolveAbsolutePath?.(path$5) : void 0;',
+        expected:
+            'const resolvedPath = path.default.isAbsolute(path$5) ? (typeof filesystem.resolveModelPath === "function" ? filesystem.resolveModelPath(path$5) : filesystem.resolveAbsolutePath?.(path$5)) : void 0;',
+    },
+];
+
+async function workspaceFixture(root, version = '1.91.0') {
+    const sdk = join(root, 'node_modules/@mastra/core');
+    await mkdir(join(sdk, 'dist'), { recursive: true });
+    await writeFile(join(sdk, 'package.json'), JSON.stringify({ version, exports: './dist/index.js' }));
+    await writeFile(join(sdk, 'dist/index.js'), '');
+    const files = workspaceLayouts.map(({ name }) => join(sdk, 'dist', name));
+    const sources = workspaceLayouts.map(({ declaration, original }) => `${declaration}\n${original}\n`);
+    const expected = workspaceLayouts.map(({ declaration, expected }) => `${declaration}\n${expected}\n`);
+
+    for (const [index, file] of files.entries()) await writeFile(file, sources[index]);
+    const script = join(root, 'workspace-patch.mjs');
+    await copyFile(new URL('../scripts/patch-workspace-model-path.mjs', import.meta.url), script);
+
+    return { files, sources, expected, run: () => spawnSync(process.execPath, [script], { encoding: 'utf8' }) };
+}
+
 for (const mode of ['dev', 'dev-shell', 'dev:node']) {
     test(`${mode} patches fresh SDK modules before startup and rejects an unsupported SDK`, async (t) => {
-        for (const version of ['1.45.0', '1.46.0']) {
-            const { root } = await fixture(t, version);
+        const versions = [
+            { observer: '1.45.0', workspace: '1.91.0' },
+            {
+                observer: '1.46.0',
+                workspace: '1.91.0',
+                error: /Revalidate the Observer continuation compatibility patch/,
+            },
+            {
+                observer: '1.45.0',
+                workspace: '1.92.0',
+                error: /Revalidate the workspace model path compatibility patch/,
+            },
+        ];
+
+        for (const { observer, workspace, error } of versions) {
+            const { root } = await fixture(t, observer);
+            await workspaceFixture(root, workspace);
             const scripts = join(root, 'scripts');
             await mkdir(scripts);
 
-            for (const name of ['dev.mjs', 'patch-observer-continuation.mjs', 'copy-builtin-agents.mjs']) {
+            for (const name of [
+                'dev.mjs',
+                'patch-sdk-compatibility.mjs',
+                'patch-observer-continuation.mjs',
+                'patch-workspace-model-path.mjs',
+                'copy-builtin-agents.mjs',
+            ]) {
                 await writeFile(join(scripts, name), await readFile(new URL(`../scripts/${name}`, import.meta.url)));
             }
 
@@ -61,6 +118,10 @@ for (const file of ['src-a.js', 'src-b.cjs']) {
     for (const field of ['currentTask', 'suggestedResponse', 'threadTitle']) {
         if (!source.includes('?? previousOmMetadata?.' + field)) throw new Error('UNPATCHED_RUNTIME');
     }
+}
+for (const { name, original, expected } of ${JSON.stringify(workspaceLayouts)}) {
+    const source = readFileSync('node_modules/@mastra/core/dist/' + name, 'utf8');
+    if (!source.includes(expected) || source.includes(original)) throw new Error('UNPATCHED_WORKSPACE_RECEIPT');
 }
 console.log('PATCHED_STARTUP_BOUNDARY');
 process.exit(0);
@@ -87,7 +148,7 @@ process.exit(0);
             const outcome = spawnSync('npm', args, { cwd: root, encoding: 'utf8', timeout: 30_000 });
             assert.equal(outcome.error, undefined);
 
-            if (version === '1.45.0') {
+            if (!error) {
                 assert.equal(outcome.status, 0, outcome.stderr);
                 assert.match(outcome.stdout, /PATCHED_STARTUP_BOUNDARY/);
 
@@ -99,7 +160,7 @@ process.exit(0);
                 }
             } else {
                 assert.notEqual(outcome.status, 0);
-                assert.match(outcome.stderr, /Revalidate the Observer continuation compatibility patch/);
+                assert.match(outcome.stderr, error);
                 assert.doesNotMatch(outcome.stdout, /PATCHED_STARTUP_BOUNDARY/);
             }
         }
@@ -136,4 +197,35 @@ test('an unexpected second module layout fails before modifying the valid first 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /Unexpected Observer continuation layout/);
     assert.deepEqual(await Promise.all(files.map((file) => readFile(file, 'utf8'))), [source, invalid]);
+});
+
+test('the workspace compatibility patch updates both module formats and is idempotent', async (t) => {
+    const { root } = await fixture(t);
+    const { files, expected, run } = await workspaceFixture(root);
+    const first = run();
+    assert.equal(first.status, 0, first.stderr);
+    assert.deepEqual(await Promise.all(files.map((file) => readFile(file, 'utf8'))), expected);
+    const again = run();
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual(await Promise.all(files.map((file) => readFile(file, 'utf8'))), expected);
+});
+
+test('an unknown workspace SDK version fails without changing either module', async (t) => {
+    const { root } = await fixture(t);
+    const { files, sources, run } = await workspaceFixture(root, '1.92.0');
+    const result = run();
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Revalidate the workspace model path compatibility patch/);
+    assert.deepEqual(await Promise.all(files.map((file) => readFile(file, 'utf8'))), sources);
+});
+
+test('an unexpected second workspace module layout fails before modifying the valid first module', async (t) => {
+    const { root } = await fixture(t);
+    const { files, sources, run } = await workspaceFixture(root);
+    const invalid = sources[1].replace('filesystem.resolveAbsolutePath', 'filesystem.unknownPath');
+    await writeFile(files[1], invalid);
+    const result = run();
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Unexpected workspace write receipt layout/);
+    assert.deepEqual(await Promise.all(files.map((file) => readFile(file, 'utf8'))), [sources[0], invalid]);
 });
