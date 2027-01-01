@@ -11,11 +11,11 @@ import {
 import { ComposerFileContext } from './ComposerFileContext';
 import { ComposerTools } from './ComposerTools';
 import { CHATGPT_USAGE_URL } from '../../shared/chatgpt';
-import { supportsDaybreakBlue } from '../../shared/daybreak';
 import type { ModeInfo, PermissionPreset, SkillInfo } from '../../shared/protocol';
 import type { ModelSelection } from '../../shared/model-router';
 import type { SessionConnection, SessionViewState } from '../hooks/useSession';
 import { SESSION_COMMANDS, runGoalCommand, runSessionCommand } from '../lib/session-commands';
+import { discoverSlashCommands, parseSlashCommand, slashCommandRefusal } from '../plugins/slash-commands';
 import { type AppState, workspaceHome, workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
@@ -226,12 +226,12 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         }
     };
     const commands = buildCommands(state.modes, skills, selectMode);
-    const actionCommands = SESSION_COMMANDS.filter(
-        ({ id }) => id !== '/daybreak' || (!routerId && supportsDaybreakBlue(modelId)),
-    ).map((command) => ({
-        ...command,
+    const commandStatus = { hasSession: Boolean(session && threadId), running, routerId, modelId };
+    const actionCommands = discoverSlashCommands(SESSION_COMMANDS, commandStatus).map((command) => ({
+        id: command.id,
+        icon: command.icon,
         label: command.id,
-        detail: session || command.id === '/goal' ? command.detail : 'Open a conversation first',
+        detail: session || command.scope === 'any' ? command.detail : 'Open a conversation first',
         apply: () => command.id,
     }));
     const matches =
@@ -263,63 +263,35 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             return;
         }
 
-        const [name] = raw.split(/\s/u, 1);
-        const command = SESSION_COMMANDS.find(({ id }) => id === name.toLowerCase());
+        const action = parseSlashCommand(SESSION_COMMANDS, raw);
 
-        if (command) {
-            if (routerId && command.id === '/daybreak') {
-                app.toast('info', 'Select a concrete model before changing Daybreak Blue.');
+        if (action) {
+            const { command, args } = action;
+            const refused = slashCommandRefusal(command, commandStatus, args);
 
-                return;
-            }
-
-            const args = raw.slice(name.length).trim();
-
-            if (!session && command.id === '/goal') {
-                setText('');
-                setDismissed(false);
-
-                try {
-                    await runGoalCommand(app, undefined, args);
-                } catch (error) {
-                    setText((current) => current || raw);
-                    app.fail(error, 'Running /goal');
-                }
+            if (refused) {
+                app.toast('info', refused);
 
                 return;
             }
 
-            if (
-                !session ||
-                !threadId ||
-                (running &&
-                    command.id !== '/goal' &&
-                    command.id !== '/context' &&
-                    !(command.id === '/export' && args.toLowerCase() === 'debug')) ||
-                (args && command.id !== '/export' && command.id !== '/goal' && command.id !== '/context')
-            ) {
-                let detail;
-
-                if (!session || !threadId) {
-                    detail = 'Open a conversation first.';
-                } else if (running) {
-                    detail = 'Wait for the current turn to finish.';
-                } else {
-                    detail = `${command.id} takes no arguments.`;
-                }
-
-                app.toast('info', detail);
-
-                return;
-            }
-
-            setText('');
-            setDismissed(false);
+            const submission = { consumedDraft: false };
 
             try {
-                await runSessionCommand(app, session.connection, command.id, args);
+                await runSessionCommand(app, session?.connection, command.id, args, () => {
+                    // The dispatcher checks the current session, not this render's snapshot.
+                    // Consume the draft only if it admitted this action and the input still matches.
+                    if ((app.state.promptDrafts.get(scope) ?? '') === text) {
+                        submission.consumedDraft = true;
+                        setText('');
+                        setDismissed(false);
+                    }
+                });
             } catch (error) {
-                setText((current) => current || raw);
+                if (submission.consumedDraft) {
+                    setText((current) => current || raw);
+                }
+
                 app.fail(error, `Running ${command.id}`);
             }
 

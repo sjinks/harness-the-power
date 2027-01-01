@@ -61,6 +61,7 @@ function fixture(t) {
     const session = {
         threadId: 'thread',
         workspacePath: '/workspace',
+        view: { state: { routing: {} } },
         history: async () => assert.fail('Debug export must not use rendered history'),
     };
 
