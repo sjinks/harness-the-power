@@ -75,6 +75,10 @@ test('HTTP remains unavailable until complete services are published', { timeout
         assert.equal(early.status, 503);
         assert.deepEqual(await early.json(), { error: 'Runtime is starting or stopping.' });
 
+        const earlyNative = await request('/api/agents');
+        assert.equal(earlyNative.status, 503);
+        assert.deepEqual(await earlyNative.json(), { error: 'Runtime is starting or stopping.' });
+
         // The native A2A bypass is blocked independently of readiness.
         assert.equal((await request('/api/a2a/fixture')).status, 404);
         release.resolve();
@@ -83,6 +87,9 @@ test('HTTP remains unavailable until complete services are published', { timeout
         const ready = await request('/htp/bootstrap');
         assert.equal(ready.status, 200);
         assert.equal((await ready.json()).name, 'harness-the-power');
+        const native = await request('/api/agents');
+        assert.equal(native.status, 200);
+        assert.ok(Object.keys(await native.json()).length > 0, 'the native route is registered and populated');
     } finally {
         release.resolve();
         runtime ??= await pending.catch(() => undefined);
