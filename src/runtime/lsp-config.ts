@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { CustomLSPServer } from '@mastra/core/workspace';
+import { mergeEnvironment } from './env.js';
 import type { CustomizationToggle, LspServerInfo } from '../shared/protocol.js';
 import { type ConfigVariables, expandVariables } from './mcp-config.js';
 import { WAITING_FOR_TRUST, parseJsonc } from './util.js';
@@ -136,7 +137,7 @@ export function loadLspServers(options: {
                     asRecord(value),
                     scope,
                     file,
-                    scope === 'workspace' ? { ...variables, ...workspaceVariables } : variables,
+                    scope === 'workspace' ? mergeEnvironment([variables, workspaceVariables]) : variables,
                     trusted,
                 ),
             );

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
+import { environmentValue, mergeEnvironment } from './env.js';
 import type { HookEvent } from '../shared/protocol.js';
 import type { HookConfig } from './customizations/hooks.js';
 import { expandVariables } from './mcp-config.js';
@@ -229,7 +230,7 @@ export function httpHookAddress(
         return { reason: 'only https addresses are allowed' };
     }
 
-    if (env[ALLOW_LOCALHOST] !== '1') {
+    if (environmentValue(env, ALLOW_LOCALHOST) !== '1') {
         return { reason: `plain http on this machine needs ${ALLOW_LOCALHOST}=1` };
     }
 
@@ -245,7 +246,7 @@ export function httpHookHeaders(
 
     for (const [name, value] of Object.entries(hook.headers ?? {})) {
         headers[name] = value.replace(/\$\{(\w+)\}/gu, (match, variable: string) =>
-            hook.allowedEnvVars?.includes(variable) ? (env[variable] ?? '') : match,
+            hook.allowedEnvVars?.includes(variable) ? (environmentValue(env, variable) ?? '') : match,
         );
     }
 
@@ -482,11 +483,10 @@ async function runCommandHook(
     onProgress: (message: string) => void,
 ): Promise<HookRun> {
     const env = options.env ?? process.env;
-    const childEnv: NodeJS.ProcessEnv = { ...env };
-
-    for (const [name, value] of Object.entries(hook.env ?? {})) {
-        childEnv[name] = expandVariables(value, env);
-    }
+    const overrides = Object.fromEntries(
+        Object.entries(hook.env ?? {}).map(([name, value]) => [name, expandVariables(value, env)]),
+    );
+    const childEnv = mergeEnvironment([env, overrides]);
 
     let last: HookRun = { status: 'failed', message: 'Could not start hook' };
 

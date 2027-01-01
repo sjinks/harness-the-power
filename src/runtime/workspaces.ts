@@ -55,7 +55,7 @@ import type { AgentMemory } from './agent-memory.js';
 import { HookRuntime, HookSessions } from './hook-events.js';
 import { type TranscriptMessage, transcriptLines } from './hook-transcript.js';
 import { runtimeEvents } from './events.js';
-import { loadWorkspaceEnvironment, workspaceToolEnvironment } from './env.js';
+import { readWorkspaceEnvironment, workspaceToolEnvironment } from './env.js';
 import { gitBranch, gitIsRepo, gitStatus } from './git.js';
 import { type LspServerConfig, loadLspServers, toMastraLspConfig } from './lsp-config.js';
 import type { Logger } from './log.js';
@@ -146,6 +146,7 @@ export interface OpenWorkspace {
     trustReasons: string[];
     /** Trusted project defaults, kept separate from the runtime environment. */
     workspaceVariables: Record<string, string>;
+    environmentWarning?: string;
     /** Changes whenever files or settings that shape the controller change. */
     fingerprint: string;
     /** The sandbox profile used to build the current controller. */
@@ -888,7 +889,16 @@ export class WorkspaceManager {
         const disabled = new Set(this.#options.settings.get().disabledCustomizations);
         // What a folder's `.env` holds is the folder's business: its servers may use it once it is trusted, and the
         // servers the user configured never do.
-        const workspaceVariables = loadWorkspaceEnvironment(workspace.path, workspace.trusted);
+        const { variables: workspaceVariables, ignoredReason } = readWorkspaceEnvironment(
+            workspace.path,
+            workspace.trusted,
+        );
+
+        if (ignoredReason && ignoredReason !== workspace.environmentWarning) {
+            this.#options.log.warn('Ignored workspace .env', { workspacePath: workspace.path, reason: ignoredReason });
+        }
+
+        workspace.environmentWarning = ignoredReason;
         workspace.workspaceVariables = workspaceVariables;
         workspace.customizations = discoverCustomizations({
             workspaceRoot: workspace.path,

@@ -23,7 +23,7 @@ test('the schedule projection uses workflow rows and safely handles legacy missi
                         ? [
                               workflow,
                               { ...workflow, id: 'legacy', inputData: null },
-                              { ...workflow, id: 'malformed', inputData: { prompt: 123 } },
+                              { ...workflow, id: 'malformed', inputData: { ...workflow.inputData, prompt: 123 } },
                               { id: 'agent_fixture', agentId: 'agent' },
                               { ...workflow, id: 'other', workflowId: 'other-workflow' },
                           ]
@@ -46,7 +46,8 @@ test('the schedule projection uses workflow rows and safely handles legacy missi
     assert.equal(view[0].nextRunAt, '2026-01-01T00:01:00.000Z');
     assert.equal(view[1].prompt, '');
     assert.equal(view[2].prompt, '');
-    assert.equal(view[2].threadId, undefined);
+    assert.equal(view[2].threadId, 'thread');
+    assert.equal(view[2].workspacePath, '/fixture');
 });
 
 test('deleting a schedule with malformed workspace input does not mark a different session done', async () => {
@@ -55,8 +56,17 @@ test('deleting a schedule with malformed workspace input does not mark a differe
     const service = new AutomationService(
         {
             schedules: {
-                get: async (id) =>
-                    id === 'valid' ? workflow : { ...workflow, inputData: { threadId: 'thread', workspacePath: 123 } },
+                get: async (id) => {
+                    if (id === 'valid') {
+                        return workflow;
+                    }
+
+                    if (id === 'bad-prompt') {
+                        return { ...workflow, inputData: { ...workflow.inputData, prompt: 123 } };
+                    }
+
+                    return { ...workflow, inputData: { threadId: 'thread', workspacePath: 123 } };
+                },
                 delete: async (id) => deleted.push(id),
             },
         },
@@ -68,7 +78,11 @@ test('deleting a schedule with malformed workspace input does not mark a differe
 
     await service.remove('valid');
     await service.remove('malformed');
+    await service.remove('bad-prompt');
 
-    assert.deepEqual(deleted, ['valid', 'malformed']);
-    assert.deepEqual(marked, [['/fixture', 'thread', true]]);
+    assert.deepEqual(deleted, ['valid', 'malformed', 'bad-prompt']);
+    assert.deepEqual(marked, [
+        ['/fixture', 'thread', true],
+        ['/fixture', 'thread', true],
+    ]);
 });

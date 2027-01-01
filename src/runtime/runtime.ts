@@ -443,6 +443,11 @@ async function startInitializedRuntime(
                     await mastra.shutdown().catch(() => undefined);
                     await new Promise<void>((resolve) => {
                         http.close(() => resolve());
+
+                        // Services are already stopped; active SSE/keep-alive clients must not prevent exit.
+                        if ('closeAllConnections' in http) {
+                            http.closeAllConnections();
+                        }
                     });
                     log.info('Runtime stopped');
 

@@ -484,7 +484,7 @@ Nothing a folder defines runs in the harness until you trust it:
 - Its `.env` file is not loaded.
 
 The sidebar shows a **Trust this workspace** prompt that lists what is waiting. A trusted folder's `.env` is read
-only for that folder: workspace MCP and language server configurations may expand its variables, command hooks
+only for that folder (regular files only, no symlinks): workspace MCP and language server configurations may expand its variables, command hooks
 receive them, and local agent shells inherit only the existing allowed variable names. Existing application
 environment values take precedence for hooks and shells. User-configured MCP and language servers expand only
 global variables. A workspace cannot configure model credentials or modify the runtime process environment.

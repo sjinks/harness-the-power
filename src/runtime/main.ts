@@ -120,10 +120,8 @@ parentPort?.on('message', (event) => {
         runtime.refreshProviderModels();
     }
 });
-const lifecyclePort: NodeJS.EventEmitter | undefined = parentPort;
-lifecyclePort?.once('disconnect', () => {
-    shutdownAndExit();
-});
+// ParentPort only documents the message event; normal Electron shutdown uses the message above.
+// Standalone runtime shutdown is handled by OS signals.
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => {
