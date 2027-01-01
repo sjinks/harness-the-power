@@ -1,26 +1,13 @@
-const SETTINGS_TABS = [
-    { id: 'agent', label: 'Agent' },
-    { id: 'system-prompt', label: 'System Prompt' },
-    { id: 'compaction', label: 'Compaction' },
-    { id: 'models', label: 'Models' },
-    { id: 'telegram', label: 'Telegram' },
-    { id: 'a2a', label: 'A2A' },
-    { id: 'mergery', label: 'Mergery' },
-    { id: 'workspace', label: 'Workspace & data' },
-    { id: 'sandboxes', label: 'Sandboxes' },
-    { id: 'interface', label: 'Interface' },
-] as const;
-
-export type SettingsTabId = (typeof SETTINGS_TABS)[number]['id'];
-
-export function SettingsTabs({
+export function SettingsTabs<Id extends string>({
+    pages,
     tabsId,
     activeTab,
     onSelect,
 }: {
+    readonly pages: readonly { readonly id: Id; readonly label: string }[];
     readonly tabsId: string;
-    readonly activeTab: SettingsTabId;
-    readonly onSelect: (id: SettingsTabId) => void;
+    readonly activeTab: Id;
+    readonly onSelect: (id: Id) => void;
 }): React.ReactNode {
     return (
         <div
@@ -28,8 +15,8 @@ export function SettingsTabs({
             role="tablist"
             aria-label="Settings sections"
             onKeyDown={(event) => {
-                const current = SETTINGS_TABS.findIndex((tab) => tab.id === activeTab);
-                const last = SETTINGS_TABS.length - 1;
+                const current = pages.findIndex((tab) => tab.id === activeTab);
+                const last = pages.length - 1;
                 let next: number;
 
                 switch (event.key) {
@@ -50,12 +37,12 @@ export function SettingsTabs({
                 }
 
                 event.preventDefault();
-                onSelect(SETTINGS_TABS[next].id);
+                onSelect(pages[next].id);
                 const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
                 tabs.at(next)?.focus();
             }}
         >
-            {SETTINGS_TABS.map(({ id, label }) => (
+            {pages.map(({ id, label }) => (
                 <button
                     key={id}
                     id={`${tabsId}-${id}-tab`}

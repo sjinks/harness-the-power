@@ -42,7 +42,7 @@ const sandbox = {
   pidsLimit: 128
 };
 const fixture = window.fixture = {
-  path, other, sandbox, requests: [],
+  path, other, sandbox, requests: [], mountReads: {telegram:0,a2a:0,routers:0},
   saved: {workingContextTokens:null,compactionStrategy:'observational',
     temporaryDirectoryAvailable:true,temporaryDirectoryPath:'/fixture/temp',
     dockerSandboxes:{profiles:[sandbox],assignments:[{workspacePath:path,profileId:sandbox.id}]}}
@@ -50,6 +50,17 @@ const fixture = window.fixture = {
 const controller = new AppController();
 Object.defineProperty(controller,'api',{value:{
   async getSettings() { return structuredClone(fixture.saved); },
+  async models() { return {models:[],modes:[]}; },
+  async modelRouters() { fixture.mountReads.routers++; return {routers:[],issues:[]}; },
+  async telegramSettings() {
+    fixture.mountReads.telegram++;
+    return {enabled:false,senderIds:[],workspacePath:'',scratchWorkspacePath:'/fixture/scratch',
+      modeId:'ask',tokenConfigured:false,status:'off'};
+  },
+  async a2aSettings() {
+    fixture.mountReads.a2a++;
+    return {enabled:false,requireAuthentication:true,status:'off',publications:[],callers:[]};
+  },
   async updateSettings(patch) {
     fixture.requests.push(structuredClone(patch));
     if (fixture.rejectNext) {
@@ -71,6 +82,9 @@ fixture.seedAssignments = (count) => {
   fixture.saved.dockerSandboxes = {...fixture.saved.dockerSandboxes,assignments};
   controller.set({settings:structuredClone(fixture.saved)});
 };
+fixture.enableRuntime = () => controller.set({runtime:{name:'fixture',version:'fixture',
+  pid:1,dataDir:'/fixture/data',homeDir:'/fixture',copilotHome:'/fixture/copilot',userName:'Fixture',
+  providers:[],ollama:{url:'http://localhost',reachable:false},workspaces:[],recentWorkspaces:[]}});
 fixture.mountDropdown = () => root.render(React.createElement(Dropdown,{label:'Fixture menu'},
   (close)=>React.createElement(DropdownItem,{onSelect:()=>{fixture.picked=true;close();}},'Fixture option')));
 `;
@@ -120,6 +134,7 @@ async function run() {
     const tab = (text) =>
         `[...document.querySelectorAll('[role="tab"]')].find((item)=>item.textContent.trim() === ${JSON.stringify(text)})`;
     const tabClick = async (text) => evaluate(`${tab(text)}.click()`);
+    const panelFor = (text) => `document.getElementById(${tab(text)}.getAttribute('aria-controls'))`;
     const assertActiveTab = async (text) => {
         await wait(`${tab(text)}.getAttribute('aria-selected') === 'true'`, 'selected settings tab');
         const indicators =
@@ -206,7 +221,45 @@ async function run() {
         window.setSize(1000, 850);
         await wait('innerWidth >= 980', 'wide window');
         await wait(`!!(${tab('Sandboxes')})`, 'Settings');
+        const tabs = await evaluate(`[...document.querySelectorAll('.htp-settings__tabs [role="tab"]')].map(tab=>{
+            const panel=document.getElementById(tab.getAttribute('aria-controls'));
+            return {id:tab.id.split('-').slice(1,-1).join('-'),label:tab.textContent.trim(),
+                linked:panel?.getAttribute('aria-labelledby')===tab.id};
+        })`);
+
+        assert.deepEqual(
+            tabs.map(({ id, label }) => [id, label]),
+            [
+                ['agent', 'Agent'],
+                ['system-prompt', 'System Prompt'],
+                ['compaction', 'Compaction'],
+                ['models', 'Models'],
+                ['telegram', 'Telegram'],
+                ['a2a', 'A2A'],
+                ['mergery', 'Mergery'],
+                ['workspace', 'Workspace & data'],
+                ['sandboxes', 'Sandboxes'],
+                ['interface', 'Interface'],
+            ],
+        );
+        assert.ok(
+            tabs.every(({ linked }) => linked),
+            'each contributed tab identifies its own mounted panel',
+        );
+        assert.equal(await evaluate(`${panelFor('Mergery')}.childElementCount`), 0);
+        assert.equal(await evaluate(`${panelFor('A2A')}.childElementCount`), 0);
+        assert.ok(
+            await evaluate(`${panelFor('Sandboxes')}.childElementCount > 0`),
+            'hidden persistent page is mounted',
+        );
+
+        await tabClick('Mergery');
+        await wait(
+            `fixture.mountReads.routers === 1 && ${panelFor('Mergery')}.childElementCount > 0`,
+            'active Mergery contribution',
+        );
         await tabClick('Sandboxes');
+        await wait(`${panelFor('Mergery')}.childElementCount === 0`, 'inactive Mergery unmount');
         await assertActiveTab('Sandboxes');
         await wait(`document.querySelector('[role="tabpanel"]:not([hidden]) select')`, 'Sandbox settings');
         await evaluate(`(() => {
@@ -412,6 +465,26 @@ async function run() {
         await evaluate(`${findButton('Delete profile')}.click()`);
         await wait(`${profileFeedback}?.textContent === 'Profile deleted.'`, 'profile delete feedback');
         assert.equal(await evaluate('fixture.saved.dockerSandboxes.profiles.length'), 0);
+
+        // Integrations preserve their existing lifecycle when the host runtime appears.
+        await evaluate('fixture.enableRuntime()');
+        await wait('fixture.mountReads.telegram===1', 'persistent hidden Telegram page');
+        assert.equal(await evaluate('fixture.mountReads.a2a'), 0);
+        assert.equal(await evaluate(`${panelFor('A2A')}.childElementCount`), 0);
+        await tabClick('Telegram');
+        await assertActiveTab('Telegram');
+        assert.equal(await evaluate('fixture.mountReads.telegram'), 1);
+        await tabClick('A2A');
+        await wait('fixture.mountReads.a2a===1', 'active A2A contribution');
+        await tabClick('Agent');
+        await wait(`${panelFor('A2A')}.childElementCount===0`, 'inactive A2A unmount');
+        await tabClick('A2A');
+        await wait('fixture.mountReads.a2a===2', 'A2A remount');
+        assert.equal(await evaluate('fixture.mountReads.telegram'), 1, 'Telegram stays mounted when hidden');
+        await tabClick('Mergery');
+        await wait('fixture.mountReads.routers===2', 'Mergery remount');
+        await tabClick('Agent');
+        await wait(`${panelFor('Mergery')}.childElementCount===0`, 'Mergery remount remains active-only');
 
         await evaluate('fixture.mountDropdown()');
         await wait(`document.querySelector('button[aria-haspopup="menu"]')`, 'menu trigger');
