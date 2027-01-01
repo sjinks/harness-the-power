@@ -5,6 +5,9 @@ import {
     DOCKER_WORKSPACE_DIRECTORY,
     type DockerSandboxProfile,
 } from '../../shared/docker-sandboxes';
+import { BindMountFields, ResourceLimitFields } from './sandboxes/ProfileFields';
+
+type SandboxTarget = 'profile' | 'assignment' | `row:${string}`;
 
 const newProfile = (): DockerSandboxProfile => ({
     id: crypto.randomUUID(),
@@ -45,8 +48,8 @@ export function DockerSandboxSettings({
     const [draft, setDraft] = useState(newProfile);
     const [environment, setEnvironment] = useState('');
     const [selectedWorkspace, selectWorkspace] = useState<string>();
-    const [saving, setSaving] = useState(false);
-    const [status, setStatus] = useState<{ message: string; error?: boolean }>();
+    const [saving, setSaving] = useState<SandboxTarget>();
+    const [status, setStatus] = useState<{ target: SandboxTarget; message: string; error?: boolean }>();
     const editing = profiles.some(({ id }) => id === draft.id);
     const assigned = assignments.some(({ profileId }) => profileId === draft.id);
     const paths = [...new Set([...workspacePaths, ...assignments.map(({ workspacePath }) => workspacePath)])];
@@ -61,62 +64,84 @@ export function DockerSandboxSettings({
                 .map(([name, value]) => `${name}=${value}`)
                 .join('\n'),
         );
-        setStatus(undefined);
     };
-    const save = async (next: Configuration): Promise<boolean> => {
-        setSaving(true);
+
+    const save = async (
+        target: SandboxTarget,
+        next: Configuration,
+        message = target === 'profile' ? 'Profile saved.' : 'Workspace assignment saved.',
+    ): Promise<boolean> => {
+        setSaving(target);
         setStatus(undefined);
         try {
             await onSave(next);
-            setStatus({ message: 'Sandbox settings saved.' });
+            // A successful unassign removes its row, so announce it at the chooser.
+            setStatus({ target: target.startsWith('row:') ? 'assignment' : target, message });
             return true;
         } catch (error) {
-            setStatus({ message: error instanceof Error ? error.message : String(error), error: true });
+            setStatus({ target, message: error instanceof Error ? error.message : String(error), error: true });
             return false;
         } finally {
-            setSaving(false);
+            setSaving(undefined);
         }
     };
-    const assign = (workspacePath: string, profileId = ''): void => {
+    const assign = (workspacePath: string, profileId = '', target: SandboxTarget = 'assignment'): void => {
         const remaining = assignments.filter((entry) => entry.workspacePath !== workspacePath);
-        void save({
-            profiles,
-            assignments: profileId ? [...remaining, { workspacePath, profileId }] : remaining,
-        });
+        void save(
+            target,
+            {
+                profiles,
+                assignments: profileId ? [...remaining, { workspacePath, profileId }] : remaining,
+            },
+            target === 'assignment' ? 'Workspace assignment saved.' : `Unassigned sandbox for ${workspacePath}.`,
+        );
+    };
+
+    const feedback = (target: SandboxTarget): ReactNode => {
+        const current = status?.target === target ? status : undefined;
+
+        return (
+            <div className="htp-sandbox-feedback" role={current?.error ? 'alert' : 'status'}>
+                {saving === target ? 'Saving…' : current?.message}
+            </div>
+        );
     };
 
     return (
-        <>
-            <section className="htp-settings__section">
+        <div className="htp-sandbox-layout">
+            <p className="htp-sandbox-intro htp-text-muted">
+                Agent shell commands use local Docker. Workspace files are mounted read/write at{' '}
+                <code>{DOCKER_WORKSPACE_DIRECTORY}</code>. The desktop terminal, file tools, hooks, MCP and LSP continue
+                to use the host.
+            </p>
+            <section className="htp-sandbox-card" aria-label="Docker sandbox profiles">
                 <h3 className="htp-settings__title">Docker sandbox profiles</h3>
-                <p className="htp-text-muted">
-                    Agent shell commands use local Docker. Workspace files are mounted read/write at{' '}
-                    <code>{DOCKER_WORKSPACE_DIRECTORY}</code>. The desktop terminal, file tools, hooks, MCP and LSP
-                    continue to use the host.
-                </p>
                 <form
                     onSubmit={(event) => {
                         event.preventDefault();
                         try {
                             const profile = { ...draft, env: parseEnvironment(environment) };
-                            void save({
+                            void save('profile', {
                                 profiles: editing
                                     ? profiles.map((item) => (item.id === profile.id ? profile : item))
                                     : [...profiles, profile],
                                 assignments,
                             });
                         } catch (error) {
-                            setStatus({ message: String(error), error: true });
+                            setStatus({ target: 'profile', message: String(error), error: true });
                         }
                     }}
                 >
-                    <fieldset className="htp-sandbox-fields" disabled={saving}>
+                    <fieldset className="htp-sandbox-fields" disabled={saving !== undefined}>
                         <label>
                             Profile
                             <select
                                 className="cyber-select cyber-select--sm"
                                 value={editing ? draft.id : ''}
-                                onChange={(event) => choose(profiles.find(({ id }) => id === event.target.value))}
+                                onChange={(event) => {
+                                    choose(profiles.find(({ id }) => id === event.target.value));
+                                    setStatus(undefined);
+                                }}
                             >
                                 <option value="">New Docker sandbox</option>
                                 {profiles.map(({ id, name }) => (
@@ -148,9 +173,10 @@ export function DockerSandboxSettings({
                             Use an image with a shell and support for <code>sleep infinity</code>.
                         </div>
                         {editing && (
-                            <div className="htp-text-muted">
-                                Profile ID <code>{draft.id}</code>
-                            </div>
+                            <details className="htp-sandbox-id htp-text-muted">
+                                <summary>Profile ID</summary>
+                                <code>{draft.id}</code>
+                            </details>
                         )}
                         <label>
                             Environment variables
@@ -166,118 +192,23 @@ export function DockerSandboxSettings({
                         <div className="htp-text-muted">
                             Enter one NAME=value per line. Values are stored in local settings.
                         </div>
-                        <fieldset className="htp-sandbox-fields">
-                            <legend>Bind mounts</legend>
-                            {draft.mounts.map((mount, index) => {
-                                const updateMount = (patch: Partial<typeof mount>) =>
-                                    update({
-                                        mounts: draft.mounts.map((item, position) =>
-                                            position === index ? { ...item, ...patch } : item,
-                                        ),
-                                    });
-                                return (
-                                    <div className="htp-sandbox-mount" key={index}>
-                                        <label>
-                                            Host path
-                                            <input
-                                                className="cyber-input cyber-input--sm"
-                                                required
-                                                value={mount.source}
-                                                onChange={(event) => updateMount({ source: event.target.value })}
-                                            />
-                                        </label>
-                                        <label>
-                                            Container path
-                                            <input
-                                                className="cyber-input cyber-input--sm"
-                                                required
-                                                placeholder="/data"
-                                                value={mount.target}
-                                                onChange={(event) => updateMount({ target: event.target.value })}
-                                            />
-                                        </label>
-                                        <label>
-                                            <input
-                                                type="checkbox"
-                                                checked={mount.readOnly}
-                                                onChange={(event) => updateMount({ readOnly: event.target.checked })}
-                                            />
-                                            Read-only
-                                        </label>
-                                        <button
-                                            type="button"
-                                            className="cyber-btn"
-                                            onClick={() =>
-                                                update({
-                                                    mounts: draft.mounts.filter((_, position) => position !== index),
-                                                })
-                                            }
-                                        >
-                                            Remove mount
-                                        </button>
-                                    </div>
-                                );
-                            })}
-                            <div>
-                                <button
-                                    type="button"
-                                    className="cyber-btn"
-                                    onClick={() =>
-                                        update({
-                                            mounts: [...draft.mounts, { source: '', target: '', readOnly: true }],
-                                        })
-                                    }
-                                >
-                                    Add mount
-                                </button>
-                            </div>
-                        </fieldset>
-                        <fieldset className="htp-sandbox-fields">
-                            <legend>Resource limits</legend>
-                            <div className="htp-sandbox-limits">
-                                {(
-                                    [
-                                        ['memoryMiB', 'Memory (MiB)', 6, 1],
-                                        ['cpus', 'CPUs', 0.01, 0.01],
-                                        ['pidsLimit', 'Process limit', 1, 1],
-                                    ] as const
-                                ).map(([field, label, min, step]) => (
-                                    <label key={field}>
-                                        {label}
-                                        <input
-                                            className="cyber-input cyber-input--sm"
-                                            type="number"
-                                            min={min}
-                                            step={step}
-                                            placeholder="Docker default"
-                                            value={draft[field] ?? ''}
-                                            onChange={(event) =>
-                                                update({
-                                                    [field]:
-                                                        event.target.value === ''
-                                                            ? undefined
-                                                            : event.target.valueAsNumber,
-                                                })
-                                            }
-                                        />
-                                    </label>
-                                ))}
-                            </div>
-                        </fieldset>
+                        <BindMountFields mounts={draft.mounts} onChange={(mounts) => update({ mounts })} />
+                        <ResourceLimitFields limits={draft} onChange={update} />
                         <div className="htp-sandbox-actions">
-                            <button type="submit" className="cyber-btn">
+                            <button type="submit" className="cyber-btn cyber-btn--filled">
                                 {editing ? 'Save profile' : 'Create profile'}
                             </button>
                             {editing && (
                                 <button
                                     type="button"
-                                    className="cyber-btn"
+                                    className="cyber-btn cyber-btn--magenta"
                                     disabled={assigned}
                                     onClick={() => {
-                                        void save({
-                                            profiles: profiles.filter(({ id }) => id !== draft.id),
-                                            assignments,
-                                        }).then((removed) => {
+                                        void save(
+                                            'profile',
+                                            { profiles: profiles.filter(({ id }) => id !== draft.id), assignments },
+                                            'Profile deleted.',
+                                        ).then((removed) => {
                                             if (removed) {
                                                 choose();
                                             }
@@ -287,23 +218,26 @@ export function DockerSandboxSettings({
                                     Delete profile
                                 </button>
                             )}
-                            {assigned && (
-                                <span className="htp-text-muted">Unassign this profile before deleting it.</span>
-                            )}
                         </div>
+                        {assigned && <p className="htp-text-muted">Unassign this profile before deleting it.</p>}
                     </fieldset>
                 </form>
+                {feedback('profile')}
             </section>
-            <section className="htp-settings__section">
+            <section className="htp-sandbox-card" aria-label="Workspace assignment">
                 <h3 className="htp-settings__title">Workspace assignment</h3>
+                <p className="htp-text-muted">Choose where agent shell commands run for an individual workspace.</p>
                 {workspace ? (
-                    <fieldset className="htp-sandbox-fields" disabled={saving}>
+                    <fieldset className="htp-sandbox-fields" disabled={saving !== undefined}>
                         <label>
                             Workspace
                             <select
                                 className="cyber-select cyber-select--sm"
                                 value={workspace}
-                                onChange={(event) => selectWorkspace(event.target.value)}
+                                onChange={(event) => {
+                                    selectWorkspace(event.target.value);
+                                    setStatus(undefined);
+                                }}
                             >
                                 {paths.map((path) => (
                                     <option key={path} value={path}>
@@ -312,6 +246,7 @@ export function DockerSandboxSettings({
                                 ))}
                             </select>
                         </label>
+                        <p className="htp-sandbox-path htp-text-muted">{workspace}</p>
                         <label>
                             Command execution
                             <select
@@ -334,42 +269,45 @@ export function DockerSandboxSettings({
                 ) : (
                     <p className="htp-text-muted">Open a workspace to assign a sandbox.</p>
                 )}
+                {feedback('assignment')}
                 {assignments.length > 0 ? (
-                    <table className="cyber-table htp-sandbox-assignments" aria-label="Current sandbox assignments">
-                        <thead>
-                            <tr>
-                                <th scope="col">Workspace</th>
-                                <th scope="col">Sandbox profile</th>
-                                <th scope="col">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {assignments.map(({ workspacePath, profileId }) => (
-                                <tr key={workspacePath}>
-                                    <th scope="row">{workspacePath}</th>
-                                    <td>{profiles.find(({ id }) => id === profileId)?.name ?? profileId}</td>
-                                    <td>
-                                        <button
-                                            type="button"
-                                            className="cyber-btn"
-                                            aria-label={`Remove sandbox assignment for ${workspacePath}`}
-                                            disabled={saving}
-                                            onClick={() => assign(workspacePath)}
-                                        >
-                                            Remove
-                                        </button>
-                                    </td>
+                    <div className="cyber-table-wrapper htp-sandbox-assignments">
+                        <table className="cyber-table cyber-table--stacked" aria-label="Current sandbox assignments">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Workspace</th>
+                                    <th scope="col">Sandbox profile</th>
+                                    <th scope="col">Actions</th>
                                 </tr>
-                            ))}
-                        </tbody>
-                    </table>
+                            </thead>
+                            <tbody>
+                                {assignments.map(({ workspacePath, profileId }) => (
+                                    <tr key={workspacePath}>
+                                        <th scope="row">{workspacePath}</th>
+                                        <td data-label="Sandbox profile">
+                                            {profiles.find(({ id }) => id === profileId)?.name ?? profileId}
+                                        </td>
+                                        <td data-label="Actions">
+                                            <button
+                                                type="button"
+                                                className="cyber-btn cyber-btn--sm"
+                                                aria-label={`Unassign sandbox for ${workspacePath}`}
+                                                disabled={saving !== undefined}
+                                                onClick={() => assign(workspacePath, '', `row:${workspacePath}`)}
+                                            >
+                                                Unassign
+                                            </button>
+                                            {feedback(`row:${workspacePath}`)}
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
                 ) : (
                     <p className="htp-text-muted">No workspaces are assigned a sandbox.</p>
                 )}
-                <div role={status?.error ? 'alert' : 'status'}>
-                    {saving ? 'Saving sandbox settings…' : status?.message}
-                </div>
             </section>
-        </>
+        </div>
     );
 }
