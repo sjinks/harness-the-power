@@ -148,6 +148,11 @@ const inbox = z.object({
 });
 
 type Profile = z.infer<typeof profile> & { id: string };
+interface AudienceReview {
+    token: string;
+    entries: { saved: Profile; current: ReturnType<typeof identity> }[];
+    unavailable: NonNullable<MergerySettingsView['audienceReview']>['unavailable'];
+}
 interface Pairing {
     profile: Profile;
     state: MergeryStatus['state'];
@@ -289,10 +294,7 @@ export class MergeryClient {
     #globalInstructions = '';
     #storageError?: string;
     #closed = false;
-    #audienceReview?: {
-        token: string;
-        entries: { saved: Profile; current: ReturnType<typeof identity> }[];
-    };
+    #audienceReview?: AudienceReview;
 
     public constructor(
         private readonly path: string,
@@ -443,10 +445,8 @@ export class MergeryClient {
     }
 
     async #reviewAudiences(): Promise<MergerySettingsView> {
-        const token = randomUUID();
-        const review = { token, entries: [] as { saved: Profile; current: ReturnType<typeof identity> }[] };
+        const review: AudienceReview = { token: randomUUID(), entries: [], unavailable: [] };
         this.#audienceReview = review;
-        const unavailable: NonNullable<MergerySettingsView['audienceReview']>['unavailable'] = [];
         const profiles = Array.from(this.#pairings.values(), ({ profile }) => profile);
         for (let offset = 0; offset < profiles.length; offset += 6) {
             const results = await Promise.all(
@@ -486,11 +486,14 @@ export class MergeryClient {
                     review.entries.push(result.entry);
                 }
                 if (result.unavailable) {
-                    unavailable.push(result.unavailable);
+                    review.unavailable.push(result.unavailable);
                 }
             }
         }
-        const { entries } = review;
+        return this.#reviewView(review);
+    }
+
+    #reviewView({ token, entries, unavailable }: AudienceReview): MergerySettingsView {
         return {
             ...this.#view(),
             audienceReview: {
@@ -517,7 +520,6 @@ export class MergeryClient {
         if (entries.length !== selected.size) {
             throw new Error('Check reader changes again before confirming.');
         }
-        this.#audienceReview = undefined;
         const updates = await Promise.all(
             entries.map(async ({ saved, current }) => {
                 const pairing = this.#pairings.get(saved.id);
@@ -557,6 +559,13 @@ export class MergeryClient {
             for (const { pairing } of updates) {
                 this.#schedule(pairing, 0);
             }
+        }
+        if (this.#audienceReview === review) {
+            review.entries = review.entries.filter(({ saved }) => !selected.has(saved.id));
+            if (review.entries.length || review.unavailable.length) {
+                return this.#reviewView(review);
+            }
+            this.#audienceReview = undefined;
         }
         return this.#view();
     }
