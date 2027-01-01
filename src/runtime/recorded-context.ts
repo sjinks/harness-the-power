@@ -11,9 +11,11 @@ export async function readLatestRecordedContext(
 ): Promise<RecordedModelRequest | undefined> {
     await mastra.observability.flush();
     const store = await storage.getStore('observability');
+
     if (!store) {
         return undefined;
     }
+
     // Main-agent turns run sequentially within a thread. Inspect the newest
     // recorded turn first, not any nested subagent, observer or reflector runs.
     for (let page = 0; ; page += 1) {
@@ -22,6 +24,7 @@ export async function readLatestRecordedContext(
             pagination: { page, perPage: 10 },
             orderBy: { field: 'startedAt', direction: 'DESC' },
         });
+
         for (const root of result.spans) {
             const trace = await store.getStructure({ traceId: root.traceId });
             const spans = trace?.spans ?? [];
@@ -35,8 +38,10 @@ export async function readLatestRecordedContext(
                     ) {
                         return false;
                     }
+
                     const step = byId.get(span.parentSpanId ?? '');
                     const generation = byId.get(step?.parentSpanId ?? '');
+
                     return (
                         step?.spanType === SpanType.MODEL_STEP &&
                         generation?.spanType === SpanType.MODEL_GENERATION &&
@@ -44,14 +49,18 @@ export async function readLatestRecordedContext(
                     );
                 })
                 .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime());
+
             for (const candidate of candidates) {
                 const recorded = await store.getSpan({ traceId: root.traceId, spanId: candidate.spanId });
                 const span = recorded?.span;
+
                 if (!span || !Array.isArray(span.input)) {
                     continue;
                 }
+
                 const { model, provider, tools } = span.attributes ?? {};
                 let modelId;
+
                 if (typeof model === 'string') {
                     if (typeof provider === 'string' && !model.startsWith(`${provider}/`)) {
                         modelId = `${provider}/${model}`;
@@ -61,6 +70,7 @@ export async function readLatestRecordedContext(
                 } else {
                     modelId = undefined;
                 }
+
                 return {
                     capturedAt: candidate.startedAt.toISOString(),
                     messages: span.input,
@@ -69,6 +79,7 @@ export async function readLatestRecordedContext(
                 };
             }
         }
+
         if (!result.pagination?.hasMore) {
             return undefined;
         }

@@ -21,6 +21,7 @@ test(
         t.after(async () => {
             await runtime?.shutdown();
             await rm(home, { recursive: true, force: true });
+
             for (const [key, value] of Object.entries(previous)) {
                 if (value === undefined) {
                     delete process.env[key];
@@ -36,11 +37,14 @@ test(
         // Observe the real initialization descriptor; all descriptor checks and I/O remain native.
         const mocked = t.mock.method(fs, 'open', async (path, ...args) => {
             const handle = await open(path, ...args);
+
             if (!trustedHandle && String(path).endsWith('/.runtime')) {
                 trustedHandle = handle;
             }
+
             return handle;
         });
+
         syncBuiltinESMExports();
         t.after(() => {
             mocked.mock.restore();
@@ -84,11 +88,13 @@ test(
         await rename(dataDir, join(workspacePath, 'moved-runtime'));
         await mkdir(dataDir);
         const after = await manager.sessionDiagnostics(workspace, session.id, 'fixture');
+
         for (const source of ['./moved-runtime/credential', './safe.txt']) {
             const asset = after.assets.find((asset) => asset.source === source);
             assert.equal(asset.status, 'missing', source);
             assert.equal(asset.data, undefined, source);
         }
+
         assert.equal(after.assets.find((asset) => asset.source.startsWith('data:')).data, 'U0FGRQ==');
         assert.deepEqual(after.sessions[0].messages, before.sessions[0].messages);
         await trustedHandle.stat();

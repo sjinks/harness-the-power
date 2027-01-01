@@ -49,17 +49,21 @@ export const dockerSandboxSettingsSchema = z
     })
     .superRefine(({ profiles, assignments }, context) => {
         const ids = new Set(profiles.map(({ id }) => id));
+
         if (ids.size !== profiles.length) {
             context.addIssue({ code: 'custom', message: 'Profile IDs must be unique' });
         }
+
         for (const { mounts } of profiles) {
             if (new Set(mounts.map(({ target }) => target)).size !== mounts.length) {
                 context.addIssue({ code: 'custom', message: 'Mount targets must be unique within a profile' });
             }
         }
+
         if (new Set(assignments.map(({ workspacePath }) => workspacePath)).size !== assignments.length) {
             context.addIssue({ code: 'custom', message: 'A workspace can have only one sandbox profile' });
         }
+
         if (assignments.some(({ profileId }) => !ids.has(profileId))) {
             context.addIssue({ code: 'custom', message: 'Every workspace assignment must refer to a saved profile' });
         }
@@ -88,5 +92,6 @@ export function createDockerSandbox(workspacePath: string, profile: DockerSandbo
             ...options,
             cwd: options?.cwd ? posix.resolve(DOCKER_WORKSPACE_DIRECTORY, options.cwd) : undefined,
         });
+
     return sandbox;
 }

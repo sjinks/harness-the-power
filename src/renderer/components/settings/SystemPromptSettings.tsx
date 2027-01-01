@@ -43,12 +43,15 @@ function SystemPromptSetting({
         sectionKeys.some((section) => sectionDrafts[section] !== settings.systemPromptSectionText?.[section]);
     const save = async (patch: Partial<AppSettings>): Promise<void> => {
         setSaving(true);
+
         try {
             const response = await updateSettings(patch);
             setDraft(response.systemPrompt ?? DEFAULT_SYSTEM_PROMPT);
+
             if (patch.systemPromptSectionText !== undefined) {
                 setSectionDrafts(response.systemPromptSectionText ?? {});
             }
+
             app.set((current) => ({
                 settings: current.settings
                     ? {
@@ -67,11 +70,13 @@ function SystemPromptSetting({
         }
     };
     const subsections = Object.keys(TOOL_GUIDANCE_SECTIONS) as SystemPromptSection[];
+
     function renderSection(section: SystemPromptSection): React.ReactNode {
         const label = SYSTEM_PROMPT_SECTIONS[section];
         const defaultText = DEFAULT_PROMPT_SECTION_TEXT[section];
         const text = sectionDrafts[section] ?? defaultText;
         const dynamicContent: SystemPromptSectionText = DYNAMIC_PROMPT_SECTION_CONTENT;
+
         return (
             <div className="htp-system-prompt__section" key={section}>
                 <Row label={label}>
@@ -130,6 +135,7 @@ function SystemPromptSetting({
             </div>
         );
     }
+
     return (
         <form
             className="htp-system-prompt"

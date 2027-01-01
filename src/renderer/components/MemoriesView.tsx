@@ -40,6 +40,7 @@ function MemoryNotes({
                     setError(errorMessage(reason));
                 }
             });
+
         return () => {
             current = false;
         };
@@ -48,6 +49,7 @@ function MemoryNotes({
     const change = async (action: () => Promise<{ notes: Record<string, string> }>): Promise<void> => {
         setBusy(true);
         setError(undefined);
+
         try {
             setNotes((await action()).notes);
             setEditing(undefined);
@@ -59,6 +61,7 @@ function MemoryNotes({
     };
     const remove = async (noteKey?: string): Promise<void> => {
         setBusy(true);
+
         try {
             const subject = noteKey ? `Delete “${noteKey}”` : 'Delete every note';
             const confirmed = await app.confirm({
@@ -67,6 +70,7 @@ function MemoryNotes({
                 confirmLabel: noteKey ? 'Delete' : 'Clear all',
                 danger: true,
             });
+
             if (confirmed) {
                 await change(() =>
                     noteKey
@@ -79,6 +83,7 @@ function MemoryNotes({
         }
     };
     const count = Object.keys(notes ?? {}).length;
+
     return (
         <section aria-label={`Notes for ${owner.label}`}>
             <div className="htp-memories__actions">
@@ -166,10 +171,13 @@ function MemoryNotes({
                     className="cyber-card htp-memories__form"
                     onSubmit={(event) => {
                         event.preventDefault();
+
                         if (editing === null && Object.hasOwn(notes ?? {}, key)) {
                             setError('That key already exists. Edit its note instead.');
+
                             return;
                         }
+
                         void change(() => app.api.updateMemory(owner.id, key, value, workspacePath));
                     }}
                 >
@@ -254,11 +262,13 @@ function WorkspaceMemories({
                     setError(errorMessage(reason));
                 }
             });
+
         return () => {
             current = false;
         };
     }, [app, workspacePath, revision]);
     const owner = owners?.find((candidate) => candidate.id === ownerId);
+
     return (
         <>
             <div className="htp-memories__actions">
@@ -301,9 +311,11 @@ export function MemoriesView({ app }: { readonly app: AppController }): React.Re
     const state = useStore(app.store);
     const [workspacePath, setWorkspacePath] = useState(() => {
         const session = state.sessions.find((candidate) => candidate.id === state.activeSessionId);
+
         return (session ? session.workspacePath : state.draft.workspacePath) ?? '';
     });
     const selectedPath = state.workspaces.some((workspace) => workspace.path === workspacePath) ? workspacePath : '';
+
     return (
         <div className="htp-memories">
             <h2>Memories</h2>

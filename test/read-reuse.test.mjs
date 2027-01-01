@@ -39,6 +39,7 @@ test('changed content, another path, unsupported output and ambiguous call IDs s
         [...read('same'), ...read('same')],
         [...read('a', 'sample.ts', '1→tiny'), ...read('b', 'sample.ts', '1→tiny')],
     ];
+
     for (const prompt of cases) assert.deepEqual(project(prompt), prompt);
 });
 
@@ -48,6 +49,7 @@ test('a new user segment or missing reference never produces a dangling reuse ma
         { role: 'user', content: [{ type: 'text', text: 'Read it again.' }] },
         ...read('fresh'),
     ];
+
     assert.deepEqual(project(prompt), prompt);
     assert.deepEqual(project(read('fresh')), read('fresh'), 'compaction can remove the earlier copy');
     const unknown = read('fresh')[1];

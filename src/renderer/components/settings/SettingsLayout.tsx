@@ -81,6 +81,7 @@ export function NumberSetting({
             defaultValue={value}
             onBlur={(event) => {
                 const input = event.currentTarget;
+
                 if (!input.validity.valid) {
                     input.value = String(value);
                 } else if (input.valueAsNumber !== value) {

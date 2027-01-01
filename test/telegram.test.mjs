@@ -39,10 +39,12 @@ async function botApi(
     const server = createServer((request, response) => {
         void handle(request, response).catch(() => response.writeHead(500).end());
     });
+
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(() => {
         server.closeAllConnections();
+
         return new Promise((resolve) => server.close(resolve));
     });
 
@@ -50,61 +52,80 @@ async function botApi(
         const method = request.url.split('/').at(-1);
         const reply = (result) =>
             response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, result }));
+
         if (!request.url.startsWith(`/bot${fixtureToken}/`)) {
             return response.writeHead(401).end('{"ok":false}');
         }
+
         if (method === 'getMe') return reply(bot);
         if (method === 'getWebhookInfo') return reply({ url: webhook });
+
         if (method === 'deleteWebhook') {
             webhookDeletes += 1;
+
             return reply(true);
         }
+
         let body = '';
         for await (const chunk of request) body += chunk;
         const input = JSON.parse(body || '{}');
         if (method === 'getMyCommands') return reply(commands);
+
         if (method === 'setMyCommands') {
             commands = input.commands;
+
             return reply(true);
         }
+
         if (method === 'setMessageReaction') {
             reactions.push(input);
             response.once('close', () => {
                 if (!response.writableEnded) cancelledReactions.push(input);
             });
             const description = await reactionError(input);
+
             if (description) {
                 return response
                     .writeHead(400, { 'Content-Type': 'application/json' })
                     .end(JSON.stringify({ ok: false, error_code: 400, description }));
             }
+
             return reply(true);
         }
+
         if (method === 'getUpdates') {
             polls.push(input.offset ?? 0);
             while (updates[0]?.update_id < (input.offset ?? 0)) updates.shift();
             const available = updates.filter((update) => update.update_id >= (input.offset ?? 0));
             if (!available.length) await delay(25);
+
             return reply(available);
         }
+
         if (method === 'sendMessage') {
             const error = sendError(input);
+
             if (error) {
                 return response
                     .writeHead(error.error_code, { 'Content-Type': 'application/json' })
                     .end(JSON.stringify({ ok: false, ...error }));
             }
+
             const messageId = nextId++;
             const message = { ...input, message_id: messageId };
+
             if (input.text === 'Work resumed.') {
                 resumptions.push(message);
             } else {
                 sent.push(message);
             }
+
             if (dropSendResponse(message)) {
                 response.destroy();
+
                 return;
             }
+
             return reply({
                 message_id: messageId,
                 date: Math.floor(Date.now() / 1000),
@@ -113,7 +134,9 @@ async function botApi(
                 text: input.text,
             });
         }
+
         if (method === 'answerCallbackQuery' || method === 'sendChatAction') return reply(true);
+
         return response
             .writeHead(404, { 'Content-Type': 'application/json' })
             .end(JSON.stringify({ ok: false, error_code: 404, description: 'Not Found' }));
@@ -184,6 +207,7 @@ async function waitFor(predicate, label) {
     for (const start = performance.now(); performance.now() - start < 10_000; await delay(25)) {
         if (predicate()) return;
     }
+
     assert.fail(`Timed out waiting for ${label}`);
 }
 
@@ -216,18 +240,21 @@ async function harness(t, bot) {
         await runtime.shutdown();
         rmSync(dataDir, { recursive: true, force: true });
     });
+
     const api = async (path, body, method = body ? 'PUT' : 'GET') => {
         const response = await fetch(`${runtime.url}${path}`, {
             method,
             headers: { Authorization: 'Bearer local-fixture', 'Content-Type': 'application/json' },
             body: body ? JSON.stringify(body) : undefined,
         });
+
         return { status: response.status, body: await response.json() };
     };
     const restart = async () => {
         await runtime.shutdown();
         runtime = await startRuntime(options);
     };
+
     return { dataDir, api, runtime, restart };
 }
 
@@ -252,7 +279,9 @@ test(
             workspacePath: join(dataDir, 'telegram-scratch'),
             modeId: 'build',
         };
+
         assert.equal((await api(endpoint, config)).body.status, 'polling');
+
         const send = async (id, text, sender = owner) => {
             const before = bot.sent.length;
             push(bot, id, text, { sender });
@@ -264,7 +293,9 @@ test(
                             String(message.chat_id) === String(sender) &&
                             (text === '/new' || message.reply_parameters?.message_id === id),
                     );
+
             await waitFor(() => response() && bot.polls.some((offset) => offset > id), `reply to ${id}`);
+
             // The fixture uses Telegram's MarkdownV2 fallback, which escapes punctuation in the model's JSON reply.
             return response().text.replaceAll(/\\([{}])/g, '$1');
         };
@@ -350,13 +381,17 @@ test(
             ...settings,
             senderIds: [String(owner), String(secondUser), String(owner)],
         });
+
         assert.deepEqual(enabled.body.senderIds, [String(owner), String(secondUser)]);
+
         const send = async (id, text, sender = owner) => {
             const count = bot.sent.length;
             push(bot, id, text, { sender });
             await waitFor(() => bot.sent.length > count && bot.polls.some((offset) => offset > id), `reply to ${id}`);
+
             return bot.sent.at(-1).text;
         };
+
         await send(1, 'Private fixture phrase: blue orchard.');
         assert.match(await send(2, '[mock:prompt] "blue orchard"', secondUser), /"blue orchard": absent/);
         await send(3, 'Private fixture phrase: green valley.', secondUser);
@@ -385,6 +420,7 @@ test(
             workspacePath: project,
             modeId: 'build',
         });
+
         assert.equal(enabled.body.status, 'polling');
         push(bot, 1, 'Run the scripted command [mock:command]');
         await waitFor(() => bot.sent.length === 1, 'approval buttons');
@@ -555,6 +591,7 @@ test(
         t.mock.method(ScriptedMockGateway.prototype, 'resolveLanguageModel', async function (...args) {
             const model = await resolveModel.apply(this, args);
             if (!streams.has(model)) streams.set(model, t.mock.method(model, 'doStream'));
+
             return model;
         });
         const existingCommands = [
@@ -583,6 +620,7 @@ test(
 
         const reviewIds = new Set();
         const payloads = ['/new', 'Review conversation cedar\n  indented context\n+added line'];
+
         for (const [index, payload] of payloads.entries()) {
             push(bot, index + 2, `/review@fixture_bot\n${payload}`);
             await waitFor(() => bot.sent.length === index + 2, 'Review reply');
@@ -596,6 +634,7 @@ test(
                 .flatMap((stream) => stream.mock.calls.flatMap(({ arguments: [input] }) => input.prompt))
                 .filter((message) => message.role === 'user')
                 .flatMap(({ content }) => (typeof content === 'string' ? [content] : content.map((part) => part.text)));
+
             assert.ok(userText.includes(payload), 'the model receives the original payload without the command');
         }
 
@@ -630,11 +669,14 @@ test('Telegram retains the routed conversation until /new', { timeout: 30_000 },
     const originalFetch = fetch;
     t.mock.method(globalThis, 'fetch', (input, init) => {
         const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+
         if (url !== 'https://api.openai.com/v1/decisions') {
             return originalFetch(input, init);
         }
+
         ++classifications;
         const question = JSON.parse(init.body).questions[0];
+
         return Promise.resolve(
             globalThis.Response.json({
                 model: 'gpt-6-luna',
@@ -655,6 +697,7 @@ test('Telegram retains the routed conversation until /new', { timeout: 30_000 },
     });
     assert.equal((await api('/htp/settings', { agentRouterClassifierModelId: 'openai/gpt-6-luna' })).status, 200);
     assert.equal((await api('/htp/settings/telegram', { ...settings, modeId: 'agent-router' })).body.status, 'polling');
+
     const send = async (id, text, reply) => {
         push(bot, id, text);
         await waitFor(() => bot.sent.some((message) => message.text.includes(reply)), reply);
@@ -739,6 +782,7 @@ test(
         const bot = await botApi(t, {
             reactionError: ({ message_id, reaction }) => {
                 if (message_id === 1) return 'Reaction unavailable';
+
                 return reaction[0].emoji === '👀' ? 'Bad Request: REACTION_INVALID' : undefined;
             },
         });
@@ -787,16 +831,20 @@ async function steeringTask(t, { content = '[mock:command]', prepareSession, bot
         'polling',
     );
     let prepared;
+
     if (prepareSession) {
         const controller = workspace.built.controller;
         const createSession = controller.createSession;
         t.mock.method(controller, 'createSession', async function (...args) {
             const session = await createSession.apply(this, args);
             prepared ??= prepareSession(session);
+
             return session;
         });
     }
+
     push(bot, 1, content);
+
     if (prepareSession) {
         await waitFor(() => prepared, 'prepared initial session');
         await prepared.entered;
@@ -806,6 +854,7 @@ async function steeringTask(t, { content = '[mock:command]', prepareSession, bot
             'initial approval or question',
         );
     }
+
     const sessions = (await api(`/htp/sessions?workspace=${encodeURIComponent(project)}`)).body;
     const live = await workspace.built.controller.getSession(sessions[0].id);
     const dispatch = (content, options) =>
@@ -813,6 +862,7 @@ async function steeringTask(t, { content = '[mock:command]', prepareSession, bot
     const steer = async (content) => {
         assert.equal((await dispatch(content, { steer: true })).status, 200);
     };
+
     return { bot, live, steer, dispatch, startup: prepared };
 }
 
@@ -848,12 +898,14 @@ test('Telegram releases its task when the queued steering replacement is rejecte
             ended.resolve();
         }
     });
+
     t.after(unsubscribe);
     const sendSignal = t.mock.method(live, 'sendSignal', () => ({
         accepted: ended.promise.then(() => {
             throw new Error('Fixture rejected the replacement signal');
         }),
     }));
+
     assert.equal((await dispatch(content, { steer: true, queuedMessageId: id })).status, 409);
     sendSignal.mock.restore();
     await waitFor(() => bot.sent.some((message) => /ended early/.test(message.text)), 'replacement failure notice');
@@ -924,14 +976,17 @@ function pauseReplacementStartup(t, live, method = 'steer') {
             entered.resolve();
             await release.promise;
         }
+
         return buildStreamOptions.apply(this, args);
     });
     t.mock.method(live, method, function (input) {
         const dispatch = sdkDispatch.call(this, input);
         dispatches.push(dispatch);
+
         return dispatch;
     });
     t.after(() => release.resolve());
+
     return { entered: entered.promise, release: () => release.resolve(), dispatches };
 }
 
@@ -939,6 +994,7 @@ test('Telegram retains its task when steering supersedes initial startup', { tim
     const { bot, steer, startup } = await steeringTask(t, {
         prepareSession: (live) => pauseReplacementStartup(t, live, 'sendMessage'),
     });
+
     await steer('Replacement for the initial startup [mock:command]');
     await waitFor(() => bot.sent.some((message) => message.reply_markup), 'replacement approval');
     startup.release();
@@ -974,6 +1030,7 @@ test('Telegram reports cancellation during unsuperseded initial startup', { time
     const { bot, live, startup } = await steeringTask(t, {
         prepareSession: (session) => pauseReplacementStartup(t, session, 'sendMessage'),
     });
+
     await live.abort();
     startup.release();
     await assert.rejects(startup.dispatches[0], { code: 'SESSION_STARTUP_CANCELLED' });
@@ -1034,6 +1091,7 @@ for (const decision of ['yes', 'no']) {
                             ),
                         ),
                     );
+
                     return { entered: Promise.resolve() };
                 },
             });
@@ -1066,6 +1124,7 @@ test('Telegram sends a desktop handoff when a question prompt is rejected', { ti
                     : undefined,
         },
     });
+
     assert.ok(
         bot.sent.some((message) => /waiting for input.*Open its session in Harness the Power/u.test(message.text)),
     );
@@ -1084,7 +1143,9 @@ test(
                     if (dropped || !/Which accent should the mock theme use/u.test(message.text)) {
                         return false;
                     }
+
                     dropped = true;
+
                     return true;
                 },
             },
@@ -1238,6 +1299,7 @@ test('Telegram reports lease loss during steering and releases its job', { timeo
             event.abortReason = 'thread-lease-lost';
         }
     });
+
     t.after(unsubscribe);
     await steer('Redirect interrupted by lease loss [mock:command]');
     await waitFor(() => bot.sent.some((message) => /ended early/.test(message.text)), 'lease-loss notice');
@@ -1255,10 +1317,12 @@ test('Telegram reports lease loss during steering and releases its job', { timeo
 for (const ending of ['cancel', 'error', 'replacement startup failure']) {
     test(`Telegram reports ${ending} after steering and releases its job`, { timeout: 30_000 }, async (t) => {
         const { bot, live, steer } = await steeringTask(t);
+
         if (ending === 'replacement startup failure') {
             // Inject only the SDK dispatch failure; retain real abort and watcher lifecycles.
             t.mock.method(live, 'steer', async () => {
                 await live.abort();
+
                 throw new Error('Fixture replacement dispatch failed');
             });
             await steer('Cannot start this replacement');
@@ -1268,6 +1332,7 @@ for (const ending of ['cancel', 'error', 'replacement startup failure']) {
                 () => bot.sent.filter((message) => message.reply_markup).length === 2,
                 'replacement approval',
             );
+
             if (ending === 'cancel') {
                 await live.abort();
             } else {
@@ -1275,6 +1340,7 @@ for (const ending of ['cancel', 'error', 'replacement startup failure']) {
                 await live.abort();
             }
         }
+
         await waitFor(() => bot.sent.some((message) => /ended early/.test(message.text)), 'terminal failure notice');
         assert.equal(bot.sent.filter((message) => /ended early/.test(message.text)).length, 1);
         push(bot, 2, 'A new task after the terminal failure');
@@ -1323,6 +1389,7 @@ test('Telegram retains a rejected generated reply without rerunning the model', 
     const bot = await botApi(t, {
         sendError: () => {
             attempts += 1;
+
             return { error_code: 403, description: 'Forbidden' };
         },
     });
@@ -1332,10 +1399,12 @@ test('Telegram retains a rejected generated reply without rerunning the model', 
     push(bot, 1, 'Retain this answer.');
     let failures = [];
     await waitFor(() => bot.polls.some((offset) => offset > 1), 'processed update');
+
     for (const start = performance.now(); performance.now() - start < 10_000; await delay(25)) {
         failures = (await api(endpoint)).body.deliveryFailures;
         if (failures.length) break;
     }
+
     assert.equal(failures.length, 1);
     assert.match(failures[0].message, /Retain this answer/);
     assert.equal(failures[0].reason, 'permanent');
@@ -1354,6 +1423,7 @@ test(
         t.mock.method(ScriptedMockGateway.prototype, 'resolveLanguageModel', async function (...args) {
             const model = await resolveModel.apply(this, args);
             if (!streams.has(model)) streams.set(model, t.mock.method(model, 'doStream'));
+
             return model;
         });
         const write = t.mock.method(WorkspaceFilesystem.prototype, 'writeFile');
@@ -1361,6 +1431,7 @@ test(
         const bot = await botApi(t, {
             sendError: (input) => {
                 attempts.push(input);
+
                 return attempts.length === 1 ? { error_code: 503, description: 'Temporarily unavailable' } : undefined;
             },
         });

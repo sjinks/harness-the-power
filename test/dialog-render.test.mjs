@@ -9,6 +9,7 @@ const server = await createServer({
     server: { middlewareMode: true, hmr: false, ws: false },
     appType: 'custom',
 });
+
 after(() => server.close());
 const { Dialog } = await server.ssrLoadModule('/src/renderer/components/Dialog.tsx');
 
@@ -41,6 +42,7 @@ for (const [description, request, expected] of [
 ]) {
     test(`dialog renders ${description}`, () => {
         const html = renderToStaticMarkup(createElement(Dialog, { request, onAnswer: () => {} }));
+
         for (const fragment of expected) {
             assert.ok(html.includes(fragment), `missing ${fragment} in ${html}`);
         }

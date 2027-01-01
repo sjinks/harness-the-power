@@ -79,6 +79,7 @@ export class WorkspaceModelCatalog {
 
     public async waitForToolListing(): Promise<void> {
         this.start();
+
         if (this.#catalogLoad !== undefined) {
             await Promise.race([
                 this.#catalogLoad.catch(() => undefined),
@@ -136,6 +137,7 @@ export class WorkspaceModelCatalog {
             }));
             this.#refreshModelUsage();
             runtimeEvents.emit({ type: 'models-changed' });
+
             return this.#modelCatalog;
         } catch (error) {
             // Leave the load uncached so that a later request tries again.
@@ -144,6 +146,7 @@ export class WorkspaceModelCatalog {
             }
 
             this.#options.log.warn('Could not load the model catalog', { error: String(error) });
+
             return this.#modelCatalog;
         }
     }
@@ -154,6 +157,7 @@ export class WorkspaceModelCatalog {
      */
     public async models({ timeoutMs = Infinity, refresh = false } = {}): Promise<CatalogModel[]> {
         this.start(refresh);
+
         if (this.#catalogLoad !== undefined) {
             await (Number.isFinite(timeoutMs)
                 ? Promise.race([

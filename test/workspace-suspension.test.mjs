@@ -47,6 +47,7 @@ async function fixture(t) {
             headers: { Authorization: 'Bearer workspace-suspension-fixture', 'Content-Type': 'application/json' },
             body: JSON.stringify({ dockerSandboxes }),
         });
+
     return { runtime, manager, workspace, path, saveSandboxes };
 }
 
@@ -73,10 +74,12 @@ test('a question protects its workspace even when the shared run index omits it'
         if (event.type === 'tool_suspended' && event.toolName === 'ask_user') {
             asked.resolve(event.toolCallId);
         }
+
         if (event.type === 'agent_end' && event.reason !== 'suspended') {
             completed.resolve(event.reason);
         }
     });
+
     try {
         await session.sendMessage({ content: 'Ask me [mock:ask]' });
         const toolCallId = await asked.promise;
@@ -109,9 +112,11 @@ test('a question protects its workspace even when the shared run index omits it'
         t.mock.method(agent, 'sendStreamResume', async function (...args) {
             enteringResume.resolve();
             await releaseResume.promise;
+
             return sendResume.apply(this, args);
         });
         const answering = session.respondToToolSuspension({ toolCallId, resumeData: 'Cyan' });
+
         try {
             await enteringResume.promise;
             assert.equal(session.suspensions.hasPending(), false);
@@ -125,6 +130,7 @@ test('a question protects its workspace even when the shared run index omits it'
             releaseResume.resolve();
             await answering;
         }
+
         assert.equal(await completed.promise, 'complete');
         assert.equal(await manager.refresh(workspace, { force: true }), true, 'a settled question permits rebuilding');
         assert.notEqual(workspace.built.controller, controller);
@@ -155,6 +161,7 @@ test(
             if (event.type === 'tool_approval_required') approval.resolve();
         });
         const running = session.sendMessage({ content: 'Wait for approval [mock:command]' });
+
         try {
             await Promise.race([approval.promise, running]);
             assert.equal(session.approval.isArmed(), true);
@@ -162,6 +169,7 @@ test(
             // Suppress the competing run signals only while checking the independent approval guard.
             const run = t.mock.method(session.run, 'isRunning', () => false);
             const index = t.mock.method(controller, 'listActiveThreadRuns', () => []);
+
             try {
                 assert.equal(await manager.refresh(workspace, { force: true }), false);
                 assert.equal(workspace.built.controller, controller);
@@ -174,6 +182,7 @@ test(
             await session.abort();
             await running;
         }
+
         assert.equal(await manager.refresh(workspace, { force: true }), true);
     },
 );

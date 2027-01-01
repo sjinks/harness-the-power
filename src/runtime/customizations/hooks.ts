@@ -194,13 +194,17 @@ function stringsOf(value: unknown): Record<string, string> | undefined {
     if (!isRecord(value)) {
         return undefined;
     }
+
     const record: Record<string, string> = {};
+
     for (const [key, item] of Object.entries(value)) {
         if (typeof item !== 'string') {
             return undefined;
         }
+
         record[key] = item;
     }
+
     return record;
 }
 
@@ -211,15 +215,18 @@ function stringList(value: unknown): string[] | undefined {
 /** `timeoutSec`, else `timeout`, in milliseconds. `-1` when one is written but is not a positive number. */
 function timeoutOf(raw: Record<string, unknown>): number {
     const value = raw.timeoutSec !== undefined ? raw.timeoutSec : raw.timeout;
+
     if (value === undefined) {
         return DEFAULT_HOOK_TIMEOUT_MS;
     }
+
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value * 1000) : -1;
 }
 
 /** The event a key of the `hooks` map names, and whether it was spelled the VS Code way. */
 export function hookEventOf(key: string): { event: HookEvent; vscodeFormat: boolean } | undefined {
     const event = EVENT_NAMES[key.toLowerCase()];
+
     return event ? { event, vscodeFormat: VSCODE_SPELLINGS.has(key) } : undefined;
 }
 
@@ -233,11 +240,13 @@ function commandFieldOf(
     for (const field of PLATFORM_FIELDS[process.platform] ?? PLATFORM_FIELDS.linux) {
         if (raw[field] !== undefined) {
             const value = raw[field];
+
             return typeof value === 'string' && value.trim().length > 0
                 ? { field: field as CommandHookConfig['field'], program: value.trim() }
                 : undefined;
         }
     }
+
     return undefined;
 }
 
@@ -284,12 +293,14 @@ export function copilotToolName(toolName: string): string {
     if (toolName === TOOL.executeCommand && process.platform === 'win32') {
         return 'powershell';
     }
+
     return COPILOT_TOOL[toolName] ?? toolName;
 }
 
 /** Claude Code's name of a tool, for the matchers and payloads of its format. */
 export function claudeToolName(toolName: string): string {
     const copilot = copilotToolName(toolName);
+
     return CLAUDE_TOOL[copilot] ?? copilot;
 }
 
@@ -303,9 +314,11 @@ const LIST_OF_NAMES = /^\*{1,2}$|^[\w.-]+(\|\*{1,2}|\|[\w.-]+)*$/u;
  */
 function claudeMatcher(pattern: string, toolName: string): boolean {
     const trimmed = pattern.trim();
+
     if (trimmed === '' || trimmed === '*' || trimmed === '**') {
         return true;
     }
+
     if (!LIST_OF_NAMES.test(trimmed)) {
         try {
             // eslint-disable-next-line require-unicode-regexp -- Existing matcher patterns use legacy regex syntax and UTF-16 matching.
@@ -314,11 +327,14 @@ function claudeMatcher(pattern: string, toolName: string): boolean {
             return false;
         }
     }
+
     const copilot = copilotToolName(toolName);
     // The literal `Task` is accepted for the subagent tool as well.
     const named = [toolName, copilot, claudeToolName(toolName), ...(copilot === 'task' ? ['Task'] : [])];
+
     return trimmed.split('|').some((token) => {
         const name = token.trim();
+
         return name === '*' || name === '**' || named.includes(name);
     });
 }
@@ -332,10 +348,13 @@ export function toolMatches(hook: HookConfig, toolName: string): boolean {
     if (!hook.matcherText) {
         return true;
     }
+
     if (hook.vscodeFormat && (hook.event === 'preToolUse' || hook.event === 'permissionRequest')) {
         return claudeMatcher(hook.matcherText, toolName);
     }
+
     const { matcher } = hook;
+
     return matcher !== undefined && (matcher.test(copilotToolName(toolName)) || matcher.test(toolName));
 }
 
@@ -347,46 +366,62 @@ export function parseHookEntry(
     if (!isRecord(raw)) {
         return { reason: 'the entry is not an object' };
     }
+
     const { event, source, sourceFile } = context;
     const kind = raw.type === undefined ? 'command' : raw.type;
+
     if (kind !== 'command' && kind !== 'http' && kind !== 'prompt') {
         return { reason: `unknown type "${String(raw.type)}"` };
     }
+
     if (kind === 'prompt' && event !== 'sessionStart') {
         return { reason: 'a prompt hook is only supported on sessionStart' };
     }
+
     const timeoutMs = timeoutOf(raw);
+
     if (timeoutMs === -1) {
         return { reason: 'the timeout is not a positive number of seconds' };
     }
+
     const base: HookConfigBase = { event, vscodeFormat: context.vscodeFormat, timeoutMs, source, sourceFile };
+
     if (context.agent) {
         base.agent = context.agent;
     }
+
     if (raw.cwd !== undefined) {
         if (typeof raw.cwd !== 'string' || raw.cwd.trim().length === 0) {
             return { reason: '"cwd" is not a path' };
         }
+
         base.cwd = raw.cwd;
     }
+
     if (raw.env !== undefined) {
         const env = stringsOf(raw.env);
+
         if (!env) {
             return { reason: '"env" is not an object of strings' };
         }
+
         base.env = env;
     }
+
     if (raw.matcher !== undefined) {
         if (!MATCHER_EVENTS.has(event)) {
             return { reason: `event "${event}" takes no matcher` };
         }
+
         if (typeof raw.matcher !== 'string') {
             return { reason: '"matcher" is not a string' };
         }
+
         base.matcherText = raw.matcher;
         // A matcher written in Claude's format is read when a tool is matched, over Claude's tool names. `*` is
         // one of its patterns, and no regular expression.
         const claudeFormat = context.vscodeFormat && (event === 'preToolUse' || event === 'permissionRequest');
+
         if (!claudeFormat) {
             try {
                 // eslint-disable-next-line require-unicode-regexp -- Existing matcher patterns use legacy regex syntax and UTF-16 matching.
@@ -396,41 +431,56 @@ export function parseHookEntry(
             }
         }
     }
+
     if (kind === 'prompt') {
         if (typeof raw.prompt !== 'string' || raw.prompt.trim().length === 0) {
             return { reason: 'missing "prompt"' };
         }
+
         return { hook: { ...base, kind, prompt: raw.prompt } };
     }
+
     if (kind === 'http') {
         if (typeof raw.url !== 'string' || !/^https?:\/\//u.test(raw.url.toLowerCase())) {
             return { reason: 'missing "url", or not an http or https address' };
         }
+
         const headers = raw.headers === undefined ? undefined : stringsOf(raw.headers);
+
         if (raw.headers !== undefined && !headers) {
             return { reason: '"headers" is not an object of strings' };
         }
+
         const allowedEnvVars = raw.allowedEnvVars === undefined ? undefined : stringList(raw.allowedEnvVars);
+
         if (raw.allowedEnvVars !== undefined && !allowedEnvVars) {
             return { reason: '"allowedEnvVars" is not a list of variable names' };
         }
+
         return { hook: { ...base, kind, url: raw.url, headers, allowedEnvVars } };
     }
+
     // A command hook: `exec` with `args`, or a shell command from the field of this platform.
     if (raw.exec !== undefined) {
         if (typeof raw.exec !== 'string' || raw.exec.trim().length === 0) {
             return { reason: '"exec" is not an executable' };
         }
+
         if (COMMAND_FIELDS.some((field) => raw[field] !== undefined)) {
             return { reason: '"exec" cannot be combined with a command' };
         }
+
         const args = raw.args === undefined ? undefined : stringList(raw.args);
+
         if (raw.args !== undefined && !args) {
             return { reason: '"args" is not a list of strings' };
         }
+
         return { hook: { ...base, kind, program: raw.exec, args, field: 'exec' } };
     }
+
     const command = commandFieldOf(raw);
+
     if (!command) {
         return {
             reason: COMMAND_FIELDS.some((field) => raw[field] !== undefined)
@@ -438,6 +488,7 @@ export function parseHookEntry(
                 : 'missing "command"',
         };
     }
+
     return { hook: { ...base, kind, program: command.program, field: command.field } };
 }
 
@@ -448,6 +499,7 @@ export function parseHookEntry(
  */
 function entriesOf(entries: unknown[], event: HookEvent): unknown[] {
     const flat: unknown[] = [];
+
     for (const entry of entries) {
         if (isRecord(entry) && Array.isArray(entry.hooks) && entry.type === undefined) {
             for (const inner of entry.hooks) {
@@ -458,6 +510,7 @@ function entriesOf(entries: unknown[], event: HookEvent): unknown[] {
             flat.push(entry);
         }
     }
+
     return flat;
 }
 
@@ -475,19 +528,26 @@ function parseHooksMap(
     if (!isRecord(map)) {
         return { hooks: [], dropped: [], error: '"hooks" is not an object' };
     }
+
     const hooks: HookConfig[] = [];
     const dropped: EntryIssue[] = [];
+
     for (const [key, entries] of Object.entries(map)) {
         const named = hookEventOf(key);
+
         if (!named) {
             return { hooks: [], dropped, error: `unknown event "${key}"` };
         }
+
         if (!Array.isArray(entries)) {
             return { hooks: [], dropped, error: `the hooks of "${key}" are not a list` };
         }
+
         const occurrences = new Map<string, number>();
+
         for (const entry of entriesOf(entries, named.event)) {
             const parsed = parseHookEntry(entry, { ...named, ...context });
+
             if (parsed.hook) {
                 const digest = createHash('sha256').update(JSON.stringify(entry)).digest('hex');
                 const count = occurrences.get(digest) ?? 0;
@@ -499,12 +559,14 @@ function parseHooksMap(
             }
         }
     }
+
     return { hooks, dropped };
 }
 
 function readJson(file: string): { data: unknown; error?: string } {
     try {
         const data: unknown = parseJsonc(readFileSync(file, 'utf8'));
+
         return data === undefined
             ? { data, error: 'not valid JSON (comments and trailing commas are allowed)' }
             : { data };
@@ -530,24 +592,32 @@ export function readHookFile(file: string, source: HookSource, agent?: HookAgent
     const set = emptyHookSet();
     set.files.push(file);
     const { data, error } = readJson(file);
+
     if (error) {
         return { ...set, errors: [{ file, reason: error }] };
     }
+
     if (!isRecord(data)) {
         return { ...set, errors: [{ file, reason: 'the file holds no JSON object' }] };
     }
+
     if (data.version !== 1) {
         return { ...set, errors: [{ file, reason: '"version" must be 1' }] };
     }
+
     const parsed = parseHooksMap(data.hooks, { source, sourceFile: file, agent });
     const base: HookSet = { ...set, dropped: withFile(file, parsed.dropped) };
+
     if (parsed.error) {
         return { ...base, errors: [{ file, reason: parsed.error }] };
     }
+
     if (data.disableAllHooks === true) {
         return { ...base, disabled: parsed.hooks.map((hook) => ({ hook, by: file })) };
     }
+
     targetOf(base, source).push(...parsed.hooks);
+
     return base;
 }
 
@@ -557,21 +627,29 @@ export function readHookFile(file: string, source: HookSource, agent?: HookAgent
  */
 export function readInlineHooks(file: string, data: unknown, source: HookSource): HookSet {
     const set = emptyHookSet();
+
     if (!isRecord(data)) {
         return set;
     }
+
     set.files.push(file);
     set.allDisabled = data.disableAllHooks === true;
+
     if (data.hooks === undefined) {
         return set;
     }
+
     const parsed = parseHooksMap(data.hooks, { source, sourceFile: file });
+
     if (parsed.error || parsed.dropped.length > 0) {
         const first = parsed.dropped[0];
         const reason = parsed.error ?? `${first.event}: ${first.reason}`;
+
         return { ...set, errors: [{ file, reason }] };
     }
+
     targetOf(set, source).push(...parsed.hooks);
+
     return set;
 }
 
@@ -579,22 +657,27 @@ function readSettingsFile(file: string, source: HookSource): HookSet {
     if (!existsSync(file) || !statSync(file).isFile()) {
         return emptyHookSet();
     }
+
     const { data, error } = readJson(file);
+
     // A settings file holds more than hooks. One that cannot be read is left to whoever else reads it.
     if (error) {
         return emptyHookSet();
     }
+
     return readInlineHooks(file, data, source);
 }
 
 /** The `.json` files of a folder, by name; none when there is no such folder. */
 function jsonFiles(dir: string): string[] {
     let names: string[];
+
     try {
         names = readdirSync(dir);
     } catch {
         return [];
     }
+
     return names
         .filter((name) => name.endsWith('.json'))
         .sort((a, b) => Number(a > b) - Number(a < b))
@@ -612,18 +695,22 @@ function statOrNull(path: string) {
 /** On POSIX systems a policy file counts only when root owns it and nobody else can write it, as Copilot requires. */
 function isRootOwnedAndLocked(file: string): boolean {
     const stats = statOrNull(file);
+
     if (!stats) {
         return false;
     }
+
     if (process.getuid && stats.uid !== 0) {
         return false;
     }
+
     return (stats.mode & 0o022) === 0;
 }
 
 /** The policy hook files of this machine, in alphabetical order. */
 export function policyHookFiles(): string[] {
     const files = jsonFiles(policyHookDir());
+
     return process.platform === 'win32' ? files : files.filter(isRootOwnedAndLocked);
 }
 
@@ -639,6 +726,7 @@ export function discoverHooks(options: { workspaceRoot?: string; copilotHome: st
         ? [join(workspaceRoot, '.github', 'hooks'), join(workspaceRoot, '.htp', 'hooks')]
         : [];
     const settings: [string, HookSource][] = [[join(copilotHome, 'settings.json'), 'user' as const]];
+
     for (const relative of [
         '.github/copilot/settings.json',
         '.github/copilot/settings.local.json',
@@ -649,6 +737,7 @@ export function discoverHooks(options: { workspaceRoot?: string; copilotHome: st
             settings.push([join(workspaceRoot, relative), 'workspace']);
         }
     }
+
     const parts: HookSet[] = [
         ...policyHookFiles().map((file) => readHookFile(file, 'policy')),
         ...userHooksDirs.flatMap(jsonFiles).map((file) => readHookFile(file, 'user')),
@@ -659,11 +748,13 @@ export function discoverHooks(options: { workspaceRoot?: string; copilotHome: st
     set.dirs = [policyHookDir(), ...userHooksDirs, ...workspaceHooksDirs];
     const disabling = parts.find((part) => part.allDisabled)?.files[0];
     set.allDisabled = disabling !== undefined;
+
     for (const part of parts) {
         set.errors.push(...part.errors);
         set.dropped.push(...part.dropped);
         set.files.push(...part.files);
         set.disabled.push(...part.disabled);
+
         for (const hook of [...part.always, ...part.workspace]) {
             if (set.allDisabled && hook.source !== 'policy') {
                 set.disabled.push({ hook, by: disabling ?? '' });
@@ -672,6 +763,7 @@ export function discoverHooks(options: { workspaceRoot?: string; copilotHome: st
             }
         }
     }
+
     return set;
 }
 
@@ -687,7 +779,9 @@ export function parseAgentHooks(
     if (data.hooks === undefined) {
         return { hooks: [], issues: [] };
     }
+
     const parsed = parseHooksMap(data.hooks, { source: 'agent', sourceFile: agent.sourceFile, agent });
+
     return {
         hooks: parsed.hooks,
         issues: [
@@ -705,7 +799,9 @@ export function effectiveHooks(set: HookSet, options: { trusted: boolean; agent?
     if (set.allDisabled) {
         return set.always.filter((hook) => hook.source === 'policy');
     }
+
     const needsTrust = (hook: HookConfig): boolean => hook.source === 'workspace' || hook.agent?.scope === 'workspace';
+
     return [...set.always, ...set.workspace, ...(options.agent ?? [])].filter(
         (hook) => !hook.disabledByUser && (options.trusted || !needsTrust(hook)),
     );
@@ -723,9 +819,11 @@ export function hookSummary(hook: HookConfig): string {
     if (hook.kind === 'http') {
         return hook.url;
     }
+
     if (hook.kind === 'prompt') {
         return hook.prompt;
     }
+
     return hook.field === 'exec' ? [hook.program, ...(hook.args ?? [])].join(' ') : hook.program;
 }
 
@@ -746,16 +844,21 @@ export function hookInfos(
             enabled: true,
             ...(hook.toggleId !== undefined ? { toggleId: hook.toggleId, disabledByUser: hook.disabledByUser } : {}),
         };
+
         if (hook.disabledByUser) {
             return { ...info, enabled: false, error: 'Disabled in Customizations' };
         }
+
         if (hook.agent && options.disabledAgents?.has(hook.agent.id)) {
             return { ...info, enabled: false, error: 'The agent is disabled in Customizations' };
         }
+
         if (options.disabledBy?.has(hook)) {
             return { ...info, enabled: false, error: `Disabled by disableAllHooks in ${options.disabledBy.get(hook)}` };
         }
+
         const needsTrust = hook.source === 'workspace' || hook.agent?.scope === 'workspace';
+
         return needsTrust && !options.trusted ? { ...info, enabled: false, error: HOOKS_WAITING_FOR_TRUST } : info;
     });
 }

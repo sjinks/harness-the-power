@@ -24,6 +24,7 @@ export class RouteError extends Error {
 /** The first value that is neither missing nor empty. A string is certain when the last candidate is one. */
 export function firstNonEmpty(...values: [string | undefined, string, ...(string | undefined)[]]): string;
 export function firstNonEmpty(...values: (string | undefined)[]): string | undefined;
+
 export function firstNonEmpty(...values: (string | undefined)[]): string | undefined {
     return values.find((value) => value !== undefined && value !== '');
 }
@@ -36,13 +37,16 @@ export function loadDotEnv(file: string): Record<string, string> {
     if (!existsSync(file)) {
         return {};
     }
+
     try {
         const values: Record<string, string> = {};
+
         for (const [key, value] of Object.entries(parseEnv(readFileSync(file, 'utf8')))) {
             if (value !== undefined) {
                 values[key] = value;
             }
         }
+
         return values;
     } catch {
         return {};
@@ -51,12 +55,14 @@ export function loadDotEnv(file: string): Record<string, string> {
 
 export function isInside(root: string, candidate: string): boolean {
     const base = root.endsWith(sep) ? root : `${root}${sep}`;
+
     return candidate === root || candidate.startsWith(base);
 }
 
 /** Resolves `candidate` and checks it stays inside `root`; returns the absolute path or `undefined`. */
 export function resolveInside(root: string, candidate: string): string | undefined {
     const absolute = resolve(root, candidate);
+
     return isInside(root, absolute) ? absolute : undefined;
 }
 
@@ -72,6 +78,7 @@ export function displayRelative(root: string, absolute: string): string {
 
 export function trimToSnippet(text: string, length: number): string {
     const snippet = text.replace(/\s+/gu, ' ').trim();
+
     return snippet.length > length ? `${snippet.slice(0, length - 1)}…` : snippet;
 }
 
@@ -85,20 +92,24 @@ export function parseJsonc(text: string): unknown {
     } catch {
         // Not plain JSON: try again without what JSON does not allow.
     }
+
     const withoutComments = text.replace(/"(?:[^"\\]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//gu, (token) =>
         token.startsWith('"') ? token : ' ',
     );
     // A comment that is never closed is not removed above. Left as it is, it would turn the rest of the file into an
     // error at best, so the text is refused; a `/*` inside a string is not a comment.
     const leftovers = /"(?:[^"\\]|\\.)*"|\/\*/gu;
+
     for (const match of withoutComments.matchAll(leftovers)) {
         if (match[0] === '/*') {
             return undefined;
         }
     }
+
     const withoutTrailingCommas = withoutComments.replace(/"(?:[^"\\]|\\.)*"|,\s*(?=[}\]])/gu, (token) =>
         token.startsWith('"') ? token : '',
     );
+
     try {
         return JSON.parse(withoutTrailingCommas);
     } catch {

@@ -79,6 +79,7 @@ async function run() {
     const evaluate = (code) => window.webContents.executeJavaScript(code);
     const wait = async (code, label) => {
         const start = performance.now();
+
         while (!(await evaluate(code))) {
             if (performance.now() - start > 10000) throw new Error('Timed out waiting for ' + label);
             await delay(10);
@@ -94,6 +95,7 @@ async function run() {
         }`);
         await wait(`${select}.value === ${JSON.stringify(provider)}`, 'selected provider');
     };
+
     try {
         await server.listen();
         await window.loadURL(server.resolvedUrls.local[0]);
@@ -108,6 +110,7 @@ async function run() {
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(editor, ${JSON.stringify(text)});
             editor.dispatchEvent(new Event('input', {bubbles:true}));
         }`);
+
         await wait(`${editor}?.value === '{"models":{}}'`, 'model capability editor');
         await edit('{');
         await wait(`!${save}?.disabled`, 'edited JSON');
@@ -182,6 +185,7 @@ async function run() {
         const signIn = 'document.querySelector("[data-oai-siwc-button]")';
         const cancel =
             '[...document.querySelectorAll(".htp-chatgpt-settings button")].find(button => button.textContent.trim() === "Cancel")';
+
         await wait(`Boolean(${signIn})`, 'ChatGPT sign-in button');
         await evaluate(`${signIn}.click()`);
         await wait(`Boolean(${cancel})`, 'pending ChatGPT sign-in');

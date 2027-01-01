@@ -23,11 +23,13 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         DEEPSEEK_API_KEY: 'fixture-deepseek',
         OPENROUTER_API_KEY: 'fixture-openrouter',
     };
+
     Object.assign(process.env, fixtureEnv);
     context.after(async () => {
         await closeSession?.();
         await runtime?.shutdown();
         await rm(dataDir, { recursive: true, force: true });
+
         for (const key of Object.keys(fixtureEnv)) {
             if (env[key] === undefined) {
                 delete process.env[key];
@@ -55,12 +57,15 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
             headers: { 'Content-Type': 'text/event-stream' },
         });
+
     // Replace the external transports so the runtime, thread storage, router and SDK run without an account.
     context.mock.method(globalThis, 'fetch', async (url, init) => {
         const target = new URL(typeof url === 'string' || url instanceof URL ? url : url.url);
+
         if (target.hostname === '127.0.0.1') {
             return loopbackFetch(url, init);
         }
+
         if (target.href === 'https://api.openai.com/v1/models') {
             return Response.json({
                 models: [
@@ -70,12 +75,14 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 ],
             });
         }
+
         if (target.href === 'https://api.openai.com/v1/responses') {
             const request = JSON.parse(init.body);
             requests.push(request);
             sessionIds.push(new Headers(init.headers).get('session-id'));
             daybreakHeaders.push(new Headers(init.headers).get('x-htp-daybreak-blue'));
             const last = request.input?.at(-1);
+
             if (last?.role === 'user' && JSON.stringify(last.content).includes('List fixture models')) {
                 const item = {
                     type: 'function_call',
@@ -84,12 +91,14 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                     name: 'list_subagent_models',
                     arguments: JSON.stringify({ query: 'chatgpt/gpt-5.1' }),
                 };
+
                 return streamed([
                     { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
                     { type: 'response.output_item.done', output_index: 0, item: { ...item, status: 'completed' } },
                     { type: 'response.completed', response: {} },
                 ]);
             }
+
             if (last?.role === 'user' && JSON.stringify(last.content).includes('Delegate invalid display name')) {
                 const item = {
                     type: 'function_call',
@@ -103,17 +112,20 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                         reasoningEffort: 'low',
                     }),
                 };
+
                 return streamed([
                     { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
                     { type: 'response.output_item.done', output_index: 0, item: { ...item, status: 'completed' } },
                     { type: 'response.completed', response: {} },
                 ]);
             }
+
             const delegation =
                 last?.role === 'user' &&
                 /Delegate fixture (fresh|forked-fallback|forked-failure|forked-override|forked|allowlisted)/.exec(
                     JSON.stringify(last.content),
                 );
+
             if (delegation) {
                 const kind = delegation[1];
                 const forked = kind.startsWith('forked');
@@ -131,16 +143,20 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                         ...(forked && { forked: true, modelId: otherModel }),
                     }),
                 };
+
                 return streamed([
                     { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
                     { type: 'response.output_item.done', output_index: 0, item: { ...item, status: 'completed' } },
                     { type: 'response.completed', response: {} },
                 ]);
             }
+
             if (last?.role === 'user' && JSON.stringify(last.content).includes('assignment for forked-failure')) {
                 return Response.json({ error: { message: 'Fixture rejected the forked request' } }, { status: 400 });
             }
+
             const id = `message_${requests.length}`;
+
             return streamed([
                 { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id } },
                 { type: 'response.output_text.delta', item_id: id, output_index: 0, delta: 'Hello.' },
@@ -157,9 +173,11 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 },
             ]);
         }
+
         if (target.origin === 'https://api.anthropic.com' && target.pathname === '/v1/messages') {
             const request = JSON.parse(init.body);
             requests.push(request);
+
             return streamed([
                 {
                     type: 'message_start',
@@ -176,6 +194,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 { type: 'message_stop' },
             ]);
         }
+
         if (
             ['api.z.ai', 'open.bigmodel.cn', 'api.deepseek.com', 'openrouter.ai'].includes(target.hostname) &&
             target.pathname.endsWith('/chat/completions')
@@ -183,17 +202,20 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             const request = JSON.parse(init.body);
             requests.push(request);
             const chunk = { id: 'fixture-chat', created: 1, model: request.model, object: 'chat.completion.chunk' };
+
             return streamed([
                 { ...chunk, choices: [{ index: 0, delta: { role: 'assistant', content: 'Hello.' } }] },
                 { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
             ]);
         }
+
         if (
             target.hostname === 'generativelanguage.googleapis.com' &&
             target.pathname.endsWith(':streamGenerateContent')
         ) {
             const model = target.pathname.split('/').at(-1).split(':')[0];
             requests.push({ ...JSON.parse(init.body), model });
+
             return streamed([
                 {
                     candidates: [{ content: { role: 'model', parts: [{ text: 'Hello.' }] }, finishReason: 'STOP' }],
@@ -201,6 +223,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 },
             ]);
         }
+
         if (target.href === 'https://models.dev/api.json') {
             return Response.json({
                 openai: {
@@ -242,9 +265,11 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 },
             });
         }
+
         if (target.hostname === 'api.netlify.com') {
             return Response.json({ providers: {} });
         }
+
         return new Response(null, { status: 503 });
     });
     runtime = await startRuntime({
@@ -275,6 +300,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         modelId: reasoningModel,
         reasoning: { modelId: reasoningModel, effort: 'max' },
     });
+
     assert.equal(invalidDraft.status, 400);
     assert.deepEqual(await (await call('sessions')).json(), []);
 
@@ -282,6 +308,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         modelId: reasoningModel,
         reasoning: { modelId: reasoningModel, effort: 'low' },
     });
+
     assert.equal(response.status, 200);
     const created = await response.json();
     const workspace = runtime.services.workspaces.quick();
@@ -289,6 +316,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     const messages = new MastraClient({ baseUrl: runtime.url, headers: { Authorization: 'Bearer fixture-token' } })
         .getAgentController(workspace.controllerId)
         .session(created.id);
+
     closeSession = () => controller.deleteSession({ sessionId: created.id });
     let session = await WorkspaceManager.resume(workspace, created.id);
     const delegationResult = async (kind) =>
@@ -296,15 +324,19 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             .flatMap(({ content }) => content.parts)
             .find(({ toolInvocation }) => toolInvocation?.toolCallId === `call_reasoning_${kind}`)?.toolInvocation
             .result;
+
     async function requestFor(content, expectedModel) {
         const count = requests.length;
         await session.sendMessage({ content, untilIdle: true });
         const request = requests
             .slice(count)
             .find(({ input, messages, contents }) => JSON.stringify(input ?? messages ?? contents).includes(content));
+
         assert.equal(request?.model, expectedModel);
+
         return request;
     }
+
     async function send(content, expectedModel, expectedEffort) {
         const request = await requestFor(content, expectedModel);
         assert.equal(request.reasoning?.effort ?? request.output_config?.effort, expectedEffort);
@@ -314,6 +346,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     const discovery = (await messages.listMessages(created.id))
         .flatMap(({ content }) => content.parts)
         .find(({ toolInvocation }) => toolInvocation?.toolCallId === 'call_models')?.toolInvocation.result;
+
     assert.equal(discovery.currentModelId, reasoningModel);
     assert.deepEqual(discovery.models.find(({ id }) => id === reasoningModel)?.reasoningEfforts, [
         'none',
@@ -330,6 +363,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     const invalidModel = (await messages.listMessages(created.id))
         .flatMap(({ content }) => content.parts)
         .find(({ toolInvocation }) => toolInvocation?.toolCallId === 'call_invalid_model')?.toolInvocation.result;
+
     assert.equal(invalidModel.isError, true);
     assert.match(invalidModel.content, /provider-qualified ID/);
 
@@ -350,6 +384,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             if (kind === 'allowlisted') {
                 await session.mode.switch({ modeId: 'agent:fixture-delegator' });
             }
+
             const start = requests.length;
             const calls = [];
             const unsubscribe = session.subscribe((event) => {
@@ -357,20 +392,24 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                     calls.push(event.toolCallId);
                 }
             });
+
             try {
                 await session.sendMessage({ content: `Delegate fixture ${kind}`, untilIdle: true });
             } finally {
                 unsubscribe();
             }
+
             assert.deepEqual(calls, [`call_reasoning_${kind}`]);
             const sent = requests.slice(start);
             const tool = sent[0]?.tools
                 ?.flatMap((entry) => (entry.type === 'namespace' ? entry.tools : [entry]))
                 .find(({ name }) => name === 'subagent');
+
             assert.equal(tool?.parameters?.properties?.reasoningEffort?.type, 'string');
             const discoveryTool = sent[0]?.tools
                 ?.flatMap((entry) => (entry.type === 'namespace' ? entry.tools : [entry]))
                 .find(({ name }) => name === 'list_subagent_models');
+
             assert.ok(discoveryTool, `${kind} delegator can discover model IDs`);
             const delegated = sent.find(({ input }) =>
                 input.some(
@@ -378,6 +417,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                         role === 'user' && JSON.stringify(content).includes(`Reasoning fixture assignment for ${kind}`),
                 ),
             );
+
             assert.equal(delegated?.model, 'gpt-5.1');
             assert.equal(delegated?.reasoning?.effort, 'low');
             assert.equal(sent[0].reasoning?.effort, 'high');
@@ -402,6 +442,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             });
         });
     }
+
     await session.mode.switch({ modeId: 'build' });
 
     await context.test('a failed fork saves the model that the provider rejected', async () => {
@@ -421,6 +462,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         t.mock.method(agent, 'stream', function (input, options) {
             const link = options.requestContext.get('controller');
             options.requestContext.set('controller', { ...link, session: { ...link.session, modelId: '' } });
+
             return stream.call(this, input, options);
         });
         const start = requests.length;
@@ -449,6 +491,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
         const original = await (await call(endpoint)).json();
         const text = JSON.stringify({ models: { [reasoningModel]: { reasoningEfforts: ['low'] } } });
         assert.equal((await call(endpoint, 'PUT', { text, expectedText: original.text })).status, 200);
+
         try {
             const effective = await (await call('models')).json();
             assert.deepEqual(effective.models.find(({ id }) => id === reasoningModel).reasoningEfforts, ['low']);
@@ -463,6 +506,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 .find(({ input }) =>
                     JSON.stringify(input.at(-1)?.content ?? '').includes('assignment for forked-override'),
                 );
+
             assert.equal(delegated, undefined, 'an excluded effort must not reach a subagent provider request');
             const result = await delegationResult('forked-override');
             assert.equal(result?.isError, true);
@@ -484,6 +528,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     assert.deepEqual(effortsFor('zai/glm-4.7'), ['enabled', 'disabled']);
     assert.deepEqual(effortsFor('zai/glm-5.2'), ['high', 'max', 'enabled', 'disabled']);
     assert.deepEqual(effortsFor('zai/glm-5.3'), ['low', 'high', 'max']);
+
     for (const id of ['zai/glm-4-32b-0414-128k', 'google/gemini-2.5-pro']) {
         assert.ok(models.some((model) => model.id === id));
         assert.equal(effortsFor(id), undefined);
@@ -506,11 +551,13 @@ test('saved reasoning effort governs the actual provider requests', async (conte
                 `Fixture prompt for ${modelId} with ${effort}`,
                 modelId.split('/').slice(1).join('/'),
             );
+
             for (const [key, value] of Object.entries(expected)) {
                 assert.deepEqual(request[key], value);
             }
         });
     }
+
     await context.test('Gemini sends the published thinking level', async () => {
         const modelId = 'google/gemini-3.1-pro-preview';
         await session.model.switch(modelId);
@@ -529,6 +576,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
     await context.test('Daybreak Blue toggles the OpenAI request field on both authentication paths', async () => {
         const toggle = () => call(`sessions/${created.id}/daybreak`, 'POST');
         assert.equal((await toggle()).status, 409, 'a non-OpenAI model cannot enable Daybreak');
+
         for (const modelId of ['chatgpt/gpt-6-sol', 'openai/gpt-6-sol', 'openai/gpt-6.2-sol']) {
             const slug = modelId.split('/')[1];
             await session.model.switch(modelId);
@@ -549,6 +597,7 @@ test('saved reasoning effort governs the actual provider requests', async (conte
             const disabled = await requestFor(`${modelId} after Daybreak`, slug);
             assert.equal(disabled.access_programs, undefined);
         }
+
         assert.ok(
             daybreakHeaders.every((header) => header === null),
             'the internal marker never reaches OpenAI',

@@ -30,7 +30,9 @@ export const modelRouterDocumentSchema = z
             if (names.has(candidate.name)) {
                 context.addIssue({ code: 'custom', path: ['routes', index, 'name'], message: 'Duplicate route name' });
             }
+
             names.add(candidate.name);
+
             if (routes.length > 1 && !candidate.when) {
                 context.addIssue({
                     code: 'custom',

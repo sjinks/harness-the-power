@@ -125,12 +125,14 @@ class HookWorkspace extends Workspace {
 
     public override getToolsConfig() {
         const config = super.getToolsConfig();
+
         return config && this.plain ? { ...config, hooks: undefined } : config;
     }
 
     /** The workspace tools without the hooks. */
     public async plainTools(): Promise<Record<string, { execute?: Execute } | undefined>> {
         this.plain = true;
+
         try {
             return await createWorkspaceTools(this, { workspace: this });
         } finally {
@@ -313,12 +315,15 @@ function toolsAllowed(
     everything: readonly string[],
 ): string[] | undefined {
     const resolved = resolveToolRefs(tools.tools, known, mcpToolNames);
+
     if (!tools.disallowedTools) {
         return resolved;
     }
+
     const taken = new Set(tools.disallowedTools.flatMap((alias) => TOOL_SETS[alias] ?? [alias]));
     const base = resolved ?? everything;
     const kept = base.filter((name) => !taken.has(name));
+
     return kept.length === base.length ? resolved : kept;
 }
 
@@ -332,6 +337,7 @@ function toolWorld(inputs: ControllerInputs): { known: Set<string>; mcpToolNames
         ...(inputs.mcpSkillServers ? Object.values(MCP_SKILL_TOOL) : []),
     ]);
     const mcpToolNames = new Set(Object.keys(inputs.mcpTools));
+
     return { known, mcpToolNames, everything: [...known, ...mcpToolNames] };
 }
 
@@ -343,10 +349,13 @@ function startableBy(agent: AgentInfo, subagents: readonly NestedSubagentDefinit
     if (!agent.canDelegate) {
         return [];
     }
+
     if (!agent.allowedSubagents) {
         return [...subagents];
     }
+
     const wanted = new Set(agent.allowedSubagents.map((name) => name.toLowerCase()));
+
     return subagents.filter(
         (definition) => wanted.has(definition.name.toLowerCase()) || wanted.has(definition.id.toLowerCase()),
     );
@@ -366,6 +375,7 @@ function delegating(agent: AgentInfo, isSubagent: boolean): DelegatingAgent {
 function subagentInstructions(agent: AgentInfo, instructions: InstructionSet): string {
     const body = readAgentInstructions(agent) ?? '';
     const custom = renderInstructionContext(instructions);
+
     return [SUBAGENT_BOUNDARIES, body, custom].filter(Boolean).join('\n\n');
 }
 
@@ -380,15 +390,18 @@ function toSubagent(agent: AgentInfo, inputs: ControllerInputs): NestedSubagentD
         instructions: () => subagentInstructions(agent, inputs.customizations.instructions),
         scope: agent.scope,
     };
+
     if (allowed) {
         definition.allowedWorkspaceTools = allowed.filter((name) =>
             (SUBAGENT_TOOL_NAMES as readonly string[]).includes(name),
         );
         const controllerTools = allowed.filter((name) => controllerToolNames.has(name));
+
         if (controllerTools.length > 0) {
             definition.allowedControllerTools = controllerTools;
         }
     }
+
     Object.defineProperty(definition, 'defaultModelId', {
         enumerable: true,
         // Read each time, because the model catalog may arrive after the controller is built. Mastra refuses to
@@ -397,6 +410,7 @@ function toSubagent(agent: AgentInfo, inputs: ControllerInputs): NestedSubagentD
             (agent.model?.[0] ? inputs.resolveAgentModel(agent.model[0]) : undefined) ??
             SESSION_MODEL_PREFIX + agent.id,
     });
+
     return definition;
 }
 
@@ -420,19 +434,25 @@ function toMode(agent: AgentInfo, inputs: ControllerInputs): AgentControllerMode
     };
     const skills = agent.skills?.filter((name) => {
         const matches = inputs.customizations.skills.filter((skill) => skill.name === name);
+
         return matches.length === 0 || matches.some((skill) => !skill.disabledByUser);
     });
+
     if (skills?.length) {
         const listed = skills.map((name) => `\`${name}\``).join(', ');
         mode.instructions = `${mode.instructions}\n\nBefore starting, load these skills with the \`skill\` tool and follow them: ${listed}.`;
     }
+
     const availableTools = toolsAllowed(agent, known, mcpToolNames, everything);
+
     if (availableTools) {
         mode.availableTools = availableTools;
     }
+
     if (agent.model?.[0]) {
         defineModel(mode, agent.model[0], inputs);
     }
+
     return mode;
 }
 
@@ -463,13 +483,16 @@ function createLspDiagnosticsTool(workspacePath: string) {
         execute: async (input, context: ToolExecuteContext<{ workspace?: Workspace }> | null | undefined) => {
             const workspace = context?.workspace;
             const lsp = workspace?.lsp;
+
             if (!workspace || !lsp) {
                 return {
                     files: [],
                     error: 'No language server is configured for these file types. See the LSP section in Customizations.',
                 };
             }
+
             const files: z.infer<typeof diagnosticsOutputSchema>['files'][number][] = [];
+
             for (const path of input.paths) {
                 try {
                     const content = await workspace.filesystem?.readFile(path);
@@ -494,6 +517,7 @@ function createLspDiagnosticsTool(workspacePath: string) {
                     });
                 }
             }
+
             return { files };
         },
     });
@@ -517,11 +541,14 @@ function createPlanWriterTool(plans: { directory: string; base: string }) {
             // A bare name lands in the plans folder; a longer path has to stay inside it. `resolve` folds `..` first.
             const target = resolve(plans.directory, input.path);
             const inside = target.startsWith(`${plans.directory}${sep}`);
+
             if (!inside || extname(target).toLowerCase() !== '.md') {
                 throw new Error(`Plans are Markdown files in the plans folder: ${input.path}`);
             }
+
             await mkdir(plans.directory, { recursive: true });
             await writeFile(target, input.content);
+
             return { path: relative(plans.base, target).split(sep).join('/'), bytes: Buffer.byteLength(input.content) };
         },
     });
@@ -559,6 +586,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             if (!inputs.subagentModels) {
                 return { error: 'Model catalog is unavailable.' };
             }
+
             try {
                 const filter = query?.trim().toLowerCase() ?? '';
                 const models = (await inputs.subagentModels())
@@ -578,6 +606,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 const requestContext = context?.requestContext;
                 const currentModelId =
                     requestContext?.get(DELEGATING_MODEL_ID) ?? sessionOf(requestContext)?.modelId ?? null;
+
                 return {
                     currentModelId,
                     models: models.slice(start, start + 50),
@@ -692,6 +721,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const releaseChatSandbox = async (threadId: string): Promise<void> => {
         const sandbox = chatSandboxes.get(threadId);
         chatSandboxes.delete(threadId);
+
         if (sandbox && sandbox.status !== 'pending') {
             await sandbox._destroy().catch(() => inputs.log.warn('Could not remove chat sandbox', { threadId }));
         }
@@ -701,20 +731,25 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     const plainToolsOf = (): Promise<ToolsInput> => {
         plainTools ??= (async () => {
             const toolWorkspace = chatWorkspace ?? hookWorkspace;
+
             return {
                 ...(await toolWorkspace?.plainTools().catch(() => ({}))),
                 ...(workspacePath ? { [TOOL.lspDiagnostics]: createLspDiagnosticsTool(workspacePath) } : {}),
             };
         })();
+
         return plainTools;
     };
+
     inputs.hooks.setRawTool(async (toolName) => {
         const tool = (await plainToolsOf())[toolName] as { execute?: Execute } | undefined;
+
         return tool?.execute;
     });
     const codeMode = createCodeModeTools({ plainTools: plainToolsOf, hooks: inputs.hooks, storage: inputs.storage });
     const handoffTool =
         inputs.offerHandoff && createHandoffTool(modes, inputs.subagentModels ?? (async () => []), inputs.offerHandoff);
+
     if (workspacePath) {
         const local = () =>
             new LocalSandbox({ workingDirectory: workspacePath, env: sandboxEnvironment(), timeout: 600_000 });
@@ -733,6 +768,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 ...inputs.hooks.workspaceToolConfig(),
             },
         };
+
         hookWorkspace = new HookWorkspace({
             ...workspaceConfig,
             filesystem: new WorkspaceFilesystem(
@@ -755,6 +791,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                   }
                 : {}),
         });
+
         if (inputs.sandboxProfiles) {
             const profiles = inputs.sandboxProfiles;
             chatWorkspace = new HookWorkspace(
@@ -764,23 +801,32 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                     sandbox: async ({ requestContext }) => {
                         const source = controllerOf(requestContext);
                         const threadId = source?.sandboxThreadId ?? source?.threadId;
+
                         if (!threadId || !source?.getThreadSetting) {
                             return defaultSandbox;
                         }
+
                         const selection = await source.getThreadSetting(CHAT_SANDBOX_SETTING);
+
                         if (selection === undefined || selection === 'workspace') {
                             return defaultSandbox;
                         }
+
                         const existing = chatSandboxes.get(threadId);
+
                         if (existing) {
                             return existing;
                         }
+
                         const profile = profiles.find(({ id }) => id === selection);
+
                         if (selection !== null && !profile) {
                             throw new Error('This chat’s Docker profile is unavailable. Choose an available sandbox.');
                         }
+
                         const sandbox = profile ? createDockerSandbox(workspacePath, profile) : local();
                         chatSandboxes.set(threadId, sandbox);
+
                         return sandbox;
                     },
                     instructions: { dynamicSandbox: 'resolve' },
@@ -789,6 +835,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             );
         }
     }
+
     const workspace: Workspace | undefined = hookWorkspace;
 
     const userSkillDirs = customizations.skills
@@ -800,6 +847,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     );
     // Both injectors follow Mastra's `AgentsMDInjector` contract: per-step input processors that persist reminders as signals.
     const inputProcessors: (AgentsMDInjector | PathInstructionsInjector)[] = [];
+
     if (workspacePath) {
         inputProcessors.push(
             new AgentsMDInjector({
@@ -817,6 +865,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             }),
         );
     }
+
     const instructionProcessors: InputProcessor[] = [
         ...inputProcessors,
         new PathInstructionsInjector(() =>
@@ -853,6 +902,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 const execute = subagent?.execute;
                 const { modeId, agent: callingAgent } = scopeOf(requestContext);
                 const mode = modes.find(({ id }) => id === modeId);
+
                 if (
                     !execute ||
                     mode?.tools?.[TOOL.subagent] ||
@@ -861,6 +911,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 ) {
                     return undefined;
                 }
+
                 return {
                     tools: {
                         ...tools,
@@ -869,9 +920,11 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                             inputSchema: subagentInput,
                             execute: async (args: unknown, context: Record<string, unknown>) => {
                                 const parsed = subagentInput.safeParse(args);
+
                                 if (!parsed.success) {
                                     return { content: 'Invalid subagent arguments.', isError: true };
                                 }
+
                                 // The step processor receives a flat call ID, while Mastra's subagent tools read it
                                 // from the agent context. Keep start events and transcript tool messages keyed alike.
                                 const toolContext =
@@ -885,14 +938,18 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                           }
                                         : context;
                                 const input = parsed.data;
+
                                 if (input.agentType === EXPLORER.id || input.agentType === GENERIC_SUBAGENT_ID) {
                                     input.forked = false;
                                 }
+
                                 const target = allSubagents.find(({ id }) => id === input.agentType)!;
+
                                 if (!(input.forked ?? target.forked)) {
                                     if (!bindings.nestedHost) {
                                         throw new Error('Subagent host is not initialized.');
                                     }
+
                                     return runFreshSubagent(
                                         defaultStarter,
                                         target,
@@ -901,15 +958,18 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                         toolContext as ToolExecuteContext<unknown>,
                                     );
                                 }
+
                                 if (input.maxSteps !== undefined) {
                                     return {
                                         content: 'maxSteps is supported only for fresh subagent runs.',
                                         isError: true,
                                     };
                                 }
+
                                 if (input.forked && toolContext.requestContext instanceof RequestContext) {
                                     const forkContext = new RequestContext(toolContext.requestContext.entries());
                                     const modelId = sessionModel(forkContext);
+
                                     if (
                                         input.reasoningEffort &&
                                         !reasoningProviderOptions(
@@ -925,10 +985,13 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                             isError: true,
                                         };
                                     }
+
                                     forkContext.set(FORKED_SUBAGENT, true);
+
                                     if (input.reasoningEffort) {
                                         forkContext.set(SUBAGENT_REASONING_EFFORT, input.reasoningEffort);
                                     }
+
                                     const stats = subagentUsage(target.name);
                                     stats.modelId = modelId;
                                     forkContext.set(SUBAGENT_USAGE, stats);
@@ -936,11 +999,14 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                         ...toolContext,
                                         requestContext: forkContext,
                                     });
+
                                     if (typeof result !== 'object' || result === null) {
                                         return result;
                                     }
+
                                     return { ...result, subagentUsage: stats };
                                 }
+
                                 return execute.call(subagent, input, toolContext);
                             },
                         },
@@ -952,6 +1018,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             id: 'htp-request-tools',
             processInputStep: ({ tools, activeTools, requestContext }) => {
                 const disabled = disabledRequestTools(requestContext);
+
                 if (disabled?.length) {
                     return {
                         activeTools: (activeTools ?? Object.keys(tools ?? {})).filter(
@@ -959,6 +1026,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                         ),
                     };
                 }
+
                 return undefined;
             },
         },
@@ -969,14 +1037,17 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const stats = requestContext?.get<typeof SUBAGENT_USAGE, ReturnType<typeof subagentUsage> | undefined>(
                 SUBAGENT_USAGE,
             );
+
             if (stats) {
                 addModelUsage(stats.usage, usage);
             }
+
             return messageList;
         },
     };
     const executionProgress = new ExecutionProgressProcessor(() => {
         const settings = inputs.executionSettings?.() ?? DEFAULT_EXECUTION_SETTINGS;
+
         return {
             maxSteps: settings.executionMaxSteps,
             maxTokens: settings.executionMaxTokens,
@@ -986,33 +1057,40 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     });
     const taskCompletion = new TaskCompletionProcessor();
     inputProcessorsList.push(goalProgressProcessor, executionProgress, new ReadReuseProcessor(), taskCompletion);
+
     // Last, so that what the other processors add to the conversation is there when the hooks see it.
     if (!inputs.hooks.empty) {
         inputProcessorsList.push(new HookToolsProcessor(inputs.hooks));
     }
+
     // Wrap the final tool definitions so feedback follows execution and its hooks.
     inputProcessorsList.push({
         id: 'htp-tool-execution-feedback',
         processInputStep: ({ tools, requestContext }) => {
             const emit = controllerOf(requestContext)?.emitEvent;
+
             if (!tools || !emit || requestContext?.get(FORKED_SUBAGENT) || scopeOf(requestContext).agent?.forked) {
                 return undefined;
             }
+
             return {
                 tools: Object.fromEntries(
                     Object.entries(tools).map(([name, tool]) => {
                         if (typeof tool !== 'object' || !tool || name === TOOL.subagent) {
                             return [name, tool];
                         }
+
                         const definition = tool as {
                             execute?: Execute;
                             suspendSchema?: unknown;
                             hasSuspendSchema?: boolean;
                         };
                         const execute = definition.execute;
+
                         if (!execute || definition.suspendSchema || definition.hasSuspendSchema) {
                             return [name, tool];
                         }
+
                         const wrapped = {
                             ...tool,
                             execute: async (args: unknown, context: Record<string, unknown>) => {
@@ -1021,6 +1099,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                 } finally {
                                     const aborted =
                                         context.abortSignal instanceof AbortSignal && context.abortSignal.aborted;
+
                                     if (typeof context.toolCallId === 'string' && !aborted) {
                                         // Only send a lifecycle marker. The SDK delivers transformed output later.
                                         emit({
@@ -1032,9 +1111,11 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                                 }
                             },
                         };
+
                         if (Reflect.get(tool, APPROVAL_EXEMPT) === true) {
                             Object.defineProperty(wrapped, APPROVAL_EXEMPT, { value: true });
                         }
+
                         return [name, wrapped];
                     }),
                 ),
@@ -1056,9 +1137,11 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         },
         model: ({ requestContext }) => {
             const modelId = sessionModel(requestContext);
+
             if (!modelId) {
                 throw new Error(NO_MODEL_MESSAGE);
             }
+
             return modelId;
         },
         defaultOptions: async ({ requestContext }: { requestContext?: RequestContext }) => {
@@ -1073,6 +1156,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                 supportsDaybreakBlue(modelId) && (await controller?.getThreadSetting?.(DAYBREAK_SETTING)) === modelId;
             const maxSteps = NATIVE_EXECUTION_MAX_STEPS;
             const affinity = chatGptAffinity(modelId, requestContext);
+
             if (daybreak || affinity) {
                 return {
                     maxSteps,
@@ -1085,6 +1169,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                     },
                 };
             }
+
             return providerOptions ? { maxSteps, providerOptions } : { maxSteps };
         },
         instructions: async ({ requestContext }: { requestContext?: RequestContext }) => {
@@ -1119,19 +1204,24 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             const disabledSections = promptSettings?.disabledSystemPromptSections;
             const sectionText = promptSettings?.systemPromptSectionText;
             const guidance: string[] = [];
+
             if (modeAllowsQuestions && liveSession?.resolveToolApproval(TOOL.askUser, requestContext) !== 'deny') {
                 guidance.push(ASK_USER_GUIDANCE);
             }
+
             if (
                 modeAllowsDiagnostics &&
                 liveSession?.resolveToolApproval(TOOL.lspDiagnostics, requestContext) !== 'deny'
             ) {
                 guidance.push(LSP_DIAGNOSTICS_GUIDANCE);
             }
+
             const folders = inputs.externalFolders();
+
             if (workspacePath && !requestContext?.get(FORKED_SUBAGENT)) {
                 guidance.push(EXTERNAL_FILE_GUIDANCE);
             }
+
             if (folders.length > 0) {
                 guidance.push(
                     EXTERNAL_FOLDERS_GUIDANCE,
@@ -1141,18 +1231,23 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                     ),
                 );
             }
+
             if (canDelegate && !disabledSections?.includes('delegation')) {
                 guidance.push(sectionText?.delegation ?? DELEGATION_GUIDANCE);
             }
+
             if (offers(TOOL.readMemory)) {
                 guidance.push(READ_MEMORY_GUIDANCE);
             }
+
             if (offers(TOOL.updateMemory)) {
                 guidance.push(UPDATE_MEMORY_GUIDANCE);
             }
+
             if (canDelegate && modeId === 'build' && !disabledSections?.includes('explorer')) {
                 guidance.push(sectionText?.explorer ?? EXPLORE_GUIDANCE);
             }
+
             const personality = promptSettings?.personalityId
                 ? customizations.personalities.find(({ info }) => info.id === promptSettings.personalityId)
                 : undefined;
@@ -1198,28 +1293,36 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         genericProcessors: instructionProcessors,
         genericWorkspaceTools: async (starter, requestContext) => {
             const { sessionId, modeId } = scopeOf(requestContext);
+
             if (!bindings.controller) {
                 throw new Error('Agent controller is not initialized.');
             }
+
             const session = await bindings.controller.getSession(sessionId);
             const mode = modes.find(({ id }) => id === modeId);
+
             if (!session || !mode) {
                 return [];
             }
+
             const allowed = (name: string) =>
                 (!mode.availableTools || mode.availableTools.includes(name)) &&
                 (!starter.workspaceTools || starter.workspaceTools.includes(name)) &&
                 session.resolveToolApproval(name, requestContext) === 'allow';
+
             return WORKSPACE_TOOL_NAMES.filter(allowed);
         },
         hooks: inputs.hooks,
     };
+
     bindings.nestedHost = nestedHost;
+
     // Mastra builds the `subagent` tool for a session's agent only, one that starts any agent. An agent whose file
     // allows the agent tool is given one that starts only what the file allows. That goes for a subagent as well,
     // which is how subagents come to delegate.
     for (const definition of subagents) {
         const mayStart = startableBy(agentOf(definition.id), nestedTargets);
+
         if (mayStart.length > 0) {
             definition.tools = {
                 [TOOL.subagentModels]: modelDiscovery,
@@ -1231,12 +1334,16 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             };
         }
     }
+
     for (const mode of customModes) {
         const agent = agentOf(mode.id);
+
         if (!agent.canDelegate || !agent.allowedSubagents) {
             continue;
         }
+
         const mayStart = startableBy(agent, nestedTargets);
+
         if (mayStart.length > 0) {
             mode.tools = {
                 [TOOL.subagent]: createNestedSubagentTool(delegating(agent, false), mayStart, nestedHost),
@@ -1252,15 +1359,18 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             );
         }
     }
+
     // With Code Mode on, a subagent has its tool when its file names it, as the agent of a session does.
     if (inputs.codeMode()) {
         for (const definition of subagents) {
             const code = codeMode.toolFor(definition.allowedWorkspaceTools);
+
             if (code) {
                 definition.tools = { ...definition.tools, [TOOL.codeMode]: code };
             }
         }
     }
+
     const controller = new AgentController<HarnessState>({
         id: inputs.controllerId,
         agent,
@@ -1284,9 +1394,11 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                     interactive ? { ...controllerTools, [REQUEST_AGENT_HANDOFF]: handoffTool } : controllerTools,
                 ),
             ) as ToolsInput;
+
             if (!requestContext?.get(FORKED_SUBAGENT)) {
                 Object.assign(shared, externalFileTools);
             }
+
             if (
                 mcpSkillTools &&
                 !requestContext?.get(FORKED_SUBAGENT) &&
@@ -1295,17 +1407,21 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             ) {
                 Object.assign(shared, mcpSkillTools);
             }
+
             if (!inputs.codeMode()) {
                 return shared;
             }
+
             // The tool is asked for first, which has its tools registered; until they are read, the run goes
             // without it, and the next one asks again.
             const mode = modes.find((candidate) => candidate.id === sessionOf(requestContext)?.modeId);
             const disabled = disabledRequestTools(requestContext);
             const available = mode?.availableTools;
+
             if (disabled?.includes(TOOL.codeMode) || (available && !available.includes(TOOL.codeMode))) {
                 return shared;
             }
+
             const code = codeMode.toolFor(
                 CODE_MODE_TOOLS.some((name) => disabled?.includes(name))
                     ? [
@@ -1316,6 +1432,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                       ]
                     : available,
             );
+
             return code && (await codeMode.prepare()) ? { ...shared, [TOOL.codeMode]: code } : shared;
         },
         subagents: allSubagents,
@@ -1328,14 +1445,17 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         // here for the model, with the context of the run that asked.
         resolveSubagentModel: (modelId, { requestContext }) => {
             const resolved = subagentModel(modelId, requestContext);
+
             if (!resolved) {
                 throw new Error(NO_MODEL_MESSAGE);
             }
+
             return resolved;
         },
         // Explicit picker actions are counted by WorkspaceManager, not automatic native model switches.
         modelUseCountProvider: () => ({ ...inputs.modelUseCount.counts }),
     });
+
     bindings.controller = controller;
     const built: BuiltController = {
         controller,
@@ -1360,5 +1480,6 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             fallbackModel = modelId;
         },
     };
+
     return built;
 }

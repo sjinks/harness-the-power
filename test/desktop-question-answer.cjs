@@ -127,6 +127,7 @@ async function run() {
     const execute = (source) => window.webContents.executeJavaScript(source);
     const read = () => execute('fixture.card()');
     const locked = [true, true, true, true];
+
     try {
         await server.listen();
         await window.loadURL(server.resolvedUrls.local[0]);
@@ -224,6 +225,7 @@ const timeout = setTimeout(() => {
     console.error('Question answer test timed out');
     app.exit(1);
 }, 30_000);
+
 run()
     .then(() => app.exit(0))
     .catch((error) => {

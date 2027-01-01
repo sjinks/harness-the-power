@@ -53,6 +53,7 @@ async function fixture(name, args, read) {
             },
         });
         result('execute_typescript', { code: source }, value);
+
         return value;
     };
     const direct = async (value) => {
@@ -63,6 +64,7 @@ async function fixture(name, args, read) {
         await begin();
         result('task_update', { id: 'fix' }, { status: 'in_progress' });
     };
+
     return { context, input, begin, result, program, direct, planning, tool, execution };
 }
 
@@ -91,10 +93,13 @@ for (const [name, args, value] of readers) {
             await f.planning();
             await f.planning();
             await f.direct(value);
+
             if (!hidden) {
                 await assert.rejects(f.input(), /Execution stalled: 3 evidence steps/);
+
                 return;
             }
+
             await f.input();
             assert.equal(f.context.state.progress.stagnant, 0);
             for (let i = 0; i < 3; i++) await f.direct(value);
@@ -113,11 +118,13 @@ for (const next of ['view', 'program', 'cold view']) {
         const outcome = await f.program(
             "return {padding:'p'.repeat(14000), 'source.ts': await external_view({path:'source.ts'})};",
         );
+
         assert.equal(JSON.stringify(f.tool.toModelOutput(outcome)).includes('PAGED_FACT'), false);
         const serialized = JSON.stringify(outcome);
         const offset = serialized.indexOf('2→PAGED_FACT');
         let pager = f.tool;
         let execution = f.execution;
+
         if (next === 'cold view') {
             const storage = new LibSQLStore({ id: 'paged-delivery', url: 'file::memory:' });
             await storage.init();
@@ -157,10 +164,12 @@ for (const next of ['view', 'program', 'cold view']) {
                 hooks: { nestedTools: (tools) => tools },
                 storage,
             });
+
             pager = cold.toolFor();
             assert.equal(await cold.prepare(), true);
             execution = { requestContext: f.context.requestContext, getMessages: () => [] };
         }
+
         await f.begin();
         const pageArgs = { resultId: outcome.resultId, offset };
         const page = await pager.execute(pageArgs, execution);
@@ -233,6 +242,7 @@ for (const shape of ['key', 'path', 'unidentified']) {
         const source = `1→${'a'.repeat(9000)}\n${fact}\n3→${'b'.repeat(9000)}`;
         const f = await fixture('view', { path: 'a.ts' }, async () => source);
         let expression;
+
         if (shape === 'key') {
             expression = "{'a.ts':a, 'b.ts':b}";
         } else if (shape === 'path') {
@@ -240,9 +250,11 @@ for (const shape of ['key', 'path', 'unidentified']) {
         } else {
             expression = 'a';
         }
+
         const outcome = await f.program(
             `const a=await external_view({path:'a.ts'}); const b=await external_view({path:'b.ts'}); return ${expression};`,
         );
+
         assert.equal(JSON.stringify(f.tool.toModelOutput(outcome)).includes('SHARED_FACT'), false);
         await f.begin();
         const args = { resultId: outcome.resultId, offset: JSON.stringify(outcome).indexOf('2→SHARED_FACT') };
@@ -257,6 +269,7 @@ for (const shape of ['key', 'path', 'unidentified']) {
         await f.planning();
         await f.planning();
         await f.direct(fact);
+
         if (shape === 'unidentified') {
             await f.input();
             assert.equal(
@@ -273,11 +286,13 @@ for (const shape of ['key', 'path', 'unidentified']) {
 for (const mode of ['unique', 'ambiguous', 'header']) {
     const ambiguous = mode === 'ambiguous';
     let description = 'uses unique fetched structural identity';
+
     if (ambiguous) {
         description = 'preserves ambiguous source identity';
     } else if (mode === 'header') {
         description = 'uses its file header';
     }
+
     test(`paged reader text ${description}`, async () => {
         const value =
             mode === 'header'
@@ -288,6 +303,7 @@ for (const mode of ['unique', 'ambiguous', 'header']) {
         const outcome = await f.program(
             `const a=await external_lsp_inspect({path:'a.ts'}); ${ambiguous ? "await external_lsp_inspect({path:'b.ts'});" : ''} return {padding:'p'.repeat(14000), ...Object.fromEntries(Array.from({length:15},(_,i)=>['filler'+i,'filler'])), target:${mode === 'header' ? '{wrapped:a}' : 'a'}};`,
         );
+
         assert.equal(JSON.stringify(f.tool.toModelOutput(outcome)).includes('FORMATTED_FACT'), false);
         await f.begin();
         const marker = '"target":';
@@ -328,16 +344,19 @@ for (const cut of ['key', 'value']) {
     test(`a preview cut inside a container ${cut} does not consume an older complete value`, async () => {
         const old = { path: 'a.ts', token: 'KNOWN' };
         const expanded = { ...old, ['k'.repeat(150)]: 'hidden' };
+
         if (cut === 'value') {
             delete expanded['k'.repeat(150)];
             expanded['p'.repeat(55)] = 123456789012345;
             expanded.tail = 'x'.repeat(200);
         }
+
         let reads = 0;
         const f = await fixture('lsp_inspect', { path: 'a.ts' }, async () => (reads++ === 0 ? old : expanded));
         const outcome = await f.program(
             "await external_lsp_inspect({path:'a.ts'}); const b=await external_lsp_inspect({path:'a.ts'}); return {padding:'p'.repeat(14000), target:b};",
         );
+
         assert.ok(JSON.stringify(f.tool.toModelOutput(outcome)).includes('KNOWN'));
         await f.planning();
         await f.planning();
@@ -354,16 +373,19 @@ test('identical page payloads for distinct source files still count their new de
         async ({ path }) => `${path}\n1→${'a'.repeat(9000)}\n2→SAME_PAGE_FACT\n3→${'b'.repeat(9000)}`,
     );
     const outcomes = [];
+
     for (const path of ['a.ts', 'b.ts']) {
         outcomes.push(
             await f.program(`return {padding:'p'.repeat(14000), target: await external_view({path:'${path}'})};`),
         );
     }
+
     const page = async (outcome) => {
         await f.begin();
         const args = { resultId: outcome.resultId, offset: JSON.stringify(outcome).indexOf('2→SAME_PAGE_FACT') };
         const value = await f.tool.execute(args, f.execution);
         f.result('execute_typescript', args, value);
+
         return value.page;
     };
     const first = await page(outcomes[0]);
@@ -414,18 +436,22 @@ test('cached reader pages avoid full-result rescans for sequential and random of
         get(target, key) {
             if (typeof key === 'string' && /^\d+$/.test(key)) inspected++;
             const value = Reflect.get(target, key);
+
             return typeof value === 'function' ? value.bind(target) : value;
         },
     });
     const stringify = JSON.stringify;
+
     // Observe the actual cached string's character inspections. All JSON bytes
     // and native String methods stay unchanged; no wall-clock threshold is used.
     JSON.stringify = function (...args) {
         return args.length === 1 && args[0] === outcome ? observed : Reflect.apply(stringify, JSON, args);
     };
+
     t.after(() => {
         JSON.stringify = stringify;
     });
+
     const read = async (number) => {
         const offset = text.indexOf(`${number}→PAGE_FACT_${number} `);
         await f.begin();
@@ -434,6 +460,7 @@ test('cached reader pages avoid full-result rescans for sequential and random of
         assert.equal(page.page.text, text.slice(offset, offset + 6000));
         f.result('execute_typescript', args, page);
     };
+
     await read(1);
     const prepared = inspected;
     assert.ok(prepared > text.length, 'the first page really inspected the serialized result');
@@ -456,6 +483,7 @@ for (const projection of ['program', 'page']) {
         const outcome = await f.program(
             `const a=await external_search_content({pattern:'first'}); await external_search_content({pattern:'second'}); return ${result};`,
         );
+
         if (projection === 'page') {
             await f.begin();
             const marker = '"target":';
@@ -466,6 +494,7 @@ for (const projection of ['program', 'page']) {
             const page = await f.tool.execute(args, f.execution);
             f.result('execute_typescript', args, page);
         }
+
         await f.planning();
         await f.planning();
         await f.direct(value);

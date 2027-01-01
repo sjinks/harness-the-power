@@ -98,12 +98,15 @@ const LSP_STATUS: Record<LspServerInfo['status'], { label: string; tone: string 
 function trimDashes(value: string): string {
     let start = 0;
     let end = value.length;
+
     while (start < end && value[start] === '-') {
         start += 1;
     }
+
     while (end > start && value[end - 1] === '-') {
         end -= 1;
     }
+
     return value.slice(start, end);
 }
 
@@ -115,9 +118,11 @@ function mcpStatus(server: McpServerInfo): { tone: string; label: string } {
     if (server.disabledByUser) {
         return { tone: 'chrome', label: 'Disabled' };
     }
+
     if (waitsForTrust(server)) {
         return { tone: 'yellow', label: 'Waiting for trust' };
     }
+
     return MCP_STATUS[server.status];
 }
 
@@ -125,9 +130,11 @@ function lspStatus(server: LspServerInfo): { tone: string; label: string } {
     if (!server.disabledByUser && waitsForTrust(server)) {
         return { tone: 'yellow', label: 'Waiting for trust' };
     }
+
     if (server.enabled) {
         return LSP_STATUS[server.status];
     }
+
     return { tone: 'chrome', label: 'Disabled' };
 }
 
@@ -225,6 +232,7 @@ function ModelRoutersTable({
     readonly onEdit: (router: ModelRouterDefinition) => void;
 }): React.ReactNode {
     const routers = view.modelRouters.toSorted((left, right) => left.displayName.localeCompare(right.displayName));
+
     return (
         <>
             <p className="htp-text-muted">
@@ -292,7 +300,9 @@ function EnabledCell({
         if (!item.toggleId) {
             return;
         }
+
         setPending(enabled);
+
         try {
             await app.api.setCustomizationEnabled(workspacePath, item.toggleId, enabled);
             await app.loadCustomizations();
@@ -302,6 +312,7 @@ function EnabledCell({
             setPending(undefined);
         }
     };
+
     return (
         <td className="htp-customization-enabled">
             <label className="cyber-checkbox">
@@ -324,6 +335,7 @@ function instructionStatus(file: Customizations['instructions'][number]): React.
     if (file.disabledByUser) {
         return <Badge tone="chrome">Disabled</Badge>;
     }
+
     if (file.error) {
         return (
             <Badge tone="magenta" title={file.error}>
@@ -331,6 +343,7 @@ function instructionStatus(file: Customizations['instructions'][number]): React.
             </Badge>
         );
     }
+
     return <Badge tone="chrome">{ACTIVATION_LABELS[file.activation]}</Badge>;
 }
 
@@ -338,6 +351,7 @@ function skillStatus(skill: SkillInfo): React.ReactNode {
     if (skill.disabledByUser) {
         return <Badge tone="chrome">Disabled</Badge>;
     }
+
     if (skill.error) {
         return (
             <Badge tone="magenta" title={skill.error}>
@@ -345,6 +359,7 @@ function skillStatus(skill: SkillInfo): React.ReactNode {
             </Badge>
         );
     }
+
     if (skill.shadowed) {
         return (
             <Badge tone="chrome" title="A workspace skill with the same name takes precedence.">
@@ -352,12 +367,15 @@ function skillStatus(skill: SkillInfo): React.ReactNode {
             </Badge>
         );
     }
+
     let label = 'Available';
+
     if (!skill.userInvocable) {
         label = 'Model only';
     } else if (skill.disableModelInvocation) {
         label = 'Slash command only';
     }
+
     return <Badge tone="green">{label}</Badge>;
 }
 
@@ -365,6 +383,7 @@ function agentStatus(agent: AgentInfo): React.ReactNode {
     if (agent.disabledByUser) {
         return <Badge tone="chrome">Disabled</Badge>;
     }
+
     if (agent.error) {
         return (
             <Badge tone="magenta" title={agent.error}>
@@ -372,12 +391,15 @@ function agentStatus(agent: AgentInfo): React.ReactNode {
             </Badge>
         );
     }
+
     let label = 'Agent and subagent';
+
     if (!agent.userInvocable) {
         label = 'Subagent only';
     } else if (agent.disableModelInvocation) {
         label = 'Agent only';
     }
+
     return <Badge tone="green">{label}</Badge>;
 }
 
@@ -385,6 +407,7 @@ function hookStatus(hook: HookInfo): React.ReactNode {
     if (hook.enabled) {
         return <Badge tone="green">Runs</Badge>;
     }
+
     if (waitsForTrust({ error: hook.error })) {
         return (
             <Badge tone="yellow" title={hook.error}>
@@ -392,6 +415,7 @@ function hookStatus(hook: HookInfo): React.ReactNode {
             </Badge>
         );
     }
+
     return (
         <Badge tone="chrome" title={hook.error}>
             Disabled
@@ -508,6 +532,7 @@ function PersonalitiesTable({ view, home, open }: ViewProps): React.ReactNode {
     if (view.personalities.length === 0) {
         return <p className="htp-text-muted">Use New → Personality to create a personality.</p>;
     }
+
     return (
         <Table head={['Personality', 'Scope', 'Path']}>
             {sortByScopeAndName(view.personalities, ['workspace', 'user']).map((personality) => (
@@ -535,7 +560,9 @@ function McpActions({
     if (!server.enabled) {
         return null;
     }
+
     const action = server.status === 'stopped' || server.status === 'error' ? 'start' : 'stop';
+
     return (
         <>
             {server.status === 'needs-auth' && (
@@ -653,6 +680,7 @@ function LspTable({ app, view, home, open }: ViewProps): React.ReactNode {
 /** Where a hook comes from, and whose it is when a custom agent declares it. */
 function HookScope({ hook }: { readonly hook: HookInfo }): React.ReactNode {
     let tone;
+
     if (hook.source === 'workspace') {
         tone = 'cyan';
     } else if (hook.source === 'policy') {
@@ -660,6 +688,7 @@ function HookScope({ hook }: { readonly hook: HookInfo }): React.ReactNode {
     } else {
         tone = 'chrome';
     }
+
     return (
         <Badge tone={tone} title={hook.agent ? `Declared in the front matter of ${hook.agent.name}` : undefined}>
             {hook.source === 'agent' ? `agent: ${hook.agent?.name ?? ''}` : hook.source}
@@ -674,6 +703,7 @@ function HooksTable({ app, view, home, open }: ViewProps): React.ReactNode {
             (left.agent?.name ?? '').localeCompare(right.agent?.name ?? '') ||
             left.event.localeCompare(right.event),
     );
+
     return (
         <>
             <Table head={['Enabled', 'Event', 'Scope', 'What runs', 'Matcher', 'Status', 'Source']}>
@@ -760,6 +790,7 @@ function ToolRow({ tool, leftOut }: { readonly tool: ToolInfo; readonly leftOut?
 function ToolsTable({ view }: { readonly view: Customizations }): React.ReactNode {
     const listing = view.toolListing;
     const [modeId, setModeId] = useState('');
+
     if (!listing.ok) {
         return (
             <p className="htp-text-muted" role="status">
@@ -767,10 +798,13 @@ function ToolsTable({ view }: { readonly view: Customizations }): React.ReactNod
             </p>
         );
     }
+
     const mode = listing.modes.find((candidate) => candidate.modeId === modeId) ?? defaultMode(listing.modes);
+
     if (!mode) {
         return <p className="htp-text-muted">There is no mode to list tools for.</p>;
     }
+
     return (
         <div className="htp-tools">
             <div className="htp-row htp-tools__filter">
@@ -818,6 +852,7 @@ function ToolsTable({ view }: { readonly view: Customizations }): React.ReactNod
         </div>
     );
 }
+
 type CreationScope = 'global' | 'workspace';
 
 interface FileTemplate {
@@ -942,6 +977,7 @@ async function createFromTemplate(
     context: { root: string; scope: CreationScope; workspacePath?: string },
 ): Promise<void> {
     let answer: string | undefined;
+
     if (template.name) {
         try {
             answer = await app.askText({
@@ -952,20 +988,26 @@ async function createFromTemplate(
             });
         } catch (error) {
             app.fail(error, 'Asking for a name');
+
             return;
         }
+
         if (!answer) {
             return;
         }
     }
+
     const slug = (answer ?? 'item').toLowerCase().replace(/[^a-z0-9_-]+/gu, '-');
     const name = trimDashes(slug) || 'item';
     const path = `${context.root}/${template.paths[context.scope].replace('NAME', name)}`;
+
     try {
         if (await app.api.pathExists(path)) {
             app.toast('warning', 'Customization already exists', path);
+
             return;
         }
+
         await app.api.createEntry(path, 'file', template.content(name, context.scope));
         app.filesChanged();
         await app.api.refreshWorkspace(context.workspacePath);
@@ -1046,6 +1088,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                 />
             );
         }
+
         return (
             <ModelRoutersTable
                 {...props}
@@ -1060,6 +1103,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
         if (!view) {
             return <p className="htp-text-muted">Loading…</p>;
         }
+
         switch (section) {
             case 'instructions':
                 return <InstructionsTable {...props} />;
@@ -1150,6 +1194,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                     const current = SECTIONS.findIndex((entry) => entry.id === section);
                     const last = SECTIONS.length - 1;
                     let next: number;
+
                     switch (event.key) {
                         case 'ArrowLeft':
                             next = current === 0 ? last : current - 1;
@@ -1166,6 +1211,7 @@ export function CustomizationsView({ app }: { readonly app: AppController }): Re
                         default:
                             return;
                     }
+
                     event.preventDefault();
                     setSection(SECTIONS[next].id);
                     const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));

@@ -9,9 +9,11 @@ export class ModelUsageStore implements ModelUseCounts {
 
     public constructor(file: string) {
         this.#file = file;
+
         if (existsSync(file)) {
             try {
                 const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+
                 if (typeof parsed === 'object' && parsed !== null) {
                     for (const [id, count] of Object.entries(parsed)) {
                         if (typeof count === 'number' && Number.isFinite(count) && count > 0) {
@@ -29,7 +31,9 @@ export class ModelUsageStore implements ModelUseCounts {
         if (!modelId) {
             return;
         }
+
         this.counts[modelId] = (this.counts[modelId] ?? 0) + 1;
+
         try {
             mkdirSync(dirname(this.#file), { recursive: true });
             const temporary = `${this.#file}.tmp`;

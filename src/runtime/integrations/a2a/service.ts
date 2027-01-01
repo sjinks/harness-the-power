@@ -76,9 +76,11 @@ export class A2aService {
             const metadata = await ledger.metadata();
 
             await ledger.recover();
+
             return new A2aService({ ...options, ledger, metadata });
         } catch (error) {
             ledger.close();
+
             throw error;
         }
     }
@@ -161,6 +163,7 @@ export class A2aService {
 
         return this.#serialize(async () => {
             await this.#saveMetadata({ ...this.#metadata, ...result.data });
+
             return this.status();
         });
     }
@@ -176,6 +179,7 @@ export class A2aService {
             const publication = { ...result.data, active: true };
 
             await this.#refreshBinding(publication);
+
             if (!this.#available(publication)) {
                 throw new RouteError(
                     'Publish only an open named trusted workspace and an available configured agent.',
@@ -198,6 +202,7 @@ export class A2aService {
             const publications = this.#metadata.publications.filter((candidate) => candidate.id !== publication.id);
 
             await this.#saveMetadata({ ...this.#metadata, publications: [...publications, publication] });
+
             return this.status();
         });
     }
@@ -213,6 +218,7 @@ export class A2aService {
             );
 
             await this.#saveMetadata({ ...this.#metadata, publications });
+
             return this.status();
         });
     }
@@ -270,6 +276,7 @@ export class A2aService {
             );
 
             await this.#saveMetadata({ ...this.#metadata, callers });
+
             return this.status();
         });
     }
@@ -344,6 +351,7 @@ export class A2aService {
             }
 
             id = body?.data.id ?? null;
+
             return await this.#serialize(async () => {
                 if (!this.#metadata.enabled) {
                     return json({ error: 'Not found' }, 404);
@@ -403,6 +411,7 @@ export class A2aService {
             }
 
             this.#log?.error('A2A request failed. Details withheld to protect credentials and session data.');
+
             return rpcFailure(id, -32603, 'A2A operation failed. No automatic retry or replay was performed.');
         } finally {
             this.#pending--;
@@ -490,6 +499,7 @@ export class A2aService {
             }
 
             await this.#writes.get(original.id);
+
             return (await this.#ledger.get(original.id)) ?? original;
         }
 
@@ -517,6 +527,7 @@ export class A2aService {
 
         // The durable reservation precedes session creation, whose startup hooks can execute work.
         await this.#ledger.reserve(task);
+
         try {
             if (!admitted() || this.#available(publication) !== workspace) {
                 throw new Error('Published agent changed before session creation.');
@@ -532,10 +543,12 @@ export class A2aService {
             }
 
             Object.assign(task, { sessionId: session.id, state: 'working', statusMessage: 'Task is working.' });
+
             try {
                 await this.#ledger.save(task);
             } catch (error) {
                 this.#storageFailed = true;
+
                 throw error;
             }
 
@@ -584,6 +597,7 @@ export class A2aService {
                 'failed',
                 'Task could not be dispatched safely. Execution may have started during session creation; it will not be retried automatically.',
             );
+
             throw new RpcError(
                 -32003,
                 'Workspace task could not be dispatched safely. Retry the same message ID to inspect its saved state.',
@@ -650,6 +664,7 @@ export class A2aService {
             },
             () => undefined,
         );
+
         return write;
     }
 
@@ -671,11 +686,13 @@ export class A2aService {
         task.state = state;
         task.statusMessage = statusMessage;
         task.timestamp = new Date().toISOString();
+
         if (output !== undefined) {
             task.output = output;
         }
 
         await this.#ledger.save(task);
+
         if (terminal(state)) {
             this.#watchers.get(id)?.unsubscribe();
             this.#watchers.delete(id);
@@ -753,6 +770,7 @@ export class A2aService {
 
         // Queued invalid requests are not cleanup failures, but both queues must finish first.
         await Promise.allSettled([this.#operation, this.#protocolOperation]);
+
         for (const watcher of this.#watchers.values()) {
             try {
                 watcher.unsubscribe();

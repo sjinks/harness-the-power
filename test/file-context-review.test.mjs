@@ -11,6 +11,7 @@ const server = await createServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
 });
+
 after(() => server.close());
 const { AppController } = await server.ssrLoadModule('/src/renderer/state/controller.ts');
 const {
@@ -94,6 +95,7 @@ test('POSIX folder removal does not treat a literal backslash as a directory sep
         excluded: [],
         bytes: 2,
     };
+
     assert.deepEqual(removeContextSelection(snapshot, 'nested').files, [
         { path: 'nested\\b.txt', content: 'b', bytes: 1 },
     ]);

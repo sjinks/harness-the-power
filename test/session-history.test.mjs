@@ -63,6 +63,7 @@ test(
             value: {
                 openWorkspace: async (path) => {
                     assert.equal(path, '/a');
+
                     return opened.promise;
                 },
                 models: async () => ({ models: [], modes: [] }),
@@ -70,6 +71,7 @@ test(
                 sessionEdits: async (id, path) => {
                     assert.equal(id, 'saved');
                     assert.equal(path, '/a');
+
                     return edits;
                 },
             },
@@ -80,6 +82,7 @@ test(
                 applied.resolve();
             }
         });
+
         try {
             app.selectSession('saved');
             assert.equal(app.state.activeSessionId, 'saved');
@@ -113,6 +116,7 @@ test('archiving locks only that conversation until its history refresh completes
         value: {
             markDone: async (id, path, done) => {
                 archiveRequests.push({ id, path, done });
+
                 if (archiveRequests.length === 1) {
                     archiveStarted.resolve();
                     await archiveResponse.promise;
@@ -123,10 +127,13 @@ test('archiving locks only that conversation until its history refresh completes
             },
             sessions: async () => {
                 refreshRequests += 1;
+
                 if (refreshRequests === 2) {
                     refreshStarted.resolve();
+
                     return refreshResponse.promise;
                 }
+
                 return [saved];
             },
         },
@@ -175,10 +182,13 @@ test('an archive stays pending until superseding history is applied', { timeout:
             markDone: async () => {},
             sessions: async () => {
                 reads += 1;
+
                 if (reads === 1) {
                     firstRefreshStarted.resolve();
+
                     return firstHistory.promise;
                 }
+
                 return latestHistory.promise;
             },
         },
@@ -214,6 +224,7 @@ test('a failed delete reports the error and unlocks the conversation for retry',
         value: {
             deleteSession: async (id) => {
                 deleteRequests.push(id);
+
                 if (deleteRequests.length === 1) {
                     deleteStarted.resolve();
                     await deleteResponse.promise;
@@ -258,9 +269,11 @@ test(
         const home = join(root, 'home');
         const a = join(root, 'a');
         const b = join(root, 'b');
+
         for (const path of [data, home, a, b]) {
             mkdirSync(path);
         }
+
         const env = { HTP_DATA_DIR: data, HOME: home, COPILOT_HOME: join(home, '.copilot') };
         let runtime;
         t.after(async () => {
@@ -269,14 +282,17 @@ test(
         });
         runtime = await startRuntime({ env });
         const created = [];
+
         for (const workspacePath of [a, b, undefined]) {
             if (workspacePath) {
                 await runtime.call('POST', '/htp/workspaces/open', { path: workspacePath });
             }
+
             const session = await runtime.call('POST', '/htp/sessions', { workspacePath, modelId: 'mock/scripted' });
             assert.ok(session.id);
             created.push(session);
         }
+
         await runtime.call('POST', `/htp/sessions/${created[1].id}/done`, { workspacePath: b, done: true });
         await runtime.stop();
         runtime = undefined;
@@ -305,6 +321,7 @@ test(
             {},
             { raw: true },
         );
+
         assert.equal(resumed.status, 200);
         const state = await runtime.client.getAgentController(opened.controllerId).session(created[0].id).state();
         assert.equal(state.resourceId, `ws:${a}`);

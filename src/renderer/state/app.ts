@@ -147,7 +147,9 @@ function isSavedTerminal(value: unknown): value is EditorTab {
     if (!value || typeof value !== 'object') {
         return false;
     }
+
     const tab = value as Partial<EditorTab>;
+
     return (
         tab.kind === 'terminal' &&
         typeof tab.id === 'string' &&
@@ -162,6 +164,7 @@ function restoreTerminals(): Pick<AppState, 'tabs' | 'activeTabId' | 'activeSess
             Pick<AppState, 'tabs' | 'activeTabId' | 'activeSessionId'>
         > | null;
         const tabs = Array.isArray(saved?.tabs) ? saved.tabs.filter(isSavedTerminal) : [];
+
         return {
             tabs,
             activeTabId: tabs.some(({ id }) => id === saved?.activeTabId) ? saved?.activeTabId : undefined,
@@ -176,6 +179,7 @@ function restoreTerminals(): Pick<AppState, 'tabs' | 'activeTabId' | 'activeSess
 export function persistTerminals({ tabs, activeTabId, activeSessionId }: AppState): void {
     try {
         const terminals = tabs.filter(({ kind }) => kind === 'terminal');
+
         if (terminals.length) {
             sessionStorage.setItem(TERMINALS_KEY, JSON.stringify({ tabs: terminals, activeTabId, activeSessionId }));
         } else {
@@ -206,6 +210,7 @@ export function saveTheme(theme: string): void {
 export function initialState(): AppState {
     const layout = readJson<Pick<AppState, 'sidebarOpen' | 'secondaryOpen'>>(LAYOUT_KEY);
     const { workspacePath } = readJson<SessionDraft>(DRAFT_KEY);
+
     return {
         phase: 'waiting-runtime',
         runtime: null,
@@ -256,6 +261,7 @@ export function controllerIdFor(state: AppState, workspacePath: string | undefin
     if (workspacePath === undefined) {
         return CONTROLLER_KEY_QUICK;
     }
+
     return state.workspaces.find((workspace) => workspace.path === workspacePath)?.controllerId ?? CONTROLLER_KEY_QUICK;
 }
 

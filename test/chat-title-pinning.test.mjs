@@ -39,16 +39,20 @@ test('a manual rename wins while the automatic title is in flight', { timeout: 3
         env: { HOME: home, COPILOT_HOME: join(home, 'copilot') },
         nodeArgs: ['--import', `data:text/javascript,${encodeURIComponent(preload)}`],
     });
+
     const waitForSignal = async (name) => {
         const { existsSync } = await import('node:fs');
+
         for (let attempt = 0; attempt < 200; attempt++) {
             if (existsSync(signal(name))) return;
             await delay(25);
         }
+
         assert.fail(`Timed out waiting for ${name}`);
     };
     const { id } = await runtime.call('POST', '/htp/sessions', { modelId: 'mock/scripted' });
     const observed = observe(runtime.client, 'quick', id);
+
     try {
         await runtime.call('POST', `/htp/sessions/${id}/messages`, { content: 'Suggest a test plan.' });
         await observed.waitFor((event) => event.type === 'agent_end' && event.reason === 'complete');
@@ -59,6 +63,7 @@ test('a manual rename wins while the automatic title is in flight', { timeout: 3
             { title: 'My test plan' },
             { raw: true },
         );
+
         assert.equal(renamed.status, 200);
         await writeFile(signal('release'), '');
         await waitForSignal('read-after-generation');

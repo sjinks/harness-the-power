@@ -30,6 +30,7 @@ for (const matchesNonce of [true, false]) {
             if (url === `${ISSUER}/.well-known/jwks.json`) {
                 return Response.json({ keys: [verificationKey] });
             }
+
             assert.equal(url, `${ISSUER}/api/accounts/oauth/token`);
             const nonce = matchesNonce ? authorization.searchParams.get('nonce') : 'incorrect-nonce';
             const params = init.body;
@@ -50,6 +51,7 @@ for (const matchesNonce of [true, false]) {
                 .setIssuedAt()
                 .setExpirationTime('5m')
                 .sign(keyPair.privateKey);
+
             return Response.json({
                 token_type: 'Bearer',
                 access_token: 'synthetic-access',
@@ -108,6 +110,7 @@ test('concurrent ChatGPT requests share a single refresh and persist the replace
         encrypt: async (text) => Buffer.from(text),
         decrypt: async (data) => ({ result: data.toString(), shouldReEncrypt: false }),
     };
+
     await writeFile(
         path,
         JSON.stringify({
@@ -137,6 +140,7 @@ test('concurrent ChatGPT requests share a single refresh and persist the replace
         assert.equal(init.body.get('client_id'), CLIENT_ID);
         assert.equal(init.body.has('scope'), false);
         exchanges += 1;
+
         return Response.json({
             token_type: 'Bearer',
             access_token: 'renewed',
@@ -159,6 +163,7 @@ test('the ChatGPT catalog exposes visible slugs and display names for the active
     context.mock.method(globalThis, 'fetch', async (url, init) => {
         assert.equal(url, `${RESOURCE}/models`);
         assert.equal(new Headers(init.headers).get('authorization'), 'Bearer synthetic-access');
+
         return Response.json({
             models: [
                 { slug: 'agent-model', display_name: 'Agent Model', visibility: 'list' },
@@ -194,6 +199,7 @@ test('ChatGPT inference sends a stateless streaming Responses request with names
             { type: 'response.output_text.delta', item_id: 'msg_test', output_index: 1, delta: 'Hello.' },
             { type: 'response.completed', response: {} },
         ];
+
         return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
             headers: { 'Content-Type': 'text/event-stream' },
         });
@@ -234,6 +240,7 @@ test('ChatGPT inference sends a stateless streaming Responses request with names
         request.tools.map((tool) => [tool.type, tool.tools.map(({ name }) => name)]),
         [['namespace', ['read_file']]],
     );
+
     for (const field of [
         'max_output_tokens',
         'temperature',

@@ -7,5 +7,6 @@ export function customizationToggle(
     entry?: string,
 ): Required<CustomizationToggle> {
     const toggleId = JSON.stringify([kind, file, entry]);
+
     return { toggleId, disabledByUser: disabled.has(toggleId) };
 }

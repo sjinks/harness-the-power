@@ -7,6 +7,7 @@ export function strictSettingsFixture(session) {
                 resourceId: session.identity.getResourceId(),
                 getThreadSetting: async (key) => {
                     const memory = await session.getMemory();
+
                     return (await memory.getThreadById({ threadId: session.thread.getId() })).metadata[key];
                 },
                 setThreadSetting: async ({ key, value }) => {

@@ -71,6 +71,7 @@ test('ChatGPT affinity skips other providers and missing contexts, while partial
     assert.equal(affinity('openai/gpt-6.2-sol', persistedContext('workspace-a', 'thread-a')), undefined);
     assert.equal(affinity(MODEL, undefined), undefined);
     assert.equal(affinity('chatgpt', persistedContext('workspace-a', 'thread-a')), undefined);
+
     for (const [partial, partialOther] of partialContexts) {
         const partialId = affinity(MODEL, partial);
         assert.match(partialId, /^[a-f0-9]{64}$/);
@@ -89,17 +90,20 @@ test('gateway omits malformed ChatGPT affinity hints from the request headers', 
             { type: 'response.output_text.delta', output_index: 0, item_id: 'fixture', delta: 'Done.' },
             { type: 'response.completed', response: {} },
         ];
+
         return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
             headers: { 'Content-Type': 'text/event-stream' },
         });
     });
     const gateway = new ChatGptGateway(async () => ({ accountId: 'fixture-account', accessToken: 'fixture-access' }));
     const model = new ModelRouterLanguageModel(MODEL, [gateway]);
+
     for (const hint of [undefined, null, 123, '', 'not-a-64-character-hex-id', `${'a'.repeat(64)}\r\n`]) {
         const { stream } = await model.doStream({
             prompt: [{ role: 'user', content: [{ type: 'text', text: 'Say hello.' }] }],
             providerOptions: { htp: { chatGptSessionId: hint } },
         });
+
         await Array.fromAsync(stream);
         assert.equal(requestHeaders.get('session-id'), null);
         assert.equal(requestHeaders.get('session_id'), null);
@@ -114,11 +118,14 @@ test('runtime sends stable ChatGPT affinity per persisted thread without changin
     const sessionIds = [];
     context.after(async () => {
         const controller = runtime?.services.workspaces.quick()?.built?.controller;
+
         for (const sessionId of sessionIds) {
             await controller?.deleteSession({ sessionId });
         }
+
         await runtime?.shutdown();
         await rm(dataDir, { recursive: true, force: true });
+
         if (previousCopilotHome === undefined) {
             delete process.env.COPILOT_HOME;
         } else {
@@ -130,14 +137,17 @@ test('runtime sends stable ChatGPT affinity per persisted thread without changin
     const loopbackFetch = fetch;
     context.mock.method(globalThis, 'fetch', async (url, init) => {
         const target = new URL(typeof url === 'string' || url instanceof URL ? url : url.url);
+
         if (target.hostname === '127.0.0.1') {
             return loopbackFetch(url, init);
         }
+
         if (target.href === 'https://api.openai.com/v1/models') {
             return Response.json({
                 models: [{ slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list' }],
             });
         }
+
         if (target.href === 'https://api.openai.com/v1/responses') {
             requests.push({ body: JSON.parse(init.body), headers: new Headers(init.headers) });
             const events = [
@@ -145,13 +155,16 @@ test('runtime sends stable ChatGPT affinity per persisted thread without changin
                 { type: 'response.output_text.delta', output_index: 0, item_id: 'fixture', delta: 'Done.' },
                 { type: 'response.completed', response: {} },
             ];
+
             return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
                 headers: { 'Content-Type': 'text/event-stream' },
             });
         }
+
         if (target.hostname === 'api.netlify.com') {
             return Response.json({ providers: {} });
         }
+
         return new Response(null, { status: 503 });
     });
 
@@ -163,15 +176,19 @@ test('runtime sends stable ChatGPT affinity per persisted thread without changin
         chatGptAccess: async () => ({ accountId: 'fixture-account', accessToken: 'fixture-access' }),
     });
     runtime.services.settings.update({ conversationTracing: false });
+
     const call = async (route, body) => {
         const response = await fetch(`${runtime.url}/htp/${route}`, {
             method: body === undefined ? 'GET' : 'POST',
             body: body === undefined ? undefined : JSON.stringify(body),
             headers: { Authorization: 'Bearer fixture-token' },
         });
+
         assert.equal(response.status, 200, `unexpected response from ${route}`);
+
         return response.json();
     };
+
     await call('models');
 
     const first = await call('sessions', { modelId: MODEL });
@@ -188,6 +205,7 @@ test('runtime sends stable ChatGPT affinity per persisted thread without changin
     const requestFor = (text) => {
         const request = requests.find(({ body }) => JSON.stringify(body.input).includes(text));
         assert.ok(request, `missing Responses request for ${text}`);
+
         return request;
     };
     const firstRequest = requestFor('Affinity turn one');
@@ -200,6 +218,7 @@ test('runtime sends stable ChatGPT affinity per persisted thread without changin
     assert.equal(secondRequest.headers.get('session-id'), firstId, 'turns on one persisted thread share affinity');
     assert.match(separateId, /^[a-f0-9]{64}$/);
     assert.notEqual(separateId, firstId, 'separate persisted threads receive independent affinity');
+
     for (const { body } of [firstRequest, secondRequest, separateRequest]) {
         assert.doesNotMatch(
             JSON.stringify(body),
@@ -210,9 +229,11 @@ test('runtime sends stable ChatGPT affinity per persisted thread without changin
         assert.equal(body.stream, true);
         assert.equal(body.store, false);
         assert.deepEqual(body.reasoning, { summary: 'auto' });
+
         for (const field of ['session_id', 'session-id', 'sessionId', 'chatGptSessionId', 'htp']) {
             assert.equal(Object.hasOwn(body, field), false, `${field} remains header-only`);
         }
+
         for (const field of ['max_output_tokens', 'temperature', 'top_p', 'previous_response_id']) {
             assert.equal(Object.hasOwn(body, field), false, `${field} remains unsupported for ChatGPT plan usage`);
         }

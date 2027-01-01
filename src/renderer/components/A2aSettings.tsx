@@ -22,10 +22,12 @@ const callerIssuances = new WeakMap<AppController, Store<CallerIssuanceState>>()
 
 function callerIssuanceFor(app: AppController): Store<CallerIssuanceState> {
     let issuance = callerIssuances.get(app);
+
     if (!issuance) {
         issuance = new Store<CallerIssuanceState>({ pending: false, token: '' });
         callerIssuances.set(app, issuance);
     }
+
     return issuance;
 }
 
@@ -80,11 +82,13 @@ export function A2aSettings({
         let previousSettings = issuance.state.refreshedSettings;
         const unsubscribe = issuance.subscribe(() => {
             const refreshed = issuance.state.refreshedSettings;
+
             if (refreshed && refreshed !== previousSettings) {
                 previousSettings = refreshed;
                 // A completed issuance supersedes any older mount-time settings request.
                 current = false;
                 setSettings(refreshed);
+
                 if (!initialized) {
                     setEnabled(refreshed.enabled);
                     setRequireAuthentication(refreshed.requireAuthentication);
@@ -92,6 +96,7 @@ export function A2aSettings({
                 }
             }
         });
+
         void app.api.a2aSettings().then(
             (loaded) => {
                 if (current) {
@@ -107,6 +112,7 @@ export function A2aSettings({
                 }
             },
         );
+
         return () => {
             current = false;
             unsubscribe();
@@ -135,6 +141,7 @@ export function A2aSettings({
                 }
             },
         );
+
         return () => {
             current = false;
         };
@@ -164,12 +171,14 @@ export function A2aSettings({
         reconcileConfiguration = false,
     ): Promise<void> => {
         setBusy(true);
+
         try {
             try {
                 const status = await action();
                 setSettings((current) => current && { ...current, ...status });
             } catch (error) {
                 app.fail(error, context);
+
                 if (!reconcileConfiguration) {
                     return;
                 }
@@ -177,6 +186,7 @@ export function A2aSettings({
 
             const refreshed = await app.api.a2aSettings();
             setSettings(refreshed);
+
             if (reconcileConfiguration) {
                 setEnabled(refreshed.enabled);
                 setRequireAuthentication(refreshed.requireAuthentication);
@@ -194,6 +204,7 @@ export function A2aSettings({
         }
 
         issuance.set({ pending: true });
+
         try {
             const publishedIds = agentIds.filter((id) =>
                 settings.publications.some((publication) => publication.id === id),
@@ -216,6 +227,7 @@ export function A2aSettings({
     const agentsLoaded = agentLoad?.workspacePath === workspacePath;
     const agents = agentsLoaded ? agentLoad.agents : [];
     const selectedAgentId = agents.some((agent) => agent.id === internalAgentId) ? internalAgentId : '';
+
     return (
         <div className="htp-a2a-settings">
             <section className="htp-settings__section htp-a2a-section" aria-label="A2A service">

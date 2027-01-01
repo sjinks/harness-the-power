@@ -20,6 +20,7 @@ test('live native unlimited goal events display a disabled limit rather than the
         getPermissions: async () => ({}),
         subscribe: async (options) => {
             onEvent = options.onEvent;
+
             return { unsubscribe() {} };
         },
     };
@@ -39,8 +40,10 @@ test('live native unlimited goal events display a disabled limit rather than the
             assert.fail(error);
         },
     });
+
     t.after(() => connection.close());
     await connection.open();
+
     for (const [nativeMaxRuns, expected, label] of [
         [Number.MAX_SAFE_INTEGER, 0, '4 evaluations (limit disabled)'],
         [7, 7, '4 of 7 evaluations'],
@@ -76,6 +79,7 @@ test('execution settings render saved zero values with zero minimums and disable
         } else {
             globalThis.localStorage = previousStorage;
         }
+
         if (previousWindow === undefined) {
             delete globalThis.window;
         } else {
@@ -85,6 +89,7 @@ test('execution settings render saved zero values with zero minimums and disable
     const app = new AppController();
     app.set({ settings: { executionMaxSteps: 0, executionMaxTokens: 0, executionStagnantSteps: 0, goalMaxRuns: 0 } });
     const markup = renderToStaticMarkup(createElement(SettingsView, { app }));
+
     for (const label of [
         'Model steps per execution',
         'Reported tokens per execution',
@@ -96,5 +101,6 @@ test('execution settings render saved zero values with zero minimums and disable
         assert.match(input, /min="0"/);
         assert.match(input, /value="0"/);
     }
+
     assert.equal(markup.split('0 = disabled.').length - 1, 4);
 });

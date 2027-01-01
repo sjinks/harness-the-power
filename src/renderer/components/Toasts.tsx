@@ -3,6 +3,7 @@ import { Icon } from './ui';
 
 function toastClass(kind: Toast['kind']): string {
     const modifier = kind === 'info' ? '' : `cyber-toast--${kind}`;
+
     return `cyber-toast ${modifier}`;
 }
 
@@ -10,6 +11,7 @@ function toastIcon(kind: Toast['kind']): 'error' | 'warning' | 'success' | 'info
     if (kind === 'error' || kind === 'warning' || kind === 'success') {
         return kind;
     }
+
     return 'info';
 }
 

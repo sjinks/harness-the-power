@@ -34,9 +34,11 @@ function fixture(t) {
         sessionDiagnostics: () => {
             requests += 1;
             requested.resolve();
+
             return response.promise;
         },
     };
+
     Object.defineProperty(app, 'api', { value: api });
     const previous = globalThis.window;
     // Replace only HTTP and the native save-dialog boundary; command guards/store/dialogs run unchanged.
@@ -44,6 +46,7 @@ function fixture(t) {
         htp: {
             saveTranscript: async (filename, content) => {
                 saved.push({ filename, content });
+
                 return true;
             },
         },
@@ -60,6 +63,7 @@ function fixture(t) {
         workspacePath: '/workspace',
         history: async () => assert.fail('Debug export must not use rendered history'),
     };
+
     return { app, api, response, requested, session, saved, requests: () => requests };
 }
 
@@ -127,28 +131,35 @@ test('existing JSONL and Markdown exports keep their text projection and file fo
 for (const failure of ['network', 'save']) {
     test(`${failure} failure releases diagnostic export progress and permits retry`, async (t) => {
         const f = fixture(t);
+
         if (failure === 'save') {
             globalThis.window.htp.saveTranscript = async () => {
                 throw new Error('Export failed');
             };
         }
+
         const command = runSessionCommand(f.app, f.session, '/export', 'debug');
         const rejected = assert.rejects(command, /Export failed/);
         f.app.answerDialog(true);
         await f.requested.promise;
+
         if (failure === 'network') {
             f.response.reject(new Error('Export failed'));
         } else {
             f.response.resolve(bundle);
         }
+
         await rejected;
         assert.equal(f.saved.length, 0);
         assert.equal(f.app.state.commandProgress.size, 0);
         f.api.sessionDiagnostics = async () => bundle;
+
         globalThis.window.htp.saveTranscript = async (filename, content) => {
             f.saved.push({ filename, content });
+
             return true;
         };
+
         const retried = runSessionCommand(f.app, f.session, '/export', 'debug');
         f.app.answerDialog(true);
         await retried;

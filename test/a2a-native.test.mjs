@@ -44,9 +44,11 @@ test('native Session bus and durable HtP journal support synchronous subscriptio
     t.after(async () => {
         try {
             await service?.close();
+
             for (const unsubscribe of subscriptions) {
                 unsubscribe();
             }
+
             await controller.destroy();
             await storage.close();
         } finally {
@@ -60,6 +62,7 @@ test('native Session bus and durable HtP journal support synchronous subscriptio
             const id = randomUUID();
             live = await controller.createSession({ id, resourceId: workspace.resourceId, threadId: id });
             subscriptions.push(live.subscribe((event) => journal.event(live, event)));
+
             return { id, workspacePath: dir };
         },
         sendMessage: async (_path, _id, _content, beforeSend) => {
@@ -73,6 +76,7 @@ test('native Session bus and durable HtP journal support synchronous subscriptio
         },
         runStatus: async () => journal.read(live),
     };
+
     service = await A2aService.create({ workspaces, dataDir: dir });
     await service.publish({ id: 'native', workspacePath: dir, name: 'Native fixture' });
     await service.configure({ enabled: true, requireAuthentication: false });
@@ -94,6 +98,7 @@ test('native Session bus and durable HtP journal support synchronous subscriptio
             parts: [{ kind: 'text', text: 'Fixture task' }],
         },
     });
+
     assert.equal(observedBeforeSend, true);
     assert.equal(accepted.result.status.state, 'input-required');
     assert.equal((await journal.read(live)).current.state, 'suspended');

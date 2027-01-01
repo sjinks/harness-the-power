@@ -29,6 +29,7 @@ const created = [];
 const tempDir = (prefix) => {
     const dir = mkdtempSync(join(tmpdir(), prefix));
     created.push(dir);
+
     return dir;
 };
 
@@ -42,6 +43,7 @@ const write = (base, relative, content) => {
     const file = join(base, relative);
     mkdirSync(join(file, '..'), { recursive: true });
     writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
+
     return file;
 };
 
@@ -98,6 +100,7 @@ describe('hook files', () => {
                 ],
             },
         });
+
         assert.deepEqual([set.errors, set.dropped], [[], []]);
         assert.equal(set.always.length, 4);
         const [prompt, plain, http, exec] = set.always;
@@ -129,6 +132,7 @@ describe('hook files', () => {
                 ],
             },
         });
+
         assert.deepEqual(
             set.always.map((hook) => hook.program),
             ['echo linux', 'echo bash'],
@@ -154,6 +158,7 @@ describe('hook files', () => {
                 sessionStart: [{ command: 'echo ctx', matcher: '.*' }],
             },
         });
+
         assert.deepEqual(
             set.always.map((hook) => hook.program),
             ['echo ok'],
@@ -186,6 +191,7 @@ describe('hook files', () => {
             ['{ "version": 1, "hooks": { "onToolCall": [] } }', /unknown event "onToolCall"/],
             ['{ "version": 1, "hooks": "none" }', /"hooks" is not an object/],
         ];
+
         for (const [text, reason] of broken) {
             const set = read(text);
             assert.equal(set.always.length + set.workspace.length, 0, text);
@@ -221,6 +227,7 @@ describe('hook files', () => {
         const {
             always: [{ matcher }],
         } = read({ version: 1, hooks: { postToolUse: [{ command: 'echo x', matcher: 'edit|create' }] } });
+
         assert.deepEqual(
             ['edit', 'create', 'editor', 'edit_file'].map((value) => matcher.test(value)),
             [true, true, false, false],
@@ -231,6 +238,7 @@ describe('hook files', () => {
         const {
             always: [{ matcher }],
         } = read({ version: 1, hooks: { postToolUse: [{ command: 'echo x', matcher: '\\q' }] } });
+
         assert.equal(matcher.test('q'), true);
     });
 
@@ -277,6 +285,7 @@ describe('the hooks block of a settings file', () => {
             { hooks: { preToolUse: [{ command: 'echo ok' }, { type: 'http' }] } },
             'user',
         );
+
         assert.equal(bad.always.length, 0);
         assert.match(bad.errors[0].reason, /^preToolUse: missing "url"/);
         // A settings file without hooks, or one that is not an object, contributes nothing.
@@ -290,6 +299,7 @@ describe('the hooks block of a settings file', () => {
             { disableAllHooks: true, hooks: { sessionEnd: [{ command: 'echo bye' }] } },
             'workspace',
         );
+
         assert.deepEqual([off.allDisabled, off.workspace.length], [true, 1]);
     });
 });
@@ -363,6 +373,7 @@ describe('where hooks come from', () => {
             source: 'agent',
             agent: { id: 'a', name: 'a', scope: 'workspace', sourceFile: 'a.md' },
         });
+
         assert.deepEqual(names(effectiveHooks(set, { trusted: false, agent: [agentHook] })), ['echo user']);
         assert.deepEqual(names(effectiveHooks(set, { trusted: true, agent: [agentHook] })), [
             'echo user',
@@ -436,6 +447,7 @@ describe('where hooks come from', () => {
             set.disabled.map((entry) => entry.hook),
             { trusted: true, disabledBy },
         );
+
         assert.deepEqual(disabled, {
             event: 'preToolUse',
             kind: 'command',
@@ -501,6 +513,7 @@ describe('agent-scoped hooks', () => {
             'agents/formatter.agent.md',
             agentFile('formatter', 'hooks:\n  PreToolUse:\n    - { command: "echo ok" }\n    - { type: "http" }\n'),
         );
+
         write(dir, 'agents/linter.agent.md', agentFile('linter', 'hooks:\n  NoEvent: []\n'));
         const { agents, agentHooks, hookIssues } = discoverAgentsWithHooks(roots);
         assert.deepEqual(
@@ -565,6 +578,7 @@ describe('tool names for hooks', () => {
             lsp_diagnostics: 'lsp_diagnostics',
             github_search: 'github_search',
         };
+
         for (const [tool, name] of Object.entries(expected)) {
             assert.equal(copilotToolName(tool), name, tool);
         }
@@ -581,6 +595,7 @@ describe('tool names for hooks', () => {
             subagent: 'Agent',
             file_info: 'file_info',
         };
+
         for (const [tool, name] of Object.entries(expected)) {
             assert.equal(claudeToolName(tool), name, tool);
         }

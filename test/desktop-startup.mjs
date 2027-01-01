@@ -35,11 +35,14 @@ function contrastRatio(background, foreground) {
             .slice(0, 3)
             .map((channel) => {
                 const value = Number(channel) / 255;
+
                 return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
             });
+
         return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     };
     const levels = [luminance(background), luminance(foreground)];
+
     return (Math.max(...levels) + 0.05) / (Math.min(...levels) + 0.05);
 }
 
@@ -82,10 +85,12 @@ writeFileSync(
 );
 const legacyDataDir = join(configHome, 'Harness the Power');
 const legacyInstructions = '# Keep the existing profile\n';
+
 if (process.platform === 'linux') {
     mkdirSync(legacyDataDir);
     writeFileSync(join(legacyDataDir, 'AGENTS.md'), legacyInstructions);
 }
+
 const shots = process.env.HTP_SMOKE_SHOTS
     ? (mkdirSync(process.env.HTP_SMOKE_SHOTS, { recursive: true }), process.env.HTP_SMOKE_SHOTS)
     : undefined;
@@ -126,8 +131,10 @@ process.on('exit', () => {
     } catch {
         // The group is already gone.
     }
+
     rmSync(sandbox, { recursive: true, force: true });
 });
+
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => process.exit(1));
 }
@@ -141,17 +148,22 @@ const finish = async (error) => {
         console.error(error.message);
         console.error(`Facts: ${JSON.stringify(facts)}`);
         const page = await Promise.race([pageText().catch(() => ''), delay(1_000, '')]);
+
         if (page) {
             console.error(`--- page ---\n${page.slice(0, 1500)}`);
         }
+
         if (shellLog.trim()) {
             console.error(`--- shell log ---\n${shellLog.slice(-2000)}`);
         }
+
         const logFile = join(facts.dataDir ?? configHome, 'logs', 'runtime.log');
+
         if (existsSync(logFile)) {
             console.error(`--- runtime log ---\n${readFileSync(logFile, 'utf8').slice(-3000)}`);
         }
     }
+
     child.kill('SIGTERM');
     console.log(error ? 'DESKTOP STARTUP FAILED' : 'DESKTOP STARTUP PASSED');
     process.exit(error ? 1 : 0);
@@ -159,8 +171,10 @@ const finish = async (error) => {
 
 try {
     let target;
+
     for (let attempt = 0; attempt < 150 && !target; attempt += 1) {
         await delay(200);
+
         try {
             target = (await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json()).find(
                 (candidate) => candidate.type === 'page' && !candidate.url.startsWith('devtools'),
@@ -169,24 +183,30 @@ try {
             // The debugging port opens with the window.
         }
     }
+
     if (!target) {
         throw new Error('The app opened no window.');
     }
+
     const socket = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => ((socket.onopen = resolve), (socket.onerror = reject)));
     let nextId = 0;
     const waiting = new Map();
     const workspaceLoads = [];
     const messagePosts = [];
+
     socket.onmessage = (event) => {
         const message = JSON.parse(event.data);
+
         if (message.id && waiting.has(message.id)) {
             waiting.get(message.id)(message);
             waiting.delete(message.id);
         }
+
         if (message.method === 'Network.responseReceived') {
             const { status, url } = message.params.response;
             const request = new URL(url);
+
             if (['/htp/models', '/htp/customizations'].includes(request.pathname)) {
                 workspaceLoads.push({
                     route: request.pathname,
@@ -195,49 +215,62 @@ try {
                 });
             }
         }
+
         if (message.method === 'Network.requestWillBeSent') {
             const { url, method } = message.params.request;
             const { pathname } = new URL(url);
+
             if (method === 'POST' && /^\/htp\/sessions\/[^/]+\/messages$/.test(pathname)) {
                 messagePosts.push(pathname);
             }
         }
     };
+
     const command = (method, params = {}) =>
         new Promise((resolve) => {
             const id = ++nextId;
             waiting.set(id, resolve);
             socket.send(JSON.stringify({ id, method, params }));
         });
+
     // The offscreen window never receives native focus; editor menus still need focused-page semantics.
     await command('Emulation.setFocusEmulationEnabled', { enabled: true });
+
     const evaluate = async (expression) => {
         const message = await command('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+
         if (message.result?.exceptionDetails) {
             throw new Error(
                 message.result.exceptionDetails.exception?.description ?? message.result.exceptionDetails.text,
             );
         }
+
         return message.result?.result?.value;
     };
     const text = async () => ((await evaluate('document.body?.innerText')) ?? '').toLowerCase();
     pageText = text;
+
     const shot = async (name) => {
         if (!shots) {
             return;
         }
+
         const { result } = await command('Page.captureScreenshot', { format: 'png' });
         writeFileSync(join(shots, `${name}.png`), Buffer.from(result.data, 'base64'));
     };
     const waitFor = async (label, probe, timeout = 15000) => {
         const deadline = performance.now() + timeout;
+
         while (performance.now() < deadline) {
             const value = await probe();
+
             if (value) {
                 return value;
             }
+
             await delay(150);
         }
+
         throw new Error(`Timed out waiting for: ${label}`);
     };
     // Delay the renderer's fetch before it reaches the network. Restoring fetch releases held requests
@@ -264,6 +297,7 @@ try {
                 return fetch.call(window, input, options);
             };
         })()`);
+
         return {
             wait: (label) => waitFor(label, () => evaluate('window.htpStartupRequests.requested')),
             release: () => evaluate('window.htpStartupRequests.release()'),
@@ -292,6 +326,7 @@ try {
         for (const type of ['keyDown', 'keyUp']) {
             await command('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: keyCode, modifiers });
         }
+
         await delay(150);
     };
     const primaryModifier = process.platform === 'darwin' ? 4 : 2;
@@ -304,12 +339,14 @@ try {
         await press('Escape', 'Escape', 27);
         await waitFor('the menu to close', () => evaluate("!document.querySelector('.htp-menu--floating')"));
     };
+
     await command('Runtime.enable');
     await command('Page.enable');
     await waitFor(
         'the welcome screen',
         async () => {
             const body = await text();
+
             return body.includes("what's the move") && body.includes('runtime online') && !body.includes('opening ')
                 ? true
                 : false;
@@ -332,15 +369,18 @@ try {
     });
     await waitFor('the welcome screen after restoring the saved theme', async () => {
         const body = await text();
+
         return body.includes("what's the move") && body.includes('runtime online');
     });
     console.log('✓ the saved interface theme is restored at startup');
 
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('/');
+
     for (const name of ['/compact', '/recap', '/copy', '/export']) {
         await waitFor(`${name} on the welcome screen`, () => centerOf('.htp-slash__label', name));
     }
+
     await type('recap');
     await press('Enter', 'Enter', 13);
     await waitFor('a conversation requirement on the welcome screen', () =>
@@ -356,16 +396,20 @@ try {
         const response = await fetch(`${connection.serverUrl}/htp/customizations`, {
             headers: { Authorization: `Bearer ${connection.token}` },
         });
+
         return response.json();
     };
     const serverStatus = (view, name) => view.mcpServers.find((server) => server.name === name)?.status;
     const pending = await readCustomizations();
+
     if (serverStatus(pending, 'first') !== 'connecting' || serverStatus(pending, 'second') !== 'connecting') {
         throw new Error('Expected the app to be usable while both MCP servers were still connecting.');
     }
+
     writeFileSync(readyMarker('first'), '');
     await waitFor('the first MCP tool while the second server is still connecting', async () => {
         const view = await readCustomizations();
+
         return (
             serverStatus(view, 'second') === 'connecting' &&
             view.toolListing.ok &&
@@ -384,25 +428,32 @@ try {
             headers: { Authorization: `Bearer ${connection.token}` },
         })
     ).json();
+
     Object.assign(facts, { dataDir: runtime.dataDir, expected, folders: readdirSync(configHome) });
+
     if (connection.requestedPath) {
         throw new Error(`The app was asked to open a folder: ${connection.requestedPath}`);
     }
+
     if (runtime.dataDir !== expected || !existsSync(expected)) {
         throw new Error(`The app used the wrong data folder: ${JSON.stringify(facts)}`);
     }
+
     const headers = { Authorization: `Bearer ${connection.token}` };
     const created = await fetch(`${connection.serverUrl}/htp/sessions`, {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
         body: JSON.stringify({ modelId: 'mock/scripted' }),
     });
+
     if (!created.ok) {
         throw new Error(`Could not create the desktop telemetry deletion fixture (${created.status})`);
     }
+
     const { id: deletionThreadId } = await created.json();
     const primary = createClient({ url: pathToFileURL(join(runtime.dataDir, 'htp.db')).href });
     const telemetry = createClient({ url: pathToFileURL(join(runtime.dataDir, 'htp-telemetry.db')).href });
+
     try {
         const {
             rows: [thread],
@@ -421,14 +472,17 @@ try {
             method: 'DELETE',
             headers,
         });
+
         if (!deleted.ok) {
             throw new Error(`Could not delete the desktop telemetry fixture (${deleted.status})`);
         }
+
         await waitFor('the Electron runtime cleanup worker to purge the deleted session trace', async () => {
             const { rows } = await telemetry.execute({
                 sql: `SELECT spanId FROM "${TABLE_SPANS}" WHERE traceId = ?`,
                 args: [trace],
             });
+
             return rows.length === 0;
         });
         console.log('✓ the Electron runtime worker purges telemetry after conversation deletion');
@@ -436,17 +490,21 @@ try {
         telemetry.close();
         primary.close();
     }
+
     if (process.platform === 'linux') {
         if (existsSync(legacyDataDir) || readFileSync(join(expected, 'AGENTS.md'), 'utf8') !== legacyInstructions) {
             throw new Error(`The old profile was not moved intact: ${JSON.stringify(facts)}`);
         }
+
         console.log('✓ the Linux profile migrates to harness-the-power and preserves its contents');
     }
 
     const chatGpt = await evaluate("window.htp.chatGpt('status')");
+
     if (!Array.isArray(chatGpt?.accounts) || chatGpt.accounts.length !== 0 || chatGpt.signingIn !== false) {
         throw new Error('A fresh desktop profile should have no ChatGPT account and no active sign-in.');
     }
+
     console.log('✓ the renderer can read signed-out ChatGPT account status');
 
     /**
@@ -461,6 +519,7 @@ try {
                 "(() => { const input = document.querySelector('.htp-menu--floating input[type=search]'); return input ? { placeholder: input.placeholder, focused: document.activeElement === input } : null; })()",
             ),
         );
+
         await evaluate("document.querySelector('.htp-menu--floating input[type=search]').select()");
         await type(needle);
         await delay(400);
@@ -472,6 +531,7 @@ try {
                 "(() => { const input = document.querySelector('.htp-menu--floating input[type=search]'); return { value: input?.value, focused: document.activeElement === input }; })()",
             ),
         };
+
         if (choose) {
             if (typeof choose === 'string') {
                 await waitFor(`the ${choose} model option`, () =>
@@ -485,10 +545,12 @@ try {
             } else {
                 await click('.htp-menu--floating [role=menuitem]');
             }
+
             await waitFor('the model picker to close after a choice', () =>
                 evaluate("!document.querySelector('.htp-menu--floating')"),
             );
         }
+
         return { placeholder: search.placeholder, rows };
     };
 
@@ -496,10 +558,12 @@ try {
     const welcome = await searchModels('.htp-composer', 'scripted', { choose: true });
     facts.welcomePicker = welcome;
     await shot('start-01-model-picker');
+
     // The scripted model brings two. A checkout with provider keys of its own brings more.
     if (Number(/(\d+)/.exec(welcome.placeholder)?.[1]) < 2 || welcome.rows.join() !== 'scripted') {
         throw new Error(`No models are offered without a project: ${JSON.stringify(welcome)}`);
     }
+
     console.log('✓ without a project the prompt box offers models');
 
     const reasoningPicker = '.htp-composer [title="Reasoning effort"]';
@@ -509,37 +573,48 @@ try {
                 `(() => { const button = document.querySelector(${JSON.stringify(reasoningPicker)}); return button && !button.disabled; })()`,
             ),
         );
+
     await searchModels('.htp-composer', 'openai/gpt-5.1', { choose: 'gpt-5.1' });
     await waitForReasoningPicker();
     await click(reasoningPicker, 'Default');
     const efforts = await menuRows();
+
     if (efforts.join() !== 'Default,None,Low,Medium,High') {
         throw new Error(`The reasoning picker should show the levels GPT-5.1 accepts: ${JSON.stringify(efforts)}`);
     }
+
     await click('.htp-menu--floating [role=menuitem]', 'Low');
     await waitFor('the draft reasoning effort to update', () => centerOf(reasoningPicker, 'Low'));
     await searchModels('.htp-composer', 'scripted', { choose: true });
+
     if (await centerOf(reasoningPicker)) {
         throw new Error('The scripted model should not show a reasoning effort picker.');
     }
+
     console.log('✓ the reasoning picker shows the selected model’s supported levels');
 
     const invalidRouter = await searchModels('.htp-composer', 'Invalid Startup Router');
+
     if (invalidRouter.rows.length > 0) {
         throw new Error(`Invalid routers must not be selectable: ${JSON.stringify(invalidRouter.rows)}`);
     }
+
     await closeMenu();
 
     await click('.htp-composer .cyber-dropdown__trigger', 'Agent');
     const modes = await waitFor('the modes of the agent picker', async () => {
         const rows = await menuRows();
+
         return rows.length > 0 ? rows : null;
     });
+
     await shot('start-02-modes');
     await closeMenu();
+
     if (!['Agent', 'Ask', 'Plan'].every((mode) => modes.includes(mode))) {
         throw new Error(`The modes are not offered without a project: ${JSON.stringify(modes)}`);
     }
+
     console.log('✓ without a project the prompt box offers the modes');
 
     // Closing the last folder should load quick-chat data instead of requesting the closed workspace again.
@@ -551,17 +626,21 @@ try {
         headers: { Authorization: `Bearer ${connection.token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: closeFixture }),
     });
+
     if (!open.ok) {
         throw new Error(`Could not open the workspace fixture (HTTP ${open.status}).`);
     }
+
     const trust = await fetch(`${connection.serverUrl}/htp/workspaces/trust`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${connection.token}` },
         body: JSON.stringify({ path: closeFixture, trusted: true }),
     });
+
     if (!trust.ok) {
         throw new Error(`Could not trust the workspace fixture (HTTP ${trust.status}).`);
     }
+
     await waitFor('the open workspace', () => centerOf('.htp-group [title="Workspace actions"]'));
     await click('.htp-composer .cyber-dropdown__trigger', 'No workspace');
     await click('.htp-menu--floating [role=menuitem]', 'close-fixture');
@@ -569,6 +648,7 @@ try {
         ['/htp/models', '/htp/customizations'].every((route) =>
             workspaceLoads.some((load) => load.route === route && load.workspace === workspace && load.status === 200),
         );
+
     await waitFor('workspace models and customizations', () => hasLoaded(closeFixture));
     workspaceLoads.length = 0;
     await click('.htp-group [title="Workspace actions"]');
@@ -578,9 +658,11 @@ try {
     );
     await waitFor('quick-chat models and customizations after close', () => hasLoaded(null));
     const rejectedLoads = workspaceLoads.filter((load) => load.workspace === closeFixture && load.status === 404);
+
     if (rejectedLoads.length > 0) {
         throw new Error(`Closing the workspace sent stale requests: ${JSON.stringify(rejectedLoads)}`);
     }
+
     await command('Network.disable');
     console.log('✓ closing the last workspace reloads quick-chat models and customizations without stale requests');
 
@@ -601,6 +683,7 @@ try {
     );
     await bootstrapGate.wait('the workspace list refresh to be held while the picker updates');
     await bootstrapGate.release();
+
     const workspaceCustomizations = async () => {
         const response = await fetch(
             `${connection.serverUrl}/htp/customizations?workspace=${encodeURIComponent(closeFixture)}`,
@@ -608,8 +691,10 @@ try {
                 headers: { Authorization: `Bearer ${connection.token}` },
             },
         );
+
         return response.json();
     };
+
     await waitFor('the workspace MCP server to be connecting', async () =>
         (await workspaceCustomizations()).mcpServers?.some(
             (server) => server.name === 'slowWorkspace' && server.status === 'connecting',
@@ -639,17 +724,22 @@ try {
     await waitFor('the first prompt to appear while the event stream is still connecting', () =>
         centerOf('.htp-transcript .htp-msg--user .htp-msg__bubble', 'hello without a project'),
     );
+
     if (await evaluate("Boolean(document.querySelector('.htp-transcript__state'))")) {
         throw new Error('The opening spinner stayed visible after the initial snapshot loaded');
     }
+
     if (messagePosts.length !== 0) {
         throw new Error('The opening prompt was sent before the chat stream connected');
     }
+
     await streamGate.release();
     await waitFor('the reply', async () => (await text()).includes('you said: hello without a project'));
+
     if (messagePosts.length !== 1) {
         throw new Error(`Expected exactly one send for the opening prompt, got ${messagePosts.length}`);
     }
+
     await command('Network.disable');
     console.log('✓ the first prompt appears while connecting, sends once, and gets a reply');
 
@@ -673,11 +763,13 @@ try {
     const questions = await evaluate(
         "[...document.querySelectorAll('.htp-transcript .htp-msg--user .htp-msg__bubble')].map((bubble) => bubble.innerText.trim())",
     );
+
     if (questions.join('\n') !== `hello without a project\n${liveQuestion}`) {
         throw new Error(
             `The user questions should appear once each while the model is streaming: ${JSON.stringify(questions)}`,
         );
     }
+
     const liveTimesVisible = await evaluate(`(() => {
         const transcript = document.querySelector('.htp-transcript');
         const question = [...transcript.querySelectorAll('.htp-msg--user')].at(-1);
@@ -688,10 +780,13 @@ try {
             return time?.checkVisibility() && time.textContent.trim() && Number.isFinite(Date.parse(time.dateTime));
         });
     })()`);
+
     if (!liveTimesVisible) {
         throw new Error('Expected visible timestamps on the latest question and streaming reply');
     }
+
     console.log('✓ both questions stay visible exactly once while the second reply streams');
+
     const submitDuringRun = async (prompt, modifiers = 0) => {
         await evaluate("document.querySelector('.htp-composer__input').focus()");
         await type(prompt);
@@ -701,6 +796,7 @@ try {
         );
         await press('Enter', 'Enter', 13, modifiers);
     };
+
     await submitDuringRun('Desktop queued follow-up');
     await waitFor('Enter to show a queued follow-up', () => centerOf('.htp-queued__item', 'Desktop queued follow-up'));
     await submitDuringRun('Desktop steering direction', primaryModifier);
@@ -710,16 +806,20 @@ try {
     await waitFor('the queued follow-up to run after steering', async () =>
         (await text()).includes('you said: desktop queued follow-up'),
     );
+
     if ((await text()).includes('done working slowly')) {
         throw new Error('The original turn ran to completion after steering.');
     }
+
     await waitFor('the steered turn to finish', () => centerOf('.htp-composer .htp-send', 'Send'));
     const delivered = await evaluate(
         "[...document.querySelectorAll('.htp-transcript .htp-msg--user .htp-msg__bubble')].map((bubble) => bubble.innerText.trim()).filter((message) => message.startsWith('Desktop '))",
     );
+
     if (delivered.join('\n') !== 'Desktop steering direction\nDesktop queued follow-up') {
         throw new Error(`Expected each message once in delivery order: ${JSON.stringify(delivered)}`);
     }
+
     console.log('✓ steering interrupts the active turn and preserves the queued follow-up');
 
     const stoppedPrompt = 'Stop the original run [mock:slow]';
@@ -738,12 +838,15 @@ try {
     await click('.htp-composer button', 'Stop');
     await waitFor('the queued message to reach the transcript', () => centerOf('.htp-msg--user', queuedPrompt));
     await waitFor('the follow-up to be running', () => centerOf('.htp-composer button', 'Stop'));
+
     if (await centerOf('.htp-queued__item', queuedPrompt)) {
         throw new Error('Delivered follow-up is still shown in the queue after stopping the preceding run');
     }
+
     if (!(await centerOf('.htp-queued__item', nextPrompt))) {
         throw new Error('The next follow-up left the queue before it was delivered');
     }
+
     await click('.htp-composer button', 'Stop');
     await waitFor('the second follow-up to answer', async () =>
         (await text()).includes('you said: keep this queued until the next turn'),
@@ -754,9 +857,11 @@ try {
 
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type('/');
+
     for (const command of ['/compact', '/recap', '/copy', '/export']) {
         await waitFor(command + ' in the command menu', () => centerOf('.htp-slash__label', command));
     }
+
     await type('copy');
     await press('Enter', 'Enter', 13);
     await waitFor('copy confirmation', () => centerOf('.htp-toasts', 'Copied to clipboard'));
@@ -776,10 +881,12 @@ try {
             headers: { Authorization: `Bearer ${connection.token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({ conversationTracing: enabled }),
         });
+
         if (!response.ok) {
             throw new Error(`Could not update conversation tracing (HTTP ${response.status}).`);
         }
     };
+
     await setTracing(true);
     const multiline = 'First JSON Lines fixture line\nSecond JSON Lines fixture line';
     await click('.htp-composer__input');
@@ -806,18 +913,22 @@ try {
         .map((line) => JSON.parse(line));
     const firstUser = records.find(({ role }) => role === 'user');
     const lastUser = records.findLast(({ role }) => role === 'user');
+
     if (firstUser?.content !== 'hello without a project' || lastUser?.content !== multiline) {
         throw new Error('The JSON Lines export must preserve message order and embedded newlines.');
     }
+
     if (records[0].role !== 'system' || !records[0].content.includes('## Working on a task')) {
         throw new Error('The JSON Lines export must start with the recorded system prompt.');
     }
+
     if (
         !records.some(({ role }) => role === 'assistant') ||
         !records.every(({ createdAt }) => Number.isFinite(Date.parse(createdAt)))
     ) {
         throw new Error('Expected JSON Lines transcript records with assistant messages and timestamps.');
     }
+
     await press('a', 'KeyA', 65, primaryModifier);
     await press('Backspace', 'Backspace', 8);
     await setTracing(false);
@@ -848,14 +959,17 @@ try {
     await waitFor('router-controlled effort before the first routed request', () =>
         centerOf('.htp-composer span.htp-chip', 'Reasoning · By router'),
     );
+
     if (await centerOf(reasoningPicker)) {
         throw new Error('Router-controlled reasoning must not be editable.');
     }
+
     const routedPrompt = 'confirm the startup routing fixture';
     const routedReplyHasBadge = () =>
         evaluate(`Array.from(document.querySelectorAll('.htp-msg--assistant')).some((reply) =>
         reply.innerText.toLowerCase().includes(${JSON.stringify(`you said: ${routedPrompt}`)}) &&
         reply.querySelector('.htp-msg__meta')?.innerText.includes('Startup Routing Fixture · scripted-route · mock/scripted · Reasoning: Default'))`);
+
     await click('.htp-composer__input');
     await type(routedPrompt);
     await press('Enter', 'Enter', 13);
@@ -868,9 +982,11 @@ try {
     await waitFor('a concrete model to restore the editable reasoning picker', () =>
         centerOf(reasoningPicker, 'Default'),
     );
+
     if (!(await routedReplyHasBadge())) {
         throw new Error('A manual model change erased the earlier routed response badge.');
     }
+
     await searchModels('.htp-composer', 'scripted', { choose: true });
     console.log(
         '✓ a chat router resolves, displays its historical decision and restores ordinary model controls on manual selection',
@@ -883,12 +999,14 @@ try {
     const { id: longThreadId } = (await sessionList.json()).find((session) => session.title === chatTitle);
     // Seed the isolated desktop profile so the next turn falls outside the renderer's former 100-message window.
     const store = new LibSQLStore({ id: 'long-history-fixture', url: `file:${join(runtime.dataDir, 'htp.db')}` });
+
     try {
         const memory = await store.getStore('memory');
         const thread = await memory.getThreadById({ threadId: longThreadId });
         await memory.saveMessages({
             messages: Array.from({ length: 100 }, (_, i) => {
                 const role = i % 2 === 0 ? 'user' : 'assistant';
+
                 return {
                     id: `long-history-${i}`,
                     threadId: longThreadId,
@@ -914,6 +1032,7 @@ try {
                 && questions.filter((question) => question === ${JSON.stringify(followUp)}).length === 1
                 && replies.filter((reply) => reply.includes(${JSON.stringify(`you said: ${followUp}`)})).length === 1;
         })()`);
+
     await evaluate("document.querySelector('.htp-composer__input').focus()");
     await type(followUp);
     await press('Enter', 'Enter', 13);
@@ -929,7 +1048,9 @@ try {
                 following: transcript.dataset.followingLatest,
             };
         })()`);
+
         facts.transcriptScroll = scroll;
+
         return scroll.content > scroll.height && Math.abs(scroll.top + scroll.height - scroll.content) <= 1;
     };
     const transcriptTop = () => evaluate("document.querySelector('.htp-transcript').scrollTop");
@@ -946,9 +1067,11 @@ try {
     const savedTimes = await evaluate(`['.htp-msg--user', '.htp-msg--assistant'].map((role) =>
         document.querySelector('.htp-transcript ' + role + ' time')?.dateTime
     )`);
+
     if (savedTimes.join() !== '2025-01-01T00:00:00.000Z,2025-01-01T00:00:01.000Z') {
         throw new Error(`Expected the original timestamps on stored messages: ${JSON.stringify(savedTimes)}`);
     }
+
     console.log('✓ live and stored messages show their creation timestamps');
 
     await evaluate("document.querySelector('.htp-composer__input').focus()");
@@ -959,12 +1082,15 @@ try {
             evaluate(`Array.from(document.querySelectorAll('.htp-transcript .htp-msg--assistant')).at(-1)
                 ?.textContent.toLowerCase().includes('still working, line ${line} of 60')`),
         );
+
     await waitForSlowLine('01');
     await scrollToTop();
     await waitForSlowLine('12');
+
     if ((await transcriptTop()) > 1) {
         throw new Error('Streaming moved the transcript while the reader was at the top.');
     }
+
     // Grow the content in the same browser task as the scroll, before its scroll event can fire.
     await evaluate(`(() => {
         const transcript = document.querySelector('.htp-transcript');
@@ -1000,9 +1126,11 @@ try {
     const formPicker = await searchModels('.htp-automations__form', 'scripted', { choose: true });
     facts.formPicker = formPicker;
     await shot('start-03-automation-model-picker');
+
     if (formPicker.rows.join() !== 'scripted') {
         throw new Error(`The new automation form offers no model without a project: ${JSON.stringify(formPicker)}`);
     }
+
     console.log('✓ the form of a new automation offers models without a project');
     await evaluate("document.querySelector('.htp-automations__form input').focus()");
     await type('Without a project');
@@ -1023,6 +1151,7 @@ try {
         'the reply of the automation',
         async () => {
             const body = await text();
+
             return body.includes('you said: hello from the automation') && !body.includes('agent is working');
         },
         30000,
@@ -1033,8 +1162,10 @@ try {
         response.writeHead(401, { 'Content-Type': 'text/plain' });
         response.end('Unauthorized');
     });
+
     await new Promise((resolve) => unauthorized.listen(0, '127.0.0.1', resolve));
     unauthorized.unref();
+
     try {
         await click('.htp-destination', 'Customizations');
         await click('.htp-sections [role=tab]', 'Model Routers');
@@ -1092,9 +1223,11 @@ try {
             })()`),
         );
         const hoverContrast = contrastRatio(styling.fill, styling.text);
+
         if (!styling.centered || !Number.isFinite(hoverContrast) || hoverContrast < 4.5) {
             throw new Error(`Unexpected MCP table styling: ${JSON.stringify(styling)}`);
         }
+
         console.log('✓ MCP table cells are centered and the hovered sign-in label has readable contrast');
         await click('.htp-view__body tr button', 'Stop');
         await waitFor('the stopped MCP server', () => centerOf('.htp-view__body tr', 'Stopped'));
@@ -1104,6 +1237,7 @@ try {
     } finally {
         unauthorized.close();
     }
+
     await click('.htp-view .cyber-dropdown__trigger', 'New');
     await click('.htp-menu--floating [role=menuitem]', 'Custom agent');
     await waitFor('the new custom agent name field', () => centerOf('.htp-dialog input'));
@@ -1138,6 +1272,7 @@ try {
             return null;
         })()`),
     );
+
     await evaluate(`(() => {
         window.__monacoMenuEvents = [];
         window.__monacoMenuAbort = new AbortController();
@@ -1149,9 +1284,11 @@ try {
         }
     })()`);
     await command('Input.dispatchMouseEvent', { ...menuPoint, type: 'mouseMoved' });
+
     for (const type of ['mousePressed', 'mouseReleased']) {
         await command('Input.dispatchMouseEvent', { ...menuPoint, type, button: 'right', clickCount: 1 });
     }
+
     const menuColors = await waitFor('the Monaco context menu', () =>
         evaluate(`(() => {
             const roots = [document, ...[...document.querySelectorAll('.shadow-root-host')].map((host) => host.shadowRoot)];
@@ -1180,15 +1317,20 @@ try {
                 }))).slice(0, 30),
             };
         })()`);
+
         console.error('Monaco context menu diagnostic:', JSON.stringify({ point: menuPoint, ...diagnostic }));
+
         throw error;
     });
+
     await evaluate('window.__monacoMenuAbort.abort()');
     const alpha = Number(menuColors.background.match(/[\d.]+/g)[3] ?? 1);
     const contrast = contrastRatio(menuColors.background, menuColors.text);
+
     if (alpha !== 1 || !Number.isFinite(contrast) || contrast < 4.5) {
         throw new Error(`Unexpected Monaco context menu colors: ${JSON.stringify(menuColors)}`);
     }
+
     await shot('editor-context-menu');
     await press('Escape', 'Escape', 27);
     console.log('✓ Monaco context menu has an opaque background and light text');
@@ -1198,9 +1340,11 @@ try {
     await press('End', 'End', 35, primaryModifier);
     await type(edit);
     await waitFor('the edited agent to be marked unsaved', () => centerOf('.htp-file__dirty'));
+
     if (readFileSync(agentFile, 'utf8') !== template) {
         throw new Error('The agent file changed before pressing the save shortcut.');
     }
+
     await press('s', 'KeyS', 83, primaryModifier);
     await waitFor(
         'the new agent edit to reach disk after the save shortcut',
@@ -1213,12 +1357,14 @@ try {
     await waitFor('Alt+Z to wrap the long editor line', async () => (await visibleLines()) > unwrapped);
     await press('z', 'KeyZ', 90, 1);
     await waitFor('Alt+Z to unwrap the long editor line', async () => (await visibleLines()) === unwrapped);
+
     if (
         readFileSync(agentFile, 'utf8') !== template + edit ||
         (await evaluate("!!document.querySelector('.htp-file__dirty')"))
     ) {
         throw new Error('Toggling word wrap changed the file on disk.');
     }
+
     console.log('✓ Alt+Z toggles editor word wrap without editing the file');
     await click('.htp-tabs > .htp-tab', 'Customizations');
     await click('.htp-sections [role=tab]', 'Agents');
@@ -1231,9 +1377,11 @@ try {
     const agentDescription = await evaluate(
         `document.querySelector('tr:has(${enabledAgent}) .htp-cell__detail')?.textContent`,
     );
+
     if (agentDescription !== 'Describe what this agent does and when to use it.') {
         throw new Error(`Unexpected agent description: ${agentDescription}`);
     }
+
     const agentCheckbox = `label:has(${enabledAgent}) .cyber-checkbox__box`;
     await evaluate(
         `document.querySelector('${agentCheckbox}').scrollIntoView({ block: 'nearest', inline: 'nearest' })`,
@@ -1340,6 +1488,7 @@ try {
                 })
             ).json()
         )[key];
+
     await setClassifier(configuredClassifier);
     await waitFor(
         'the selected classifier model to be saved',
@@ -1352,9 +1501,11 @@ try {
     );
     await setClassifier('');
     await waitFor('the classifier model setting to clear', async () => (await readClassifier()) === null);
+
     if ((await readClassifier('agentRouterClassifierModelId')) !== configuredClassifier) {
         throw new Error('Clearing the Model router classifier also changed the Agent Router classifier.');
     }
+
     await setClassifier('', agentRouterClassifier);
     await waitFor(
         'the Agent Router classifier to clear',
@@ -1362,9 +1513,11 @@ try {
     );
     console.log('✓ Settings saves and clears the Model and Agent Router classifiers independently');
     const keyStatus = await evaluate("window.htp.providerKeys({ type: 'status' })");
+
     if (typeof keyStatus.available !== 'boolean' || keyStatus.savedProviders.length !== 0) {
         throw new Error('Expected the isolated profile to report secure API key availability and no saved keys.');
     }
+
     if (keyStatus.available) {
         const providerPicker = 'select[aria-label="API key provider"]';
         await waitFor('the API key provider picker to offer OpenAI', () =>
@@ -1379,9 +1532,11 @@ try {
         await type('fixture-desktop-provider-key');
         await click('.htp-provider-keys button', 'Save key');
         await waitFor('the provider key to save', async () => (await text()).includes('saved securely'));
+
         if (readFileSync(join(runtime.dataDir, 'provider-keys.enc')).includes('fixture-desktop-provider-key')) {
             throw new Error('The provider key was stored as plaintext.');
         }
+
         await click('.htp-provider-keys button', 'Remove saved key');
         await waitFor('removing the saved key to restore the environment status', async () =>
             (await text()).includes('using environment or .env'),
@@ -1391,6 +1546,7 @@ try {
             (await text()).includes('unlock or enable your system keyring'),
         );
     }
+
     console.log('✓ Models settings report secure API key availability for the desktop profile');
     await click(settingsTabs, 'Telegram');
     await waitFor('the unsaved Telegram draft after switching Settings tabs', () =>
@@ -1426,11 +1582,13 @@ try {
         await evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: 'center' })`);
         await click(selector);
         await press('a', 'KeyA', 65, primaryModifier);
+
         if (value) {
             await type(value);
         } else {
             await press('Backspace', 'Backspace', 8);
         }
+
         await press('Enter', 'Enter', 13);
     };
     const persistedSettings = async () =>
@@ -1439,6 +1597,7 @@ try {
                 headers: { Authorization: `Bearer ${connection.token}` },
             })
         ).json();
+
     await enterSetting(fallbackInput, '16000');
     await waitFor(
         'the new fallback context to be saved',
@@ -1455,6 +1614,7 @@ try {
         select.value = ${JSON.stringify(mode)};
         select.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
+
     await chooseWorkingContext('custom');
     await waitFor('the custom context budget to appear', () =>
         evaluate(`Boolean(document.querySelector('input[aria-label="Working context budget"]'))`),
@@ -1510,6 +1670,7 @@ try {
         );
         await click(promptActions, label);
     };
+
     await evaluate(`document.querySelector(${JSON.stringify(promptInput)}).scrollIntoView({ block: 'center' })`);
     await click(promptInput);
     await press('a', 'KeyA', 65, primaryModifier);
@@ -1533,9 +1694,11 @@ try {
         headers: { Authorization: `Bearer ${connection.token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: closeFixture }),
     });
+
     if (!reopen.ok) {
         throw new Error(`Could not reopen the workspace fixture (HTTP ${reopen.status}).`);
     }
+
     await click(settingsTabs, 'Workspace & data');
     const tracing = 'input[aria-label="Conversation tracing"]';
     await waitFor('conversation tracing to start turned off', () =>
@@ -1554,6 +1717,7 @@ try {
         evaluate(`[...document.querySelectorAll('.htp-external-folders label select option')]
             .find((option) => option.textContent === 'close-fixture')?.value`),
     );
+
     await evaluate(`(() => {
         const picker = document.querySelector('.htp-external-folders label select');
         picker.value = ${JSON.stringify(workspaceChoice)};
@@ -1580,11 +1744,13 @@ try {
 
     await click('.htp-new-session', 'New session');
     await searchModels('.htp-composer', 'scripted', { choose: true });
+
     const submitPrompt = async (value) => {
         await evaluate("document.querySelector('.htp-composer__input').focus()");
         await type(value);
         await press('Enter', 'Enter', 13);
     };
+
     await submitPrompt('/goal Complete the fixture [mock:goal-continue]');
     await waitFor('the goal to complete after automatic continuation', () => centerOf('.htp-goal', 'Goal completed'));
     await submitPrompt('/goal');

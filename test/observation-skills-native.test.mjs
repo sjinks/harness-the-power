@@ -124,6 +124,7 @@ async function fixture(t, { observerText, buffered = false, threadId = 'projecti
             const text =
                 observerText ??
                 '<observations>\nDate: Jan 1, 2026\n* 🔴 (00:00) Release approval remains required.\n</observations>';
+
             return {
                 specificationVersion: 'v2',
                 provider: 'mock',
@@ -131,6 +132,7 @@ async function fixture(t, { observerText, buffered = false, threadId = 'projecti
                 supportedUrls: {},
                 async doGenerate({ prompt }) {
                     sampled.push({ modelId, prompt });
+
                     return {
                         content: [{ type: 'text', text: 'Approval remains outstanding.' }],
                         finishReason: 'stop',
@@ -140,6 +142,7 @@ async function fixture(t, { observerText, buffered = false, threadId = 'projecti
                 },
                 async doStream({ prompt }) {
                     sampled.push({ modelId, prompt });
+
                     return {
                         stream: new ReadableStream({
                             start(stream) {
@@ -183,6 +186,7 @@ async function fixture(t, { observerText, buffered = false, threadId = 'projecti
                                   before: input.messages.map((message) => [message.id, message.role]),
                                   after: result?.messages.map((message) => message.id),
                               });
+
                               return result;
                           },
                       },
@@ -191,6 +195,7 @@ async function fixture(t, { observerText, buffered = false, threadId = 'projecti
               },
           })
         : configured;
+
     await native.createThread({ threadId, resourceId: 'projection-resource' });
     t.after(async () => {
         try {
@@ -212,6 +217,7 @@ async function fixture(t, { observerText, buffered = false, threadId = 'projecti
                 },
             }),
         });
+
     return { memory, native, sampled, storage, gateway, select, projections };
 }
 
@@ -252,6 +258,7 @@ test('buffered native observation applies skill projection and preserves existin
             { mode: 'messages', cursor: 'check', partIndex: 0 },
             { memory: native, agent: { threadId, resourceId: 'projection-resource' } },
         );
+
     assert.ok(JSON.stringify(recalled).includes('VALIDATION_ERROR_CANARY'), JSON.stringify(recalled));
 });
 
@@ -326,18 +333,21 @@ test('a native cycle containing only a skill snapshot skips the external Observe
         suggestedResponse: 'Ask for approval',
         threadTitle: 'Approval review',
     };
+
     await native.updateThreadMetadata({
         threadId: 'projection-thread',
         resourceId: 'projection-resource',
         update: (thread) => setThreadOMMetadata(thread.metadata, continuation),
     });
     const engine = await native.omEngine;
+
     for (let cycle = 0; cycle < 2; cycle++) {
         await engine.observe({ threadId: 'projection-thread', resourceId: 'projection-resource', force: true });
         const saved = await native.getThreadById({ threadId: 'projection-thread' });
         const metadata = getThreadOMMetadata(saved.metadata);
         for (const [key, value] of Object.entries(continuation)) assert.equal(metadata[key], value, key);
     }
+
     await native.settled();
     assert.equal(sampled.length, 0, 'a snapshot-only cycle needs no external model call');
     const context = await native.getContext({ threadId: 'projection-thread', resourceId: 'projection-resource' });
@@ -355,6 +365,7 @@ test('ordinary observation can still replace continuation hints after the compat
         observerText:
             '<observations>\nDate: Jan 1, 2026\n* 🔴 New approval task.\n</observations>\n<current-task>Obtain the revised approval</current-task>\n<suggested-response>Ask about the revision</suggested-response>',
     });
+
     await native.updateThreadMetadata({
         threadId: 'projection-thread',
         resourceId: 'projection-resource',
@@ -395,6 +406,7 @@ test('automatic synchronous observation projects skill instructions before the f
             },
         ],
     });
+
     // A single large message exceeds the configured native blocking threshold.
     await agent.generate(`${task} ${'Approval review and audit evidence must remain available. '.repeat(600)}`, {
         memory: { thread: 'projection-thread', resource: 'projection-resource' },
@@ -402,10 +414,12 @@ test('automatic synchronous observation projects skill instructions before the f
     assert.equal(sampled[0].modelId, 'summary', 'the synchronous observation precedes worker inference');
     const summaries = sampled.filter((call) => call.modelId === 'summary');
     assert.ok(summaries.length > 0);
+
     for (const call of summaries) {
         assert.equal(JSON.stringify(call.prompt).includes(instruction), false);
         assert.ok(JSON.stringify(call.prompt).includes(task));
     }
+
     const worker = JSON.stringify(sampled.find((call) => call.modelId === 'main')?.prompt);
     assert.ok(worker.includes(instruction), 'native skill state remains available to the worker after observation');
     const store = await storage.getStore('memory');

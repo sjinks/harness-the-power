@@ -7,7 +7,9 @@ Keep composition roots focused on wiring rather than domain or transport logic.
 Use blank lines between logical blocks (preparation, validation, execution, and
 handling results), group related declarations, and explain invariants and
 non-obvious decisions rather than restating individual statements. Prettier
-preserves deliberate blank lines.
+preserves deliberate blank lines. ESLint enforces separation around multiline blocks, grouped imports,
+returns and class methods; adjacent declarations and overloads remain grouped. Run `npm run lint`
+to check these conventions.
 
 File length is a signal to examine responsibilities, not a target that justifies
 arbitrary splits. Preserve existing behavior and APIs during mechanical moves;

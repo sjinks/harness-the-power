@@ -10,11 +10,13 @@ function fixture() {
             session: () => ({
                 subscribe: async (options) => {
                     onEvent = options.onEvent;
+
                     return { unsubscribe: () => (closed = true) };
                 },
             }),
         }),
     };
+
     return { observer: observe(client, 'controller', 'thread'), emit: (event) => onEvent(event), closed: () => closed };
 }
 
@@ -47,6 +49,7 @@ test('observer reports timed-out event waits and rejects predicate errors', asyn
     const waiting = f.observer.waitFor(() => {
         throw failure;
     });
+
     await Promise.resolve();
     f.emit({ type: 'event' });
     await assert.rejects(waiting, failure);

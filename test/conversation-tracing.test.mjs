@@ -55,6 +55,7 @@ test('recorded context skips newer traces without inference and nested model cal
         { getStore: async () => store },
         identity,
     );
+
     assert.deepEqual(recorded, {
         capturedAt: '2026-01-01T00:00:00.000Z',
         messages: [{ role: 'user', content: 'main-inference' }],
@@ -70,6 +71,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
     t.after(async () => {
         await runtime?.shutdown();
         await rm(dataDir, { recursive: true, force: true });
+
         for (const [key, value] of Object.entries(previous)) {
             if (value === undefined) {
                 delete process.env[key];
@@ -83,6 +85,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
         if (new URL(typeof url === 'string' || url instanceof URL ? url : url.url).hostname === '127.0.0.1') {
             return originalFetch(url, init);
         }
+
         return Promise.resolve(globalThis.Response.json({ providers: {} }));
     });
     await mkdir(join(dataDir, 'agents'));
@@ -133,7 +136,9 @@ test('conversation tracing saves model inputs locally only while enabled', async
             headers: { Authorization: 'Bearer trace-fixture', 'Content-Type': 'application/json' },
             body: settings === undefined ? undefined : JSON.stringify(settings),
         });
+
         assert.equal(response.status, status);
+
         return response.json();
     };
     const send = async (content, modeId = 'agent:trace-fixture', target = workspace, deniedTool, disabledTool) => {
@@ -143,20 +148,26 @@ test('conversation tracing saves model inputs locally only while enabled', async
             workspacePath: target.path,
         });
         const session = await WorkspaceManager.resume(target, created.id);
+
         try {
             if (deniedTool) {
                 await session.permissions.setForTool({ toolName: deniedTool, policy: 'deny' });
             }
+
             const requestContext = disabledTool
                 ? new RequestContext([[DISABLED_REQUEST_TOOLS, [disabledTool]]])
                 : undefined;
+
             await session.sendMessage({ content, untilIdle: true, requestContext });
         } finally {
             await target.built.controller.deleteSession({ sessionId: created.id });
         }
+
         await runtime.mastra.observability.flush();
+
         return created.id;
     };
+
     assert.equal((await call('settings')).conversationTracing, false);
     const before = await send('Untraced before opt-in');
     const recordedPrompt = (threadId) =>
@@ -166,6 +177,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
             threadId,
             resourceId: workspace.resourceId,
         });
+
     assert.deepEqual((await storage.listTraces({ filters: { threadId: before } })).spans, []);
     assert.deepEqual(await recordedPrompt(before), []);
     assert.equal(await recordedContext(before), undefined);
@@ -174,6 +186,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
     const recorded = await send('Trace fixture user prompt [mock:inspect]');
     const traceSpans = async (threadId) => {
         const { spans } = await storage.listTraces({ filters: { threadId } });
+
         return (await Promise.all(spans.map(({ traceId }) => storage.getTrace({ traceId })))).flatMap(
             (trace) => trace.spans,
         );
@@ -240,11 +253,13 @@ test('conversation tracing saves model inputs locally only while enabled', async
     assert.ok(exported.every(({ role, createdAt }) => role === 'system' && Number.isFinite(Date.parse(createdAt))));
     assert.equal(exported.map(({ content }) => content).join('\n\n'), customPrompt);
     const resumed = await WorkspaceManager.resume(workspace, recorded);
+
     try {
         await resumed.sendMessage({ content: 'Later recorded user turn', untilIdle: true });
     } finally {
         await workspace.built.controller.deleteSession({ sessionId: recorded });
     }
+
     const latest = await recordedContext(recorded);
     assert.match(JSON.stringify(latest?.messages), /Later recorded user turn/);
     assert.ok(Date.parse(latest.capturedAt) >= Date.parse(context.capturedAt));
@@ -272,6 +287,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
         undefined,
         'ask_user',
     );
+
     for (const [label, threadId] of [
         ['tool-free mode', bare],
         ['disabled for this turn', disabled],
@@ -281,6 +297,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
         assert.ok(!captured.tools?.some((tool) => tool.name === 'ask_user'), label);
         assert.doesNotMatch(JSON.stringify(captured.messages), /Use `ask_user` for questions that need a reply/, label);
     }
+
     const fork = await send('Trace fixture with a fork [mock:fork-question-guidance]', 'build');
     const forkSpans = await traceSpans(fork);
     const forkedInference = forkSpans.find(
@@ -290,6 +307,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
                 (message) => message.role === 'user' && JSON.stringify(message.content).includes('[mock:prompt]'),
             ),
     );
+
     assert.ok(forkedInference, 'the fork must reach model inference');
     assert.doesNotMatch(
         JSON.stringify(forkedInference.input.filter((message) => message.role === 'system')),
@@ -314,6 +332,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
     assert.match(customPrompt, /Trace fixture custom instructions\./);
     assert.ok(customPrompt.includes('Co-Authored-By: Sahaayaka <172057367+sahaayaka[bot]@users.noreply.github.com>'));
     assert.ok(buildPrompt.includes(`Co-Authored-By: ${configuredCoAuthor}`));
+
     for (const prompt of [buildPrompt, customPrompt]) {
         assert.doesNotMatch(prompt, /^(?:Workspace|Date|Mode|Git branch):/m);
         assert.doesNotMatch(prompt, /\/goal/);
@@ -378,6 +397,7 @@ test('conversation tracing saves model inputs locally only while enabled', async
     const customDelegation = systemPrompt(
         await traceSpans(await send('Trace fixture with custom delegation', 'build')),
     );
+
     assert.match(customDelegation, /Delegate only independent investigations\./);
     assert.doesNotMatch(
         customDelegation,

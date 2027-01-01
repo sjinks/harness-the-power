@@ -33,6 +33,7 @@ function scriptedModel(decide) {
         supportedUrls: {},
         async doGenerate(options) {
             const content = await decide(options.prompt, options);
+
             return {
                 content,
                 finishReason: content.some((part) => part.type === 'tool-call') ? 'tool-calls' : 'stop',
@@ -42,6 +43,7 @@ function scriptedModel(decide) {
         },
         async doStream(options) {
             const response = await this.doGenerate(options);
+
             return {
                 stream: new ReadableStream({
                     start(controller) {
@@ -78,6 +80,7 @@ async function fixture(t) {
         resolveLanguageModel: () =>
             scriptedModel((prompt) => {
                 samples.push(prompt);
+
                 return [text(summary)];
             }),
     };
@@ -100,6 +103,7 @@ async function fixture(t) {
         await storage.close();
         await rm(directory, { recursive: true, force: true });
     });
+
     return { directory, storage, native, memory, samples, createMemory, message, cleanups };
 }
 
@@ -145,9 +149,11 @@ test('native recall recovers the latest exact requirement after observation, ref
             prompts.push(serialized);
             if (prompts.length === 1)
                 return [tool('recover', 'recall', { mode: 'messages', anchor: 'start', limit: 2, detail: 'high' })];
+
             if (prompts.length === 2) {
                 const values = [...serialized.matchAll(/REQUIRED_VALUE=(\d+)/g)];
                 assert.ok(values.length >= 2, 'recall delivers both the original request and its later correction');
+
                 return [
                     tool('implement', 'write_file', {
                         path: 'value.ts',
@@ -155,6 +161,7 @@ test('native recall recovers the latest exact requirement after observation, ref
                     }),
                 ];
             }
+
             return [text('Applied the corrected requirement; validation remains to be rerun.')];
         }),
     });
@@ -163,10 +170,12 @@ test('native recall recovers the latest exact requirement after observation, ref
     f.cleanups.push(async () => {
         const workflows = await f.storage.getStore('workflows');
         const deadline = performance.now() + 5_000;
+
         while (await workflows.getWorkflowRunById({ workflowName: 'agentic-loop', runId })) {
             assert.ok(performance.now() < deadline, 'native workflow cleanup must settle');
             await delay(10);
         }
+
         await mastra.shutdown();
         await workspace.destroy();
     });
@@ -175,6 +184,7 @@ test('native recall recovers the latest exact requirement after observation, ref
         memory: { thread: 'current', resource: 'workspace' },
         maxSteps: 5,
     });
+
     assert.equal(
         prompts[0].includes('REQUIRED_VALUE='),
         false,
@@ -210,12 +220,14 @@ test('native recall is thread-scoped, paginates current history, and refuses for
     assert.equal(first.hasNextPage, true);
     const second = await recall.execute({ mode: 'messages', page: 2, limit: 1, detail: 'high' }, context);
     assert.match(JSON.stringify(second), /CURRENT_SECOND/);
+
     for (const cursor of ['foreign', 'foreign-resource']) {
         await assert.rejects(
             recall.execute({ mode: 'messages', cursor, detail: 'high' }, context),
             /Could not resolve cursor message/,
         );
     }
+
     const threads = await recall.execute({ mode: 'threads' }, context);
     assert.equal(JSON.stringify(threads).includes('other'), false);
     await assert.rejects(recall.execute({ mode: 'messages' }, { memory: f.native, agent: {} }), /current thread/i);
@@ -251,6 +263,7 @@ test('production controller exposes recall in read-capable modes and honors cust
         resolveLanguageModel: () =>
             scriptedModel((_prompt, options) => {
                 sampled.push(options.tools.map((tool) => tool.name));
+
                 return [text('No history lookup is needed for this turn.')];
             }),
     };
@@ -294,6 +307,7 @@ test('production controller exposes recall in read-capable modes and honors cust
         agents: { worker: built.agent },
         agentControllers: { controller: built.controller },
     });
+
     f.cleanups.push(async () => {
         await built.controller.destroy();
         await mastra.shutdown();
@@ -305,6 +319,7 @@ test('production controller exposes recall in read-capable modes and honors cust
             built.modes.some((mode) => mode.id === agent.id),
             JSON.stringify(agent),
         );
+
     for (const [mode, expected] of [
         ['build', true],
         ['ask', true],
@@ -316,6 +331,7 @@ test('production controller exposes recall in read-capable modes and honors cust
         await session.sendMessage({ content: 'Answer without using tools.', untilIdle: true });
         assert.equal(sampled.at(-1).includes('recall'), expected, `recall availability in ${mode}`);
     }
+
     const denied = await built.controller.createSession({ resourceId: 'workspace', id: randomUUID() });
     denied.mode.set({ modeId: 'ask' });
     await denied.permissions.setForCategory({ category: 'read', policy: 'deny' });

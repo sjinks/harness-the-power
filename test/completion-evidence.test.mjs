@@ -51,6 +51,7 @@ const message = (result, overrides = {}) => ({
     },
     ...overrides,
 });
+
 function fixture(refs, messages = [], options = {}) {
     const checkpoint = {
         goalKey: 'goal-key',
@@ -65,19 +66,23 @@ function fixture(refs, messages = [], options = {}) {
         getStore: async (type) => {
             assert.equal(type, 'memory');
             if (options.unavailable) throw new Error('Unavailable');
+
             return {
                 listMessagesById: async ({ messageIds }) => {
                     calls.push(messageIds);
+
                     return { messages: messages.filter((item) => messageIds.includes(item.id)) };
                 },
                 listMessages: async (args) => {
                     calls.push(args);
+
                     return { messages, hasMore: options.hasMore ?? false };
                 },
             };
         },
     };
     const resolver = new CompletionEvidence(storage, { read: async () => checkpoint });
+
     return { resolver, checkpoint, calls };
 }
 
@@ -95,6 +100,7 @@ test('matches recorded provenance but does not certify unrelated passing checks 
         assert.equal(summary.references[0].integrity, 'matched');
         assert.equal(summary.references[0].classification, classification);
     }
+
     const result = 'failed';
     const record = message(result);
     record.content.parts[0].toolInvocation.isError = true;
@@ -110,6 +116,7 @@ test('rejects missing, altered, cross-thread, wrong-name, and ambiguous recorded
     duplicate.content.parts.push(duplicate.content.parts[0]);
     const wrongName = message(result);
     wrongName.content.parts[0].toolInvocation.toolName = 'different_tool';
+
     for (const [messages, integrity] of [
         [[], 'missing'],
         [[message({ exitCode: 1 })], 'mismatched'],
@@ -136,6 +143,7 @@ test('uses scoped live results before archival versions and rejects stale-goal a
     assert.equal(summary.references[0].location, 'live');
     assert.equal(summary.references[0].laterMutationAttempt, true);
     assert.deepEqual(f.calls, []);
+
     for (const patch of [{ threadId: 'foreign' }, { goalKey: 'old-goal' }]) {
         assert.equal((await f.resolver.summary(THREAD, { ...live, ...patch })).references[0].integrity, 'mismatched');
     }
@@ -185,6 +193,7 @@ test('bounds summaries, preserves planning claims, and discards a superseded goa
         { getStore: async () => undefined },
         { read: async () => ({ ...f.checkpoint, goalKey: reads++ ? 'new-goal' : 'goal-key' }) },
     );
+
     assert.equal((await resolver.summary(THREAD)).state, 'superseded');
 });
 
@@ -240,6 +249,7 @@ for (const scenario of ['text-only goal', 'live verification', 'failed verificat
                         ],
                         'tool-calls',
                     );
+
                 return answer([{ type: 'text', text: 'Requested work is complete.' }]);
             },
         });
@@ -262,6 +272,7 @@ for (const scenario of ['text-only goal', 'live verification', 'failed verificat
                     recovery && judges.length === 1 ? 'reported_failure' : 'exited_zero',
                 );
             } else assert.deepEqual(snapshot.references, []);
+
             return answer([
                 {
                     type: 'text',
@@ -279,6 +290,7 @@ for (const scenario of ['text-only goal', 'live verification', 'failed verificat
             doGenerate: judgeAnswer,
             doStream: async (args) => {
                 const result = await judgeAnswer(args);
+
                 return {
                     stream: new ReadableStream({
                         start(controller) {
@@ -318,10 +330,12 @@ for (const scenario of ['text-only goal', 'live verification', 'failed verificat
         t.after(async () => {
             const workflows = await storage.getStore('workflows');
             const deadline = performance.now() + 5_000;
+
             while (await workflows.getWorkflowRunById({ workflowName: 'agentic-loop', runId })) {
                 assert.ok(performance.now() < deadline, 'native workflow cleanup must settle');
                 await delay(10);
             }
+
             await mastra.shutdown();
             await storage.close();
         });

@@ -53,5 +53,6 @@ export function createBuiltinGateways({
         ...(chatGpt ? [chatGpt] : []),
         ...(mockModel ? [new ScriptedMockGateway()] : []),
     ];
+
     return { ollama, chatGpt, gateways };
 }

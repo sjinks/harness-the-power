@@ -15,6 +15,7 @@ test('shutdown runs session-end hooks, destroys hooks and disconnects MCP when j
     t.after(async () => {
         await runtime?.shutdown();
         await rm(directory, { recursive: true, force: true });
+
         for (const [key, value] of Object.entries(previous)) {
             if (value === undefined) {
                 delete process.env[key];
@@ -44,6 +45,7 @@ test('shutdown runs session-end hooks, destroys hooks and disconnects MCP when j
     const flush = t.mock.method(RunStatusJournal.prototype, 'flush', async () => {
         throw new Error('Pending stop write failed');
     });
+
     await manager.shutdown();
     assert.ok(effects.some(([type, error]) => type === 'warning' && /Pending stop write failed/.test(error)));
     assert.deepEqual(

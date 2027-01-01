@@ -69,6 +69,7 @@ async function run() {
     });
     const window = new BrowserWindow({ show: false, width: 1000, height: 900 });
     window.webContents.on('console-message', (event) => console.error(event.message));
+
     try {
         await server.listen();
         await window.loadURL(server.resolvedUrls.local[0]);
@@ -190,6 +191,7 @@ async function run() {
             await wait(() => !document.querySelector('form'));
             return { requests: window.fixture.requests, routerCount: window.fixture.app.state.modelRouters.length };
         })()`);
+
         assert.equal(result.routerCount, 1);
         assert.equal(result.requests.length, 4);
         assert.equal(result.requests[2].path, '/personal/.agents/model-routers/daily.model-router.yaml');

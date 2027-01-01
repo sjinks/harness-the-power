@@ -32,6 +32,7 @@ function modelFor(decide) {
         supportedUrls: {},
         async doGenerate(options) {
             const content = await decide(options.prompt);
+
             return {
                 content,
                 finishReason: content.some((part) => part.type === 'tool-call') ? 'tool-calls' : 'stop',
@@ -41,10 +42,12 @@ function modelFor(decide) {
         },
         async doStream(options) {
             const response = await model.doGenerate(options);
+
             return {
                 stream: new ReadableStream({
                     start(controller) {
                         controller.enqueue({ type: 'stream-start', warnings: [] });
+
                         for (const part of response.content) {
                             if (part.type === 'tool-call') {
                                 controller.enqueue({
@@ -65,6 +68,7 @@ function modelFor(decide) {
                                 controller.enqueue({ type: 'text-end', id: 'text' });
                             }
                         }
+
                         controller.enqueue({
                             type: 'finish',
                             finishReason: response.finishReason,
@@ -76,6 +80,7 @@ function modelFor(decide) {
             };
         },
     };
+
     return model;
 }
 
@@ -121,10 +126,12 @@ async function fixture(t, { decide, completion = false, maxSteps = 50 }) {
     t.after(async () => {
         const workflows = await storage.getStore('workflows');
         const deadline = Date.now() + 5_000;
+
         while (await workflows.getWorkflowRunById({ workflowName: 'agentic-loop', runId })) {
             assert.ok(Date.now() < deadline, 'native run cleanup must settle before storage closes');
             await delay(10);
         }
+
         await mastra.shutdown();
         await workspace.destroy?.();
         await storage.close();
@@ -136,6 +143,7 @@ async function fixture(t, { decide, completion = false, maxSteps = 50 }) {
         maxSteps: 20,
         requestContext: new RequestContext([['controller', { sessionId: 'efficiency-thread' }]]),
     };
+
     return { directory, storage, agent: mastra.getAgent('agent'), options, rawPrompts };
 }
 
@@ -153,9 +161,11 @@ test('native file rereads observe external edits and only duplicate in-context b
                     join(directory, 'sample.ts'),
                     `NEW_CONTENT_CANARY\n${'Fresh file content\n'.repeat(30)}`,
                 );
+
             return index < 3 ? [tool(`read-${index}`, 'view', { path: 'sample.ts' })] : [text('Read complete.')];
         },
     });
+
     await writeFile(join(f.directory, 'sample.ts'), `OLD_CONTENT_CANARY\n${'Old file content\n'.repeat(30)}`);
     await f.agent.generate('Read sample.ts three times.', f.options);
     const results = (prompt) =>
@@ -179,6 +189,7 @@ test('native file rereads observe external edits and only duplicate in-context b
         .flatMap((message) => message.content.parts ?? [])
         .filter((part) => part.type === 'tool-invocation' && part.toolInvocation.toolName === 'view')
         .map((part) => part.toolInvocation.result);
+
     assert.equal(saved.length, 3);
     assert.match(saved[0], /OLD_CONTENT_CANARY/);
     assert.match(saved[1], /NEW_CONTENT_CANARY/);
@@ -212,17 +223,20 @@ for (const transport of ['generate', 'stream']) {
                     if (index === 2 && JSON.stringify(prompt).includes('Completion review:'))
                         return [tool('edit', 'write_file', { path: 'result.txt', content: 'IMPLEMENTED_CANARY' })];
                     if (index === 3) return [tool('done', 'task_complete', { id: 'fix' })];
+
                     return [text('Implementation complete.')];
                 },
             });
             const response = await f.agent[transport]('Validate and implement the fix.', f.options);
             if (transport === 'stream') await response.consumeStream();
+
             if (!enabled) {
                 assert.equal(calls, 2);
                 assert.match(await response.text, /implementation remains undone/);
                 await assert.rejects(readFile(join(f.directory, 'result.txt'), 'utf8'), { code: 'ENOENT' });
                 continue;
             }
+
             assert.equal(await readFile(join(f.directory, 'result.txt'), 'utf8'), 'IMPLEMENTED_CANARY');
             assert.equal(await response.finishReason, 'stop');
             assert.equal(await response.tripwire, undefined, 'a successful review is not a terminal processor pause');
@@ -231,6 +245,7 @@ for (const transport of ['generate', 'stream']) {
             const tasks = await (
                 await f.storage.getStore('threadState')
             ).getState({ threadId: 'efficiency-thread', type: TASK_STATE_TYPE });
+
             assert.equal(tasks.find((task) => task.id === 'fix').status, 'completed');
         }
     });

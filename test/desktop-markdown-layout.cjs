@@ -121,6 +121,7 @@ async function run() {
             },
         ],
     });
+
     try {
         await server.listen();
         await window.loadURL(`${server.resolvedUrls.local[0]}__markdown_layout`);
@@ -153,12 +154,15 @@ async function run() {
                 };
             });
         })()`);
+
         assert.equal(results.length, 6);
+
         for (const result of results) {
             assert.equal(result.whiteSpace, 'normal', `${result.role}/${result.sample} ignores serializer newlines`);
             assert.equal(result.firstMargin, '0px');
             assert.equal(result.lastMargin, '0px');
             assert.ok(result.quoteLastMargins.every((margin) => margin === '0px'));
+
             if (result.sample === 'prose') {
                 assert.ok(result.quoteHeights[0] <= result.lineHeight + 1, 'one-line quote has no extra line boxes');
             } else if (result.sample === 'nested') {
@@ -173,6 +177,7 @@ async function run() {
                 assert.equal(result.breaks, 1, 'intentional hard break survives');
             }
         }
+
         for (const sample of ['prose', 'nested', 'code']) {
             const heights = results.filter((result) => result.sample === sample).map(({ height }) => height);
             // List-item margins can collapse through a block parent but not the assistant's flex parent.
@@ -182,6 +187,7 @@ async function run() {
                 `${sample} spacing is consistent for both roles: ${heights.join(', ')}`,
             );
         }
+
         console.log('PASS: prose and blockquotes are compact; code whitespace and hard breaks are preserved');
 
         const copies = await window.webContents.executeJavaScript(`(async () => {
@@ -197,6 +203,7 @@ async function run() {
             await Promise.resolve();
             return { indentedCopy, highlightedCopy: clipboard, label: highlighted.textContent };
         })()`);
+
         assert.deepEqual(copies, {
             indentedCopy: 'indented\ncode',
             highlightedCopy: '  # first\n    second & <tag>',
@@ -210,6 +217,7 @@ async function run() {
             await Promise.resolve();
             return button.textContent;
         })()`);
+
         assert.equal(failureLabel, 'Copy failed');
         console.log('PASS: Markdown code-block buttons copy the selected code and report clipboard failures');
 
@@ -289,6 +297,7 @@ async function run() {
             selection.removeAllRanges();
             return { formatted, selectedText, partial, row, cell, listItem, acrossBlocks, ordinary, editorCopy, editorText };
         })()`);
+
         assert.equal(selectionCopy.formatted.handled, true);
         assert.match(selectionCopy.formatted.html, /<strong>bold words<\/strong>/);
         assert.match(selectionCopy.formatted.html, /<a href="https:\/\/example\.test\//);
@@ -332,6 +341,7 @@ async function run() {
                     Math.abs(long.scrollTop + long.clientHeight - long.scrollHeight) <= 1,
             };
         })()`);
+
         assert.ok(taskLayout.shortFits, 'short subagent tasks fit without scrolling');
         assert.ok(taskLayout.longWraps, 'long subagent task lines wrap inside the panel');
         assert.ok(taskLayout.endReachable, 'the last line of a long subagent task is reachable by scrolling');
@@ -342,6 +352,7 @@ async function run() {
                 return { name: model?.textContent, visible: Boolean(model?.clientWidth && model.clientWidth >= model.scrollWidth) };
             });
         })()`);
+
         assert.deepEqual(subagentModels, [
             { name: 'chatgpt/gpt-6.2-sol', visible: true },
             { name: 'zai-coding-plan/glm-5.4', visible: true },
@@ -349,6 +360,7 @@ async function run() {
         const finalOutputs = await window.webContents.executeJavaScript(
             "[...document.querySelectorAll('.htp-subagent')].map((card) => card.querySelector('.htp-md')?.textContent.trim())",
         );
+
         assert.deepEqual(finalOutputs, [
             'Task complete.',
             'Task complete.',
@@ -362,6 +374,7 @@ async function run() {
                 spinning: Boolean(card.querySelector('.htp-spinner')),
             })
         )`);
+
         assert.deepEqual(toolCards, [
             { status: 'Awaiting batch', spinning: false },
             { status: 'Running', spinning: true },

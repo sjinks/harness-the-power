@@ -13,8 +13,10 @@ async function fixture(t) {
         sandbox: new LocalSandbox({ workingDirectory: directory }),
         tools: workspaceToolsConfig(),
     });
+
     t.after(() => rm(directory, { recursive: true, force: true }));
     const tools = await createWorkspaceTools(workspace);
+
     return { directory, workspace, tools };
 }
 
@@ -24,6 +26,7 @@ test('native view limits large textual reads and a focused range recovers omitte
         Array.from({ length: 900 }, (_, i) => `Line ${i}: unrelated repeated text for a very large source file.`).join(
             '\n',
         ) + '\nLAST_SOURCE_LINE';
+
     await writeFile(join(directory, 'source.txt'), source);
     const preview = await tools.view.execute({ path: 'source.txt' }, { workspace });
     assert.match(preview, /truncated/i);
@@ -35,18 +38,21 @@ test('native view limits large textual reads and a focused range recovers omitte
 
 test('native search reports truncation and narrower searches recover omitted matches', async (t) => {
     const { directory, workspace, tools } = await fixture(t);
+
     for (const file of ['first.txt', 'last.txt']) {
         await writeFile(
             join(directory, file),
             Array.from({ length: 300 }, (_, i) => `match ${file} ${i} ${'words '.repeat(10)}`).join('\n'),
         );
     }
+
     const preview = await tools.search_content.execute({ path: '.', pattern: 'match' }, { workspace });
     assert.match(preview, /truncated/i);
     const focused = await tools.search_content.execute(
         { path: 'last.txt', pattern: 'match last.txt 299' },
         { workspace },
     );
+
     assert.match(focused, /match last.txt 299/);
     assert.match(await tools.search_content.execute({ path: '.', pattern: 'not-present' }, { workspace }), /0 matches/);
 });

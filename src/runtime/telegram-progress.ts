@@ -20,13 +20,16 @@ export class TelegramProgress {
 
     public working(activity: string): void {
         this.#activity = activity;
+
         if (this.#timer) {
             return;
         }
+
         const timer = setInterval(() => {
             if (this.#updateQueued) {
                 return;
             }
+
             this.#updateQueued = true;
             this.#replies = this.#replies.then(async () => {
                 try {
@@ -41,6 +44,7 @@ export class TelegramProgress {
                 }
             });
         }, UPDATE_INTERVAL_MS);
+
         timer.unref();
         this.#timer = timer;
     }

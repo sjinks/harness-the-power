@@ -7,6 +7,7 @@ function hasVisibleOverlay(): boolean {
     const overlays = document.querySelectorAll(
         '[aria-modal="true"], dialog[open], .htp-menu--floating, .cyber-dropdown--open',
     );
+
     return [...overlays].some((element) => element.getClientRects().length > 0);
 }
 
@@ -33,8 +34,10 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
             if (next?.id !== id || next.revision < revision.current) {
                 return;
             }
+
             revision.current = next.revision;
             setState(next);
+
             if (!editing.current) {
                 setAddress(next.url);
             }
@@ -43,17 +46,21 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
     );
     const request = async (payload: BrowserRequest): Promise<void> => {
         setControlError(undefined);
+
         try {
             apply(await window.htp?.browser(payload));
         } catch (error) {
             setControlError(errorMessage(error));
         }
     };
+
     useEffect(() => {
         const bridge = window.htp;
+
         if (!bridge) {
             return undefined;
         }
+
         let cancelled = false;
         revision.current = -1;
         const unsubscribe = bridge.onBrowser((event) => {
@@ -66,6 +73,7 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
                 setExpanded(false);
             }
         });
+
         void bridge
             .browser({ id, type: 'open' })
             .then((initial) => {
@@ -79,6 +87,7 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
                     setControlError(errorMessage(error));
                 }
             });
+
         return () => {
             cancelled = true;
             unsubscribe();
@@ -87,15 +96,19 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
     }, [id, apply]);
     useEffect(() => {
         const bridge = window.htp;
+
         if (!bridge || !ready || !active) {
             return undefined;
         }
+
         let previous = '';
         const update = (): void => {
             const bounds = surface.current?.getBoundingClientRect();
+
             if (!bounds) {
                 return;
             }
+
             // Native child views sit above DOM overlays: hide the surface while an application menu/modal is open.
             const visible = Boolean(state.url) && !state.error && !hasVisibleOverlay();
             const payload: BrowserRequest = {
@@ -108,6 +121,7 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
                 visible,
             };
             const signature = JSON.stringify(payload);
+
             if (signature !== previous) {
                 previous = signature;
                 void bridge.browser(payload).catch((error: unknown) => setControlError(errorMessage(error)));
@@ -124,7 +138,9 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
             update();
             frame = requestAnimationFrame(follow);
         });
+
         update();
+
         return () => {
             cancelAnimationFrame(frame);
             observer.disconnect();
@@ -137,10 +153,12 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
         if (!active) {
             return undefined;
         }
+
         const keyboard = (event: KeyboardEvent): void => {
             if (event.defaultPrevented || hasVisibleOverlay()) {
                 return;
             }
+
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
                 event.preventDefault();
                 input.current?.focus();
@@ -149,11 +167,14 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
                 setExpanded(false);
             }
         };
+
         window.addEventListener('keydown', keyboard);
+
         return () => window.removeEventListener('keydown', keyboard);
     }, [active]);
     const error = controlError ?? state.error;
     let surfaceMessage: string | undefined;
+
     if (!window.htp) {
         surfaceMessage = 'The integrated browser requires the desktop application.';
     } else if (!ready) {
@@ -163,6 +184,7 @@ export function BrowserView({ id, active }: { readonly id: string; readonly acti
     } else if (state.error) {
         surfaceMessage = 'Correct the address or reload to retry.';
     }
+
     return (
         <section className={`htp-browser ${expanded ? 'htp-browser--expanded' : ''}`} aria-label="Integrated browser">
             <form

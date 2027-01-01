@@ -91,6 +91,7 @@ const compactionPatch = z
 
 const executionLimit = (key: keyof typeof EXECUTION_SETTING_RANGES) => {
     const { min, max } = EXECUTION_SETTING_RANGES[key];
+
     return z.number().int().min(min).max(max);
 };
 const executionPatch = z.object({
@@ -139,9 +140,11 @@ const externalFolderGrants = z.array(
 
 function canonicalFolder(path: string): string {
     const absolute = path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
+
     if (isAbsolute(absolute)) {
         try {
             const canonical = realpathSync.native(absolute);
+
             if (statSync(canonical).isDirectory()) {
                 return canonical;
             }
@@ -149,20 +152,25 @@ function canonicalFolder(path: string): string {
             // Report invalid and inaccessible paths together.
         }
     }
+
     throw new RouteError('Enter the absolute path of an existing folder.', 400);
 }
 
 function containsFolder(root: string, path: string): boolean {
     const child = relative(root, path);
+
     return !isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`);
 }
 
 function normalizeFolderGrants(value: unknown, existing: readonly ExternalFolderGrant[]): ExternalFolderGrant[] {
     const parsed = externalFolderGrants.safeParse(value);
+
     if (!parsed.success) {
         throw new RouteError('Invalid external folder grants.', 400);
     }
+
     const grants: ExternalFolderGrant[] = [];
+
     for (const grant of parsed.data) {
         const previous = existing.find(
             (item) =>
@@ -173,9 +181,11 @@ function normalizeFolderGrants(value: unknown, existing: readonly ExternalFolder
             path: canonicalFolder(grant.path),
             access: grant.access,
         };
+
         if (containsFolder(normalized.workspacePath, normalized.path)) {
             throw new RouteError('The workspace already contains that folder.', 400);
         }
+
         if (
             grants.some(
                 (item) =>
@@ -185,8 +195,10 @@ function normalizeFolderGrants(value: unknown, existing: readonly ExternalFolder
         ) {
             throw new RouteError('External folder grants for a workspace cannot overlap.', 400);
         }
+
         grants.push(normalized);
     }
+
     return grants;
 }
 
@@ -204,9 +216,11 @@ export class SettingsStore {
         this.#file = file;
         this.#temporaryDirectoryPath = temporaryDirectoryPath;
         const { approvedTemporaryDirectory, ...saved } = this.#read();
+
         if (typeof approvedTemporaryDirectory === 'string' && isAbsolute(approvedTemporaryDirectory)) {
             this.#approvedTemporaryDirectory = approvedTemporaryDirectory;
         }
+
         this.#value = this.#withTemporaryDirectoryStatus({
             ...DEFAULTS,
             ...saved,
@@ -285,8 +299,10 @@ export class SettingsStore {
         if (!existsSync(this.#file)) {
             return {};
         }
+
         try {
             const saved: unknown = JSON.parse(readFileSync(this.#file, 'utf8'));
+
             return typeof saved === 'object' && saved !== null && !Array.isArray(saved) ? saved : {};
         } catch {
             return {};
@@ -300,6 +316,7 @@ export class SettingsStore {
     public dockerSandboxFor(workspacePath: string | undefined) {
         const settings = this.#value.dockerSandboxes;
         const assignment = settings?.assignments.find((entry) => entry.workspacePath === workspacePath);
+
         return assignment && settings?.profiles.find(({ id }) => id === assignment.profileId);
     }
 
@@ -319,12 +336,14 @@ export class SettingsStore {
     #temporaryDirectory(requireApproval: boolean): string | undefined {
         try {
             const path = canonicalFolder(this.#temporaryDirectoryPath);
+
             if (dirname(path) !== path && (!requireApproval || path === this.#approvedTemporaryDirectory)) {
                 return path;
             }
         } catch {
             // Availability is reported separately from the saved preference.
         }
+
         return undefined;
     }
 
@@ -332,13 +351,16 @@ export class SettingsStore {
         if (!workspacePath) {
             return [];
         }
+
         const temp = this.#value.allowTemporaryDirectoryAccess ? this.#temporaryDirectory(true) : undefined;
         const grants = (this.#value.externalFolderGrants ?? []).filter(
             (grant) => grant.workspacePath === workspacePath && (!temp || !containsFolder(temp, grant.path)),
         );
+
         if (temp) {
             grants.push({ workspacePath, path: temp, access: 'write' });
         }
+
         return grants;
     }
 
@@ -349,12 +371,16 @@ export class SettingsStore {
         ) {
             throw new RouteError('Temporary directory access must be true or false.', 400);
         }
+
         let approvedTemporaryDirectory = this.#approvedTemporaryDirectory;
+
         if (patch.allowTemporaryDirectoryAccess === true) {
             approvedTemporaryDirectory = this.#temporaryDirectory(this.#value.allowTemporaryDirectoryAccess === true);
+
             if (!approvedTemporaryDirectory) {
                 throw new RouteError('The system temporary directory is unavailable or needs renewed approval.', 400);
             }
+
             if (approvedTemporaryDirectory !== expectedTemporaryDirectory) {
                 throw new RouteError(
                     'The system temporary directory has changed. Review its path before enabling access.',
@@ -364,65 +390,90 @@ export class SettingsStore {
         } else if (patch.allowTemporaryDirectoryAccess === false) {
             approvedTemporaryDirectory = undefined;
         }
+
         const terminal = terminalSettingsSchema.partial().safeParse(patch);
+
         if (!terminal.success) {
             throw new RouteError('Invalid terminal settings. Choose a shell executable and boolean options.', 400);
         }
+
         const classifier = classifierModelId.optional().safeParse(patch.classifierModelId);
         const titleModel = modelId.optional().safeParse(patch.titleModelId);
+
         if (!titleModel.success) {
             throw new RouteError('Choose a valid model ID for conversation titles.', 400);
         }
+
         if (!classifier.success) {
             throw new RouteError('Choose a supported decision model from the classifier settings.', 400);
         }
+
         if (!classifierModelId.optional().safeParse(patch.agentRouterClassifierModelId).success) {
             throw new RouteError('Choose a supported decision model from Agent router classification settings.', 400);
         }
+
         const execution = executionPatch.safeParse(patch);
+
         if (!execution.success) {
             throw new RouteError('Invalid execution limits. Enter whole numbers within the displayed ranges.', 400);
         }
+
         const validated = compactionPatch.safeParse(patch);
+
         if (!validated.success) {
             throw new RouteError(
                 'Invalid compaction settings. Enter a valid context window, percentage, and model ID.',
                 400,
             );
         }
+
         const codeMode = z.boolean().optional().safeParse(patch.codeMode);
+
         if (!codeMode.success) {
             throw new RouteError('Code Mode is switched on or off: give true or false.', 400);
         }
+
         if (patch.conversationTracing !== undefined && typeof patch.conversationTracing !== 'boolean') {
             throw new RouteError('Conversation tracing must be true or false.', 400);
         }
+
         if (!traceRetentionDays.optional().safeParse(patch.traceRetentionDays).success) {
             throw new RouteError(
                 `Trace retention must be a whole number from 1 to ${MAX_TRACE_RETENTION_DAYS} days.`,
                 400,
             );
         }
+
         const coAuthor = gitCoAuthor.optional().safeParse(patch.gitCoAuthor);
+
         if (!coAuthor.success) {
             throw new RouteError('Enter a co-author as Name <email> on one line, or leave the field blank.', 400);
         }
+
         const prompt = systemPrompt.optional().safeParse(patch.systemPrompt);
+
         if (!prompt.success) {
             throw new RouteError('The system prompt must be text or null.', 400);
         }
+
         const promptPreferences = promptOptions.safeParse(patch);
+
         if (!promptPreferences.success) {
             throw new RouteError('Invalid system prompt options.', 400);
         }
+
         const disabled = disabledCustomizations.optional().safeParse(patch.disabledCustomizations);
+
         if (!disabled.success) {
             throw new RouteError('Invalid disabled customizations', 400);
         }
+
         const sandboxes = dockerSandboxSettingsSchema.optional().safeParse(patch.dockerSandboxes);
+
         if (!sandboxes.success) {
             throw new RouteError(sandboxes.error.issues[0]?.message ?? 'Invalid Docker sandbox settings.', 400);
         }
+
         const next: StoredSettings = {
             ...this.#value,
             ...patch,
@@ -432,33 +483,41 @@ export class SettingsStore {
             ...promptPreferences.data,
             dockerSandboxes: sandboxes.data ?? this.#value.dockerSandboxes,
         };
+
         delete next.approvedTemporaryDirectory;
         delete next.temporaryDirectoryAvailable;
         delete next.temporaryDirectoryPath;
+
         if (coAuthor.data !== undefined) {
             next.gitCoAuthor = coAuthor.data;
         }
+
         if (titleModel.data !== undefined) {
             next.titleModelId = titleModel.data;
         }
+
         if (prompt.data !== undefined) {
             next.systemPrompt = prompt.data;
         }
+
         if (patch.externalFolderGrants !== undefined) {
             next.externalFolderGrants = normalizeFolderGrants(
                 patch.externalFolderGrants,
                 this.#value.externalFolderGrants ?? [],
             );
         }
+
         mkdirSync(dirname(this.#file), { recursive: true });
         const temporary = `${this.#file}.tmp`;
         writeFileSync(temporary, JSON.stringify({ ...next, approvedTemporaryDirectory }, null, 4), { mode: 0o600 });
         renameSync(temporary, this.#file);
         this.#approvedTemporaryDirectory = approvedTemporaryDirectory;
         this.#value = this.#withTemporaryDirectoryStatus(next);
+
         for (const listener of this.#listeners) {
             listener(this.#value);
         }
+
         return this.#value;
     }
 
@@ -473,6 +532,7 @@ export class SettingsStore {
 
     public onChange(listener: (settings: AppSettings) => void): () => void {
         this.#listeners.add(listener);
+
         return () => this.#listeners.delete(listener);
     }
 }

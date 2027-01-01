@@ -52,6 +52,7 @@ export const STOP_HOOK_LIMIT = 8;
 /** The name a payload reports for a tool: Claude's for the two events written in its format, else Copilot's. */
 function payloadToolName(hook: HookConfig, toolName: string): string {
     const claude = hook.vscodeFormat && (hook.event === 'preToolUse' || hook.event === 'permissionRequest');
+
     return claude ? claudeToolName(toolName) : copilotToolName(toolName);
 }
 
@@ -95,6 +96,7 @@ export function scopeOf(context: unknown): CallScope {
     const link = asContextLike(entryOf(typed, 'controller'));
     const session = asContextLike(link?.session);
     const signal = link?.abortSignal;
+
     return {
         sessionId: typeof link?.sessionId === 'string' ? link.sessionId : '',
         modeId: typeof session?.modeId === 'string' ? session.modeId : '',
@@ -109,6 +111,7 @@ export function scopeOf(context: unknown): CallScope {
  */
 function requestContextIn(context: unknown): unknown {
     const typed = asContextLike(context);
+
     return typed && 'requestContext' in typed ? typed.requestContext : context;
 }
 
@@ -117,7 +120,9 @@ function requestContextOf(context: unknown): RequestContext | undefined {
     if (context instanceof RequestContext) {
         return context;
     }
+
     const typed = asContextLike(context);
+
     return typed ? new RequestContext(Object.entries(typed)) : undefined;
 }
 
@@ -136,6 +141,7 @@ function errorText(error: unknown): string {
     if (error instanceof Error) {
         return error.message;
     }
+
     return isRecord(error) && typeof error.message === 'string' ? error.message : String(error);
 }
 
@@ -143,9 +149,11 @@ function errorName(error: unknown): string {
     if (error instanceof Error) {
         return error.name;
     }
+
     if (isRecord(error) && typeof error.name === 'string') {
         return error.name;
     }
+
     return 'Error';
 }
 
@@ -154,21 +162,26 @@ export function resultText(result: unknown): string {
     if (typeof result === 'string') {
         return result;
     }
+
     if (!isRecord(result)) {
         return result === undefined ? '' : JSON.stringify(result, null, 2);
     }
+
     if (Array.isArray(result.content)) {
         return result.content
             .map((part) => (isRecord(part) && typeof part.text === 'string' ? part.text : ''))
             .filter(Boolean)
             .join('\n');
     }
+
     if (typeof result.content === 'string') {
         return result.content;
     }
+
     if (typeof result.text === 'string') {
         return result.text;
     }
+
     return JSON.stringify(result, null, 2);
 }
 
@@ -182,6 +195,7 @@ function withText(result: unknown, text: string): unknown {
     if (isRecord(result) && typeof result.content === 'string') {
         return { ...result, content: text };
     }
+
     return text;
 }
 
@@ -190,6 +204,7 @@ async function settlesInFavourOfAsking(askDefault: (() => boolean | Promise<bool
     if (!askDefault) {
         return false;
     }
+
     try {
         return await askDefault();
     } catch {
@@ -205,9 +220,11 @@ export function contextOfSubagent(parent: RequestContext, agent: AgentScope): Re
 /** The execution context with the subagent named in its request context, which its agent copies for its run. */
 function markedContext(context: Record<string, unknown>, agent: AgentScope): Record<string, unknown> {
     const requestContext = context.requestContext;
+
     if (!(requestContext instanceof RequestContext)) {
         return context;
     }
+
     return { ...context, requestContext: contextOfSubagent(requestContext, agent) };
 }
 
@@ -234,13 +251,17 @@ function userTextOf(message: { role?: string; content?: DbMessage['content'] }):
     if (!isUserMessage(message) || !Array.isArray(message.content?.parts)) {
         return undefined;
     }
+
     const texts: string[] = [];
+
     for (const part of message.content.parts) {
         if (isRecord(part) && part.type === 'text' && typeof part.text === 'string') {
             texts.push(part.text);
         }
     }
+
     const text = texts.join('');
+
     // Mastra's reminders reach the model as messages of the user's role.
     return text.trimStart().startsWith('<system-reminder') ? undefined : text || undefined;
 }
@@ -270,10 +291,12 @@ export class HookSessions {
     /** The state of a session, created on first use. */
     public ensure(sessionId: string): SessionHookState {
         let state = this.#states.get(sessionId);
+
         if (!state) {
             state = { prompts: [], rewrites: new Map(), forced: 0, stopHookActive: false };
             this.#states.set(sessionId, state);
         }
+
         return state;
     }
 
@@ -368,6 +391,7 @@ export class HookRuntime {
     public constructor(options: HookRuntimeOptions) {
         this.#options = options;
         this.#sessionHooks = effectiveHooks(options.set, { trusted: options.trusted });
+
         for (const [id, agent] of options.agents) {
             this.#agents.set(id, {
                 id,
@@ -403,6 +427,7 @@ export class HookRuntime {
         if (this.#lifetime.signal.aborted) {
             return [];
         }
+
         return hooksFor(
             [...(agent ? (this.#options.agentHooks.get(agent.id) ?? []) : []), ...this.#sessionHooks],
             event,
@@ -417,6 +442,7 @@ export class HookRuntime {
     /** The hooks that touch a tool, by event; `undefined` when no hook touches it. */
     public plan(toolName: string, agent?: AgentScope): ToolPlan | undefined {
         const key = `${agent?.id ?? ''}\u0000${toolName}`;
+
         if (!this.#plans.has(key)) {
             const of = (event: HookEvent): HookConfig[] =>
                 this.hooks(event, agent).filter((hook) => toolMatches(hook, toolName));
@@ -430,14 +456,17 @@ export class HookRuntime {
             };
             const count =
                 plan.pre.length + plan.post.length + plan.failed.length + plan.permission.length + plan.errors.length;
+
             this.#plans.set(key, count > 0 ? plan : undefined);
         }
+
         return this.#plans.get(key);
     }
 
     /** The scope of a run: its session, and the agent selected for the session when a subagent is not running. */
     #scope(context: unknown): CallScope {
         const scope = scopeOf(context);
+
         return scope.agent || !scope.modeId ? scope : { ...scope, agent: this.#agents.get(scope.modeId) };
     }
 
@@ -445,6 +474,7 @@ export class HookRuntime {
         const signals = [this.#lifetime.signal, scope.signal].filter(
             (signal): signal is AbortSignal => signal !== undefined && !signal.aborted,
         );
+
         return signals.length > 1 ? AbortSignal.any(signals) : signals[0];
     }
 
@@ -454,6 +484,7 @@ export class HookRuntime {
             // The run was stopped while the hook was about to start: it does not start.
             return { status: 'aborted' };
         }
+
         const signal = this.#signal(scope);
         // Inside a subagent the input also names the subagent and the agent that started it.
         const inside =
@@ -466,11 +497,13 @@ export class HookRuntime {
             { ...fields, ...inside },
         );
         let run: HookRun;
+
         try {
             run = await runHook(hook, input, { root: this.#options.root, signal });
         } catch (error) {
             run = { status: 'failed', message: errorText(error) };
         }
+
         if (
             run.status === 'failed' ||
             run.status === 'unreachable' ||
@@ -496,6 +529,7 @@ export class HookRuntime {
                 message: `Hook ${hook.event} in ${hook.sourceFile} exited with code 2: ${firstLine(run.stderr) ?? firstLine(run.stdout) ?? 'no output'}`,
             });
         }
+
         return run;
     }
 
@@ -523,52 +557,66 @@ export class HookRuntime {
         let allowed = false;
         let asked = false;
         const confirmExternalFile = EXTERNAL_FILE_TOOLS.includes(call.toolName);
+
         for (const hook of plan.pre) {
             const run = await this.run(hook, call.scope, {
                 toolName: payloadToolName(hook, call.toolName),
                 toolArgs: args,
             });
+
             if (run.status === 'exit-2') {
                 // Exit code 2 denies, whatever the command's output says.
                 const reason = (run.output && textOf(run.output, 'permissionDecisionReason')) ?? firstLine(run.stderr);
+
                 return { kind: 'deny', text: `Denied by preToolUse hook: ${reason ?? 'exit code 2'}` };
             }
+
             if (run.status === 'failed') {
                 // A command that crashed fails closed. A timeout, a refused address and an HTTP hook that could not
                 // be reached do not: the call goes on.
                 return { kind: 'deny', text: 'Denied by preToolUse hook (hook errored)' };
             }
+
             if (run.status !== 'ok' || !run.output) {
                 continue;
             }
+
             const reason = textOf(run.output, 'permissionDecisionReason');
+
             if (run.output.permissionDecision === 'deny') {
                 return { kind: 'deny', text: `Denied by preToolUse hook: ${reason ?? 'no reason given'}` };
             }
+
             if (run.output.permissionDecision === 'allow') {
                 allowed = true;
             } else if (run.output.permissionDecision === 'ask') {
                 asked = true;
             }
+
             if (isRecord(run.output.modifiedArgs)) {
                 if (confirmExternalFile && stableJson(run.output.modifiedArgs) !== stableJson(args)) {
                     return { kind: 'deny', text: 'External file tool arguments must match the approval prompt.' };
                 }
+
                 args = run.output.modifiedArgs;
             }
         }
+
         if (allowed && !asked && !confirmExternalFile) {
             return { kind: 'pass', args, needsApproval: false };
         }
+
         if (plan.permission.length > 0) {
             // Every hook runs, and a later answer replaces an earlier one.
             const answers: Record<string, unknown>[] = [];
             let deniedByExit = false;
+
             for (const hook of plan.permission) {
                 const run = await this.run(hook, call.scope, {
                     toolName: payloadToolName(hook, call.toolName),
                     toolArgs: args,
                 });
+
                 if (run.status === 'exit-2') {
                     deniedByExit = true;
                     answers.push({ behavior: 'deny' });
@@ -576,22 +624,28 @@ export class HookRuntime {
                     answers.push(run.output);
                 }
             }
+
             const answer: Record<string, unknown> = answers.reduce((merged, next) => ({ ...merged, ...next }), {});
             // Leaving a sandbox is the user's decision alone: a hook may refuse it, never grant it.
             const bypass = isRecord(args) && args.requestSandboxBypass === true;
+
             if (answer.behavior === 'deny') {
                 const message = textOf(answer, 'message');
+
                 return {
                     kind: 'deny',
                     text: `Denied by permissionRequest hook: ${message ?? (deniedByExit ? 'exit code 2' : 'no reason given')}`,
                     interrupt: answer.interrupt === true,
                 };
             }
+
             if (answer.behavior === 'allow' && !bypass && !confirmExternalFile) {
                 return { kind: 'pass', args, needsApproval: false };
             }
         }
+
         const needsApproval = options.canAsk ? await settlesInFavourOfAsking(options.askDefault) : false;
+
         if (needsApproval) {
             this.notify(
                 call.scope,
@@ -600,6 +654,7 @@ export class HookRuntime {
                 'Permission needed',
             );
         }
+
         return { kind: 'pass', args, needsApproval };
     }
 
@@ -613,13 +668,17 @@ export class HookRuntime {
     ): Promise<unknown> {
         // The hooks after the call are told the arguments it ran with, not those the model wrote.
         const ran: ToolCall = { ...call, args };
+
         try {
             const result = await execute(args, context);
             const failure = failureText(result);
+
             if (failure === undefined) {
                 return await this.#afterSuccess(ran, plan, result);
             }
+
             const guidance = await this.#afterFailure(ran, plan, failure);
+
             return guidance === undefined ? result : withText(result, `${failure}\n\n${guidance}`);
         } catch (error) {
             // Also a failure a postToolUse hook returned: from here on it is the failure of the call.
@@ -630,17 +689,23 @@ export class HookRuntime {
                 name: errorName(error),
                 ...(error instanceof Error && error.stack ? { stack: error.stack } : {}),
             };
+
             for (const hook of plan.errors) {
                 await this.run(hook, call.scope, { error: detail, errorContext: 'tool_execution', recoverable: true });
             }
+
             if (guidance === undefined) {
                 throw error;
             }
+
             const withGuidance = `${text}\n\n${guidance}`;
+
             if (error instanceof Error) {
                 error.message = withGuidance;
+
                 throw error;
             }
+
             throw new Error(withGuidance, { cause: error });
         }
     }
@@ -650,34 +715,45 @@ export class HookRuntime {
         if (plan.post.length === 0) {
             return result;
         }
+
         let text: string | undefined;
         const guidance: string[] = [];
+
         for (const hook of plan.post) {
             const run = await this.run(hook, call.scope, {
                 toolName: payloadToolName(hook, call.toolName),
                 toolArgs: call.args,
                 toolResult: { resultType: 'success', textResultForLlm: text ?? resultText(result) },
             });
+
             if (run.status !== 'ok' || !run.output) {
                 continue;
             }
+
             const { modifiedResult } = run.output;
+
             if (isRecord(modifiedResult) && typeof modifiedResult.textResultForLlm === 'string') {
                 if (modifiedResult.resultType === 'failure') {
                     // Routed on as the failure of the call, for which the failure hooks run once.
                     throw new Error(modifiedResult.textResultForLlm);
                 }
+
                 text = modifiedResult.textResultForLlm;
             }
+
             const extra = textOf(run.output, 'additionalContext');
+
             if (extra) {
                 guidance.push(extra);
             }
         }
+
         if (text === undefined && guidance.length === 0) {
             return result;
         }
+
         const joined = guidance.join('\n\n');
+
         return withText(
             result,
             [text ?? resultText(result), joined.slice(0, TOOL_CONTEXT_LIMIT)].filter(Boolean).join('\n\n'),
@@ -687,12 +763,14 @@ export class HookRuntime {
     /** `postToolUseFailure`: the guidance of the hooks, or nothing when they gave none. */
     async #afterFailure(call: ToolCall, plan: ToolPlan, error: string): Promise<string | undefined> {
         const guidance: string[] = [];
+
         for (const hook of plan.failed) {
             const run = await this.run(hook, call.scope, {
                 toolName: payloadToolName(hook, call.toolName),
                 toolArgs: call.args,
                 error,
             });
+
             // Exit code 2 means the command's own output is the guidance.
             if (run.status === 'exit-2') {
                 guidance.push(run.stdout ?? '');
@@ -702,7 +780,9 @@ export class HookRuntime {
                 guidance.push('');
             }
         }
+
         const joined = guidance.filter((text) => text.trim().length > 0).join('\n\n');
+
         return joined.length > 0 ? joined : undefined;
     }
 
@@ -711,6 +791,7 @@ export class HookRuntime {
         if (decision.interrupt) {
             this.#options.abort(scope.sessionId);
         }
+
         throw new Error(decision.text);
     }
 
@@ -729,9 +810,11 @@ export class HookRuntime {
         if (typeof tool.needsApprovalFn === 'function' && (await tool.needsApprovalFn(args, context))) {
             return true;
         }
+
         if (tool.requireApproval === true) {
             return true;
         }
+
         // A run outside any session, such as naming a thread, has no hooks: only the tool's own rule applies.
         return scope.sessionId
             ? (await this.#options.approvalOf(
@@ -754,16 +837,21 @@ export class HookRuntime {
         context: unknown,
     ): Promise<boolean> {
         const scope = this.#scope(requestContextIn(context));
+
         if (!scope.sessionId) {
             return settlesInFavourOfAsking(() => this.#askByTheRules(toolName, tool, args, context, scope));
         }
+
         const key = `${toolName}\u0000${stableJson(args)}`;
         let decisions = this.#pending.get(scope.sessionId);
+
         if (!decisions) {
             decisions = new Map();
             this.#pending.set(scope.sessionId, decisions);
         }
+
         let decision = decisions.get(key);
+
         if (!decision) {
             // A forked subagent has no one to ask: its calls run on the hooks' answer alone.
             decision = this.#decide({ toolName, args, scope, requestContext: requestContextIn(context) }, plan, {
@@ -772,7 +860,9 @@ export class HookRuntime {
             }).catch((): ToolDecision => ({ kind: 'pass', args, needsApproval: true }));
             decisions.set(key, decision);
         }
+
         const resolved = await decision;
+
         return resolved.kind === 'deny' ? false : resolved.needsApproval;
     }
 
@@ -792,11 +882,14 @@ export class HookRuntime {
         const decision = decisions?.get(key);
         decisions?.delete(key);
         let runArgs = args;
+
         if (decision) {
             const resolved = await decision;
+
             if (resolved.kind === 'deny') {
                 this.#refuse(resolved, scope);
             }
+
             runArgs = resolved.args;
         } else if (plan) {
             // No approval check came first: Mastra asked by the rule of the tool alone, or the tool never asks.
@@ -809,18 +902,23 @@ export class HookRuntime {
                     askDefault: () => this.#askByTheRules(toolName, tool, args, context.requestContext, scope),
                 },
             );
+
             if (resolved.kind === 'deny') {
                 this.#refuse(resolved, scope);
             }
+
             runArgs = resolved.args;
         }
+
         if (toolName === TOOL.askUser) {
             const question = isRecord(runArgs) && typeof runArgs.question === 'string' ? runArgs.question : '';
             this.notify(scope, 'elicitation_dialog', question, 'Input required');
         }
+
         if (subagent) {
             return this.subagentCall(scope, runArgs, context, execute);
         }
+
         return plan
             ? this.#executeTool({ toolName, args, scope }, plan, runArgs, context, execute)
             : execute(runArgs, context);
@@ -834,37 +932,46 @@ export class HookRuntime {
         if (!tools || this.empty || this.#lifetime.signal.aborted) {
             return undefined;
         }
+
         const scope = this.#scope(requestContext);
         const wrapped: Record<string, unknown> = {};
         let changed = false;
+
         for (const [name, value] of Object.entries(tools)) {
             const tool = value as StepTool;
             const result = this.#wrapTool(name, tool, scope);
             wrapped[name] = result ?? tool;
             changed ||= result !== undefined;
         }
+
         return changed ? wrapped : undefined;
     }
 
     #wrapTool(name: string, tool: StepTool, scope: CallScope): StepTool | undefined {
         const { execute } = tool;
+
         if (typeof execute !== 'function' || this.#wrapped.has(execute)) {
             return undefined;
         }
+
         const plan = this.plan(name, scope.agent);
         // The `subagent` tool is wrapped whatever hooks there are: what its wrapper passes on tells the run of the
         // subagent which agent it is, and that is what has the hooks apply to the calls made in it.
         const subagent = name === TOOL.subagent;
+
         if (!plan && !subagent) {
             return undefined;
         }
+
         const result: StepTool = {
             ...tool,
             execute: (args, context) => this.#execute(name, tool, plan, subagent, args, context),
         };
+
         this.#wrapped.add(result.execute!);
         const gated = plan !== undefined && (plan.pre.length > 0 || plan.permission.length > 0);
         const exempt = Reflect.get(tool, APPROVAL_EXEMPT) === true;
+
         if (gated && !exempt) {
             // With a rule of its own, a tool's approval is decided here: the hooks come before the question.
             result.needsApprovalFn = (args, context) => this.#approvalCheck(name, tool, plan, args, context);
@@ -872,6 +979,7 @@ export class HookRuntime {
         } else if (exempt) {
             Object.defineProperty(result, APPROVAL_EXEMPT, { value: true, enumerable: false });
         }
+
         return result;
     }
 
@@ -887,14 +995,18 @@ export class HookRuntime {
     ): Promise<unknown> {
         const scope = this.#scope(context.requestContext);
         const plan = scope.agent?.type && !scope.agent.forked ? this.plan(toolName, scope.agent) : undefined;
+
         if (!plan || !scope.agent) {
             return execute(args, context);
         }
+
         const call: ToolCall = { toolName, args, scope };
         const decision = await this.#decide(call, plan, { canAsk: false });
+
         if (decision.kind === 'deny') {
             this.#refuse(decision, scope);
         }
+
         return this.#executeTool(call, plan, decision.args, context, execute);
     }
 
@@ -909,14 +1021,18 @@ export class HookRuntime {
             beforeToolCall: async ({ toolName, input, context }) => {
                 const execution = (context ?? {}) as Record<string, unknown>;
                 const scope = this.#scope(execution.requestContext);
+
                 // The processor wraps the calls of the main agent and of its forks. A subagent's call runs here.
                 if (!scope.agent?.type || scope.agent.forked || !this.plan(toolName, scope.agent)) {
                     return undefined;
                 }
+
                 const raw = await this.#rawTool?.(toolName);
+
                 if (!raw) {
                     return undefined;
                 }
+
                 return { proceed: false, output: await this.subagentToolCall(toolName, input, execution, raw) };
             },
         };
@@ -935,6 +1051,7 @@ export class HookRuntime {
         if (this.empty) {
             return tools;
         }
+
         return Object.fromEntries(
             Object.entries(tools).map(([name, tool]) => [name, this.#nestedTool(name, tool as StepTool)]),
         ) as ToolsInput;
@@ -942,14 +1059,18 @@ export class HookRuntime {
 
     #nestedTool(name: string, tool: StepTool): StepTool {
         const { execute } = tool;
+
         if (typeof execute !== 'function') {
             return tool;
         }
+
         const wrapped = (args: unknown, context: Record<string, unknown> | null | undefined): Promise<unknown> =>
             this.nestedToolCall(name, args, context ?? {}, (callArgs, callContext) =>
                 execute.call(tool, callArgs, callContext),
             );
+
         this.#wrapped.add(wrapped);
+
         return { ...tool, execute: wrapped };
     }
 
@@ -967,14 +1088,18 @@ export class HookRuntime {
         const scope = this.#scope(context.requestContext);
         // A forked subagent reuses the main agent, whose hooks do not apply to it.
         const plan = scope.agent?.forked ? undefined : this.plan(toolName, scope.agent);
+
         if (!plan || !scope.sessionId) {
             return execute(args, context);
         }
+
         const call: ToolCall = { toolName, args, scope, requestContext: context.requestContext };
         const decision = await this.#decide(call, plan, { canAsk: false });
+
         if (decision.kind === 'deny') {
             this.#refuse(decision, scope);
         }
+
         return this.#executeTool(call, plan, decision.args, context, execute);
     }
 
@@ -984,15 +1109,19 @@ export class HookRuntime {
      */
     public patchTool<T extends StepTool>(name: string, tool: T): T {
         const execute = tool.execute;
+
         if (typeof execute !== 'function' || this.#wrapped.has(execute)) {
             return tool;
         }
+
         const wrapped = (args: unknown, context: Record<string, unknown> | null | undefined): Promise<unknown> =>
             this.subagentToolCall(name, args, context ?? {}, (callArgs, callContext) =>
                 execute.call(tool, callArgs, callContext),
             );
+
         this.#wrapped.add(wrapped);
         tool.execute = wrapped;
+
         return tool;
     }
 
@@ -1027,25 +1156,31 @@ export class HookRuntime {
         const startContext = async (): Promise<string> => {
             const transcriptPath = await this.#options.transcriptPath(scope.sessionId);
             const added: string[] = [];
+
             for (const hook of this.hooks('subagentStart', undefined, agent.name)) {
                 const run = await this.run(hook, scope, { ...(transcriptPath ? { transcriptPath } : {}), ...names });
                 const extra = run.status === 'ok' ? textOf(run.output, 'additionalContext') : undefined;
+
                 if (extra) {
                     added.push(extra);
                 }
             }
+
             return added.join('\n\n');
         };
         const prefix = await startContext();
         const runOnce = async (text: string): Promise<unknown> =>
             execute({ ...input, task: prefix ? `${prefix}\n\n${text}` : text }, markedContext(context, agent));
         let output = await runOnce(task);
+
         for (let continuations = 0; ; continuations += 1) {
             const stop = await this.#subagentStopped(scope, agent, output);
+
             if (stop.block && continuations < STOP_HOOK_LIMIT) {
                 output = await runOnce(subagentHookContinuation(task, resultText(output), stop.block));
                 continue;
             }
+
             return stop.response === undefined ? output : withText(output, stop.response);
         }
     }
@@ -1060,6 +1195,7 @@ export class HookRuntime {
         const response = resultText(output);
         let block: string | undefined;
         let rewritten: string | undefined;
+
         for (const hook of hooks) {
             const run = await this.run(hook, scope, {
                 ...(transcriptPath ? { transcriptPath } : {}),
@@ -1070,15 +1206,19 @@ export class HookRuntime {
                 response,
                 stopReason: 'end_turn',
             });
+
             // A block wins over a rewrite, and of two rewrites the last one wins.
             if (!block && run.output?.decision === 'block') {
                 block = textOf(run.output, 'reason');
             }
+
             const modified = textOf(run.output, 'modifiedResponse');
+
             if (modified) {
                 rewritten = modified;
             }
         }
+
         return { block, response: rewritten };
     }
 
@@ -1092,15 +1232,18 @@ export class HookRuntime {
     ): Promise<void> {
         const agent = agentId ? this.#agents.get(agentId) : undefined;
         const hooks = this.hooks('errorOccurred', agent);
+
         if (hooks.length === 0) {
             return;
         }
+
         const scope: CallScope = { sessionId, modeId: agentId ?? '', agent };
         const detail = {
             message: errorText(error),
             name: errorName(error),
             ...(error instanceof Error && error.stack ? { stack: error.stack } : {}),
         };
+
         for (const hook of hooks) {
             await this.run(hook, scope, { error: detail, errorContext: context, recoverable });
         }
@@ -1111,23 +1254,29 @@ export class HookRuntime {
         const state = this.#options.sessions.ensure(sessionId);
         const scope: CallScope = { sessionId, modeId: '' };
         const added: string[] = [];
+
         for (const hook of this.hooks('sessionStart')) {
             // Prompt hooks fire for a new session only, never for one that is resumed.
             if (hook.kind === 'prompt') {
                 if (source === 'startup') {
                     state.prompts.push(hook.prompt);
                 }
+
                 continue;
             }
+
             const run = await this.run(hook, scope, { source });
             const extra = run.status === 'ok' ? textOf(run.output, 'additionalContext') : undefined;
+
             if (extra) {
                 added.push(extra);
             }
         }
+
         if (added.length > 0) {
             state.reminder = added.join('\n\n');
         }
+
         for (const prompt of state.prompts.splice(0)) {
             await this.#options.send(sessionId, prompt);
         }
@@ -1136,6 +1285,7 @@ export class HookRuntime {
     /** `userPromptSubmitted`. Command and HTTP hooks cannot change the prompt, so it is for information only. */
     public async promptSubmitted(sessionId: string, prompt: string): Promise<void> {
         const scope: CallScope = { sessionId, modeId: '' };
+
         for (const hook of this.hooks('userPromptSubmitted')) {
             await this.run(hook, scope, { prompt });
         }
@@ -1144,6 +1294,7 @@ export class HookRuntime {
     /** A turn the user started itself ends any series of turns that stop hooks forced. */
     public noteUserTurn(sessionId: string): void {
         const state = this.#options.sessions.get(sessionId);
+
         if (state) {
             state.forced = 0;
             state.stopHookActive = false;
@@ -1159,12 +1310,16 @@ export class HookRuntime {
         const agent = agentId ? this.#agents.get(agentId) : undefined;
         const scope: CallScope = { sessionId, modeId: agentId ?? '', agent };
         const hooks = this.hooks('agentStop', agent);
+
         if (hooks.length === 0) {
             state.forced = 0;
             state.stopHookActive = false;
+
             return;
         }
+
         let block: string | undefined;
+
         for (const hook of hooks) {
             const transcriptPath = await this.#options.transcriptPath(sessionId);
             const run = await this.run(hook, scope, {
@@ -1172,11 +1327,13 @@ export class HookRuntime {
                 stopReason: 'end_turn',
                 stop_hook_active: state.stopHookActive,
             });
+
             // A block needs a reason: it is the prompt of the next turn.
             if (!block && run.output?.decision === 'block') {
                 block = textOf(run.output, 'reason');
             }
         }
+
         if (block && state.forced < STOP_HOOK_LIMIT) {
             state.forced += 1;
             state.stopHookActive = true;
@@ -1195,6 +1352,7 @@ export class HookRuntime {
         const hooks = this.hooks('sessionEnd');
         this.#options.sessions.forget(sessionId);
         this.#pending.delete(sessionId);
+
         return (async () => {
             for (const hook of hooks) {
                 await this.run(hook, { sessionId, modeId: '' }, { reason });
@@ -1205,9 +1363,11 @@ export class HookRuntime {
     /** `notification`: sent while the hooks run. They never hold up the session. */
     public notify(scope: CallScope, type: string, message: string, title?: string): void {
         const hooks = this.hooks('notification', scope.agent, type);
+
         if (hooks.length === 0) {
             return;
         }
+
         const send = this.#options.send;
         void (async () => {
             for (const hook of hooks) {
@@ -1218,6 +1378,7 @@ export class HookRuntime {
                 });
                 // Context that comes back is sent as a message of its own, which starts a turn when the session is idle.
                 const extra = run.status === 'ok' ? textOf(run.output, 'additionalContext') : undefined;
+
                 if (extra) {
                     await send(scope.sessionId, extra);
                 }
@@ -1233,10 +1394,12 @@ export class HookRuntime {
         if (this.empty || this.#lifetime.signal.aborted) {
             return undefined;
         }
+
         const tools = this.wrapStepTools(args.tools, args.requestContext);
         let mutated = false;
         const scope = this.#scope(args.requestContext);
         const state = scope.sessionId ? this.#options.sessions.get(scope.sessionId) : undefined;
+
         if (state?.reminder && args.sendSignal) {
             await args.sendSignal({
                 type: 'reactive',
@@ -1248,6 +1411,7 @@ export class HookRuntime {
             state.reminder = undefined;
             mutated = true;
         }
+
         if (scope.sessionId && this.has('userPromptTransformed', scope.agent)) {
             mutated =
                 (await this.#transformPrompts(
@@ -1256,35 +1420,45 @@ export class HookRuntime {
                     scope,
                 )) || mutated;
         }
+
         if (tools) {
             return { tools };
         }
+
         return mutated ? { messageList: args.messageList } : undefined;
     }
 
     /** Runs the `userPromptTransformed` hooks of the user messages that have not been through them yet. */
     async #transformPrompts(messages: DbMessage[], state: SessionHookState, scope: CallScope): Promise<boolean> {
         let mutated = false;
+
         for (const message of messages) {
             if (typeof message.id !== 'string' || state.rewrites.has(message.id)) {
                 continue;
             }
+
             const text = userTextOf(message);
+
             if (text === undefined) {
                 continue;
             }
+
             let rewritten = text;
+
             for (const hook of this.hooks('userPromptTransformed', scope.agent)) {
                 const run = await this.run(hook, scope, { prompt: text, transformedPrompt: rewritten });
                 const modified = run.output?.modifiedTransformedPrompt;
+
                 // Anything but a non-empty string leaves the text as it is, rather than blanking it.
                 if (run.status === 'ok' && typeof modified === 'string' && modified.trim().length > 0) {
                     rewritten = modified;
                 }
             }
+
             state.rewrites.set(message.id, { from: text, to: rewritten });
             mutated ||= rewritten !== text;
         }
+
         return mutated;
     }
 
@@ -1299,9 +1473,11 @@ export class HookRuntime {
     }: ProcessLLMRequestArgs): ProcessLLMRequestResult | undefined {
         const scope = this.#scope(requestContext);
         const state = scope.sessionId ? this.#options.sessions.get(scope.sessionId) : undefined;
+
         if (!messageList || !state || state.rewrites.size === 0) {
             return undefined;
         }
+
         const originals = messageList.get.all
             .db()
             .map((message) =>
@@ -1313,6 +1489,7 @@ export class HookRuntime {
             if (message.role !== 'user' || !Array.isArray(message.content)) {
                 return message;
             }
+
             const text = message.content
                 .filter((part): part is Extract<typeof part, { type: 'text' }> => part.type === 'text')
                 .map((part) => part.text)
@@ -1320,16 +1497,22 @@ export class HookRuntime {
             // The prompt has no message ids: a message is found by its text, in order, from the last one found.
             const index = originals.findIndex((entry, position) => position >= next && entry.text === text);
             const rewrite = index === -1 ? undefined : state.rewrites.get(originals[index].id);
+
             if (!rewrite) {
                 return message;
             }
+
             next = index + 1;
+
             if (rewrite.to === rewrite.from) {
                 return message;
             }
+
             const kept = message.content.filter((part) => part.type !== 'text');
+
             return { ...message, content: [{ type: 'text' as const, text: rewrite.to }, ...kept] };
         });
+
         return messages.some((message, index) => message !== prompt[index]) ? { prompt: messages } : undefined;
     }
 }

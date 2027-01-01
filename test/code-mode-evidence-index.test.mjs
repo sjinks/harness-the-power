@@ -16,10 +16,13 @@ test('large source catalogs are traversed per preparation, not per serialized li
     let inspected = 0;
     let trimmed = 0;
     const trim = String.prototype.trim;
+
     String.prototype.trim = function () {
         trimmed++;
+
         return Reflect.apply(trim, this, []);
     };
+
     t.after(() => {
         String.prototype.trim = trim;
     });
@@ -49,6 +52,7 @@ test('large source catalogs are traversed per preparation, not per serialized li
         assert.ok(inspected <= paths.size * 4, 'catalog work is bounded by catalog size, not line count');
         assert.ok(trimmed <= 1501, 'each decoded line is trimmed at most once');
     };
+
     read();
     read(); // An unchanged catalog must keep the prepared index.
     paths.delete('unused-0.ts');
@@ -65,6 +69,7 @@ test('header lookup preserves exact and metadata matches in catalog order', () =
         const evidence = new CodePageEvidenceIndex(text).read({ offset: 0, text, totalCharacters: text.length }, paths);
         assert.deepEqual(evidence.lines, [{ path: expected, number: 1, text: 'HEADER_FACT' }]);
     }
+
     const text = JSON.stringify({ result: 'a.ts.extra\n1→UNLABELLED_FACT\n' });
     assert.deepEqual(
         new CodePageEvidenceIndex(text).read({ offset: 0, text, totalCharacters: text.length }, new Set(['a.ts']))
@@ -81,10 +86,13 @@ test('cache-hit nested pages skip covered values before JSON parsing', (t) => {
     index.read(page, new Set()); // Measure the warm page, independently of preparation.
     let parsedCharacters = 0;
     const parse = JSON.parse;
+
     JSON.parse = function (input, ...args) {
         parsedCharacters += input.length;
+
         return Reflect.apply(parse, JSON, [input, ...args]);
     };
+
     t.after(() => {
         JSON.parse = parse;
     });
@@ -100,6 +108,7 @@ test('covered containers retain complete source lines without duplicating fragme
         { offset: 0, text, totalCharacters: text.length },
         new Set(['a.ts']),
     );
+
     assert.deepEqual(evidence.lines, [
         { path: 'a.ts', number: 1, text: 'COVERED_FACT' },
         { path: 'a.ts', number: 2, text: 'SECOND_FACT' },

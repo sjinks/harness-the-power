@@ -31,6 +31,7 @@ export function route(path: string, method: Method, handler: Handler): ApiRoute 
             } catch (error) {
                 const status = error instanceof RouteError ? error.status : 500;
                 let message: string;
+
                 if (error instanceof RouteError) {
                     message = error.message;
                 } else if (error instanceof Error) {
@@ -38,6 +39,7 @@ export function route(path: string, method: Method, handler: Handler): ApiRoute 
                 } else {
                     message = String(error);
                 }
+
                 return new Response(JSON.stringify({ error: message }), {
                     status,
                     headers: { 'Content-Type': 'application/json' },
@@ -49,8 +51,10 @@ export function route(path: string, method: Method, handler: Handler): ApiRoute 
 
 export async function body<T extends object>(c: RouteContext): Promise<T> {
     const parsed = (await c.req.json().catch(() => undefined)) as T | undefined;
+
     if (!parsed || typeof parsed !== 'object') {
         throw new RouteError('Expected a JSON object in the request body', 400);
     }
+
     return parsed;
 }

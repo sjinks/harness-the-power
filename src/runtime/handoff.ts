@@ -30,9 +30,11 @@ export const handoffDecisionSchema = z.object({
 
 export function handoffTarget(modes: readonly AgentControllerMode[], agent: string, customOnly = false) {
     const name = agent.toLowerCase();
+
     if (name === 'agent') {
         return modes.find(({ id }) => id === 'build');
     }
+
     return modes.find(
         (mode) =>
             !mode.metadata?.routingOnly &&
@@ -71,29 +73,38 @@ export function createHandoffTool(
         execute: async ({ message, handoffs }, context) => {
             const request = context.requestContext;
             const link = request.get<'controller', AgentControllerRequestContext | undefined>('controller');
+
             if (!request.get(INTERACTIVE_HANDOFFS) || !link?.threadId || !link.session.modeId) {
                 return { error: 'Agent handoffs require an interactive chat.' };
             }
+
             const available = handoffs.some(({ model }) => model)
                 ? (await models()).filter(({ hasApiKey }) => hasApiKey)
                 : [];
             const choices: HandoffOffer['choices'] = [];
+
             for (const { label, agent, prompt, model } of handoffs) {
                 const target = handoffTarget(modes, agent, true);
+
                 if (!target) {
                     return { error: `Handoff agent is unavailable: ${agent}` };
                 }
+
                 let modelId: string | undefined;
+
                 if (model) {
                     const matches = available.filter(({ displayName }) => displayName === model);
                     modelId = available.find(({ id }) => id === model)?.id;
+
                     if (!modelId && matches.length === 1) {
                         modelId = matches[0].id;
                     }
+
                     if (!modelId) {
                         return { error: `Handoff model is unavailable or ambiguous: ${model}` };
                     }
                 }
+
                 choices.push({
                     label,
                     agentName: target.name ?? target.id,
@@ -102,6 +113,7 @@ export function createHandoffTool(
                     modelId,
                 });
             }
+
             return (await offer({ message, choices }, link, context.abortSignal ?? link.abortSignal))
                 ? { offered: true }
                 : { error: 'This turn already has a handoff offer or is no longer active.' };

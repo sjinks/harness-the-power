@@ -26,10 +26,12 @@ function streamedModel(modelId, decide) {
         },
         async doStream(options) {
             const result = await decide(options);
+
             return {
                 stream: new ReadableStream({
                     start(controller) {
                         controller.enqueue({ type: 'stream-start', warnings: [] });
+
                         if (result.call) {
                             const input = '{}';
                             controller.enqueue({ type: 'tool-input-start', id: 'compact-call', toolName: 'compact' });
@@ -46,6 +48,7 @@ function streamedModel(modelId, decide) {
                             controller.enqueue({ type: 'text-delta', id: 'answer', delta: result.text });
                             controller.enqueue({ type: 'text-end', id: 'answer' });
                         }
+
                         controller.enqueue({
                             type: 'finish',
                             finishReason: result.reason ?? (result.call ? 'tool-calls' : 'stop'),
@@ -109,6 +112,7 @@ async function fixture(t, strategy, decide, { budget = 2_000, threshold = 100_00
             ],
         });
     };
+
     return { storage, gateway, memory, threadId, resourceId, message, seed };
 }
 
@@ -120,6 +124,7 @@ for (const strategy of ['pi', 'codex']) {
             strategy,
             async (_modelId, options) => {
                 requests.push(promptText(options.prompt));
+
                 return {
                     text: 'Goal: fix delivery; preserve cancellation, retry-after and unresolved multipart delivery.',
                 };
@@ -129,6 +134,7 @@ for (const strategy of ['pi', 'codex']) {
         const messages = Array.from({ length: 40 }, (_, i) =>
             f.message(`history-${i}`, i % 2 ? 'assistant' : 'user', `Evidence ${i}: preserve identifier PATH_${i}.`, i),
         );
+
         await f.memory.saveMessages({ messages });
         const before = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
         // Observe estimator work without replacing its results or using timing.
@@ -138,8 +144,10 @@ for (const strategy of ['pi', 'codex']) {
             if (text.includes('<conversation-segment index=')) {
                 measuredCharacters += text.length;
             }
+
             return countString.call(this, text);
         });
+
         assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
         measure.mock.restore();
         assert.equal(requests.length, 1, 'all eligible messages fit the measured request budget together');
@@ -153,6 +161,7 @@ for (const strategy of ['pi', 'codex']) {
                 /<conversation-segment[^>]*>\n\[Message [^\n]+\]\n([^]*?)\n<\/conversation-segment>/g,
             ),
         ];
+
         assert.deepEqual(
             segments.map((segment) => JSON.parse(segment[1])),
             expected.map((message) => ({
@@ -165,6 +174,7 @@ for (const strategy of ['pi', 'codex']) {
         const checkpoint = (await f.memory.getThreadById({ threadId: f.threadId })).metadata.htpCompactionCheckpoints[
             strategy
         ];
+
         assert.deepEqual(
             checkpoint.summarizedMessageIds,
             expected.map((message) => message.id),
@@ -185,6 +195,7 @@ for (const strategy of ['pi', 'codex']) {
                 strategy,
                 async () => {
                     calls++;
+
                     return {
                         text: summary,
                     };
@@ -199,10 +210,12 @@ for (const strategy of ['pi', 'codex']) {
                     i,
                 ),
             );
+
             await f.memory.saveMessages({ messages });
             const active = externalRequest
                 ? f.message('unstored-user', 'user', 'Current requirement. '.repeat(800), 50)
                 : undefined;
+
             assert.equal(
                 await f.memory.compact(f.threadId, f.resourceId, undefined, {
                     referenceMessages: active ? [active] : [],
@@ -233,12 +246,15 @@ for (const strategy of ['pi', 'codex']) {
             let calls = 0;
             const f = await fixture(t, strategy, async () => {
                 calls++;
+
                 if (calls === 2) {
                     if (failure === 'provider failure') throw new Error('Second batch unavailable');
                     abort.abort();
                 }
+
                 return { text: 'First batch completed but must remain uncommitted.' };
             });
+
             await f.seed('界'.repeat(5_000));
             const before = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
             assert.equal(await f.memory.compact(f.threadId, f.resourceId, undefined, { signal: abort.signal }), false);
@@ -264,6 +280,7 @@ for (const strategy of ['pi', 'codex']) {
             threshold: 23_616,
             keepRecentTokens: 20_000,
         });
+
         await f.seed('Older completed evidence.');
         const request = f.message('large-request', 'user', 'Inspect the large output.', 4);
         const result = f.message('large-result', 'assistant', '', 5);
@@ -307,6 +324,7 @@ for (const strategy of ['pi', 'codex']) {
             threshold: 2_000,
             keepRecentTokens: 1_000_000,
         });
+
         await f.seed('Earlier completed evidence. '.repeat(100));
         const pendingUser = f.message('pending-user', 'user', 'Inspect /fixture/pending.json.', 4);
         const pendingCall = f.message('pending-call', 'assistant', '', 5);
@@ -331,12 +349,14 @@ for (const strategy of ['pi', 'codex']) {
             true,
         );
         const context = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
+
         for (const original of [pendingUser, active]) {
             assert.equal(
                 context.messages.find((row) => row.id === original.id)?.content.parts[0]?.text,
                 original.content.parts[0].text,
             );
         }
+
         assert.deepEqual(
             context.messages.find((row) => row.id === pendingCall.id)?.content.parts[0]?.toolInvocation,
             pendingCall.content.parts[0].toolInvocation,
@@ -348,6 +368,7 @@ for (const strategy of ['pi', 'codex']) {
         const checkpoint = (await f.memory.getThreadById({ threadId: f.threadId })).metadata.htpCompactionCheckpoints[
             strategy
         ];
+
         assert.ok(
             [pendingUser.id, pendingCall.id, active.id].every((id) => !checkpoint.summarizedMessageIds.includes(id)),
         );
@@ -359,9 +380,11 @@ for (const strategy of ['pi', 'codex']) {
         // complete requests containing multiple chunks exceed the input budget.
         t.mock.method(TokenCounter.prototype, 'countString', function (text) {
             const segments = [...text.matchAll(/<conversation-segment index=/g)].length;
+
             if (text.includes(`Strategy: ${strategy}.`) && segments > 1) {
                 return 20_001;
             }
+
             return countString.call(this, text);
         });
         const f = await fixture(
@@ -371,6 +394,7 @@ for (const strategy of ['pi', 'codex']) {
                 const prompt = promptText(options.prompt);
                 requests.push(prompt);
                 assert.equal([...prompt.matchAll(/<conversation-segment index=/g)].length, 1);
+
                 return { text: 'Earlier evidence retained.' };
             },
             { budget: 40_000 },
@@ -378,6 +402,7 @@ for (const strategy of ['pi', 'codex']) {
         const messages = Array.from({ length: 10 }, (_, i) =>
             f.message(`boundary-${i}`, i % 2 ? 'assistant' : 'user', `Evidence ${i}.`, i),
         );
+
         await f.memory.saveMessages({ messages });
         assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
         const expected = messages.slice(0, strategy === 'pi' ? -2 : -1);
@@ -396,10 +421,12 @@ for (const strategy of ['pi', 'codex']) {
             strategy,
             async () => {
                 requests += 1;
+
                 return { text: 'Must not be committed.' };
             },
             { budget: 40_000 },
         );
+
         await f.memory.saveMessages({
             messages: Array.from({ length: 20 }, (_, i) =>
                 f.message(`cancel-${i}`, i % 2 ? 'assistant' : 'user', `Evidence ${i}.`, i),
@@ -410,6 +437,7 @@ for (const strategy of ['pi', 'codex']) {
             if (text.includes('[Message cancel-4 ')) {
                 abort.abort();
             }
+
             return countString.call(this, text);
         });
         assert.equal(await f.memory.compact(f.threadId, f.resourceId, undefined, { signal: abort.signal }), false);
@@ -430,14 +458,17 @@ for (const strategy of ['pi', 'codex']) {
             const countString = TokenCounter.prototype.countString;
             const measure = t.mock.method(TokenCounter.prototype, 'countString', function (text) {
                 if (text.includes('[Message dense-output (assistant), text segment ')) denseMeasurements.push(text);
+
                 return countString.call(this, text);
             });
             const f = await fixture(t, strategy, async (_modelId, options) => {
                 requests.push(options.prompt);
                 // Both growing and shrinking checkpoints change later fixed costs.
                 const repetitions = [1, 8, 2, 10][Math.min(requests.length - 1, 3)];
+
                 return { text: 'Goal: preserve every exact identifier and unresolved failure. '.repeat(repetitions) };
             });
+
             await f.seed(payload);
             assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
             measure.mock.restore();
@@ -445,6 +476,7 @@ for (const strategy of ['pi', 'codex']) {
                 const combined = prompt
                     .map((message) => (message.role === 'system' ? message.content : promptText([message])))
                     .join('\n');
+
                 assert.ok(
                     counter.countString(combined) <= 1_000,
                     'system instructions and complete user prompt fit half the conversation budget',
@@ -453,8 +485,10 @@ for (const strategy of ['pi', 'codex']) {
                     /<conversation-segment[^>]*>\n\[Message dense-output \(assistant\), text segment \d+\]\n([\s\S]*?)\n<\/conversation-segment>/.exec(
                         promptText(prompt),
                     );
+
                 return match ? [match[1]] : [];
             });
+
             assert.ok(segments.length > 1, 'dense output requires more than one model request');
             assert.ok(
                 denseMeasurements.length <= segments.length * 3 + 16,
@@ -487,13 +521,16 @@ for (const strategy of ['pi', 'codex']) {
                 strategy,
                 async (_modelId, options) => {
                     requests.push(options);
+
                     return { text: 'Prior output inspected; continue the latest request.' };
                 },
                 { budget },
             );
+
             await f.seed('Historical evidence.');
             assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
             assert.ok(requests.length > 0);
+
             for (const request of requests) {
                 assert.equal(request.maxOutputTokens, cap);
                 assert.ok(promptText(request.prompt).includes(`target at most ${target} tokens`));
@@ -516,11 +553,14 @@ for (const strategy of ['pi', 'codex']) {
             const completePrompt = options.prompt
                 .map((message) => (message.role === 'system' ? message.content : promptText([message])))
                 .join('\n');
+
             assert.ok(counter.countString(completePrompt) <= 1_000, 'each attempt fits the complete input budget');
+
             return requests.length === 2
                 ? { text: 'PARTIAL_MUST_NOT_COMMIT', reason: 'length' }
                 : { text: 'Complete summary preserving earlier facts.' };
         });
+
         await f.seed('Historical evidence. '.repeat(200));
         const rawBefore = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
         assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
@@ -553,16 +593,19 @@ for (const strategy of ['pi', 'codex']) {
                 if (failure === 'error') throw new Error('Provider unavailable');
                 if (failure === 'cancelled') abort.abort();
                 let reason = 'stop';
+
                 if (failure === 'cancelled') {
                     reason = 'length';
                 } else if (failure === 'content-filter') {
                     reason = 'content-filter';
                 }
+
                 return {
                     text: failure === 'empty' ? '' : 'Incomplete summary',
                     reason,
                 };
             });
+
             await f.seed('Historical evidence.');
             assert.equal(await f.memory.compact(f.threadId, f.resourceId, undefined, { signal: abort.signal }), false);
             assert.equal(calls, 1);
@@ -581,8 +624,10 @@ for (const strategy of ['pi', 'codex']) {
         let calls = 0;
         const f = await fixture(t, strategy, async () => {
             calls++;
+
             return { call: true, reason: 'length' };
         });
+
         await f.seed('Historical evidence.');
         const before = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
         const beforeContext = await f.memory.getContext({ threadId: f.threadId, resourceId: f.resourceId });
@@ -603,8 +648,10 @@ for (const strategy of ['pi', 'codex']) {
         let calls = 0;
         const f = await fixture(t, strategy, async () => {
             calls++;
+
             return { text: 'TRUNCATED_INTERNAL_SUMMARY', reason: 'length' };
         });
+
         f.memory.__setLogger({
             debug(message) {
                 if (message === 'Retrying truncated compaction summary with a smaller target') abort.abort();
@@ -635,14 +682,17 @@ for (const strategy of ['pi', 'codex']) {
         const f = await fixture(t, strategy, async (_modelId, options) => {
             calls += 1;
             assert.equal(options.maxOutputTokens, 300);
+
             return truncate
                 ? { text: 'PARTIAL_CHECKPOINT_MUST_NOT_COMMIT', reason: 'length' }
                 : { text: 'Completed checkpoint of historical work.' };
         });
+
         await f.seed('Historical evidence.');
         assert.equal(await f.memory.compact(f.threadId, f.resourceId), true);
         const previous = (await f.memory.getThreadById({ threadId: f.threadId, resourceId: f.resourceId })).metadata
             .htpCompactionCheckpoints[strategy];
+
         await f.memory.saveMessages({
             messages: [
                 f.message('next-user', 'user', 'Continue the next task.', 4),
@@ -672,8 +722,10 @@ for (const strategy of ['pi', 'codex']) {
         const requests = [];
         const f = await fixture(t, strategy, async (_modelId, options) => {
             requests.push(promptText(options.prompt));
+
             return { text: 'Earlier output inspected.' };
         });
+
         await f.seed('Earlier evidence. '.repeat(200));
         const active = f.message('active-request', 'user', `CURRENT_REQUEST_CANARY ${'界'.repeat(5_000)}`, 4);
         await f.memory.saveMessages({ messages: [active] });
@@ -702,6 +754,7 @@ test('summary retains exact tool error text and identity for output-error invoca
     const requests = [];
     const f = await fixture(t, 'pi', async (_modelId, options) => {
         requests.push(promptText(options.prompt));
+
         return { text: 'Inspection failed; retry remains unresolved.' };
     });
     const failed = f.message('failed-output', 'assistant', '', 1);
@@ -739,10 +792,12 @@ test('an input budget below required summary overhead fails explicitly without c
         'pi',
         async () => {
             providerCalled = true;
+
             return { text: 'This request cannot fit.' };
         },
         { budget: 100 },
     );
+
     await f.seed('Historical evidence.');
     const before = await f.memory.recall({ threadId: f.threadId, resourceId: f.resourceId, perPage: 100 });
     const diagnostics = [];
@@ -788,17 +843,23 @@ test(
         const f = await fixture(t, 'pi', async (modelId) => {
             if (modelId === 'summary') {
                 summaryCalls++;
+
                 return summaryCalls === 1
                     ? { text: 'TRUNCATED_INTERNAL_SUMMARY', reason: 'length' }
                     : { text: 'Historical work inspected.' };
             }
+
             workerSteps += 1;
+
             if (workerSteps === 1) {
                 parentContext = mastra.__getRunTracingContext(parentRunId);
+
                 return { call: true };
             }
+
             return { text: 'Parent completed after compaction.' };
         });
+
         await f.seed('Older evidence. '.repeat(200));
         requestContext.set(MASTRA_THREAD_ID_KEY, f.threadId);
         requestContext.set(MASTRA_RESOURCE_ID_KEY, f.resourceId);
@@ -819,16 +880,19 @@ test(
                             requestContext,
                         });
                         contextAfterSummary = mastra.__getRunTracingContext(parentRunId);
+
                         return 'Compacted.';
                     },
                 }),
             },
         });
+
         mastra = new Mastra({ agents: { worker }, storage: f.storage, observability });
         f.memory.__registerMastra(mastra);
         const output = await mastra
             .getAgent('worker')
             .stream('Checkpoint then finish.', { runId: parentRunId, maxSteps: 3, requestContext });
+
         await output.consumeStream();
         assert.equal(await output.text, 'Parent completed after compaction.');
         assert.ok(summaryCalls >= 2, 'native compaction completes after retrying the truncated first segment');
@@ -860,6 +924,7 @@ test(
         const summaryRuns = [
             ...new Map(summaries.filter((span) => span.type === 'agent_run').map((span) => [span.id, span])).values(),
         ];
+
         assert.equal(summaryRuns.length, summaryCalls, 'every summary attempt has its own native agent span');
         assert.equal(new Set(summaryRuns.map((span) => span.metadata.runId)).size, summaryCalls);
         assert.ok(

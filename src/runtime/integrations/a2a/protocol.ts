@@ -167,8 +167,10 @@ export async function readBody(request: Request): Promise<unknown> {
             }
 
             size += chunk.value.length;
+
             if (size > A2A_LIMITS.bodyBytes) {
                 void reader.cancel().catch(() => undefined);
+
                 throw new RpcError(-32600, 'Request body exceeds the limit.');
             }
 

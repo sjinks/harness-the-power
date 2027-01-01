@@ -26,6 +26,7 @@ async function fixture(t) {
             await rm(dir, { recursive: true, force: true });
         }
     });
+
     return {
         options,
         workspaces,
@@ -33,16 +34,19 @@ async function fixture(t) {
         async listener() {
             const listener = await A2aListener.create(options);
             owners.add(listener);
+
             return listener;
         },
         async recoverable(overrides = {}) {
             const listener = await A2aListener.createRecoverable({ ...options, ...overrides });
             owners.add(listener);
+
             return listener;
         },
         async service() {
             const service = await A2aService.create(options);
             owners.add(service);
+
             return service;
         },
         async publish(listener) {
@@ -56,8 +60,10 @@ function captureServers(t) {
     const listen = Server.prototype.listen;
     t.mock.method(Server.prototype, 'listen', function (...args) {
         servers.push(this);
+
         return listen.apply(this, args);
     });
+
     return servers;
 }
 
@@ -66,11 +72,13 @@ async function occupyPort(t) {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(() => new Promise((resolve) => server.close(resolve)));
+
     return server.address().port;
 }
 
 function failBind(t, port) {
     const listen = Server.prototype.listen;
+
     // Port 0 normally cannot collide: redirect only the bind to a real occupied local port.
     return t.mock.method(Server.prototype, 'listen', function (_port, host, callback) {
         return listen.call(this, port, host, callback);
@@ -80,6 +88,7 @@ function failBind(t, port) {
 async function get(url, path = cardPath) {
     const response = await fetch(`${url}${path}`, { signal: AbortSignal.timeout(5000) });
     const body = await response.text();
+
     return { status: response.status, body };
 }
 
@@ -126,6 +135,7 @@ test('startup bind failure closes the service and preserves the bind error', { t
     const cleanup = t.mock.method(A2aService.prototype, 'close', function () {
         return close.call(this);
     });
+
     await assert.rejects(A2aListener.create(f.options), { code: 'EADDRINUSE' });
     assert.equal(cleanup.mock.callCount(), 1);
     cleanup.mock.restore();
@@ -147,14 +157,17 @@ test('startup bind and cleanup failures are reported together', { timeout: 10000
     const close = A2aService.prototype.close;
     const cleanup = t.mock.method(A2aService.prototype, 'close', async function () {
         await close.call(this);
+
         throw cleanupError;
     });
+
     await assert.rejects(A2aListener.create(f.options), (error) => {
         assert.ok(error instanceof AggregateError);
         assert.equal(error.errors.length, 2);
         assert.equal(error.errors[0].code, 'EADDRINUSE');
         assert.equal(error.errors[1], cleanupError);
         assert.equal(error.cause, cleanupError);
+
         return true;
     });
     assert.equal(cleanup.mock.callCount(), 1);
@@ -207,6 +220,7 @@ test(
             method: 'POST',
             headers: { 'content-type': 'application/json', 'content-length': '1000' },
         });
+
         t.after(() => client.destroy());
         // A dropped in-flight connection is the shutdown contract, not a successful RPC response.
         client.on('error', () => undefined);
@@ -233,11 +247,14 @@ test('close waits for an active service request after disconnecting its transpor
     // Register before the fixture cleanup so assertion failures cannot leave service shutdown blocked.
     t.after(() => release.resolve());
     const f = await fixture(t);
+
     f.workspaces.createSession = async () => {
         entered.resolve();
         await release.promise;
+
         throw new Error('fixture session creation failed');
     };
+
     const listener = await f.listener();
     await f.publish(listener);
     const ready = await listener.configure(enabled);
@@ -261,6 +278,7 @@ test('close waits for an active service request after disconnecting its transpor
     const completion = closing.then(() => {
         closed = true;
     });
+
     assert.equal(listener.close(), closing);
     await disconnected;
     assert.equal(closed, false, 'service operation is still blocked after the socket is closed');
@@ -314,14 +332,17 @@ test('listen preserves bind and socket cleanup failures', { timeout: 10000 }, as
     const close = Server.prototype.close;
     const cleanup = t.mock.method(Server.prototype, 'close', function (callback) {
         cleanup.mock.restore();
+
         return close.call(this, () => callback(cleanupError));
     });
+
     await assert.rejects(listener.configure(enabled), (error) => {
         assert.ok(error instanceof AggregateError);
         assert.equal(error.errors.length, 2);
         assert.equal(error.errors[0].code, 'EADDRINUSE');
         assert.equal(error.errors[1], cleanupError);
         assert.equal(error.cause, cleanupError);
+
         return true;
     });
     assert.equal((await listener.status()).status, 'error');
@@ -346,6 +367,7 @@ test('close retains socket and service errors together', { timeout: 10000 }, asy
     const serviceClose = A2aService.prototype.close;
     const serviceCleanup = t.mock.method(A2aService.prototype, 'close', async function () {
         await serviceClose.call(this);
+
         throw serviceError;
     });
     const closing = listener.close();
@@ -354,6 +376,7 @@ test('close retains socket and service errors together', { timeout: 10000 }, asy
         assert.ok(error instanceof AggregateError);
         assert.deepEqual(error.errors, [socketError, serviceError]);
         assert.equal(error.cause, socketError);
+
         return true;
     });
     f.forget(listener);
@@ -369,6 +392,7 @@ test('close preserves a lone service cleanup error', async (t) => {
     const close = A2aService.prototype.close;
     t.mock.method(A2aService.prototype, 'close', async function () {
         await close.call(this);
+
         throw failure;
     });
     await assert.rejects(listener.close(), (error) => error === failure);
@@ -437,9 +461,12 @@ for (const failedFile of ['a2a.db-wal', 'a2a.db-shm', 'a2a.db']) {
             if (source === join(f.options.dataDir, failedFile)) {
                 throw Object.assign(new Error('Archive unavailable'), { code: 'EACCES' });
             }
+
             return originalRename(source, destination);
         });
+
         syncBuiltinESMExports();
+
         try {
             await assert.rejects(listener.resetStorage({ confirmation: 'RESET A2A STORAGE' }), { status: 503 });
             assert.equal(await readFile(database, 'utf8'), 'not a sqlite database');
@@ -453,6 +480,7 @@ for (const failedFile of ['a2a.db-wal', 'a2a.db-shm', 'a2a.db']) {
         assert.equal(reset.enabled, false);
         assert.equal(reset.status, 'off');
         const archives = (await readdir(f.options.dataDir)).filter((name) => name.startsWith('a2a-reset-'));
+
         for (const [filename, expected] of [
             ['a2a.db', 'not a sqlite database'],
             ['a2a.db-wal', 'old wal'],
@@ -466,10 +494,12 @@ for (const failedFile of ['a2a.db-wal', 'a2a.db-shm', 'a2a.db']) {
                         if (error.code === 'ENOENT') {
                             return null;
                         }
+
                         throw error;
                     }
                 }),
             );
+
             assert.equal(contents.filter((value) => value === expected).length, 1);
         }
     });
@@ -488,9 +518,12 @@ test('configuration after partial archival cannot initialize a fresh database be
         if (source === `${database}-shm`) {
             throw Object.assign(new Error('Archive unavailable'), { code: 'EACCES' });
         }
+
         return originalRename(source, destination);
     });
+
     syncBuiltinESMExports();
+
     try {
         await assert.rejects(listener.resetStorage({ confirmation: 'RESET A2A STORAGE' }), { status: 503 });
     } finally {
@@ -518,6 +551,7 @@ test('initialization failure after reset archival preserves archived files and a
     const fault = t.mock.method(A2aService, 'create', async () => {
         throw new Error('Fresh storage initialization unavailable');
     });
+
     try {
         await assert.rejects(listener.resetStorage({ confirmation: 'RESET A2A STORAGE' }), { status: 503 });
         const failed = await listener.status();
@@ -530,6 +564,7 @@ test('initialization failure after reset archival preserves archived files and a
         const archives = (await readdir(f.options.dataDir)).filter((name) => name.startsWith('a2a-reset-'));
         assert.equal(archives.length, 1);
         const archive = join(f.options.dataDir, archives[0]);
+
         for (const [filename, expected] of [
             ['a2a.db', 'not a sqlite database'],
             ['a2a.db-wal', 'old wal'],

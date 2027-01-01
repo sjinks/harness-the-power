@@ -31,6 +31,7 @@ export function SettingsTabs({
                 const current = SETTINGS_TABS.findIndex((tab) => tab.id === activeTab);
                 const last = SETTINGS_TABS.length - 1;
                 let next: number;
+
                 switch (event.key) {
                     case 'ArrowLeft':
                         next = current === 0 ? last : current - 1;
@@ -47,6 +48,7 @@ export function SettingsTabs({
                     default:
                         return;
                 }
+
                 event.preventDefault();
                 onSelect(SETTINGS_TABS[next].id);
                 const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));

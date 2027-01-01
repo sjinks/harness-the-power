@@ -39,9 +39,11 @@ function emptyStatus(): RunStatusSnapshot {
 
 function finish(snapshot: RunStatusSnapshot, kind: RunStopKind, reason: string, recoverable = true): void {
     const current = snapshot.current;
+
     if (!current) {
         return;
     }
+
     current.state = 'stopped';
     const existing = snapshot.stops.findIndex((stop) => stop.id === current.id);
     const stop = {
@@ -51,6 +53,7 @@ function finish(snapshot: RunStatusSnapshot, kind: RunStopKind, reason: string, 
         recoverable,
         stoppedAt: snapshot.stops[existing]?.stoppedAt ?? new Date().toISOString(),
     };
+
     if (existing < 0) {
         snapshot.stops.push(stop);
     } else {
@@ -60,6 +63,7 @@ function finish(snapshot: RunStatusSnapshot, kind: RunStopKind, reason: string, 
 
 function classifyError(current: RunLifecycle): { kind: RunStopKind; reason: string; recoverable: boolean } {
     const reason = current.lastError?.message ?? 'The run ended with an error, but no precise reason was recorded.';
+
     return {
         kind: /Execution (?:paused|stalled):/u.test(reason) ? 'paused' : 'failed',
         reason,
@@ -69,13 +73,17 @@ function classifyError(current: RunLifecycle): { kind: RunStopKind; reason: stri
 
 function errorRetryability(error: unknown): boolean | undefined {
     const seen = new Set<object>();
+
     while (error && typeof error === 'object' && !seen.has(error)) {
         seen.add(error);
+
         if ('isRetryable' in error && typeof error.isRetryable === 'boolean') {
             return error.isRetryable;
         }
+
         error = 'cause' in error ? error.cause : undefined;
     }
+
     return undefined;
 }
 
@@ -96,9 +104,11 @@ export class RunStatusJournal {
         retainFailedUpdate = true,
     ): Promise<T> {
         const threadId = session.thread.getId();
+
         if (!threadId) {
             throw new Error('Cannot record run status without a thread.');
         }
+
         const previous = this.#writes.get(threadId);
         const work = Promise.resolve(previous)
             .catch(() => undefined)
@@ -107,6 +117,7 @@ export class RunStatusJournal {
                 const controller = requestContext.get<'controller', AgentControllerRequestContext | undefined>(
                     'controller',
                 );
+
                 if (
                     controller?.threadId !== threadId ||
                     controller.resourceId !== session.identity.getResourceId() ||
@@ -115,30 +126,40 @@ export class RunStatusJournal {
                 ) {
                     throw new Error('Strict run status persistence is unavailable for this thread.');
                 }
+
                 // Request-scoped settings propagate errors and share the controller's metadata write queue.
                 const pending = this.#pending.get(threadId);
+
                 if (pending) {
                     await controller.setThreadSetting({ key: RUN_STATUS_KEY, value: pending.snapshot });
                     this.#pending.delete(threadId);
                 }
+
                 const stored = await controller.getThreadSetting(RUN_STATUS_KEY);
                 const parsed = statusSchema.safeParse(stored);
+
                 if (stored !== undefined && stored !== null && !parsed.success) {
                     throw new Error('Stored run status is invalid; refusing to overwrite it.');
                 }
+
                 const snapshot = parsed.success ? parsed.data : emptyStatus();
                 const before = JSON.stringify(snapshot);
                 const result = await update(snapshot);
+
                 if (JSON.stringify(snapshot) !== before) {
                     if (retainFailedUpdate) {
                         this.#pending.set(threadId, { session, snapshot: structuredClone(snapshot) });
                     }
+
                     await controller.setThreadSetting({ key: RUN_STATUS_KEY, value: snapshot });
                     this.#pending.delete(threadId);
                 }
+
                 return result;
             });
+
         this.#writes.set(threadId, work);
+
         try {
             return await work;
         } finally {
@@ -152,9 +173,11 @@ export class RunStatusJournal {
     public begin(session: Session, startEvent = false): Promise<boolean> {
         const threadId = session.thread.getId();
         const modeId = session.mode.get();
+
         if (threadId) {
             this.#sessions.set(threadId, session);
         }
+
         // A pre-dispatch marker is speculative: failure must leave the previous stop retryable.
         // agent_start instead confirms native execution and must retain its failed diagnostic write.
         return this.#update(
@@ -163,9 +186,11 @@ export class RunStatusJournal {
                 if (!startEvent && snapshot.current && session.run.isRunning()) {
                     return false;
                 }
+
                 if (snapshot.current?.state === 'running' && snapshot.current.runtimeId === RUNTIME_ID) {
                     return false;
                 }
+
                 if (snapshot.current?.state === 'running') {
                     finish(
                         snapshot,
@@ -173,6 +198,7 @@ export class RunStatusJournal {
                         'The runtime ended before recording a stop reason. Its precise cause is unavailable.',
                     );
                 }
+
                 snapshot.current = {
                     id: randomUUID(),
                     runtimeId: RUNTIME_ID,
@@ -180,6 +206,7 @@ export class RunStatusJournal {
                     modeId,
                     state: 'running',
                 };
+
                 return true;
             },
             startEvent,
@@ -193,7 +220,9 @@ export class RunStatusJournal {
                 if (signal?.aborted || current?.state !== 'running' || current.modeId !== modeId || current.handoff) {
                     return false;
                 }
+
                 current.handoff = offer;
+
                 return true;
             },
             false,
@@ -225,24 +254,32 @@ export class RunStatusJournal {
     public event(session: Session, event: AgentControllerEvent): void {
         if (event.type === 'agent_start') {
             void this.begin(session, true).catch(this.#onError);
+
             return;
         }
+
         if (event.type === 'goal_evaluation' && !event.payload.pending && event.payload.status === 'paused') {
             const reason =
                 event.payload.pausedReason ??
                 `The conversation goal paused after ${event.payload.iteration} evaluations (limit: ${event.payload.maxRuns}).`;
+
             void this.requestedStop(session, 'paused', reason).catch(this.#onError);
+
             return;
         }
+
         if (event.type !== 'agent_end' && event.type !== 'error') {
             return;
         }
+
         if (event.type === 'agent_end') {
             this.#sessions.delete(session.thread.getId() ?? '');
         }
+
         const running = session.run.isRunning();
         void this.#update(session, (snapshot) => {
             let current = snapshot.current;
+
             if (!current && event.type === 'error') {
                 current = {
                     id: randomUUID(),
@@ -252,12 +289,15 @@ export class RunStatusJournal {
                 };
                 snapshot.current = current;
             }
+
             // Terminal causes are immutable until agent_start creates the next lifecycle.
             if (!current || current.state === 'stopped' || current.state === 'complete') {
                 return;
             }
+
             if (event.type === 'error') {
                 const retryable = event.retryable ?? errorRetryability(event.error);
+
                 // A terminal provider error can precede teardown while the native run is still active.
                 if (current.lastError?.recoverable !== false) {
                     current.lastError = {
@@ -265,12 +305,15 @@ export class RunStatusJournal {
                         recoverable: retryable !== false,
                     };
                 }
+
                 if (event.finishReason === 'tripwire' || retryable === false || (!running && retryable !== true)) {
                     const error = classifyError(current);
                     finish(snapshot, error.kind, error.reason, error.recoverable);
                 }
+
                 return;
             }
+
             if (event.abortReason === 'thread-lease-lost') {
                 finish(snapshot, 'interrupted', 'The run was interrupted: thread-lease-lost.', false);
             } else if (current.requestedStop) {
@@ -288,6 +331,7 @@ export class RunStatusJournal {
                 const reason = event.abortReason
                     ? `The run was interrupted: ${event.abortReason}.`
                     : 'The run was aborted without a recorded cause. Its precise reason is unavailable.';
+
                 finish(snapshot, 'interrupted', reason, event.abortReason !== 'thread-lease-lost');
             }
         }).catch(this.#onError);
@@ -302,6 +346,7 @@ export class RunStatusJournal {
                     'The runtime ended before recording a stop reason. Its precise cause is unavailable.',
                 );
             }
+
             if (
                 !snapshot.current &&
                 !session.run.isRunning() &&
@@ -311,6 +356,7 @@ export class RunStatusJournal {
                 // Older sessions have no application marker; use native stored error metadata where available.
                 const messages = await session.thread.listActiveMessages({ limit: 20 });
                 const currentSnapshot: RunStatusSnapshot = snapshot;
+
                 if (
                     currentSnapshot.current ||
                     session.run.isRunning() ||
@@ -319,6 +365,7 @@ export class RunStatusJournal {
                 ) {
                     return structuredClone(snapshot);
                 }
+
                 const last = messages.at(-1);
                 const metadata = last?.role === 'assistant' ? last.content.metadata : undefined;
                 const reason = typeof metadata?.errorMessage === 'string' ? metadata.errorMessage : undefined;
@@ -326,6 +373,7 @@ export class RunStatusJournal {
                 const lastPart = last?.content.parts.at(-1)?.type;
                 const incomplete =
                     last?.role === 'assistant' && (lastPart === 'step-start' || lastPart === 'tool-invocation');
+
                 if (
                     last &&
                     (reason ||
@@ -339,6 +387,7 @@ export class RunStatusJournal {
                         startedAt: new Date(last.createdAt).toISOString(),
                         state: 'running',
                     };
+
                     if (reason || stopReason === 'error') {
                         currentSnapshot.current.lastError = {
                             message: reason ?? 'The run ended with an error, but no precise reason was recorded.',
@@ -355,6 +404,7 @@ export class RunStatusJournal {
                     }
                 }
             }
+
             return structuredClone(snapshot);
         });
     }

@@ -44,6 +44,7 @@ async function fixture(t) {
                     if (modelId === 'summary' && state.failure) throw new Error('Synthetic summary outage');
                     if (modelId === 'summary') await state.onSummary?.();
                     const content = modelId === 'summary' ? state.text : 'Worker completed.';
+
                     return {
                         stream: new ReadableStream({
                             start(controller) {
@@ -97,7 +98,9 @@ async function fixture(t) {
         message('recent-user', 'user', 'Continue the release check.', 5),
         message('recent-answer', 'assistant', 'Approval remains outstanding.', 6),
     ];
+
     await memory.saveMessages({ messages: originals });
+
     return { storage, state, gateway, config, memory, threadId, resourceId, originals, message };
 }
 
@@ -129,6 +132,7 @@ test('rolling checkpoints survive reload and switching modes without replacing u
         f.threadId,
         f.originals.map((m) => m.id),
     );
+
     assert.deepEqual(
         stored.map((m) => [m.id, m.content]),
         f.originals.map((m) => [m.id, m.content]),
@@ -205,11 +209,13 @@ test('cancellation during summary sampling leaves raw history and checkpoint sta
         info() {},
         error() {},
     });
+
     try {
         await f.memory.compact(f.threadId, f.resourceId, (event) => events.push(event), { signal: abort.signal });
     } catch {
         assert.equal(abort.signal.aborted, true);
     }
+
     assert(
         f.state.calls.some((call) => call.modelId === 'summary'),
         'abort happens inside real model sampling',
@@ -255,6 +261,7 @@ test('editing covered history invalidates the checkpoint instead of hiding the c
 
 test('a source correction during sampling prevents committing a stale candidate', async (t) => {
     const f = await fixture(t);
+
     f.state.onSummary = async () => {
         await f.memory.saveMessages({
             messages: [
@@ -268,6 +275,7 @@ test('a source correction during sampling prevents committing a stale candidate'
             ],
         });
     };
+
     const events = [];
     assert.equal(await f.memory.compact(f.threadId, f.resourceId, (event) => events.push(event)), false);
     assert(f.state.calls.some((call) => call.modelId === 'summary'));
@@ -294,6 +302,7 @@ test('per-call read-only mode may read a checkpoint but cannot compact or persis
         memory: { thread: f.threadId, resource: f.resourceId, options: { readOnly: true } },
         maxSteps: 1,
     });
+
     assert.equal(await response.text, 'Worker completed.');
     assert(f.state.calls.some((call) => call.modelId === 'worker'));
     assert(!f.state.calls.some((call) => call.modelId === 'summary'));
@@ -302,6 +311,7 @@ test('per-call read-only mode may read a checkpoint but cannot compact or persis
     const stored = await (
         await f.storage.getStore('memory')
     ).listMessages({ threadId: f.threadId, resourceId: f.resourceId, perPage: false });
+
     assert.equal(JSON.stringify(stored.messages).includes('Do not store this new request.'), false);
     assert.equal(JSON.stringify(stored.messages).includes('Worker completed.'), false);
 });
@@ -311,6 +321,7 @@ test('rolling history loads more than the default ten messages without silently 
     const extra = Array.from({ length: 16 }, (_, index) =>
         f.message(`history-${index}`, index % 2 ? 'assistant' : 'user', `HISTORY_SENTINEL_${index}`, 10 + index),
     );
+
     await f.memory.saveMessages({ messages: extra });
     const memory = new RollingMemory(f.storage, [f.gateway], { ...f.config, threshold: 11_000 });
     const agent = new Agent({
@@ -324,6 +335,7 @@ test('rolling history loads more than the default ten messages without silently 
         memory: { thread: f.threadId, resource: f.resourceId },
         maxSteps: 1,
     });
+
     assert.equal(await response.text, 'Worker completed.');
     const prompt = JSON.stringify(f.state.calls.findLast((call) => call.modelId === 'worker').prompt);
     assert.match(prompt, /Exact setup: TEST_RUNNER=prepared/);
@@ -331,6 +343,7 @@ test('rolling history loads more than the default ten messages without silently 
     const stored = await (
         await f.storage.getStore('memory')
     ).listMessages({ threadId: f.threadId, resourceId: f.resourceId, perPage: false });
+
     assert.match(JSON.stringify(stored.messages), /LATEST_HISTORY_REQUEST/);
     assert.match(JSON.stringify(stored.messages), /Worker completed/);
 });
@@ -341,6 +354,7 @@ test('manual compaction reports model failure distinctly from no eligible histor
     t.after(() => rm(root, { recursive: true, force: true }));
     t.mock.method(globalThis, 'fetch', async (url) => {
         assert.equal(String(url), 'https://models.dev/api.json');
+
         return Response.json({
             fixture: { models: { worker: { limit: { context: 32_768 } }, summary: { limit: { context: 32_768 } } } },
         });
@@ -375,6 +389,7 @@ test('checkpoint write failure closes progress and preserves the previously comm
     const rawBefore = await (
         await f.storage.getStore('memory')
     ).listMessages({ threadId: f.threadId, resourceId: f.resourceId, perPage: false });
+
     // The real SDK handles reads, sampling and metadata construction. Only the
     // failed persistence acknowledgement is injected at its public boundary.
     t.mock.method(f.memory, 'updateThreadMetadata', async () => {
@@ -394,6 +409,7 @@ test('checkpoint write failure closes progress and preserves the previously comm
     const rawAfter = await (
         await f.storage.getStore('memory')
     ).listMessages({ threadId: f.threadId, resourceId: f.resourceId, perPage: false });
+
     assert.deepEqual(rawAfter.messages, rawBefore.messages);
 });
 
@@ -410,18 +426,23 @@ for (const strategy of ['pi', 'codex']) {
             model: new ModelRouterLanguageModel('fixture/worker', [f.gateway]),
             memory,
         });
+
         for (const request of ['FIRST_LIVE_PREFIX_CANARY', 'SECOND_LIVE_PREFIX_CANARY']) {
             const output = await agent.stream(request, {
                 memory: { thread: f.threadId, resource: f.resourceId },
                 maxSteps: 1,
             });
+
             await output.consumeStream();
         }
+
         assert.equal(f.state.calls.filter((call) => call.modelId === 'summary').length, summaryCalls);
         const prompts = f.state.calls
             .filter((call) => call.modelId === 'worker')
             .map((call) => JSON.stringify(call.prompt));
+
         assert.equal(prompts.length, 2);
+
         for (const prompt of prompts) {
             assert.match(prompt, /FIRST_LIVE_PREFIX_CANARY/);
             const checkpointIndex = prompt.indexOf(f.state.text);
@@ -431,6 +452,7 @@ for (const strategy of ['pi', 'codex']) {
                 'unchanged historical context must not move across a previously sent request and break the prompt prefix',
             );
         }
+
         assert.match(prompts[1], /SECOND_LIVE_PREFIX_CANARY/);
     });
 }

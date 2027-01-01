@@ -104,6 +104,7 @@ async function run() {
                 configureServer(server) {
                     server.middlewares.use(async (req, res, next) => {
                         const url = new URL(req.url, 'http://localhost');
+
                         if (url.pathname === '/') {
                             res.setHeader('Content-Type', 'text/html');
                             res.end('<div id="root"></div><script type="module" src="/__fixture.js"></script>');
@@ -131,6 +132,7 @@ async function run() {
     });
     const window = new BrowserWindow({ show: false, width: 1000, height: 800 });
     window.webContents.on('console-message', (event) => console.error(event.message));
+
     try {
         await server.listen();
         await window.loadURL(server.resolvedUrls.local[0]);
@@ -272,6 +274,7 @@ async function run() {
             check(button('Send implementation') && fixture.attempts === attempts, 'invalid model switched modes or sent a prompt');
             return {sent: fixture.sent[0], prompt: submittedPrompt};
         })()`);
+
         assert.equal(result.prompt, '');
         assert.ok(result.sent.startsWith('Explain these sources\n\n## Selected file context'));
         const snapshot = JSON.parse(
@@ -280,6 +283,7 @@ async function run() {
                 .at(-1)
                 .replace(/^```json\n|\n```$/g, ''),
         );
+
         assert.deepEqual(snapshot.files.map(({ path, content }) => [path, content]).sort(), [
             ['nested/b.txt', 'nested source\n'],
             ['α.txt', 'alpha source\n'],
@@ -287,16 +291,19 @@ async function run() {
         await window.webContents.executeJavaScript('fixture.setWorkspace(undefined)');
         const debuggerSession = window.webContents.debugger;
         debuggerSession.attach('1.3');
+
         try {
             const { root } = await debuggerSession.sendCommand('DOM.getDocument');
             const { nodeId } = await debuggerSession.sendCommand('DOM.querySelector', {
                 nodeId: root.nodeId,
                 selector: 'input[type="file"]',
             });
+
             await debuggerSession.sendCommand('DOM.setFileInputFiles', { nodeId, files: [external, image] });
         } finally {
             debuggerSession.detach();
         }
+
         const externalMessage = await window.webContents.executeJavaScript(`(async () => {
             const waitFor = async (predicate) => {
                 const deadline = performance.now() + 10000;
@@ -332,6 +339,7 @@ async function run() {
                 .at(-1)
                 .replace(/^```json\n|\n```$/g, ''),
         );
+
         assert.equal(externalSnapshot.workspacePath, '');
         assert.deepEqual(externalSnapshot.attachments, [
             { name: 'outside-workspace.txt', content: 'external source\n', bytes: 16 },
@@ -352,6 +360,7 @@ async function run() {
         await server.close();
     }
 }
+
 run()
     .catch((error) => {
         console.error(error);

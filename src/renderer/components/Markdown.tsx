@@ -7,10 +7,13 @@ interface MarkdownProps {
 
 async function copyCode({ target }: MouseEvent<HTMLDivElement>): Promise<void> {
     const button = target instanceof Element ? target.closest('.md-code__bar > button.md-code__copy') : null;
+
     if (!button) {
         return;
     }
+
     const text = button.parentElement?.nextElementSibling?.querySelector(':scope > code')?.textContent;
+
     if (typeof text !== 'string') {
         return;
     }
@@ -30,6 +33,7 @@ async function copyCode({ target }: MouseEvent<HTMLDivElement>): Promise<void> {
 export const Markdown = memo(function Markdown({ text }: MarkdownProps): React.ReactNode {
     const deferred = useDeferredValue(text);
     const html = useMemo(() => renderMarkdown(deferred), [deferred]);
+
     return (
         <div
             className="htp-md"

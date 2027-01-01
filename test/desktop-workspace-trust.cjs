@@ -78,6 +78,7 @@ async function run() {
     const evaluate = (code) => window.webContents.executeJavaScript(code);
     const wait = async (condition, label) => {
         const start = performance.now();
+
         while (!(await evaluate(condition))) {
             if (performance.now() - start > 10_000) throw new Error('Timed out waiting for ' + label);
             await delay(10);
@@ -113,6 +114,7 @@ async function run() {
             assert.equal((await evaluate(menuItems)).includes('Stop trusting this workspace'), false);
             await closeMenu();
         }
+
         for (const path of ['/work/trusted-empty', '/work/trusted-reasons']) {
             assert.equal(await evaluate(`Boolean(${trustButton(path)})`), false, `${path} must not offer trust`);
             await openMenu(path);

@@ -47,14 +47,19 @@ export function responsesRequestDiagnostics(
             if (!value || typeof value !== 'object') {
                 return [];
             }
+
             const span = value as Record<string, unknown>;
+
             if (span.name !== RESPONSES_REQUEST_EVENT || typeof span.spanId !== 'string') {
                 return [];
             }
+
             const parsed = requestSchema.safeParse(span.output);
+
             if (!parsed.success) {
                 return [];
             }
+
             return [
                 {
                     traceId,
@@ -78,13 +83,17 @@ export class ResponsesRequestRecorder {
 
     public capture(scope: string, body: string): ResponsesRequestDiagnostic | undefined {
         const payload: unknown = JSON.parse(body);
+
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
             return undefined;
         }
+
         const { input, instructions, tools, ...settings } = payload as Record<string, unknown>;
+
         if (!Array.isArray(input)) {
             return undefined;
         }
+
         const key = createHmac('sha256', this.#key).update(scope).digest();
         const hash = (text: string): PromptFingerprint => ({
             bytes: Buffer.byteLength(text),
@@ -107,6 +116,7 @@ export class ResponsesRequestRecorder {
         // Scope includes credential identity as well as resource/thread. Neither is exported.
         const scopeKey = createHmac('sha256', this.#key).update(scope).digest('hex');
         const previous = this.#previous.get(scopeKey);
+
         if (previous) {
             row.previousSequence = previous.row.sequence;
             row.changes = Object.fromEntries(
@@ -116,21 +126,26 @@ export class ResponsesRequestRecorder {
                 ]),
             );
             let matched = 0;
+
             while (
                 matched < Math.min(items.length, previous.items.length) &&
                 items[matched] === previous.items[matched]
             ) {
                 matched += 1;
             }
+
             const bounded = matched === MAX_ITEMS && Math.min(input.length, previous.row.inputItems) > MAX_ITEMS;
             row.commonInputPrefix = { items: matched, bounded };
             row.appendOnly = bounded ? undefined : matched === previous.row.inputItems && input.length > matched;
         }
+
         this.#previous.delete(scopeKey);
         this.#previous.set(scopeKey, { row, items });
+
         if (this.#previous.size > MAX_SCOPES) {
             this.#previous.delete(this.#previous.keys().next().value!);
         }
+
         return row;
     }
 }
@@ -152,6 +167,7 @@ export function withResponsesRequestCapture<T>(context: CaptureContext, fn: () =
 export function recordResponsesRequest(input: string | URL | Request, init?: RequestInit): void {
     try {
         let url;
+
         if (typeof input === 'string') {
             url = input;
         } else if (input instanceof URL) {
@@ -159,15 +175,19 @@ export function recordResponsesRequest(input: string | URL | Request, init?: Req
         } else {
             url = input.url;
         }
+
         if (url !== 'https://api.openai.com/v1/responses' || typeof init?.body !== 'string') {
             return;
         }
+
         const explicit = captureContext.getStore();
         const span = resolveCurrentSpan();
         const correlation = span?.isValid ? span.getCorrelationContext?.() : undefined;
+
         if (!explicit && (!correlation?.threadId || !correlation.resourceId)) {
             return;
         }
+
         const headers = new Headers(init.headers);
         const scope = JSON.stringify([
             explicit?.scope ?? [correlation?.resourceId, correlation?.threadId],
@@ -176,9 +196,11 @@ export function recordResponsesRequest(input: string | URL | Request, init?: Req
             headers.get('openai-project'),
         ]);
         const row = (explicit?.recorder ?? runtimeRecorder).capture(scope, init.body);
+
         if (!row) {
             return;
         }
+
         if (explicit) {
             explicit.record(row);
         } else {

@@ -22,6 +22,7 @@ async function fixture(context) {
     const settingsFile = join(directory, 'settings.json');
     const settings = new SettingsStore(settingsFile);
     const storage = new LibSQLStore({ id: 'compaction-test', url: 'file::memory:' });
+
     return { settings, settingsFile, storage };
 }
 
@@ -37,7 +38,9 @@ test('compaction uses provider-specific limits, the configured fallback and Olla
                 ],
             });
         }
+
         assert.equal(url, 'https://models.dev/api.json');
+
         return Response.json({
             first: { models: { fixture: { limit: { context: 16_000, input: 10_000, output: 4_000 } } } },
             second: { models: { fixture: { limit: { context: 16_000, input: 12_000, output: 4_000 } } } },
@@ -46,6 +49,7 @@ test('compaction uses provider-specific limits, the configured fallback and Olla
     const memory = new CompactionMemory(storage, settings, new OllamaGateway('http://ollama.test'), []);
     const threshold = async (id) =>
         (await memory.forModel(id)).getMergedThreadConfig().observationalMemory.observation.messageTokens;
+
     assert.equal(await threshold('first/fixture'), 3_400);
     assert.equal(await threshold('second/fixture'), 4_080);
     assert.equal(await threshold('private/fixture'), 2_040);
@@ -54,6 +58,7 @@ test('compaction uses provider-specific limits, the configured fallback and Olla
     const threadId = 'context-limits';
     const resourceId = 'context-resource';
     await (await memory.forModel('first/fixture')).createThread({ threadId, resourceId });
+
     for (const [id, contextWindowTokens, limitSource] of [
         ['first/fixture', 16_000, 'catalog'],
         ['private/fixture', 8_000, 'fallback'],
@@ -67,6 +72,7 @@ test('compaction uses provider-specific limits, the configured fallback and Olla
         assert.equal(usage.estimatedTokens, 0, 'an empty thread has no retained memory tokens');
         assert.ok(usage.compactionThresholdTokens < contextWindowTokens, 'threshold is not the model window');
     }
+
     settings.update({ compactionThresholdPercent: 75 });
     assert.equal(await threshold('first/fixture'), 5_100);
 });
@@ -111,8 +117,10 @@ test('context overrides replace catalog input caps and respect live Ollama alloc
         if (url === 'http://ollama.test/api/ps') {
             return Response.json({ models: [{ model: 'fixture:latest', context_length: 4_096 }] });
         }
+
         assert.equal(url, 'https://models.dev/api.json');
         const limit = { context: 16_000, input: 10_000, output: 4_000 };
+
         return Response.json({ fixture: { models: { raised: { limit }, 'oversized-output': { limit } } } });
     });
     const memory = new CompactionMemory(storage, settings, new OllamaGateway('http://ollama.test'), [], models);
@@ -148,6 +156,7 @@ test('ChatGPT uses OpenAI catalog limits and respects a smaller summarizer windo
     const memory = new CompactionMemory(storage, settings, new OllamaGateway('http://ollama.test'), []);
     const threshold = async (id) =>
         (await memory.forModel(id)).getMergedThreadConfig().observationalMemory.observation.messageTokens;
+
     assert.equal(await threshold('chatgpt/worker'), 321_628);
     assert.equal(await threshold('openai/worker'), 321_628);
     assert.equal(await threshold('unrelated/worker'), 1_671, 'other providers keep their own limits');
@@ -218,10 +227,12 @@ test('working budget settings migrate old files and reject invalid updates atomi
     const settings = new SettingsStore(settingsFile);
     assert.equal(settings.get().workingContextTokens, null);
     assert.equal(settings.get().compactionThresholdPercent, 65);
+
     for (const value of [null, 1_024, 10_000_000, 45_000]) {
         settings.update({ workingContextTokens: value });
         assert.equal(new SettingsStore(settingsFile).get().workingContextTokens, value);
     }
+
     for (const value of [1_023, 10_000_001, 40_000.5, '60000']) {
         assert.throws(() => settings.update({ workingContextTokens: value, compactionThresholdPercent: 1 }), {
             status: 400,
@@ -229,6 +240,7 @@ test('working budget settings migrate old files and reject invalid updates atomi
         assert.equal(settings.get().workingContextTokens, 45_000);
         assert.equal(new SettingsStore(settingsFile).get().compactionThresholdPercent, 65);
     }
+
     await writeFile(settingsFile, JSON.stringify({ workingContextTokens: -1 }));
     assert.equal(new SettingsStore(settingsFile).get().workingContextTokens, null);
 });
@@ -287,6 +299,7 @@ test('context endpoints return retained memory only for the requested workspace 
     assert.equal(snapshot.lastModelRequest, undefined, 'tracing was not enabled by context inspection');
     assert.equal((await call('GET', '/htp/settings')).conversationTracing, false);
     assert.deepEqual((await call('GET', `${scopedPath}/context${query}`)).messages, []);
+
     for (const endpoint of ['context', 'context-window']) {
         assert.equal((await call('GET', `${quickPath}/${endpoint}${query}`, undefined, { raw: true })).status, 404);
         assert.equal((await call('GET', `${scopedPath}/${endpoint}`, undefined, { raw: true })).status, 404);
@@ -306,6 +319,7 @@ test('inspecting a stored context does not recreate its session or restore a dis
     context.after(async () => {
         await runtime?.shutdown();
         await rm(directory, { recursive: true, force: true });
+
         for (const [key, value] of Object.entries(previous)) {
             if (value === undefined) delete process.env[key];
             else process.env[key] = value;
@@ -314,6 +328,7 @@ test('inspecting a stored context does not recreate its session or restore a dis
     const originalFetch = fetch;
     context.mock.method(globalThis, 'fetch', (url, init) => {
         const target = new URL(typeof url === 'string' || url instanceof URL ? url : url.url);
+
         return target.hostname === '127.0.0.1'
             ? originalFetch(url, init)
             : Promise.resolve(Response.json({ providers: {} }));
@@ -339,14 +354,17 @@ test('inspecting a stored context does not recreate its session or restore a dis
     assert.equal(await controller.getSession(created.id), undefined);
     const before = await controller.queryThreadById({ threadId: created.id });
     assert.equal(before.metadata.currentModeId, 'agent:context-fixture');
+
     for (const endpoint of ['context', 'context-window']) {
         const response = await fetch(`${runtime.url}/htp/sessions/${created.id}/${endpoint}`, {
             headers: { Authorization: 'Bearer context-fixture-token' },
         });
+
         assert.equal(response.status, 200);
         const output = await response.json();
         assert.equal((output.usage ?? output).modelId, 'mock/scripted');
     }
+
     assert.equal(await controller.getSession(created.id), undefined);
     assert.deepEqual((await controller.queryThreadById({ threadId: created.id })).metadata, before.metadata);
 });
@@ -392,6 +410,7 @@ test('automatic and manual compaction use the configured summarizer and keep the
                     if (modelId === 'summary' && failSummary) {
                         throw new Error('Synthetic observer failure');
                     }
+
                     sampled.push({ modelId, prompt });
                     const text =
                         modelId === 'summary'
@@ -402,6 +421,7 @@ test('automatic and manual compaction use the configured summarizer and keep the
                                   '</observations>',
                               ].join('\n')
                             : 'I have the plan.';
+
                     return {
                         stream: new ReadableStream({
                             start(stream) {
@@ -441,6 +461,7 @@ test('automatic and manual compaction use the configured summarizer and keep the
         modes: [{ id: 'build', defaultModelId: 'mock/main' }],
         memory: ({ requestContext }) => memory.forModel(requestContext.get('controller')?.session.modelId),
     });
+
     context.after(() => controller.destroy());
     const session = await controller.createSession({ id: 'compaction-session' });
     await session.sendMessage({ content: first, untilIdle: true });
@@ -457,12 +478,14 @@ test('automatic and manual compaction use the configured summarizer and keep the
         page: 0,
         perPage: 20,
     });
+
     assert.ok(JSON.stringify(messages).includes(first), 'the full transcript should remain in storage');
     const automaticallyCompacted = await memory.context(
         session.thread.getId(),
         session.identity.getResourceId(),
         'mock/main',
     );
+
     assert.equal(automaticallyCompacted.scope, 'memory');
     assert.equal(automaticallyCompacted.usage.hasObservations, true);
     assert.match(automaticallyCompacted.systemMessage, /Orion migration audit is on Friday morning/);
@@ -614,6 +637,7 @@ test('a manual reflection failure is not masked by a later successful observatio
         await hooks.onReflectionStart();
         await hooks.onReflectionEnd({ error: new Error('Synthetic reflector failure') });
         await hooks.onObservationEnd({});
+
         return { observed: true, reflected: false };
     });
     const events = [];
@@ -642,6 +666,7 @@ test('an unexpected manual engine rejection terminates the started compaction cy
     // Defensive path if a future engine implementation throws without its terminal hook.
     context.mock.method(engine, 'observe', async ({ hooks }) => {
         await hooks.onObservationStart();
+
         throw new Error('Synthetic interruption');
     });
     const events = [];
@@ -670,6 +695,7 @@ test('an observation that did not commit never reports successful compaction', a
     context.mock.method(engine, 'observe', async ({ hooks }) => {
         await hooks.onObservationStart();
         await hooks.onObservationEnd({});
+
         return { observed: false, reflected: false };
     });
     const events = [];

@@ -20,15 +20,19 @@ test('classifier settings reject unsupported providers/models without altering s
         'anthropic/claude-haiku-4-5-20251001',
         'google/gemini-decision-1',
     ];
+
     for (const classifierModelId of supportedModels) {
         settings.update({ classifierModelId });
         assert.equal(settings.get().classifierModelId, classifierModelId);
     }
+
     settings.update({ classifierModelId: 'openai/gpt-6-luna' });
+
     for (const classifierModelId of ['openai/gpt-5', 'chatgpt/gpt-6-luna', 'ollama/router', '', 42]) {
         assert.throws(() => settings.update({ classifierModelId }), /supported decision model/);
         assert.equal(settings.get().classifierModelId, 'openai/gpt-6-luna');
     }
+
     assert.equal(new SettingsStore(file).get().classifierModelId, 'openai/gpt-6-luna');
     settings.update({ classifierModelId: null });
     assert.equal(new SettingsStore(file).get().classifierModelId, null);

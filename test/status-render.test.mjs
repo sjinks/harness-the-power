@@ -9,6 +9,7 @@ const server = await createServer({
     server: { middlewareMode: true, hmr: false, ws: false },
     appType: 'custom',
 });
+
 after(() => server.close());
 const { ContextStatus } = await server.ssrLoadModule('/src/renderer/components/ContextStatus.tsx');
 const { StatusBar } = await server.ssrLoadModule('/src/renderer/components/StatusBar.tsx');
@@ -29,6 +30,7 @@ for (const [phase, expected] of [
                 settings: null,
             }),
         );
+
         assert.ok(html.includes(expected), html);
     });
 }

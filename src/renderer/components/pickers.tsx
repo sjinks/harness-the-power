@@ -10,6 +10,7 @@ export function modeIcon(modeId: string | undefined, kind?: string): string {
     if (kind === 'custom-agent') {
         return 'users';
     }
+
     return MODE_ICONS[modeId ?? ''] ?? 'sliders';
 }
 
@@ -23,6 +24,7 @@ interface ModePickerProps {
 /** Agent / mode picker: built-in modes and the workspace's custom agents. */
 export function ModePicker({ modes, value, onSelect, disabled }: ModePickerProps): React.ReactNode {
     const active = modes.find((mode) => mode.id === value) ?? modes.find((mode) => mode.isDefault);
+
     return (
         <Dropdown
             disabled={Boolean(disabled) || modes.length === 0}
@@ -84,9 +86,11 @@ export function effortLabel(effort: string | null): string {
     if (effort === 'enabled' || effort === 'disabled') {
         return effort === 'enabled' ? 'On' : 'Off';
     }
+
     if (effort === 'xhigh') {
         return 'Extra high';
     }
+
     return effort ? effort.charAt(0).toUpperCase() + effort.slice(1) : 'Default';
 }
 
@@ -118,6 +122,7 @@ export function ReasoningPicker({
                         active={effort === value}
                         onSelect={() => {
                             close();
+
                             if (effort !== value) {
                                 onSelect(effort);
                             }
@@ -170,6 +175,7 @@ export function ModelPicker({
         : undefined;
     const shownRouters = (routers ?? []).filter((router) => {
         const needle = query.trim().toLowerCase();
+
         return (
             !needle ||
             [router.id, router.displayName, router.description].some((text) => text?.toLowerCase().includes(needle))
@@ -183,13 +189,16 @@ export function ModelPicker({
                       model.id.toLowerCase().includes(needle) || model.displayName?.toLowerCase().includes(needle),
               )
             : available;
+
         return [...matching].sort((a, b) => {
             if (a.id === defaultModelId) {
                 return -1;
             }
+
             if (b.id === defaultModelId) {
                 return 1;
             }
+
             return (
                 b.useCount - a.useCount ||
                 providerOf(a.id).localeCompare(providerOf(b.id)) ||
@@ -199,12 +208,15 @@ export function ModelPicker({
     }, [available, query, defaultModelId]);
 
     let triggerTitle = 'Choose a model';
+
     if (activeRouterName) {
         triggerTitle = `Model router: ${activeRouterName}`;
     } else if (active) {
         triggerTitle = `${active.id} at ${providerOf(active.id)}`;
     }
+
     let modelHeader: React.ReactNode;
+
     if (available.length === 0) {
         modelHeader = (
             <DropdownHeader key="none">
@@ -289,6 +301,7 @@ export function ModelPicker({
                 ...shown.map((model, index) => {
                     const provider = providerOf(model.id);
                     const startsProviderGroup = index === 0 || provider !== providerOf(shown[index - 1].id);
+
                     return [
                         startsProviderGroup && index > 0 && <DropdownDivider key={`divider-${model.id}`} />,
                         startsProviderGroup && (

@@ -12,6 +12,7 @@ function StatusIcon({ session }: { readonly session: SessionSummary }): React.Re
     if (session.status === 'running') {
         return <Spinner size={13} />;
     }
+
     return (
         <Icon
             name={session.status === 'needs-input' ? 'help' : 'message'}
@@ -40,6 +41,7 @@ function SessionRow({
         if (app.state.sessionActions.has(session.id)) {
             return;
         }
+
         const yes = await app.confirm({
             title: 'Delete the session',
             message: `Delete the session "${session.title}"? Its conversation is removed for good.`,
@@ -53,6 +55,7 @@ function SessionRow({
             const focusTarget = deleting ? actionFocus.current : row.current;
             focusTarget?.focus();
         }
+
         if (deleting) {
             await app.deleteSession(session.id);
         }
@@ -99,9 +102,11 @@ function SessionRow({
                             icon="edit"
                             onSelect={() => {
                                 close();
+
                                 if (app.state.sessionActions.has(session.id)) {
                                     return;
                                 }
+
                                 void (async () => {
                                     const title = await app.askText({
                                         title: 'Rename the session',
@@ -109,6 +114,7 @@ function SessionRow({
                                         value: session.title,
                                         confirmLabel: 'Rename',
                                     });
+
                                     if (title && !app.state.sessionActions.has(session.id)) {
                                         await app.renameSession(session.id, title);
                                     }
@@ -166,6 +172,7 @@ function WorkspaceGroup({
         workspace.trustReasons.length > 0
             ? `This folder has ${workspace.trustReasons.join(' and ')}. None of it starts or applies until you trust the folder; trusting it makes its variables part of this app's environment.`
             : 'Trust this workspace to allow its customizations to run and make it available for trusted-workspace features such as A2A publication.';
+
     return (
         <section className="htp-group htp-group--workspace">
             <div className="htp-group__header">

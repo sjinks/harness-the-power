@@ -9,16 +9,19 @@ class RuntimeEvents {
 
     public on(listener: Listener): () => void {
         this.#listeners.add(listener);
+
         return () => this.#listeners.delete(listener);
     }
 
     public emit(event: RuntimeEvent): void {
         if (event.type === 'log') {
             this.#history.push(event);
+
             if (this.#history.length > 500) {
                 this.#history.shift();
             }
         }
+
         for (const listener of this.#listeners) {
             try {
                 listener(event);

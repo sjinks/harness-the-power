@@ -36,6 +36,7 @@ export function currentRunStop(snapshot?: RunStatusSnapshot | null): RunStop | u
     if (snapshot?.current?.state !== 'stopped') {
         return undefined;
     }
+
     return snapshot.stops.find((stop) => stop.id === snapshot.current?.id);
 }
 
@@ -51,6 +52,7 @@ export function orderRunTimeline<T extends { createdAt: Date }, Entry extends { 
     ].sort((left, right) => {
         const leftTime = Number.isFinite(left.at) ? left.at : Number.POSITIVE_INFINITY;
         const rightTime = Number.isFinite(right.at) ? right.at : Number.POSITIVE_INFINITY;
+
         return leftTime - rightTime;
     });
 }

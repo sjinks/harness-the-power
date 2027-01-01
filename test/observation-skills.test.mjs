@@ -19,6 +19,7 @@ const metadata = {
     },
 };
 const projectObservationSkills = (input, selection = metadata.metadata.loadedSkills) => project(input, selection);
+
 function message(id, role, parts, signal) {
     return {
         id,
@@ -29,8 +30,10 @@ function message(id, role, parts, signal) {
         content: { format: 2, parts, ...(signal ? { metadata: { signal } } : {}) },
     };
 }
+
 const text = (id, role, value, signal) => message(id, role, [{ type: 'text', text: value }], signal);
 const snapshot = () => text('skills', 'signal', `${instructions}\n${reference}`, structuredClone(metadata));
+
 function part(name, args, result) {
     return {
         type: 'tool-invocation',
@@ -38,6 +41,7 @@ function part(name, args, result) {
         providerMetadata: { mastra: { modelOutput: result }, fixture: 'keep metadata' },
     };
 }
+
 const main = () => part('skill', { name: 'guide' }, instructions);
 const ref = () => part('skill_read', { skillName: 'guide', path: 'reference.md' }, reference);
 
@@ -121,6 +125,7 @@ test('Observer projection requires retained digest proofs and never treats user/
         text('missing', 'signal', 'UNRECOGNIZED_STATE', { type: 'state', metadata: null }),
         message('unproven', 'assistant', [main(), ref()]),
     ];
+
     assert.deepEqual(project({ messages: input }).messages, input);
     const noProof = snapshot();
     for (const entry of noProof.content.metadata.signal.metadata.loadedSkills.entries) entry.digests = [];
@@ -154,6 +159,7 @@ test('current empty or evicted selections cannot reuse historical digest proofs'
     assert.deepEqual(result, input.slice(0, -1), 'removed instructions and their results remain observable');
     const different = { entries: [{ name: '/other/SKILL.md', digests: [digest('OTHER')] }] };
     assert.deepEqual(project({ messages: input }, different).messages, input.slice(0, -1));
+
     for (const selection of [undefined, null, { entries: 'invalid' }]) {
         assert.deepEqual(project({ messages: input }, selection).messages, input, 'unknown selection is passthrough');
     }
@@ -166,6 +172,7 @@ test('every present payload needs proof before a whole part is redacted', () => 
         [instructions, { type: 'text', value: 'STRUCTURED_PROVIDER_FACT' }],
         [instructions, null],
     ];
+
     for (const [result, modelOutput] of cases) {
         const divergent = main();
         divergent.toolInvocation.result = result;
@@ -204,6 +211,7 @@ test('identical bytes cannot authorize redaction of an evicted skill, reference 
         { skillName: 'unknown', path: 'kept.md', startLine: 1, endLine: 2 },
     ];
     const retained = part('skill_read', { skillName: 'guide', path: 'kept.md', startLine: 1, endLine: 2 }, reference);
+
     for (const args of cases) {
         const evicted = part('skill_read', args, reference);
         const input = message('same-bytes', 'assistant', [retained, evicted]);
@@ -230,6 +238,7 @@ test('canonical reads remain provable without aliases and ambiguous aliases rema
         { messages: [input] },
         { entries: [{ name: selected.name, digests: selected.digests }] },
     ).messages;
+
     assert.equal(legacy[0].content.parts[0].toolInvocation.result, '[tool result omitted]');
     assert.deepEqual(legacy[0].content.parts.slice(1), [ambiguous, unknown]);
 });
@@ -247,16 +256,20 @@ test('alias ambiguity across mains, references and ranges preserves unretained e
             { path: 'other.md', startLine: 1, endLine: 2 },
             { path: 'reference.md', startLine: 10, endLine: 20 },
         ];
+
         for (const scope of cases) {
             const old = snapshot();
             old.content.metadata.signal.metadata.loadedSkills.entries = [
                 { name: '/b/SKILL.md', aliases: ['shared'], ...scope, digests: [digest(instructions)] },
             ];
+
             const read = (name) => {
                 const loaded = selected.path
                     ? part('skill_read', { skillName: name, ...selectedScope }, reference)
                     : part('skill', { name }, reference);
+
                 loaded.toolInvocation.toolCallId = `load-${name}`;
+
                 return loaded;
             };
             const ambiguous = read('shared');
@@ -269,16 +282,19 @@ test('alias ambiguity across mains, references and ranges preserves unretained e
                 read('/a/SKILL.md'),
                 read('only-a'),
             ]);
+
             input.content.toolInvocations = input.content.parts.map((entry) => entry.toolInvocation);
             const original = structuredClone([old, input]);
             const projected = project({ messages: [old, input] }, { entries: [selected] }).messages;
             const output = projected.find((entry) => entry.id === 'cross-scope');
             assert.deepEqual(output.content.parts.slice(0, 2), [ambiguous, providerOnly]);
             assert.deepEqual(output.content.toolInvocations.slice(0, 2), input.content.toolInvocations.slice(0, 2));
+
             for (const index of [2, 3]) {
                 assert.equal(output.content.parts[index].toolInvocation.result, '[tool result omitted]');
                 assert.equal(output.content.toolInvocations[index].result, '[tool result omitted]');
             }
+
             assert.deepEqual([old, input], original);
         }
     }
@@ -293,12 +309,14 @@ test('durable selection lookup distinguishes absent tracking from a failed read'
     const absent = observationSkillsProjection({
         getStore: async () => ({ getThreadById: async () => ({ metadata: {} }) }),
     });
+
     assert.deepEqual(await absent(input), { messages: input.messages });
     const failed = observationSkillsProjection({
         getStore: async () => {
             throw new Error('storage unavailable');
         },
     });
+
     await assert.rejects(failed(input), /storage unavailable/);
 });
 
@@ -313,6 +331,7 @@ test('a changed durable selection or foreign snapshot cannot authorize redaction
             mastra: { stateSignals: { 'htp-skills-guidance': { currentMode: 'snapshot', lastSnapshotSignalId: id } } },
         },
     });
+
     for (const invalid of ['changed', 'missing', 'thread', 'resource']) {
         let reads = 0;
         const current = snapshot();
@@ -324,6 +343,7 @@ test('a changed durable selection or foreign snapshot cannot authorize redaction
                 listMessagesById: async () => ({ messages: invalid === 'missing' ? [] : [current] }),
             }),
         });
+
         assert.deepEqual(await hook(input), { messages: input.messages }, invalid);
     }
 });

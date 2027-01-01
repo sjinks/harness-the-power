@@ -21,6 +21,7 @@ test('provider keys are stored through secure storage and restored without retur
         encrypt: async (text) => {
             const id = `ciphertext-${ciphertexts.size}`;
             ciphertexts.set(id, text);
+
             return Buffer.from(id);
         },
         decrypt: async (data) => ({ result: ciphertexts.get(data.toString()), shouldReEncrypt: false }),
@@ -35,9 +36,11 @@ test('provider keys are stored through secure storage and restored without retur
     await Promise.all([vault.update('openai', 'fixture-secure'), vault.update('anthropic', 'fixture-anthropic')]);
     assert.deepEqual(await vault.status(), { available: true, savedProviders: ['anthropic', 'openai'] });
     assert.equal(await readFile(path, 'utf8'), 'ciphertext-1');
+
     if (process.platform !== 'win32') {
         assert.equal((await stat(path)).mode & 0o777, 0o600);
     }
+
     const reopened = new ProviderKeys(path, storage, (keys) => changes.push(keys));
     await reopened.restore();
     assert.deepEqual(changes.at(-1), { openai: 'fixture-secure', anthropic: 'fixture-anthropic' });
@@ -57,6 +60,7 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
             ?.built.controller.deleteSession({ sessionId: session?.thread.getId() ?? '' });
         await runtime?.shutdown();
         await rm(dir, { recursive: true, force: true });
+
         for (const [index, name] of names.entries()) {
             if (original[index] === undefined) {
                 delete process.env[name];
@@ -78,17 +82,21 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
     const fetchLoopback = fetch;
     t.mock.method(globalThis, 'fetch', async (url, init) => {
         const target = new URL(typeof url === 'string' || url instanceof URL ? url : url.url);
+
         if (target.hostname === '127.0.0.1') {
             return fetchLoopback(url, init);
         }
+
         if (target.href === 'https://models.dev/api.json') {
             return Response.json({
                 openai: { env: ['OPENAI_API_KEY'], npm: '@ai-sdk/openai', models: { 'gpt-5': {} } },
             });
         }
+
         if (target.hostname === 'api.netlify.com') {
             return Response.json({ providers: {} });
         }
+
         if (target.pathname === '/v1/responses') {
             outbound.push({
                 prompt: JSON.stringify(JSON.parse(init.body).input?.at(-1)?.content),
@@ -96,6 +104,7 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
                 key: new Headers(init.headers).get('authorization'),
                 marker: new Headers(init.headers).get('x-htp-saved-provider-key'),
             });
+
             return new Response(
                 [
                     { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'fixture' } },
@@ -107,6 +116,7 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
                 { headers: { 'Content-Type': 'text/event-stream' } },
             );
         }
+
         return new Response(null, { status: 503 });
     });
     runtime = await startRuntime({
@@ -137,6 +147,7 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
     await session.sendMessage({ content: 'Replacement key', untilIdle: true });
     saved = undefined;
     await session.sendMessage({ content: 'Fallback key', untilIdle: true });
+
     for (const [phrase, expectedUrl, expectedKey] of [
         ['First key', 'https://api.openai.com/v1/responses', 'fixture-saved'],
         ['Replacement key', 'https://api.openai.com/v1/responses', 'fixture-replacement'],
@@ -147,5 +158,6 @@ test('saved API keys use the published endpoint and removal restores dotenv rout
         assert.equal(request.key, `Bearer ${expectedKey}`);
         assert.equal(request.marker, null);
     }
+
     assert.equal(process.env.OPENAI_API_KEY, 'fixture-dotenv');
 });

@@ -6,6 +6,7 @@ import { RouteError } from './util.js';
 
 function missing(error: unknown): boolean {
     const code = (error as NodeJS.ErrnoException).code;
+
     return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
@@ -17,18 +18,22 @@ function sameIdentity(first: BigIntStats, second: BigIntStats): boolean {
 function entryName(path: string): string {
     const names = readdirSync(dirname(path));
     const name = basename(path);
+
     if (names.includes(name)) {
         return name;
     }
+
     const identity = lstatSync(path, { bigint: true });
     const actual = names.find(
         (candidate) =>
             candidate.normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase() &&
             sameIdentity(identity, lstatSync(join(dirname(path), candidate), { bigint: true })),
     );
+
     if (actual === undefined) {
         throw new RouteError('The selected filesystem entry changed. Refresh the Files view and try again.', 409);
     }
+
     return actual;
 }
 
@@ -43,21 +48,26 @@ function sameEntry(first: string, second: string): boolean {
 /** Capture containment before mutation. A link leaf is an entry, not the directory it points at. */
 function affectedSuffix(source: string, candidate: string): string | undefined {
     let sourceInfo: BigIntStats;
+
     try {
         sourceInfo = lstatSync(source, { bigint: true });
     } catch (error) {
         if (missing(error)) {
             return undefined;
         }
+
         throw error;
     }
+
     const path = resolve(candidate);
     let current = path;
+
     while (true) {
         try {
             const matches = sourceInfo.isDirectory()
                 ? sameIdentity(sourceInfo, statSync(current, { bigint: true }))
                 : sameEntry(source, current);
+
             if (matches) {
                 return relative(current, path);
             }
@@ -67,10 +77,13 @@ function affectedSuffix(source: string, candidate: string): string | undefined {
                 throw error;
             }
         }
+
         const parent = dirname(current);
+
         if (parent === current) {
             return undefined;
         }
+
         current = parent;
     }
 }
@@ -79,14 +92,18 @@ function validateTabs(value: unknown): FileMutationTab[] {
     if (value === undefined) {
         return [];
     }
+
     if (!Array.isArray(value) || value.length > 10000) {
         throw new RouteError('Expected an editor path list with at most 10000 entries.', 400);
     }
+
     for (const item of value as unknown[]) {
         if (!item || (typeof item !== 'object' && typeof item !== 'function')) {
             throw new RouteError('Expected editor IDs and absolute editor/workspace paths.', 400);
         }
+
         const tab = item as Partial<FileMutationTab>;
+
         if (
             typeof tab.id !== 'string' ||
             typeof tab.path !== 'string' ||
@@ -97,6 +114,7 @@ function validateTabs(value: unknown): FileMutationTab[] {
             throw new RouteError('Expected editor IDs and absolute editor/workspace paths.', 400);
         }
     }
+
     return value as FileMutationTab[];
 }
 
@@ -108,18 +126,24 @@ export function mutateEntry(
     requestedTabs?: unknown,
 ): FileMutationResult {
     const tabs = validateTabs(requestedTabs);
+
     for (const workspace of workspacePaths) {
         if (affectedSuffix(source, workspace) !== undefined) {
             throw new RouteError('Close open workspaces inside this entry before renaming or deleting it.', 409);
         }
     }
+
     const affectedTabs: FileMutationResult['affectedTabs'] = [];
+
     for (const tab of tabs) {
         const suffix = affectedSuffix(source, tab.path);
+
         if (suffix === undefined) {
             continue;
         }
+
         const update: FileMutationResult['affectedTabs'][number] = { id: tab.id, previousPath: tab.path };
+
         if (destination !== undefined) {
             // Resolve only the parent: the requested leaf does not exist yet, and may change capitalization.
             const lexicalSuffix = relative(resolve(source), resolve(tab.path));
@@ -129,7 +153,9 @@ export function mutateEntry(
             const destinationRoot = lexicalMatch
                 ? destination
                 : join(realpathSync(dirname(destination)), basename(destination));
+
             update.path = join(destinationRoot, suffix);
+
             if (tab.workspacePath) {
                 const parentSuffix = affectedSuffix(tab.workspacePath, dirname(destination));
                 const canonicalDestination = join(realpathSync(dirname(destination)), basename(destination), suffix);
@@ -139,16 +165,20 @@ export function mutateEntry(
                         : join(parentSuffix, basename(destination), suffix);
             }
         }
+
         if (process.platform === 'win32') {
             update.path = update.path?.replaceAll('\\', '/');
             update.relativePath = update.relativePath?.replaceAll('\\', '/');
         }
+
         affectedTabs.push(update);
     }
+
     if (destination === undefined) {
         deleteEntry(source);
     } else {
         renameEntry(source, destination);
     }
+
     return { affectedTabs };
 }

@@ -204,6 +204,7 @@ function sessionStatus(session: Session<HarnessStateLike>): SessionStatus {
     if (session.run.isRunning()) {
         return 'running';
     }
+
     return session.approval.isArmed() || session.suspensions.hasPending() ? 'needs-input' : 'idle';
 }
 
@@ -216,36 +217,45 @@ export function pathsOfEdit(toolName: string, args: unknown): string[] {
     if (!args || typeof args !== 'object') {
         return [];
     }
+
     const record = args as Record<string, unknown>;
+
     if (typeof record.path === 'string') {
         return [record.path];
     }
+
     if (toolName === TOOL.applyPatch && typeof record.patch === 'string') {
         return record.patch
             .split('\n')
             .filter((line) => /^\*\*\* (Add|Update|Delete) File: /u.test(line))
             .map((line) => line.replace(/^\*\*\* (Add|Update|Delete) File: /u, ''));
     }
+
     return [];
 }
 
 /** A message of the user's own, as the hooks see it: its session may be resumed, and it is announced first. */
 async function announcePrompt(workspace: OpenWorkspace, session: Session, content: string): Promise<void> {
     const { hooks } = workspace;
+
     if (hooks.empty) {
         return;
     }
+
     const sessionId = session.identity.getId();
+
     if (!workspace.hookSessions.get(sessionId)) {
         // A session this process has not seen begins again where it was left.
         await hooks.sessionStarted(sessionId, 'resume');
     }
+
     hooks.noteUserTurn(sessionId);
     await hooks.promptSubmitted(sessionId, content);
 }
 
 async function applyPermissions(session: Session, preset: PermissionPreset): Promise<void> {
     const rules = permissionRulesFor(preset);
+
     for (const [category, policy] of Object.entries<PermissionPolicy | undefined>(rules.categories)) {
         if (policy) {
             await session.permissions.setForCategory({
@@ -315,6 +325,7 @@ export class WorkspaceManager {
             diagnosticAttachmentRoot: options.diagnosticAttachmentRoot,
             isRunning: async (workspace, threadId) => {
                 const live = await workspace.built.controller.getSession(threadId);
+
                 return this.#routingAborts.has(threadId) || Boolean(live && this.#hasActiveTurn(live, threadId));
             },
         });
@@ -325,6 +336,7 @@ export class WorkspaceManager {
         let codeMode = options.settings.get().codeMode === true;
         options.settings.onChange((settings) => {
             const next = settings.codeMode === true;
+
             if (next !== codeMode) {
                 codeMode = next;
                 void this.#codeModeChanged();
@@ -334,6 +346,7 @@ export class WorkspaceManager {
         // Watch the file path so first-time creation and editors that save by renaming are both picked up.
         const changed = (): void => {
             const workspaces = [...this.#all(), ...this.#opening.values()];
+
             for (const workspace of workspaces) {
                 void Promise.resolve(workspace)
                     .then((ready) => this.refresh(ready))
@@ -342,6 +355,7 @@ export class WorkspaceManager {
                     );
             }
         };
+
         watchFile(config, { interval: MCP_CONFIG_WATCH_MS, persistent: false }, changed);
         this.#stopMcpConfigWatch = () => unwatchFile(config, changed);
         this.#stopMcpToolWatch = options.mcp.onToolsChanged((path) => {
@@ -357,6 +371,7 @@ export class WorkspaceManager {
         for (const workspace of this.#all()) {
             await this.refresh(workspace, { force: true });
         }
+
         runtimeEvents.emit({ type: 'workspaces-changed' });
     }
 
@@ -369,6 +384,7 @@ export class WorkspaceManager {
         if (path === undefined) {
             return this.quick();
         }
+
         return this.list().find((workspace) => workspace.path === path);
     }
 
@@ -385,6 +401,7 @@ export class WorkspaceManager {
         const { hooks, agentHooks, agents } = workspace.customizations;
         const disabledBy = new Map(hooks.disabled.map((entry) => [entry.hook, entry.by]));
         const disabledAgents = new Set(agents.filter((agent) => agent.disabledByUser).map((agent) => agent.id));
+
         return {
             hooks: hookInfos(
                 [
@@ -416,6 +433,7 @@ export class WorkspaceManager {
         if (this.#notifySessions) {
             return;
         }
+
         this.#notifySessions = setTimeout(() => {
             this.#notifySessions = undefined;
             runtimeEvents.emit({ type: 'sessions-changed', workspacePath });
@@ -435,26 +453,34 @@ export class WorkspaceManager {
         if (!workspace.path) {
             return false;
         }
+
         const file = join(workspace.path, '.env');
         const mtimeMs = await stat(file)
             .then((info) => info.mtimeMs)
             .catch(() => undefined);
+
         if (!workspace.trusted || mtimeMs === undefined) {
             const applied = workspace.envFile?.applied;
             workspace.envFile = undefined;
+
             if (applied) {
                 unloadEnvFile(applied);
             }
+
             return Boolean(applied);
         }
+
         if (workspace.envFile?.mtimeMs === mtimeMs) {
             return false;
         }
+
         if (workspace.envFile) {
             unloadEnvFile(workspace.envFile.applied);
         }
+
         const applied = loadEnvFile(file);
         workspace.envFile = { mtimeMs, applied };
+
         return Object.keys(applied).length > 0;
     }
 
@@ -476,13 +502,17 @@ export class WorkspaceManager {
             workspace.resourceId,
             'The workspace controller was closed or rebuilt before the run finished.',
         );
+
         for (const unsubscribe of workspace.unsubscribers.splice(0)) {
             unsubscribe();
         }
+
         workspace.hooks.destroy();
+
         if (!built) {
             return;
         }
+
         const active = built.controller.listActiveThreadRuns().filter((run) => run.resourceId === workspace.resourceId);
         await Promise.allSettled(
             active.map(async ({ threadId }) => {
@@ -491,9 +521,11 @@ export class WorkspaceManager {
             }),
         );
         const registry = this.#options.mastra.listAgentControllers();
+
         if (registry[workspace.controllerId] === built.controller) {
             Reflect.deleteProperty(registry, workspace.controllerId);
         }
+
         await built.controller.destroy().catch(() => undefined);
         await built.disposeChatSandboxes?.().catch(() => undefined);
         await built.workspace?.destroy().catch((error: unknown) => {
@@ -514,20 +546,25 @@ export class WorkspaceManager {
             session.subscribe((event) => {
                 this.#runStatus.event(session, event);
                 const threadId = session.thread.getId();
+
                 if (event.type === 'message_start' && threadId) {
                     this.#forgetQueuedMessage(workspace, threadId, event.message.id);
                 }
+
                 if (event.type === 'message_start' && event.message.role === 'assistant') {
                     this.#recordRoutedMessage(workspace, session, event.message.id);
                 }
+
                 if (event.type === 'tool_start') {
                     toolNames.set(event.toolCallId, event.toolName);
                 }
+
                 const edited =
                     event.type === 'tool_end' &&
                     EDIT_TOOLS.has(toolNames.get(event.toolCallId) ?? '') &&
                     !event.denied &&
                     !event.isError;
+
                 if (
                     edited ||
                     event.type === 'agent_start' ||
@@ -538,13 +575,16 @@ export class WorkspaceManager {
                 ) {
                     this.#scheduleSessionNotification(workspace.path);
                 }
+
                 // A finished turn is what a title can be written from.
                 if (event.type === 'agent_end' && event.reason === 'complete') {
                     void this.#generateTitle(workspace, session);
                 }
+
                 this.#onSessionEvent(workspace, session, event);
             });
         });
+
         workspace.unsubscribers.push(
             stopWatching,
             controller.onSessionDeleted((session) => {
@@ -556,18 +596,23 @@ export class WorkspaceManager {
 
     #recordRoutedMessage(workspace: OpenWorkspace, session: Session, messageId: string): void {
         const threadId = session.thread.getId();
+
         if (!threadId) {
             return;
         }
+
         const previous = this.#historyWrites.get(threadId);
         const pending = Promise.resolve(previous)
             .then(async () => {
                 const decision = routerDecision(await session.thread.getSettingOn({ threadId, key: ROUTER_DECISION }));
+
                 if (!decision) {
                     return;
                 }
+
                 const saved = await session.thread.getSettingOn({ threadId, key: ROUTER_TURNS });
                 const turns = routedTurnValues(saved);
+
                 if (!turns.some((turn) => turn.messageId === messageId)) {
                     await session.thread.setSettingOn({
                         threadId,
@@ -580,6 +625,7 @@ export class WorkspaceManager {
             .catch((error: unknown) => {
                 this.#options.log.warn('Could not save model router turn history', { error: String(error) });
             });
+
         this.#historyWrites.set(threadId, pending);
         void pending.finally(() => {
             if (this.#historyWrites.get(threadId) === pending) {
@@ -595,19 +641,23 @@ export class WorkspaceManager {
         event: { type: string; reason?: string; denied?: boolean; error?: unknown },
     ): void {
         const { hooks } = workspace;
+
         if (hooks.empty) {
             return;
         }
+
         const sessionId = session.identity.getId();
         const agentId =
             workspace.built.modes.find((mode) => mode.id === session.mode.get())?.metadata?.kind === 'custom-agent'
                 ? session.mode.get()
                 : undefined;
+
         if (event.type === 'tool_end' && event.denied) {
             // The user refused the call: its decision is not waiting for an execution anymore.
             hooks.forgetCalls(sessionId);
         } else if (event.type === 'agent_end') {
             hooks.forgetCalls(sessionId);
+
             if (event.reason === 'complete') {
                 void hooks
                     .agentStopped(sessionId, agentId)
@@ -637,14 +687,17 @@ export class WorkspaceManager {
                 ]),
         );
         const agentHooks = new Map<string, HookConfig[]>();
+
         for (const [id, hooks] of workspace.customizations.agentHooks) {
             const active = hooks.filter(
                 (hook) => !hook.disabledByUser && (workspace.trusted || hook.agent?.scope !== 'workspace'),
             );
+
             if (!workspace.customizations.hooks.allDisabled && agents.has(id) && active.length > 0) {
                 agentHooks.set(id, active);
             }
         }
+
         return new HookRuntime({
             set: workspace.customizations.hooks,
             agentHooks,
@@ -657,6 +710,7 @@ export class WorkspaceManager {
             approvalOf: async (sessionId, toolName, requestContext) => {
                 const built = builtIfReady(workspace);
                 const session = built && (await built.controller.getSession(sessionId));
+
                 return session ? session.resolveToolApproval(toolName, requestContext) : 'ask';
             },
             abort: (sessionId) => {
@@ -664,6 +718,7 @@ export class WorkspaceManager {
             },
             send: async (sessionId, content) => {
                 const session = await WorkspaceManager.#liveSession(workspace, sessionId);
+
                 if (session) {
                     await session.queueMessage({ content });
                 }
@@ -682,11 +737,14 @@ export class WorkspaceManager {
      */
     async #transcript(workspace: OpenWorkspace, sessionId: string): Promise<string | undefined> {
         const controller = builtIfReady(workspace)?.controller;
+
         if (!controller) {
             return undefined;
         }
+
         try {
             const messages: TranscriptMessage[] = [];
+
             for (let page = 0; ; page += 1) {
                 const result = await controller.queryThreadMessages({
                     threadId: sessionId,
@@ -694,21 +752,27 @@ export class WorkspaceManager {
                     page,
                     orderBy: { field: 'createdAt', direction: 'ASC' },
                 });
+
                 messages.push(...result.messages);
+
                 if (result.messages.length < 200) {
                     break;
                 }
             }
+
             const file = join(this.#options.dataDir, 'transcripts', `${sessionId}.jsonl`);
             const lines = transcriptLines(messages, {
                 sessionId,
                 cwd: workspace.path ?? this.#options.home,
             });
+
             await mkdir(dirname(file), { recursive: true });
             await writeFile(file, `${lines.join('\n')}\n`);
+
             return file;
         } catch (error) {
             this.#options.log.debug('Could not write a session transcript', { error: String(error) });
+
             return undefined;
         }
     }
@@ -716,6 +780,7 @@ export class WorkspaceManager {
     /** Lets the hooks see a prompt that is about to reach a session by another way than the user typing it. */
     public async announce(workspacePath: string | undefined, session: Session, content: string): Promise<void> {
         const workspace = workspacePath ? this.find(workspacePath) : this.quick();
+
         if (workspace) {
             await announcePrompt(workspace, session, content);
         }
@@ -730,22 +795,27 @@ export class WorkspaceManager {
         this.#stopMcpConfigWatch();
         this.#stopMcpToolWatch();
         await Promise.allSettled(this.#opening.values());
+
         for (const threadId of this.#routingAborts.keys()) {
             this.abortRouting(threadId);
         }
+
         await this.#runStatus.interruptResource(
             undefined,
             'The runtime shut down before the run finished. Review pending work before continuing.',
         );
+
         try {
             await this.#runStatus.flush();
         } catch (error) {
             this.#options.log.warn('Could not flush session stop status during shutdown', { error: String(error) });
         }
+
         const open = [...this.#open.values()].filter((candidate) => builtIfReady(candidate));
         const ends = open.flatMap((workspace) =>
             workspace.hookSessions.ids().map((sessionId) => workspace.hooks.sessionEnded(sessionId, 'user_exit')),
         );
+
         await Promise.race([
             Promise.allSettled([...ends, ...this.#sessionMutations.values(), ...this.#historyWrites.values()]),
             new Promise<void>((resolve) => {
@@ -770,21 +840,28 @@ export class WorkspaceManager {
     /** After a session's first turn, replaces its placeholder title with one Mastra generates from the conversation. */
     async #generateTitle(workspace: OpenWorkspace, session: Session): Promise<void> {
         const threadId = session.thread.getId();
+
         if (!threadId || this.#titleGenerations.has(threadId)) {
             return;
         }
+
         this.#titleGenerations.add(threadId);
+
         try {
             const controller = workspace.built.controller;
             const thread = await controller.queryThreadById({ threadId });
+
             if (!thread || thread.metadata?.htpTitled === true || isThreadTitlePinned(thread.metadata)) {
                 return;
             }
+
             const override = this.#options.settings.get().titleModelId;
             const model = override ?? session.model.get();
+
             if (!model) {
                 return;
             }
+
             const recent = await controller.queryThreadMessages({
                 threadId,
                 perPage: 20,
@@ -792,9 +869,11 @@ export class WorkspaceManager {
                 orderBy: { field: 'createdAt', direction: 'DESC' },
             });
             const messages = new MessageList().add(recent.messages.toReversed(), 'memory').get.all.ui();
+
             if (!messages.some(({ role }) => role === 'user')) {
                 return;
             }
+
             const requestContext = await session.machinery.buildRequestContext();
             const generated = await controller.getCurrentAgent(session).generateTitleFromUserMessage({
                 messages,
@@ -802,17 +881,22 @@ export class WorkspaceManager {
                 requestContext,
             });
             const title = generated && trimToSnippet(generated, TITLE_SNIPPET_LENGTH);
+
             if (!title) {
                 return;
             }
+
             await this.#serializeSession(threadId, async () => {
                 if (builtIfReady(workspace)?.controller !== controller || session.thread.getId() !== threadId) {
                     return;
                 }
+
                 const latest = await controller.queryThreadById({ threadId });
+
                 if (!latest || isThreadTitlePinned(latest.metadata) || latest.metadata?.htpTitled === true) {
                     return;
                 }
+
                 await session.thread.rename({ title, pin: false });
                 await session.thread.setSetting({ key: 'htpTitled', value: true });
             });
@@ -827,9 +911,11 @@ export class WorkspaceManager {
         await this.#serializeSession(threadId, async () => {
             await this.#withWorkspaceMutation(workspace, async () => {
                 const session = await WorkspaceManager.resume(workspace, threadId);
+
                 if (!session) {
                     throw new RouteError('Session not found', 404);
                 }
+
                 await session.thread.rename({ title });
             });
         });
@@ -857,6 +943,7 @@ export class WorkspaceManager {
             trusted: workspace.trusted,
         }).servers.map((server) => {
             const toggle = customizationToggle(disabled, 'mcp', server.sourceFile, server.name);
+
             return { ...server, ...toggle, enabled: server.enabled && !toggle.disabledByUser };
         });
         workspace.lspConfig = loadLspServers({
@@ -870,15 +957,18 @@ export class WorkspaceManager {
             .servers.filter((server) => workspace.path !== undefined || server.scope !== 'builtin')
             .map((server) => {
                 const toggle = customizationToggle(disabled, 'lsp', server.sourceFile, server.name);
+
                 return { ...server, ...toggle, disabled: server.disabled || toggle.disabledByUser };
             });
         workspace.lspServers = workspace.lspConfig.map((server) => {
             let status: LspServerInfo['status'] = 'idle';
+
             if (server.disabled) {
                 status = 'unavailable';
             } else if (server.error) {
                 status = 'error';
             }
+
             return {
                 name: server.name,
                 scope: server.scope,
@@ -915,6 +1005,7 @@ export class WorkspaceManager {
                 ).length;
         const count = (amount: number, noun: string) =>
             `${amount} ${noun}${amount === 1 ? '' : 's'} defined in this folder`;
+
         workspace.trustReasons = workspace.trusted
             ? []
             : [
@@ -932,10 +1023,12 @@ export class WorkspaceManager {
         // The listing was made of the controller that is being replaced.
         workspace.toolListing = undefined;
         const mcpChanged = JSON.stringify(workspace.mcpConfig) !== workspace.mcpFingerprint;
+
         if (mcpChanged) {
             const connection = this.#options.mcp.connect(workspace.path, workspace.mcpConfig, log, {
                 background: backgroundMcp,
             });
+
             if (backgroundMcp) {
                 void connection.catch((error: unknown) =>
                     log.warn('Could not load MCP servers', { error: String(error) }),
@@ -943,8 +1036,10 @@ export class WorkspaceManager {
             } else {
                 await connection;
             }
+
             workspace.mcpFingerprint = JSON.stringify(workspace.mcpConfig);
         }
+
         // Background discovery publishes status immediately and rebuilds the controller as tools arrive.
         workspace.mcpTools = this.#options.mcp.toolsOf(workspace.path);
         workspace.mcpServers = this.#options.mcp.statuses(workspace.path);
@@ -1002,24 +1097,31 @@ export class WorkspaceManager {
             subagentModels: () => this.models({ timeoutMs: CATALOG_WAIT_MS }),
             offerHandoff: async (offer, link, signal) => {
                 const session = await workspace.built.controller.getSession(link.sessionId);
+
                 if (!session) {
                     return false;
                 }
+
                 if (session.thread.getId() !== link.threadId || session.identity.getResourceId() !== link.resourceId) {
                     return false;
                 }
+
                 return this.#runStatus.offerHandoff(session, link.session.modeId, offer, signal);
             },
             codeMode: () => this.#options.settings.get().codeMode === true,
             log,
         });
+
         this.#register(built.controller);
+
         try {
             await built.controller.init();
         } catch (error) {
             await this.#dispose(workspace, built);
+
             throw error;
         }
+
         const readyWorkspace = workspace;
         readyWorkspace.built = built;
         readyWorkspace.sandboxFingerprint = JSON.stringify([dockerSandbox, sandboxProfiles]);
@@ -1041,33 +1143,43 @@ export class WorkspaceManager {
         if (workspace.toolListing?.ok && !this.#refreshes.has(workspace)) {
             return workspace.toolListing;
         }
+
         // Assembling the tools asks the agent for a model, and which model that is awaits the model catalog, whose
         // first load may have to download it.
         await this.#catalog.waitForToolListing();
+
         for (;;) {
             const refresh = this.#refreshes.get(workspace);
+
             if (refresh) {
                 await refresh;
                 continue;
             }
+
             if (workspace.toolListing?.ok) {
                 return workspace.toolListing;
             }
+
             const built = builtIfReady(workspace);
+
             if (!built || this.#open.get(workspace.controllerId) !== workspace) {
                 return { ok: false, reason: 'failed', detail: 'The workspace is not open' };
             }
+
             const listing = await listTools(built.controller, {
                 modelId: this.defaultModel(),
                 categoryOf: createToolCategoryResolver(new Set(Object.keys(workspace.mcpTools))),
             });
+
             // MCP discovery can replace the controller during the listing. Retry with the current controller.
             if (workspace.built !== built || this.#refreshes.has(workspace)) {
                 continue;
             }
+
             if (listing.ok && listing.modes.every((mode) => !mode.listingFailed)) {
                 workspace.toolListing = listing;
             }
+
             return listing;
         }
     }
@@ -1095,15 +1207,19 @@ export class WorkspaceManager {
 
     public async setCustomizationEnabled(id: string, enabled: boolean): Promise<void> {
         const disabled = new Set(this.#options.settings.get().disabledCustomizations);
+
         if (enabled === !disabled.has(id)) {
             return;
         }
+
         if (enabled) {
             disabled.delete(id);
         } else {
             disabled.add(id);
         }
+
         this.#options.settings.update({ disabledCustomizations: [...disabled] });
+
         for (const workspace of this.#all()) {
             await this.refresh(workspace);
         }
@@ -1115,7 +1231,9 @@ export class WorkspaceManager {
         const pending = Promise.resolve(previous)
             .catch(() => false)
             .then(() => this.#refresh(workspace, options));
+
         this.#refreshes.set(workspace, pending);
+
         try {
             return await pending;
         } finally {
@@ -1140,12 +1258,15 @@ export class WorkspaceManager {
     ): 'pending question or permission prompt' | 'active session' | undefined {
         // A suspension can outlive the shared run index. Resume arms the session before consuming the suspension.
         let running = false;
+
         for (const session of workspace.liveSessions) {
             if (session.suspensions.hasPending() || session.approval.isArmed()) {
                 return 'pending question or permission prompt';
             }
+
             running ||= session.run.isRunning();
         }
+
         if (
             running ||
             this.#mutatingWorkspaces.has(workspace) ||
@@ -1154,18 +1275,22 @@ export class WorkspaceManager {
         ) {
             return 'active session';
         }
+
         return undefined;
     }
 
     public assertSandboxSettingsCanChange(settings: DockerSandboxSettings): void {
         const current = this.#options.settings.get().dockerSandboxes;
         const profilesChanged = JSON.stringify(current?.profiles) !== JSON.stringify(settings.profiles);
+
         for (const workspace of this.#all()) {
             if (!workspace.path) {
                 continue;
             }
+
             const previous = current?.assignments.find((entry) => entry.workspacePath === workspace.path);
             const next = settings.assignments.find((entry) => entry.workspacePath === workspace.path);
+
             if ((profilesChanged || previous?.profileId !== next?.profileId) && this.#workspaceActivity(workspace)) {
                 throw new RouteError(
                     'Finish active runs or answer or cancel pending questions and permission prompts before changing sandbox settings.',
@@ -1180,6 +1305,7 @@ export class WorkspaceManager {
         if (!workspace.stale) {
             return;
         }
+
         if (
             activeThreadId !== undefined &&
             (this.#dispatchedTurns.has(activeThreadId) ||
@@ -1189,11 +1315,13 @@ export class WorkspaceManager {
         ) {
             return;
         }
+
         const changed = this.#sandboxChanged(workspace) ? 'sandbox settings' : 'customizations';
         const nextStep =
             this.#workspaceActivity(workspace) === 'pending question or permission prompt'
                 ? 'Answer or cancel pending questions and permission prompts, then try again.'
                 : 'Wait for active sessions to finish and try again.';
+
         throw new RouteError(`Workspace ${changed} have changed. ${nextStep}`, 409);
     }
 
@@ -1201,17 +1329,21 @@ export class WorkspaceManager {
         if (this.#shuttingDown || !builtIfReady(workspace) || this.#open.get(workspace.controllerId) !== workspace) {
             return false;
         }
+
         // The folder's `.env` goes first: it can change which models have credentials, and what its servers expand to.
         const envChanged = await WorkspaceManager.#applyDotEnv(workspace);
+
         if (envChanged) {
             void this.models({ refresh: true });
         }
+
         const variables = WorkspaceManager.#variablesFor(workspace);
         const branch = workspace.path && workspace.isGitRepo ? await gitBranch(workspace.path) : undefined;
         const refreshedWorkspace = workspace;
         refreshedWorkspace.branch = branch;
         const before = workspace.fingerprint;
         this.#rescan(workspace, variables);
+
         if (
             !options.force &&
             !workspace.stale &&
@@ -1220,9 +1352,11 @@ export class WorkspaceManager {
         ) {
             return false;
         }
+
         // Mastra's run registry is shared by controllers using the same pubsub. Only this
         // workspace's resource can prevent replacing its controller.
         const activity = this.#workspaceActivity(workspace);
+
         if (activity) {
             // Never interrupt a running agent; the next send or periodic refresh picks the change up.
             if (!workspace.stale) {
@@ -1231,15 +1365,19 @@ export class WorkspaceManager {
                     reason: activity,
                 });
             }
+
             workspace.stale = true;
+
             return false;
         }
+
         workspace.stale = true;
         const previousGeneration = workspace.generation;
         this.#options.log.info('Rebuilding workspace controller', {
             workspacePath: workspace.path,
             previousGeneration,
         });
+
         try {
             await this.#dispose(workspace);
             await this.#build(workspace);
@@ -1248,10 +1386,13 @@ export class WorkspaceManager {
                 workspacePath: workspace.path,
                 previousGeneration,
             });
+
             throw error;
         }
+
         runtimeEvents.emit({ type: 'customizations-changed', workspacePath: workspace.path ?? '' });
         runtimeEvents.emit({ type: 'workspaces-changed' });
+
         return true;
     }
 
@@ -1259,11 +1400,13 @@ export class WorkspaceManager {
         let name = 'Quick chat';
         let isGitRepo = false;
         let branch: string | undefined;
+
         if (path !== undefined) {
             name = basename(path) || path;
             isGitRepo = await gitIsRepo(path);
             branch = isGitRepo ? await gitBranch(path) : undefined;
         }
+
         const empty: CustomizationSnapshot = {
             instructions: { files: [], always: [], nested: [], matching: [], manual: [] },
             skills: [],
@@ -1300,7 +1443,9 @@ export class WorkspaceManager {
             generation: 0,
             unsubscribers: [],
         };
+
         workspace.hooks = this.#createHooks(workspace);
+
         try {
             await WorkspaceManager.#applyDotEnv(workspace);
             this.#rescan(workspace, WorkspaceManager.#variablesFor(workspace));
@@ -1309,17 +1454,23 @@ export class WorkspaceManager {
             if (workspace.envFile) {
                 unloadEnvFile(workspace.envFile.applied);
             }
+
             await this.#dispose(workspace);
             await this.#options.mcp.disconnect(workspace.path);
+
             throw error;
         }
+
         this.#open.set(workspace.controllerId, workspace);
         // Catalog discovery needs an initialized controller, but opening a folder doesn't wait for it.
         this.#catalog.start();
+
         if (path) {
             this.#options.settings.rememberWorkspace(path);
         }
+
         runtimeEvents.emit({ type: 'workspaces-changed' });
+
         return workspace;
     }
 
@@ -1329,23 +1480,31 @@ export class WorkspaceManager {
         options: { trusted?: boolean; backgroundMcp?: boolean } = {},
     ): Promise<OpenWorkspace> {
         const path = inputPath === undefined ? undefined : await realpath(inputPath);
+
         if (path !== undefined && !(await stat(path)).isDirectory()) {
             throw new Error(`Not a folder: ${inputPath}`);
         }
+
         const key = keyFor(path);
+
         while (this.#closing.has(key)) {
             await this.#closing.get(key);
         }
+
         if (this.#shuttingDown) {
             throw new RouteError('The runtime is shutting down.', 503);
         }
+
         const existing = this.#open.get(key) ?? this.#opening.get(key);
+
         if (existing) {
             const ready = await existing;
+
             return path !== undefined && options.trusted !== undefined && options.trusted !== ready.trusted
                 ? this.setTrusted(path, options.trusted)
                 : ready;
         }
+
         // A second request can arrive while the first is initializing. Share the opening
         // promise and keep the workspace out of the public registry until its controller is ready.
         const opening = this.#create(
@@ -1353,7 +1512,9 @@ export class WorkspaceManager {
             path === undefined || (options.trusted ?? this.#options.settings.get().trustedWorkspaces.includes(path)),
             options.backgroundMcp === true,
         );
+
         this.#opening.set(key, opening);
+
         try {
             return await opening;
         } finally {
@@ -1364,12 +1525,16 @@ export class WorkspaceManager {
     public async close(path: string): Promise<void> {
         const key = keyFor(path);
         const existing = this.#closing.get(key);
+
         if (existing) {
             await existing;
+
             return;
         }
+
         const closing = this.#close(path, key);
         this.#closing.set(key, closing);
+
         try {
             await closing;
         } finally {
@@ -1380,26 +1545,32 @@ export class WorkspaceManager {
     async #close(path: string, key: string): Promise<void> {
         await this.#opening.get(key)?.catch(() => undefined);
         const workspace = this.find(path);
+
         if (!workspace?.path) {
             return;
         }
+
         this.#open.delete(workspace.controllerId);
         await this.#refreshes.get(workspace)?.catch(() => undefined);
         const threads = await workspace.built.controller
             .queryThreads({ resourceId: workspace.resourceId })
             .catch(() => []);
+
         for (const { id } of threads) {
             this.abortRouting(id);
         }
+
         await Promise.allSettled(
             threads
                 .flatMap(({ id }) => [this.#sessionMutations.get(id), this.#historyWrites.get(id)])
                 .filter((pending) => pending !== undefined),
         );
+
         if (workspace.envFile) {
             unloadEnvFile(workspace.envFile.applied);
             workspace.envFile = undefined;
         }
+
         await this.#dispose(workspace);
         await this.#options.mcp.disconnect(workspace.path);
         runtimeEvents.emit({ type: 'workspaces-changed' });
@@ -1408,39 +1579,49 @@ export class WorkspaceManager {
     /** Records that the user does or does not trust the folder, and applies or takes back everything it defines. */
     public async setTrusted(path: string, trusted: boolean): Promise<OpenWorkspace> {
         const workspace = this.find(path);
+
         if (!workspace?.path) {
             throw new Error('Workspace is not open');
         }
+
         if (workspace.trusted && !trusted && this.#workspaceActivity(workspace)) {
             throw new RouteError(
                 'Finish active runs or answer or cancel pending questions and permission prompts before revoking workspace trust.',
                 409,
             );
         }
+
         const others = this.#options.settings.get().trustedWorkspaces.filter((entry) => entry !== workspace.path);
         this.#options.settings.update({ trustedWorkspaces: trusted ? [...others, workspace.path] : others });
         workspace.trusted = trusted;
         await this.refresh(workspace, { force: true });
+
         return workspace;
     }
 
     /** Discover saved history without opening folders or starting their execution machinery. */
     public async allSessions(): Promise<SessionSummary[]> {
         const quick = this.quick();
+
         if (!quick) {
             return [];
         }
+
         const threads = await quick.built.controller.queryThreads({});
         const summaries: SessionSummary[] = [];
+
         for (const thread of threads) {
             const path = thread.resourceId.startsWith('ws:') ? thread.resourceId.slice(3) : undefined;
+
             if (thread.resourceId !== QUICK_CONTROLLER_ID && !path) {
                 continue;
             }
+
             const workspace = path ? this.find(path) : quick;
             const live = await workspace?.built.controller.getSession(thread.id);
             summaries.push(WorkspaceManager.#sessionSummary(thread, path, live));
         }
+
         return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     }
 
@@ -1450,6 +1631,7 @@ export class WorkspaceManager {
         live: Session | undefined,
     ): SessionSummary {
         const metadata = thread.metadata ?? {};
+
         return {
             id: thread.id,
             workspacePath,
@@ -1471,10 +1653,12 @@ export class WorkspaceManager {
     public static async sessions(workspace: OpenWorkspace): Promise<SessionSummary[]> {
         const { controller } = workspace.built;
         const summaries: SessionSummary[] = [];
+
         for (const thread of await controller.queryThreads({ resourceId: workspace.resourceId })) {
             const live = await controller.getSession(thread.id);
             summaries.push(WorkspaceManager.#sessionSummary(thread, workspace.path, live));
         }
+
         return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     }
 
@@ -1483,9 +1667,11 @@ export class WorkspaceManager {
         try {
             const { controller } = workspace.built;
             const thread = await controller.queryThreadById({ threadId });
+
             if (thread?.resourceId !== workspace.resourceId) {
                 return undefined;
             }
+
             const live = await controller.getSession(threadId);
             // A session created without a thread ID can be bound to a different thread in the same workspace.
             const session =
@@ -1497,14 +1683,18 @@ export class WorkspaceManager {
                           threadId,
                           resumeOnly: true,
                       });
+
             if (session.thread.getId() !== threadId) {
                 return undefined;
             }
+
             const disabledAgents = workspace.customizations.agents.filter((agent) => agent.disabledByUser);
+
             if (disabledAgents.length > 0) {
                 // Mastra initializes a session with the default mode when the stored mode is unavailable.
                 // Use the saved selection to keep such a chat in read-only Ask after its agent is disabled.
                 const savedMode = await session.thread.getSetting({ key: 'currentModeId' });
+
                 if (
                     disabledAgents.some((agent) => agent.id === savedMode) &&
                     !workspace.built.modes.some((mode) => mode.id === savedMode)
@@ -1512,6 +1702,7 @@ export class WorkspaceManager {
                     await session.mode.switch({ modeId: 'ask' });
                 }
             }
+
             return session;
         } catch {
             return undefined;
@@ -1520,26 +1711,33 @@ export class WorkspaceManager {
 
     public async createSession(request: CreateSessionRequest, tags?: Record<string, string>): Promise<SessionSummary> {
         const workspace = request.workspacePath ? this.find(request.workspacePath) : this.quick();
+
         if (!workspace) {
             throw new Error('Open the workspace before starting a session in it');
         }
+
         const sandboxProfileId =
             request.sandboxProfileId === undefined
                 ? undefined
                 : this.#validateChatSandbox(workspace, request.sandboxProfileId);
+
         await this.refresh(workspace);
         this.#requireCurrentController(workspace);
         // Without a named model there is nothing to choose from until the catalog has loaded at least once.
         const selection =
             selectionValue(request.selection) ??
             (request.modelId ? { kind: 'model' as const, modelId: request.modelId } : undefined);
+
         if (request.selection !== undefined && !selectionValue(request.selection)) {
             throw new RouteError('Invalid model selection.', 400);
         }
+
         let models = await this.models({ timeoutMs: selection ? CATALOG_WAIT_MS : 0 });
+
         if (models.length === 0 && !request.modelId && this.#catalog.hasLoad) {
             models = await this.models();
         }
+
         this.#requireCurrentController(workspace);
         // A custom agent runs on the model its file names unless the session is started on one of its own.
         const disabledAgent = workspace.customizations.agents.some(
@@ -1551,6 +1749,7 @@ export class WorkspaceManager {
         const router =
             selection?.kind === 'router' ? WorkspaceManager.#selectedRouter(workspace, selection.routerId) : undefined;
         let modelId: string;
+
         if (router) {
             modelId = WorkspaceManager.#routerPlaceholder(router, models);
         } else {
@@ -1558,20 +1757,25 @@ export class WorkspaceManager {
                 (selection ? undefined : mode?.defaultModelId) ??
                 this.#catalog.sessionModel(selection?.kind === 'model' ? selection.modelId : undefined);
         }
+
         const selected = request.reasoning;
+
         if (router && selected !== undefined) {
             throw new RouteError('The router controls reasoning effort.', 400);
         }
+
         if (selected !== undefined) {
             if (reasoningModel(selected) !== modelId) {
                 throw new RouteError('The model changed before its reasoning effort was saved', 409);
             }
+
             validateEffort(
                 modelId,
                 selected.effort,
                 this.#options.modelCapabilities?.current().get(modelId)?.reasoningEfforts,
             );
         }
+
         const id = randomUUID();
         const session = await workspace.built.controller.createSession({
             id,
@@ -1579,52 +1783,66 @@ export class WorkspaceManager {
             threadId: id,
             tags: workspace.path ? { ...tags, projectPath: workspace.path } : tags,
         });
+
         if (mode) {
             await session.mode.switch({ modeId: mode.id });
         }
+
         await session.model.switch(modelId);
+
         if (router) {
             await session.thread.setSetting({ key: ROUTER_SNAPSHOT, value: router });
         }
+
         if (selection) {
             await session.thread.setSetting({
                 key: MODEL_SELECTION,
                 value: selection.kind === 'model' ? { kind: 'model', modelId } : selection,
             });
         }
+
         if (selected) {
             await session.thread.setSetting({ key: REASONING_SETTING, value: selected });
         }
+
         if (sandboxProfileId !== undefined) {
             await session.thread.setSetting({ key: CHAT_SANDBOX_SETTING, value: sandboxProfileId });
         }
+
         await applyPermissions(session, request.permissions ?? this.#options.settings.get().permissionPreset);
         const summary = (await WorkspaceManager.sessions(workspace)).find((candidate) => candidate.id === id);
+
         if (!summary) {
             throw new Error('The session could not be created');
         }
+
         // A session begins when it is created: its hooks may add context to it, or send a prompt of their own.
         await workspace.hooks.sessionStarted(id, 'startup');
         runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
+
         return summary;
     }
 
     static #selectedRouter(workspace: OpenWorkspace, routerId: string): ModelRouterDefinition {
         const router = workspace.customizations.modelRouters.find((candidate) => candidate.id === routerId);
+
         if (!router) {
             throw new RouteError('The selected model router is not available. Choose another router or model.', 400);
         }
+
         return router;
     }
 
     static #routerPlaceholder(router: ModelRouterDefinition, models: CatalogModel[]): string {
         const first = eligibleModelRoutes(router, models).eligible.at(0);
+
         if (!first) {
             throw new RouteError(
                 `No eligible model is available for router "${router.displayName}". Check its model preferences and provider credentials.`,
                 400,
             );
         }
+
         return first.modelId;
     }
 
@@ -1633,7 +1851,9 @@ export class WorkspaceManager {
         const pending = Promise.resolve(previous)
             .catch(() => undefined)
             .then(action);
+
         this.#sessionMutations.set(threadId, pending);
+
         try {
             return await pending;
         } finally {
@@ -1647,11 +1867,14 @@ export class WorkspaceManager {
         if (this.#open.get(workspace.controllerId) !== workspace) {
             throw new RouteError('Workspace is not open.', 404);
         }
+
         this.#mutatingWorkspaces.set(workspace, (this.#mutatingWorkspaces.get(workspace) ?? 0) + 1);
+
         try {
             return await action();
         } finally {
             const count = (this.#mutatingWorkspaces.get(workspace) ?? 1) - 1;
+
             if (count) {
                 this.#mutatingWorkspaces.set(workspace, count);
             } else {
@@ -1675,14 +1898,19 @@ export class WorkspaceManager {
         if (this.#conversationCommands.has(threadId)) {
             throw new RouteError('Wait for the current conversation command to finish.', 409);
         }
+
         const session = await WorkspaceManager.resume(workspace, threadId);
+
         if (!session) {
             throw new RouteError('Session not found', 404);
         }
+
         if (this.#hasActiveTurn(session, threadId)) {
             throw new RouteError('Wait for the current action to finish.', 409);
         }
+
         await this.#historyWrites.get(threadId);
+
         return session;
     }
 
@@ -1693,18 +1921,22 @@ export class WorkspaceManager {
         options: { thinkingLevel?: AgentControllerThinkingLevel; implicit?: boolean } = {},
     ): Promise<void> {
         const selection = selectionValue(requested);
+
         if (!selection) {
             throw new RouteError('Invalid model selection.', 400);
         }
+
         await this.#serializeSession(threadId, async () => {
             await this.refresh(workspace);
             this.#requireCurrentController(workspace, threadId);
             await this.#withWorkspaceMutation(workspace, async () => {
                 const session = await this.#sessionForMutation(workspace, threadId);
                 const previous = selectionValue(await session.thread.getSetting({ key: MODEL_SELECTION }));
+
                 if (options.implicit && (previous || selection.kind !== 'model')) {
                     return;
                 }
+
                 if (
                     selection.kind === 'router' &&
                     previous?.kind === 'router' &&
@@ -1712,48 +1944,60 @@ export class WorkspaceManager {
                 ) {
                     return;
                 }
+
                 const models = await this.models({ timeoutMs: CATALOG_WAIT_MS });
                 const router =
                     selection.kind === 'router'
                         ? WorkspaceManager.#selectedRouter(workspace, selection.routerId)
                         : undefined;
                 let modelId: string;
+
                 if (router) {
                     modelId = WorkspaceManager.#routerPlaceholder(router, models);
                 } else {
                     modelId = this.#catalog.sessionModel(selection.kind === 'model' ? selection.modelId : undefined);
                 }
+
                 const changed = session.model.get() !== modelId;
+
                 if (this.#hasActiveTurn(session, threadId)) {
                     throw new RouteError('Wait for the current action to finish.', 409);
                 }
+
                 if (changed || options.thinkingLevel !== undefined) {
                     await session.model.switch(modelId, { thinkingLevel: options.thinkingLevel });
                 }
+
                 // Clearing or replacing a router removes its guidance and its reasoning override, even when the
                 // placeholder or manually selected model happens to be the same concrete model.
                 if (changed || router || previous?.kind === 'router') {
                     await session.thread.setSetting({ key: REASONING_SETTING, value: null });
                 }
+
                 if (router) {
                     // The router owns reasoning. Clear Mastra's separate SDK thinking-level preference as well.
                     await session.state.set({ thinkingLevel: undefined });
                 }
+
                 await session.thread.deleteSetting({ key: ROUTER_DECISION });
+
                 if (router) {
                     await session.thread.setSetting({ key: ROUTER_SNAPSHOT, value: router });
                 } else {
                     await session.thread.deleteSetting({ key: ROUTER_SNAPSHOT });
                 }
+
                 if (!options.implicit) {
                     await session.thread.setSetting({
                         key: MODEL_SELECTION,
                         value: selection.kind === 'model' ? { kind: 'model', modelId } : selection,
                     });
+
                     if (selection.kind === 'model') {
                         this.#catalog.trackModelSelection(modelId);
                     }
                 }
+
                 runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
             });
         });
@@ -1769,11 +2013,14 @@ export class WorkspaceManager {
     }> {
         await this.#historyWrites.get(threadId);
         const thread = await workspace.built.controller.queryThreadById({ threadId });
+
         if (thread?.resourceId !== workspace.resourceId) {
             throw new RouteError('Session not found', 404);
         }
+
         const metadata = thread.metadata ?? {};
         const turns = metadata[ROUTER_TURNS];
+
         return {
             selection: selectionValue(metadata[MODEL_SELECTION]),
             decision: routerDecision(metadata[ROUTER_DECISION]),
@@ -1802,17 +2049,21 @@ export class WorkspaceManager {
         if (session.mode.get() !== 'agent-router') {
             return undefined;
         }
+
         if (this.#hasActiveTurn(session, threadId)) {
             throw new RouteError('Wait for the current action to finish before selecting an agent.', 409);
         }
+
         const classifier = createRouterClassifier(
             this.#options.settings.get().agentRouterClassifierModelId,
             this.#options.providerApiKey,
             'agent-router',
         );
+
         if (!classifier) {
             throw new RouteError('Choose an Agent Router classifier model in Settings → Models.', 400);
         }
+
         const excluded = new Set(
             workspace.customizations.agents.filter((agent) => agent.disableModelInvocation).map((agent) => agent.id),
         );
@@ -1821,6 +2072,7 @@ export class WorkspaceManager {
                 .filter((mode) => mode.id !== 'agent-router' && !excluded.has(mode.id))
                 .map((mode) => [mode.id, `${mode.name ?? mode.id}: ${mode.description ?? ''}`]),
         );
+
         return classifyAgentMode(classifier, content, criteria, signal);
     }
 
@@ -1832,20 +2084,27 @@ export class WorkspaceManager {
         signal: AbortSignal,
     ): Promise<ModelRouterDecision | undefined> {
         const selection = selectionValue(await session.thread.getSetting({ key: MODEL_SELECTION }));
+
         if (selection?.kind !== 'router') {
             return undefined;
         }
+
         const current = routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
+
         if (this.#hasActiveTurn(session, threadId)) {
             if (current) {
                 return current;
             }
+
             throw new RouteError('Wait for the current action to finish before routing a user message.', 409);
         }
+
         const router = (await session.thread.getSetting({ key: ROUTER_SNAPSHOT })) as ModelRouterDefinition | undefined;
+
         if (router?.id !== selection.routerId) {
             throw new RouteError('The saved router definition is missing. Choose the router again.', 409);
         }
+
         const models = await this.models({ refresh: true, timeoutMs: CATALOG_WAIT_MS });
         signal.throwIfAborted();
         await this.#historyWrites.get(threadId);
@@ -1862,16 +2121,21 @@ export class WorkspaceManager {
                       ),
                   signal,
               });
+
         signal.throwIfAborted();
+
         if (this.#hasActiveTurn(session, threadId)) {
             if (session.model.get() === current?.modelId) {
                 return current;
             }
+
             throw new RouteError('Wait for the current action to finish before routing a user message.', 409);
         }
+
         if (session.model.get() !== decision.modelId) {
             await session.model.switch(decision.modelId);
         }
+
         // A route with no effort uses provider defaults, not a previously chosen manual or routed effort.
         await session.thread.setSetting({
             key: REASONING_SETTING,
@@ -1879,6 +2143,7 @@ export class WorkspaceManager {
         });
         await session.thread.setSetting({ key: ROUTER_DECISION, value: decision });
         runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
+
         if (current?.modelId !== decision.modelId) {
             this.#options.log.info('Model router resolved', {
                 routerId: decision.routerId,
@@ -1889,11 +2154,13 @@ export class WorkspaceManager {
                 classification: decision.classification,
             });
         }
+
         return decision;
     }
 
     #validateChatSandbox(workspace: OpenWorkspace, value: unknown): string | null {
         const selection = chatSandboxSelection.safeParse(value);
+
         if (
             !workspace.path ||
             !selection.success ||
@@ -1902,6 +2169,7 @@ export class WorkspaceManager {
         ) {
             throw new RouteError('Choose an available sandbox for a workspace chat.', 400);
         }
+
         return selection.data;
     }
 
@@ -1912,9 +2180,11 @@ export class WorkspaceManager {
                 const selection =
                     value === 'workspace' && workspace.path ? value : this.#validateChatSandbox(workspace, value);
                 const current = await session.thread.getSetting({ key: CHAT_SANDBOX_SETTING });
+
                 if (selection === (current === undefined ? 'workspace' : current)) {
                     return;
                 }
+
                 await session.thread.setSetting({ key: CHAT_SANDBOX_SETTING, value: selection });
                 await workspace.built.releaseChatSandbox?.(threadId);
                 runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
@@ -1931,12 +2201,15 @@ export class WorkspaceManager {
         await this.#serializeSession(threadId, () =>
             this.#withWorkspaceMutation(workspace, async () => {
                 const session = await this.#sessionForMutation(workspace, threadId);
+
                 if (selectionValue(await session.thread.getSetting({ key: MODEL_SELECTION }))?.kind === 'router') {
                     throw new RouteError('The router controls reasoning effort.', 409);
                 }
+
                 if (session.model.get() !== modelId) {
                     throw new RouteError('The model changed before its reasoning effort was saved', 409);
                 }
+
                 if (effort !== null) {
                     validateEffort(
                         modelId,
@@ -1944,6 +2217,7 @@ export class WorkspaceManager {
                         this.#options.modelCapabilities?.current().get(modelId)?.reasoningEfforts,
                     );
                 }
+
                 await session.thread.setSetting({
                     key: REASONING_SETTING,
                     value: effort === null ? null : { modelId, effort },
@@ -1960,9 +2234,11 @@ export class WorkspaceManager {
         const thread = await workspace.built.controller.queryThreadById({ threadId });
         const session =
             thread?.resourceId === workspace.resourceId && (await WorkspaceManager.resume(workspace, threadId));
+
         if (!session) {
             throw new RouteError('Session not found', 404);
         }
+
         if (
             this.#hasActiveTurn(session, threadId) ||
             this.#conversationCommands.has(threadId) ||
@@ -1970,15 +2246,20 @@ export class WorkspaceManager {
         ) {
             throw new RouteError('Wait for the current action to finish.', 409);
         }
+
         const modelId = session.model.get();
+
         if (!modelId || !supportsDaybreakBlue(modelId)) {
             throw new RouteError('Choose a compatible OpenAI model, such as GPT-6 Sol.', 409);
         }
+
         this.#conversationCommands.add(threadId);
+
         try {
             const enabled = (await session.thread.getSetting({ key: DAYBREAK_SETTING })) !== modelId;
             await session.thread.setSetting({ key: DAYBREAK_SETTING, value: enabled ? modelId : null });
             runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
+
             return { enabled, modelId };
         } finally {
             this.#conversationCommands.delete(threadId);
@@ -1992,34 +2273,45 @@ export class WorkspaceManager {
     ): Promise<ConversationGoal | null> {
         const { controller, agent } = workspace.built;
         const thread = await controller.queryThreadById({ threadId });
+
         if (thread?.resourceId !== workspace.resourceId) {
             throw new RouteError('Session not found', 404);
         }
+
         const options = { threadId };
         const goalMaxRuns = this.#options.settings.get().goalMaxRuns;
         let current;
         let prompt: string | undefined;
+
         if (change) {
             const session = await WorkspaceManager.resume(workspace, threadId);
+
             if (!session) {
                 throw new RouteError('Session not found', 404);
             }
+
             if (this.#conversationCommands.has(threadId) || this.#sessionMutations.has(threadId)) {
                 throw new RouteError('Wait for the current conversation command to finish.', 409);
             }
+
             this.#conversationCommands.add(threadId);
+
             try {
                 current = await agent.getObjective(options);
+
                 if (change.action !== 'set' && !current) {
                     throw new RouteError('This conversation has no goal.', 409);
                 }
+
                 if (change.action === 'resume' && current?.status === 'done') {
                     throw new RouteError('This goal is already complete. Set a new goal to continue.', 409);
                 }
+
                 if (session.run.isRunning() || session.run.getRunId()) {
                     if (change.action !== 'pause' && change.action !== 'clear') {
                         throw new RouteError('Pause the goal or wait for the current turn to finish.', 409);
                     }
+
                     if (current?.status === 'active') {
                         await this.#abortWithStatus(
                             session,
@@ -2029,15 +2321,18 @@ export class WorkspaceManager {
                                 : 'The user cleared the conversation goal.',
                         );
                         await session.abortSettled({ untilIdle: true });
+
                         if (session.run.isRunning() || session.run.getRunId()) {
                             throw new RouteError(
                                 'The current turn is still stopping. Try again when it finishes.',
                                 409,
                             );
                         }
+
                         current = await agent.getObjective(options);
                     }
                 }
+
                 switch (change.action) {
                     case 'set':
                     case 'edit': {
@@ -2047,20 +2342,24 @@ export class WorkspaceManager {
                             resourceId: workspace.resourceId,
                             maxRuns: nativeGoalMaxRuns(goalMaxRuns),
                         });
+
                         if (current) {
                             await workspace.built.progress.reset(threadId);
                         }
+
                         if (paused) {
                             current = await agent.updateObjectiveOptions({ ...options, status: 'paused' });
                         } else {
                             prompt = change.objective;
                         }
+
                         break;
                     }
                     case 'pause':
                         if (current?.status !== 'done') {
                             current = await agent.updateObjectiveOptions({ ...options, status: 'paused' });
                         }
+
                         break;
                     case 'resume': {
                         const runsUsed = current?.runsUsed ?? 0;
@@ -2080,6 +2379,7 @@ export class WorkspaceManager {
                     default:
                         throw new RouteError('Unknown goal action.', 400);
                 }
+
                 if (!current && change.action !== 'clear') {
                     throw new RouteError('The goal could not be saved.', 502);
                 }
@@ -2089,13 +2389,17 @@ export class WorkspaceManager {
         } else {
             current = await agent.getObjective(options);
         }
+
         if (prompt) {
             await this.sendMessage(workspace.path, threadId, prompt, undefined, { routeUserTurn: false });
         }
+
         if (!current) {
             return null;
         }
+
         const { objective, status, runsUsed, maxRuns = goalMaxRuns, pausedReason } = current;
+
         return {
             objective,
             status,
@@ -2126,9 +2430,11 @@ export class WorkspaceManager {
         const thread = await workspace.built.controller.queryThreadById({ threadId });
         const session =
             thread?.resourceId === workspace.resourceId && (await WorkspaceManager.resume(workspace, threadId));
+
         if (!session) {
             throw new RouteError('Session not found', 404);
         }
+
         if (
             this.#hasActiveTurn(session, threadId) ||
             this.#conversationCommands.has(threadId) ||
@@ -2136,13 +2442,17 @@ export class WorkspaceManager {
         ) {
             throw new RouteError('Wait for the current action to finish.', 409);
         }
+
         this.#conversationCommands.add(threadId);
+
         try {
             return await this.#withWorkspaceMutation(workspace, async () => {
                 const modelId = session.model.get();
+
                 if (!modelId) {
                     throw new RouteError('Choose a model for this conversation first.', 409);
                 }
+
                 if (command === 'compact') {
                     try {
                         const compacted = await this.#options.memory.compact(
@@ -2151,11 +2461,13 @@ export class WorkspaceManager {
                             modelId,
                             (event) => session.emit(event),
                         );
+
                         return { compacted };
                     } finally {
                         await workspace.built.controller.loadOMProgress(session);
                     }
                 }
+
                 return { summary: await this.#options.memory.recap(threadId, workspace.resourceId, modelId) };
             });
         } finally {
@@ -2166,19 +2478,24 @@ export class WorkspaceManager {
     /** Sends a user message through the in-process session so the workspace is rescanned first. */
     public async runStatus(workspace: OpenWorkspace, threadId: string): Promise<RunStatusSnapshot> {
         const session = await WorkspaceManager.resume(workspace, threadId);
+
         if (!session) {
             throw new RouteError('Session not found', 404);
         }
+
         return this.#runStatus.read(session);
     }
 
     async #abortWithStatus(session: Session, kind: RunStopKind, reason: string, begin = false): Promise<void> {
         const writes: Promise<unknown>[] = [];
+
         if (begin) {
             writes.push(this.#runStatus.begin(session));
         }
+
         // Queue intent before abort emits terminal events, but never wait for storage to stop execution.
         writes.push(this.#runStatus.requestedStop(session, kind, reason));
+
         try {
             writes.push(session.abort());
         } finally {
@@ -2190,11 +2507,14 @@ export class WorkspaceManager {
         const preparing = this.#routingAborts.has(threadId);
         this.abortRouting(threadId);
         const session = await WorkspaceManager.resume(workspace, threadId);
+
         if (!session) {
             throw new RouteError('Session not found', 404);
         }
+
         const begin =
             (preparing || session.suspensions.hasPending() || session.approval.isArmed()) && !session.run.isRunning();
+
         await this.#abortWithStatus(session, 'cancelled', 'The user cancelled the run.', begin);
     }
 
@@ -2211,12 +2531,15 @@ export class WorkspaceManager {
     ): Promise<boolean> {
         return this.#serializeSession(threadId, async () => {
             const session = await WorkspaceManager.resume(workspace, threadId);
+
             if (!session || !ownsSession(session)) {
                 return false;
             }
+
             // No await between ownership validation and native abort inside #abortWithStatus.
             const begin = (session.suspensions.hasPending() || session.approval.isArmed()) && !session.run.isRunning();
             await this.#abortWithStatus(session, 'cancelled', 'The user cancelled the run.', begin);
+
             return true;
         });
     }
@@ -2225,7 +2548,9 @@ export class WorkspaceManager {
         if (this.#continuations.has(threadId)) {
             throw new RouteError('Continuation is already starting.', 409);
         }
+
         this.#continuations.add(threadId);
+
         try {
             await this.sendMessage(workspace.path, threadId, CONTINUATION_PROMPT, async (session) => {
                 if (this.#hasActiveTurn(session, threadId)) {
@@ -2234,22 +2559,27 @@ export class WorkspaceManager {
                         409,
                     );
                 }
+
                 const status = await this.#runStatus.read(session);
                 const stop = currentRunStop(status);
+
                 if (stop?.id !== stopId) {
                     throw new RouteError(
                         'This stop is no longer current. Reload the conversation before continuing.',
                         409,
                     );
                 }
+
                 if (!stop.recoverable) {
                     throw new RouteError(
                         'This stop cannot be continued directly. Resolve its cause and send a new message.',
                         409,
                     );
                 }
+
                 const options = { threadId };
                 const goal = await workspace.built.agent.getObjective(options);
+
                 if (goal?.status === 'paused') {
                     await workspace.built.agent.updateObjectiveOptions({
                         ...options,
@@ -2269,40 +2599,51 @@ export class WorkspaceManager {
         { modeId, modelId, routerId }: { modeId: string; modelId: string; routerId?: string },
     ): Promise<void> {
         const mode = workspace.built.modes.find(({ id }) => id === modeId);
+
         if (!mode) {
             throw new RouteError('The configured Mergery agent mode is unavailable.', 400);
         }
+
         if (session.mode.get() !== modeId) {
             await session.mode.switch({ modeId });
         }
+
         const previous = selectionValue(await session.thread.getSetting({ key: MODEL_SELECTION }));
+
         if (routerId) {
             const router = WorkspaceManager.#selectedRouter(workspace, routerId);
+
             if (previous?.kind !== 'router' || previous.routerId !== routerId) {
                 await session.thread.deleteSetting({ key: ROUTER_DECISION });
                 await session.thread.setSetting({ key: MODEL_SELECTION, value: { kind: 'router', routerId } });
             }
+
             await session.thread.setSetting({ key: REASONING_SETTING, value: null });
             await session.state.set({ thinkingLevel: undefined });
             await session.thread.setSetting({ key: ROUTER_SNAPSHOT, value: router });
         } else {
             const configuredModel =
                 (modelId ? undefined : mode.defaultModelId) ?? this.#catalog.sessionModel(modelId || undefined);
+
             if (session.model.get() !== configuredModel) {
                 await session.model.switch(configuredModel);
             }
+
             await session.thread.setSetting({ key: REASONING_SETTING, value: null });
             await session.state.set({ thinkingLevel: undefined });
+
             if (previous?.kind === 'router') {
                 await session.thread.deleteSetting({ key: ROUTER_DECISION });
                 await session.thread.deleteSetting({ key: ROUTER_SNAPSHOT });
             }
+
             if (modelId) {
                 await session.thread.setSetting({ key: MODEL_SELECTION, value: { kind: 'model', modelId } });
             } else if (previous) {
                 await session.thread.deleteSetting({ key: MODEL_SELECTION });
             }
         }
+
         await session.state.set({ permissionRules: permissionRulesFor(this.#options.settings.get().permissionPreset) });
     }
 
@@ -2332,34 +2673,45 @@ export class WorkspaceManager {
             images,
             mergeryPolicy,
         } = options;
+
         if (this.#conversationCommands.has(threadId)) {
             throw new RouteError('Wait for the current conversation command to finish.', 409);
         }
+
         const abort = new AbortController();
         const pending = this.#routingAborts.get(threadId) ?? new Set<AbortController>();
         pending.add(abort);
         this.#routingAborts.set(threadId, pending);
+
         try {
             await this.#serializeSession(threadId, async () => {
                 abort.signal.throwIfAborted();
+
                 if (this.#conversationCommands.has(threadId)) {
                     throw new RouteError('Wait for the current conversation command to finish.', 409);
                 }
+
                 const workspace = workspacePath ? this.find(workspacePath) : this.quick();
                 const thread = await workspace?.built.controller.queryThreadById({ threadId });
+
                 if (!workspace || thread?.resourceId !== workspace.resourceId) {
                     throw new RouteError('Session not found', 404);
                 }
+
                 await this.refresh(workspace);
+
                 if (this.#open.get(workspace.controllerId) !== workspace || this.#shuttingDown) {
                     throw new RouteError('The workspace closed before the message could run.', 409);
                 }
+
                 this.#requireCurrentController(workspace, threadId);
                 await this.#withWorkspaceMutation(workspace, async () => {
                     const session = await WorkspaceManager.resume(workspace, threadId);
+
                     if (!session) {
                         throw new RouteError('Session not found', 404);
                     }
+
                     if (mergeryPolicy) {
                         if (this.#hasActiveTurn(session, threadId)) {
                             throw new RouteError(
@@ -2367,23 +2719,30 @@ export class WorkspaceManager {
                                 409,
                             );
                         }
+
                         await this.#applyMergeryPolicy(workspace, session, mergeryPolicy);
                     }
+
                     const requestContext =
                         interactive || disabledTools?.length ? new RequestContext<unknown>() : undefined;
+
                     if (interactive) {
                         requestContext?.set(INTERACTIVE_HANDOFFS, true);
                     }
+
                     if (disabledTools?.length) {
                         requestContext?.set(DISABLED_REQUEST_TOOLS, [...new Set(disabledTools)]);
                     }
+
                     let content: string;
                     let handoffChoice: HandoffOffer['choices'][number] | undefined;
                     let handoffSourceMode: string | undefined;
+
                     if (typeof input === 'string') {
                         content = input;
                     } else {
                         const { current } = await this.#runStatus.read(session);
+
                         if (
                             current?.state !== 'complete' ||
                             current.id !== input.runId ||
@@ -2392,21 +2751,29 @@ export class WorkspaceManager {
                         ) {
                             throw new RouteError('This handoff is no longer available.', 409);
                         }
+
                         if (input.choice === null) {
                             await this.#runStatus.dismissHandoff(session, input.runId);
+
                             return;
                         }
+
                         if (this.#hasActiveTurn(session, threadId)) {
                             throw new RouteError('Wait for the current action to finish.', 409);
                         }
+
                         const choice = current.handoff.choices.at(input.choice);
+
                         if (!choice) {
                             throw new RouteError('This handoff choice is no longer available.', 409);
                         }
+
                         const target = workspace.built.modes.find(({ id }) => id === choice.modeId);
+
                         if (!target || (target.id !== 'build' && target.metadata?.kind !== 'custom-agent')) {
                             throw new RouteError('This handoff agent is no longer available.', 409);
                         }
+
                         if (
                             choice.modelId &&
                             !(await this.models({ timeoutMs: CATALOG_WAIT_MS })).some(
@@ -2415,10 +2782,12 @@ export class WorkspaceManager {
                         ) {
                             throw new RouteError('This handoff model is no longer available.', 409);
                         }
+
                         handoffChoice = choice;
                         handoffSourceMode = current.modeId;
                         content = choice.prompt;
                     }
+
                     if (steer && queuedMessageId) {
                         if (session.mode.get() === 'agent-router') {
                             throw new RouteError(
@@ -2426,6 +2795,7 @@ export class WorkspaceManager {
                                 409,
                             );
                         }
+
                         await this.#steerQueuedMessage(
                             workspace,
                             session,
@@ -2435,8 +2805,10 @@ export class WorkspaceManager {
                             abort.signal,
                             requestContext,
                         );
+
                         return;
                     }
+
                     const routedMode = await this.#classifyAgentMode(
                         workspace,
                         session,
@@ -2445,6 +2817,7 @@ export class WorkspaceManager {
                         abort.signal,
                     );
                     let decision: ModelRouterDecision | undefined;
+
                     if (routeUserTurn && !handoffChoice) {
                         decision = await this.#resolveRouterForTurn(
                             workspace,
@@ -2456,20 +2829,25 @@ export class WorkspaceManager {
                     } else if (!handoffChoice?.modelId) {
                         decision = routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
                     }
+
                     abort.signal.throwIfAborted();
                     const messageModel = handoffChoice?.modelId ?? decision?.modelId ?? session.model.get();
                     const modalities = messageModel
                         ? this.#options.modelCapabilities?.current().get(messageModel)?.inputModalities
                         : undefined;
+
                     if (images?.length && modalities && !modalities.includes('image')) {
                         throw new RouteError(`Model ${messageModel} is configured for text input only.`, 400);
                     }
+
                     if (routedMode !== undefined) {
                         if (session.mode.get() !== 'agent-router' || this.#hasActiveTurn(session, threadId)) {
                             throw new RouteError('The session changed while Agent Router was selecting an agent.', 409);
                         }
+
                         await session.mode.switch({ modeId: routedMode });
                     }
+
                     // Name the session after its first message right away; Mastra refines the title once it completes.
                     if ((await session.thread.getSetting({ key: 'htpSnippet' })) !== true) {
                         if ((await session.thread.getSetting({ key: TITLE_PINNED_THREAD_METADATA_KEY })) !== true) {
@@ -2478,30 +2856,39 @@ export class WorkspaceManager {
                                 pin: false,
                             });
                         }
+
                         await session.thread.setSetting({ key: 'htpSnippet', value: true });
                     }
+
                     if (typeof beforeSend === 'function') {
                         await beforeSend(session);
                     }
+
                     await announcePrompt(workspace, session, content);
                     abort.signal.throwIfAborted();
+
                     if (handoffChoice) {
                         if (session.mode.get() !== handoffSourceMode) {
                             throw new RouteError('The active agent changed before the handoff.', 409);
                         }
+
                         if (this.#hasActiveTurn(session, threadId)) {
                             throw new RouteError('Wait for the current action to finish.', 409);
                         }
+
                         if (handoffChoice.modelId) {
                             const modelId = handoffChoice.modelId;
                             const changed = session.model.get() !== modelId;
                             const previous = selectionValue(await session.thread.getSetting({ key: MODEL_SELECTION }));
+
                             if (changed) {
                                 await session.model.switch(modelId);
                             }
+
                             if (changed || previous?.kind === 'router') {
                                 await session.thread.setSetting({ key: REASONING_SETTING, value: null });
                             }
+
                             await session.thread.deleteSetting({ key: ROUTER_DECISION });
                             await session.thread.deleteSetting({ key: ROUTER_SNAPSHOT });
                             await session.thread.setSetting({
@@ -2509,8 +2896,10 @@ export class WorkspaceManager {
                                 value: { kind: 'model', modelId },
                             });
                         }
+
                         await session.mode.switch({ modeId: handoffChoice.modeId });
                     }
+
                     if (steer && session.run.isRunning()) {
                         await this.#runStatus.requestedStop(
                             session,
@@ -2518,10 +2907,13 @@ export class WorkspaceManager {
                             'The previous run was stopped to apply a steering message.',
                         );
                     }
+
                     const reservedRun = !(queue && queuedMessageId) && (await this.#runStatus.begin(session));
                     const generation = this.dispatchGeneration(session) + 1;
+
                     try {
                         abort.signal.throwIfAborted();
+
                         if (beforeSend && typeof beforeSend !== 'function') {
                             beforeSend.beforeDispatch(session, generation);
                         }
@@ -2537,13 +2929,16 @@ export class WorkspaceManager {
                                     : 'Message dispatch was rejected before execution.',
                             );
                         }
+
                         throw error;
                     }
+
                     this.#dispatchGenerations.set(session, generation);
                     // Keep selection stable from handoff through run/queue setup, before Mastra reports a live run.
                     const count = (this.#dispatchedTurns.get(threadId)?.count ?? 0) + 1;
                     this.#dispatchedTurns.set(threadId, { count, workspace });
                     let turn;
+
                     if (steer) {
                         turn = steerSession(session, () => session.steer({ content, requestContext, files: images }));
                     } else if (queue && queuedMessageId) {
@@ -2571,15 +2966,18 @@ export class WorkspaceManager {
                                   }),
                         );
                     }
+
                     // The turn runs on the session event stream, without delaying the HTTP acknowledgement.
                     const dispatched = turn.finally(() => {
                         const remaining = (this.#dispatchedTurns.get(threadId)?.count ?? 1) - 1;
+
                         if (remaining) {
                             this.#dispatchedTurns.set(threadId, { count: remaining, workspace });
                         } else {
                             this.#dispatchedTurns.delete(threadId);
                         }
                     });
+
                     if (queue && queuedMessageId) {
                         await dispatched;
                     } else {
@@ -2596,9 +2994,11 @@ export class WorkspaceManager {
             if (abort.signal.aborted) {
                 throw new RouteError('Model routing or message dispatch was cancelled.', 409);
             }
+
             throw error;
         } finally {
             pending.delete(abort);
+
             if (!pending.size) {
                 this.#routingAborts.delete(threadId);
             }
@@ -2608,6 +3008,7 @@ export class WorkspaceManager {
     #forgetQueuedMessage(workspace: OpenWorkspace, threadId: string, id: string): void {
         const threads = this.#queuedMessages.get(workspace);
         const queue = threads?.get(threadId);
+
         if (queue?.delete(id) && !queue.size) {
             threads?.delete(threadId);
         }
@@ -2634,22 +3035,27 @@ export class WorkspaceManager {
         abortSignal.throwIfAborted();
         const threads = this.#queuedMessages.get(workspace) ?? new Map<string, Map<string, PendingQueuedMessage>>();
         const queue = threads.get(threadId) ?? new Map<string, PendingQueuedMessage>();
+
         if (queue.has(id)) {
             throw new RouteError('This message is already queued.', 409);
         }
+
         queue.set(id, { id, text: content, disabledTools: disabledRequestTools(requestContext), images });
         threads.set(threadId, queue);
         this.#queuedMessages.set(workspace, threads);
+
         try {
             const accepted = await agent.queueSignal(
                 { id, type: 'user', tagName: 'user', contents: messageWithImages(content, images) },
                 { resourceId, threadId, ifIdle: { streamOptions } },
             ).accepted;
+
             if (accepted.action !== 'deliver' && accepted.action !== 'wake') {
                 throw new RouteError('The session could not accept the queued message.', 409);
             }
         } catch (error) {
             this.#forgetQueuedMessage(workspace, threadId, id);
+
             throw error;
         }
     }
@@ -2660,8 +3066,10 @@ export class WorkspaceManager {
             threadId,
             signalIds: [id],
         });
+
         if (!cancelledSignalIds.includes(id)) {
             this.#forgetQueuedMessage(workspace, threadId, id);
+
             throw new RouteError('This message is no longer queued.', 410);
         }
     }
@@ -2677,23 +3085,30 @@ export class WorkspaceManager {
     ): Promise<void> {
         const queue = this.#queuedMessages.get(workspace)?.get(threadId);
         const message = queue?.get(id);
+
         if (!message) {
             throw new RouteError('This message is no longer queued.', 410);
         }
+
         if (message.text !== content) {
             throw new RouteError('The steering text does not match the queued message.', 409);
         }
+
         if (message.disabledTools?.length) {
             requestContext ??= new RequestContext<unknown>();
             requestContext.set(DISABLED_REQUEST_TOOLS, message.disabledTools);
         }
+
         const interruptedRun = session.stream.activeRunId() ?? session.run.getRunId();
         signal.throwIfAborted();
+
         if (!message.retry) {
             await this.#claimQueuedMessage(workspace, session, threadId, id);
         }
+
         // Once claimed, keep the original text available until a replacement is accepted.
         message.retry = true;
+
         try {
             signal.throwIfAborted();
             const activeRun = session.stream.activeRunId() ?? session.run.getRunId();
@@ -2708,14 +3123,17 @@ export class WorkspaceManager {
                         ...(decision ? { tracingOptions: { metadata: { routerDecision: decision } } } : {}),
                     },
                 ).accepted;
+
                 if (action !== 'wake' && action !== 'deliver') {
                     throw new Error('The runtime did not accept the steering message.');
                 }
             };
+
             if (activeRun || session.run.isRunning()) {
                 if (!interruptedRun || activeRun !== interruptedRun) {
                     throw new Error('Another run started while claiming the queued message.');
                 }
+
                 await steerSession(
                     session,
                     async () => {
@@ -2734,17 +3152,21 @@ export class WorkspaceManager {
             }
         } catch (error) {
             this.#options.log.warn('Could not deliver queued steering message', { error: String(error) });
+
             throw new RouteError('Steering failed before delivery. The message is available to retry.', 409);
         }
+
         this.#forgetQueuedMessage(workspace, threadId, id);
     }
 
     public async queuedMessages(workspace: OpenWorkspace, threadId: string): Promise<QueuedMessage[]> {
         return this.#serializeSession(threadId, async () => {
             const thread = await workspace.built.controller.queryThreadById({ threadId });
+
             if (thread?.resourceId !== workspace.resourceId) {
                 throw new RouteError('Session not found', 404);
             }
+
             return [...(this.#queuedMessages.get(workspace)?.get(threadId)?.values() ?? [])].map(
                 ({ disabledTools: _disabledTools, images: _images, ...message }) => message,
             );
@@ -2755,12 +3177,15 @@ export class WorkspaceManager {
         await this.#serializeSession(threadId, async () => {
             const workspace = workspacePath ? this.find(workspacePath) : this.quick();
             const session = workspace && (await WorkspaceManager.resume(workspace, threadId));
+
             if (!session) {
                 throw new RouteError('Session not found', 404);
             }
+
             if (!this.#queuedMessages.get(workspace)?.get(threadId)?.get(id)?.retry) {
                 await this.#claimQueuedMessage(workspace, session, threadId, id);
             }
+
             this.#forgetQueuedMessage(workspace, threadId, id);
         });
     }
@@ -2770,9 +3195,11 @@ export class WorkspaceManager {
         await this.#serializeSession(threadId, async () => {
             const workspace = workspacePath ? this.find(workspacePath) : this.quick();
             const session = workspace && (await WorkspaceManager.resume(workspace, threadId));
+
             if (!session) {
                 return;
             }
+
             await session.thread.setSetting({ key: 'htpDone', value: done });
             await workspace.built.controller.deleteSession({ sessionId: threadId });
             await workspace.built.releaseChatSandbox?.(threadId);
@@ -2784,15 +3211,19 @@ export class WorkspaceManager {
         this.abortRouting(threadId);
         await this.#serializeSession(threadId, async () => {
             const workspace = workspacePath ? this.find(workspacePath) : this.quick();
+
             if (!workspace) {
                 return;
             }
+
             const session =
                 (await workspace.built.controller.getSession(threadId)) ??
                 (await WorkspaceManager.resume(workspace, threadId));
+
             if (!session) {
                 return;
             }
+
             await session.abort();
             await session.abortSettled({ untilIdle: true });
             await this.#options.mastra.observability.flush();
@@ -2802,11 +3233,13 @@ export class WorkspaceManager {
             await session.thread.delete({ threadId });
             this.#queuedMessages.get(workspace)?.delete(threadId);
             const storage = this.#options.storage;
+
             if (storage instanceof RuntimeStorage) {
                 void storage.flushDeletedTelemetry().catch((error: unknown) => {
                     this.#options.log.warn('Could not delete conversation telemetry', { error: String(error) });
                 });
             }
+
             await unlink(join(this.#options.dataDir, 'transcripts', `${threadId}.jsonl`)).catch(() => undefined);
             await workspace.built.controller.deleteSession({ sessionId: threadId });
             await workspace.built.releaseChatSandbox?.(threadId);
@@ -2817,9 +3250,11 @@ export class WorkspaceManager {
     /** Files a session changed through edit tools, read from its stored tool calls. */
     public async sessionEdits(workspacePath: string | undefined, threadId: string): Promise<GitFileInfo[]> {
         const workspace = workspacePath ? this.find(workspacePath) : this.quick();
+
         if (!workspace?.path) {
             return [];
         }
+
         const result = await workspace.built.controller.queryThreadMessages({
             threadId,
             perPage: 500,
@@ -2827,6 +3262,7 @@ export class WorkspaceManager {
             orderBy: { field: 'createdAt', direction: 'ASC' },
         });
         const edited = new Map<string, GitFileInfo>();
+
         for (const message of result.messages) {
             for (const part of message.content.parts) {
                 if (
@@ -2836,30 +3272,38 @@ export class WorkspaceManager {
                 ) {
                     continue;
                 }
+
                 if (!EDIT_TOOLS.has(part.toolInvocation.toolName)) {
                     continue;
                 }
+
                 for (const path of pathsOfEdit(part.toolInvocation.toolName, part.toolInvocation.args)) {
                     edited.set(path, { path, status: 'modified', staged: false, additions: 0, deletions: 0 });
                 }
             }
         }
+
         const status = await gitStatus(workspace.path);
+
         for (const file of status.files) {
             if (edited.has(file.path)) {
                 edited.set(file.path, file);
             }
         }
+
         return [...edited.values()];
     }
 
     /** Absolute path of a file inside a workspace, or `undefined` when the path escapes it. */
     public resolveWorkspaceFile(workspacePath: string, relativePath: string): string | undefined {
         const workspace = this.find(workspacePath);
+
         if (!workspace?.path) {
             return undefined;
         }
+
         const absolute = join(workspace.path, relativePath);
+
         return displayRelative(workspace.path, absolute).startsWith('..') ? undefined : absolute;
     }
 }

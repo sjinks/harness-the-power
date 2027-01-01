@@ -47,6 +47,7 @@ export function buildAgentPrompt(context: AgentPromptContext): string {
         ['toolGuidance', context.toolGuidance.join('\n')],
         ['sessionContext', process.platform],
     ];
+
     // Keep the common prompt and instruction files ahead of session-specific values for prefix caching.
     return [
         context.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
@@ -55,10 +56,13 @@ export function buildAgentPrompt(context: AgentPromptContext): string {
             .filter(([section, content]) => content !== undefined && !context.disabledSections?.includes(section))
             .map(([section, content]) => {
                 const text = context.sectionText?.[section] ?? DEFAULT_PROMPT_SECTION_TEXT[section];
+
                 if (content === null || content === undefined) {
                     return text;
                 }
+
                 const rendered = text.replaceAll('{{content}}', () => content);
+
                 return content ? rendered : rendered.trimEnd();
             }),
         context.gitCoAuthor && `Include \`Co-Authored-By: ${context.gitCoAuthor}\` in commits you create.`,

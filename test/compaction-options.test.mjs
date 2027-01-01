@@ -27,6 +27,7 @@ function imageParts(prompt) {
         .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
         .filter((part) => {
             if (part.type === 'image') return true;
+
             return part.type === 'file' && (part.mimeType ?? part.mediaType)?.toLowerCase().startsWith('image/');
         });
 }
@@ -35,13 +36,17 @@ function imageBytes(part) {
     const data = part.image ?? part.data;
     if (data instanceof Uint8Array) return Buffer.from(data);
     if (data instanceof ArrayBuffer) return Buffer.from(data);
+
     if (typeof data === 'string') {
         if (data.startsWith('data:')) {
             const [metadata, encoded] = data.split(',', 2);
+
             return Buffer.from(encoded, metadata?.includes(';base64') ? 'base64' : 'utf8');
         }
+
         return Buffer.from(data, 'base64');
     }
+
     return undefined;
 }
 
@@ -80,6 +85,7 @@ async function fixture(t, { legacy = false } = {}) {
         resolveLanguageModel({ modelId }) {
             const complete = (prompt) => {
                 sampled.push({ modelId, prompt });
+
                 return {
                     content: [{ type: 'text', text: outputFor(modelId) }],
                     finishReason: 'stop',
@@ -87,6 +93,7 @@ async function fixture(t, { legacy = false } = {}) {
                     warnings: [],
                 };
             };
+
             return {
                 specificationVersion: 'v2',
                 provider: 'mock',
@@ -97,6 +104,7 @@ async function fixture(t, { legacy = false } = {}) {
                 },
                 async doStream({ prompt }) {
                     const result = complete(prompt);
+
                     return {
                         stream: new ReadableStream({
                             start(stream) {
@@ -123,6 +131,7 @@ async function fixture(t, { legacy = false } = {}) {
         await storage.close();
         await rm(root, { recursive: true, force: true });
     });
+
     return { memory, sampled, settings, storage };
 }
 
@@ -149,6 +158,7 @@ async function compactWithAttachment(memory, storage, sampled, threadId, parts =
     const stored = await (await storage.getStore('memory')).listMessages({ threadId, perPage: false });
     const original = stored.messages.find(({ id }) => id === `${threadId}-user`);
     assert.ok(original, 'the original user message remains in the transcript');
+
     return {
         observer: JSON.stringify(observer?.prompt),
         observerPrompt: observer?.prompt,
@@ -223,6 +233,7 @@ test('legacy attachment defaults retain the SDK image/PDF allowlist while explic
             .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
             .filter((part) => part.type === 'file')
             .map((part) => part.mimeType ?? part.mediaType);
+
     assert.ok(imageParts(first.observerPrompt).length > 0, 'the legacy default forwards images');
     assert.deepEqual(
         attachmentTypes(first.observerPrompt),
@@ -245,6 +256,7 @@ test('Pi reserve leaves half of small working budgets available and honors zero 
     const { memory, settings } = await fixture(t);
     settings.update({ compactionStrategy: 'pi', compactionContextTokens: 128_000 });
     await (await memory.forModel('mock/main')).createThread({ threadId: 'pi-budgets', resourceId: 'pi' });
+
     for (const [budget, reserve, expected] of [
         [1_024, 16_384, 512],
         [1_025, 16_384, 513],

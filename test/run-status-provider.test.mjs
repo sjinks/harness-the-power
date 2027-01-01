@@ -28,6 +28,7 @@ test(
                 }),
             );
         });
+
         await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve));
         const env = {
             HOME: home,
@@ -55,9 +56,11 @@ test(
                 !entry.id.includes('audio') &&
                 entry.hasApiKey,
         );
+
         assert.ok(model, 'the configured provider must offer a text model');
         const created = await runtime.call('POST', '/htp/sessions', { modelId: model.id });
         const observed = observe(runtime.client, 'quick', created.id);
+
         try {
             await runtime.call('POST', `/htp/sessions/${created.id}/messages`, {
                 content: 'Trigger the provider rejection',
@@ -65,10 +68,12 @@ test(
             const ended = await observed.waitFor((event) => event.type === 'agent_end', {
                 label: 'terminal provider failure',
             });
+
             assert.equal(ended.reason, 'error');
         } finally {
             observed.close();
         }
+
         const path = `/htp/sessions/${created.id}/run-status`;
         const status = await runtime.call('GET', path);
         assert.equal(status.stops.length, 1);

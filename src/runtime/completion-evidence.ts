@@ -57,6 +57,7 @@ export interface CompletionEvidenceSummary {
 
 function excerpt(result: unknown): string | undefined {
     let text: string | undefined;
+
     if (typeof result === 'string') {
         text = result;
     } else if (result && typeof result === 'object') {
@@ -66,6 +67,7 @@ function excerpt(result: unknown): string | undefined {
             .map((value) => value.slice(0, 160))
             .join('\n');
     }
+
     return text ? stripVTControlCharacters(text).slice(0, 320) : undefined;
 }
 
@@ -92,9 +94,11 @@ function resolveReference(
                 : [],
         ),
     );
+
     if (!invocations.length) {
         let integrity: ResolvedGoalEvidence['integrity'] = 'missing';
         let detail = 'No matching result was found in the bounded legacy window.';
+
         if (archiveUnavailable) {
             integrity = 'unavailable';
             detail = 'Recorded-message storage could not be read.';
@@ -102,20 +106,25 @@ function resolveReference(
             if (!reference.messageId && legacyTruncated) {
                 integrity = 'not_found_in_window';
             }
+
             if (reference.messageId) {
                 detail = 'The referenced message or tool result is absent.';
             }
         }
+
         return {
             ...base,
             integrity,
             detail,
         };
     }
+
     if (invocations.length > 1) {
         return { ...base, integrity: 'ambiguous', detail: 'More than one recorded invocation uses this tool-call ID.' };
     }
+
     const { message, invocation } = invocations[0];
+
     if (
         message.role !== 'assistant' ||
         invocation.toolName !== reference.toolName ||
@@ -128,6 +137,7 @@ function resolveReference(
             detail: 'The recorded message role, tool name, result state, or result digest does not match the observation.',
         };
     }
+
     const result =
         invocation.result && typeof invocation.result === 'object'
             ? (invocation.result as Record<string, unknown>)
@@ -146,11 +156,13 @@ function resolveReference(
         !!result.error ||
         (exitCode !== undefined && exitCode !== 0);
     let classification: ResolvedGoalEvidence['classification'] = 'unclassified';
+
     if (failed) {
         classification = 'reported_failure';
     } else if (exitCode === 0) {
         classification = 'exited_zero';
     }
+
     return {
         ...base,
         integrity: 'matched',
@@ -181,14 +193,17 @@ export class CompletionEvidence {
             nextCheck,
         });
         let checkpoint;
+
         try {
             checkpoint = await this.#progress.read(threadId);
         } catch {
             return empty('unavailable', EVIDENCE_UNAVAILABLE);
         }
+
         if (!checkpoint) {
             return empty('no_goal', 'No current goal checkpoint is available.');
         }
+
         const linked = checkpoint.criteria.flatMap((task) => task.evidence);
         const all = [
             ...new Map(
@@ -217,17 +232,21 @@ export class CompletionEvidence {
                 ),
             ),
         ];
+
         try {
             const memory = await this.#storage.getStore('memory');
+
             if (!memory) {
                 archiveUnavailable = true;
             } else {
                 if (ids.length) {
                     const result = await memory.listMessagesById({ messageIds: ids });
+
                     for (const message of result.messages) {
                         archived.set(message.id, message);
                     }
                 }
+
                 if (selected.some((reference) => !reference.messageId)) {
                     const result = await memory.listMessages({
                         threadId,
@@ -236,6 +255,7 @@ export class CompletionEvidence {
                         orderBy: { field: 'createdAt', direction: 'DESC' },
                         includeTotal: false,
                     });
+
                     legacy.push(...result.messages.filter((message) => message.threadId === threadId));
                     legacyTruncated = result.hasMore;
                 }
@@ -243,12 +263,15 @@ export class CompletionEvidence {
         } catch {
             archiveUnavailable = true;
         }
+
         const references = selected.map((reference) => {
             let candidates;
             let location: ResolvedGoalEvidence['location'];
+
             if (reference.messageId) {
                 const current = scopedLive.find((message) => message.id === reference.messageId);
                 const stored = archived.get(reference.messageId);
+
                 if (stored && stored.threadId !== threadId && !current) {
                     return {
                         id: reference.id,
@@ -262,27 +285,33 @@ export class CompletionEvidence {
                         detail: 'The referenced message belongs to a different thread.',
                     };
                 }
+
                 if (current) {
                     candidates = [current];
                 } else {
                     candidates = stored ? [stored] : [];
                 }
+
                 location = current ? 'live' : 'archive';
             } else {
                 candidates = [...new Map([...legacy, ...scopedLive].map((message) => [message.id, message])).values()];
                 location = 'legacy_window';
             }
+
             return { ...resolveReference(reference, candidates, archiveUnavailable, legacyTruncated), location };
         });
         let current;
+
         try {
             current = await this.#progress.read(threadId);
         } catch {
             return empty('unavailable', 'The current goal could not be reread; discard this snapshot.');
         }
+
         if (current?.goalKey !== checkpoint.goalKey) {
             return empty('superseded', 'The goal changed while evidence was being resolved; discard this snapshot.');
         }
+
         return {
             state: 'ready',
             goalKey: checkpoint.goalKey,
@@ -307,14 +336,17 @@ export class CompletionEvidence {
 
     public async tools(requestContext?: RequestContext): Promise<ToolsInput> {
         const threadId = mainThread(requestContext);
+
         if (!threadId) {
             return {};
         }
+
         const live = requestContext?.get<typeof GOAL_EVIDENCE_MESSAGES, LiveEvidenceMessages | undefined>(
             GOAL_EVIDENCE_MESSAGES,
         );
         const summary = await this.summary(threadId, live);
         requestContext?.delete(GOAL_EVIDENCE_MESSAGES);
+
         return {
             [COMPLETION_EVIDENCE_TOOL]: createTool({
                 id: COMPLETION_EVIDENCE_TOOL,

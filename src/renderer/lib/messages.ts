@@ -33,15 +33,19 @@ export function isUserMessage(message: MastraDBMessage): boolean {
 export function userMessageTextParts(message: MastraDBMessage): string[] {
     const parts = message.content.parts;
     const text = parts.flatMap((part) => (part.type === 'text' ? [part.text] : []));
+
     if (text.length > 0) {
         return text;
     }
+
     const signal = parts.find((part) => part.type === 'data-user-message');
     const data = signal && 'data' in signal ? signal.data : undefined;
     const contents = typeof data === 'object' && data !== null && 'contents' in data ? data.contents : undefined;
+
     if (typeof contents === 'string') {
         return [contents];
     }
+
     return Array.isArray(contents)
         ? contents.flatMap((part: unknown) =>
               typeof part === 'object' &&
@@ -60,23 +64,30 @@ export function userMessageImages(message: MastraDBMessage): { url: string; file
     const parts: unknown[] = [...message.content.parts];
     const signal = message.content.parts.find((part) => part.type === 'data-user-message');
     const data = signal && 'data' in signal ? signal.data : undefined;
+
     if (typeof data === 'object' && data !== null && 'contents' in data && Array.isArray(data.contents)) {
         const contents: unknown[] = data.contents;
         parts.push(...contents);
     }
+
     return parts.flatMap((part) => {
         if (!part || typeof part !== 'object' || !('type' in part) || part.type !== 'file') {
             return [];
         }
+
         const mediaType =
             ('mediaType' in part ? part.mediaType : undefined) ?? ('mimeType' in part ? part.mimeType : undefined);
+
         if (typeof mediaType !== 'string' || !isImageMediaType(mediaType)) {
             return [];
         }
+
         const url = ('url' in part ? part.url : undefined) ?? ('data' in part ? part.data : undefined);
+
         if (typeof url !== 'string' || !url.startsWith(`data:${mediaType};base64,`)) {
             return [];
         }
+
         return [
             {
                 url,

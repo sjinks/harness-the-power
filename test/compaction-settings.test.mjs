@@ -18,6 +18,7 @@ import {
 async function settingsFile(t) {
     const directory = await mkdtemp(join(tmpdir(), 'htp-compaction-settings-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
+
     return join(directory, 'settings.json');
 }
 
@@ -72,7 +73,9 @@ test('strategy settings round-trip independently and remain saved while inactive
         compactionCodexMaxTokens: MAX_COMPACTION_CONTEXT_TOKENS,
         compactionCodexKeepUserTokens: 0,
     };
+
     settings.update(values);
+
     for (const snapshot of [settings.get(), new SettingsStore(file).get()]) {
         for (const [key, value] of Object.entries(values)) {
             assert.equal(snapshot[key], value, `${key} must round-trip`);
@@ -83,6 +86,7 @@ test('strategy settings round-trip independently and remain saved while inactive
     const inactive = new SettingsStore(file).get();
     assert.equal(inactive.compactionStrategy, 'pi');
     assert.equal(inactive.compactionObserveAttachments, 'auto');
+
     for (const key of strategySettings.filter(
         (key) => !['compactionStrategy', 'compactionObserveAttachments'].includes(key),
     )) {
@@ -122,6 +126,7 @@ test('invalid strategy setting patches reject atomically without writing or noti
         ['compactionCodexMaxTokens', MAX_COMPACTION_CONTEXT_TOKENS + 1],
         ['compactionCodexKeepUserTokens', null],
     ];
+
     for (const [key, value] of invalid) {
         assert.throws(
             () => settings.update({ compactionStrategy: 'observational', [key]: value }),
@@ -131,6 +136,7 @@ test('invalid strategy setting patches reject atomically without writing or noti
         assert.strictEqual(settings.get(), previous, `${key} must not partially apply the patch`);
         assert.equal(await readFile(file, 'utf8'), saved, `${key} must not change persisted settings`);
     }
+
     assert.equal(notifications, 0);
 });
 
@@ -197,6 +203,7 @@ test('legacy saved compaction settings gain strategy defaults without losing the
 test('explicit attachment choices survive reload separately from the legacy default', async (t) => {
     const file = await settingsFile(t);
     const settings = new SettingsStore(file);
+
     for (const policy of ['auto', true, false, 'sdk-default']) {
         settings.update({ compactionObserveAttachments: policy });
         assert.equal(new SettingsStore(file).get().compactionObserveAttachments, policy);

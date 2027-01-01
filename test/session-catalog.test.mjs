@@ -7,6 +7,7 @@ const server = await createServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
 });
+
 after(() => server.close());
 const { AppController } = await server.ssrLoadModule('/src/renderer/state/controller.ts');
 
@@ -30,6 +31,7 @@ function fixture(overrides = {}) {
                 if (path === '/a') {
                     return structuredClone(catalogA);
                 }
+
                 return structuredClone(path === '/b' ? catalogB : globalCatalog);
             },
             bootstrap: async () => ({ workspaces: app.state.workspaces }),
@@ -47,11 +49,13 @@ function fixture(overrides = {}) {
         draft: { workspacePath: '/b' },
         ...catalogB,
     });
+
     return app;
 }
 
 function waitForCatalog(t, app, catalog) {
     const previousModes = app.state.modes;
+
     return new Promise((resolve) => {
         const unsubscribe = app.store.subscribe(() => {
             if (app.state.modes !== previousModes && app.state.modes[0]?.id === catalog.modes[0].id) {
@@ -59,6 +63,7 @@ function waitForCatalog(t, app, catalog) {
                 resolve();
             }
         });
+
         t.after(unsubscribe);
     });
 }
@@ -110,11 +115,13 @@ for (const outcome of ['success', 'failure']) {
             const staleLoad = app.loadModels();
             app.selectSession('saved-a');
             assert.deepEqual(app.state.modes, []);
+
             if (outcome === 'success') {
                 pendingCatalog.resolve(catalogB);
             } else {
                 pendingCatalog.reject(new Error('Old workspace request failed'));
             }
+
             await staleLoad;
             assert.deepEqual(app.state.modes, []);
             assert.deepEqual(app.state.toasts, []);
@@ -164,15 +171,18 @@ for (const [name, workspacePath, expectedCatalog] of [
         const app = fixture({
             createSession: async (request) => {
                 assert.equal(request.workspacePath, workspacePath);
+
                 return created;
             },
             models: async (path) => {
                 if (path === workspacePath) {
                     return pendingCatalog.promise;
                 }
+
                 if (path === '/a') {
                     return catalogA;
                 }
+
                 return path === '/b' ? catalogB : globalCatalog;
             },
         });
@@ -205,6 +215,7 @@ for (const removal of ['delete', 'refresh']) {
                 if (path === '/b') {
                     return pendingCatalog.promise;
                 }
+
                 return path === '/a' ? catalogA : globalCatalog;
             },
         });
@@ -213,11 +224,13 @@ for (const removal of ['delete', 'refresh']) {
         await initial;
 
         const loaded = waitForCatalog(t, app, catalogB);
+
         if (removal === 'delete') {
             await app.deleteSession('saved-a');
         } else {
             await app.refreshSessions();
         }
+
         assert.equal(app.state.activeSessionId, undefined);
         assert.deepEqual(app.state.models, []);
         assert.deepEqual(app.state.modes, []);

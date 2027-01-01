@@ -28,6 +28,7 @@ export function Icon({
         'aria-label': label,
         'aria-hidden': label === undefined,
     });
+
     return (
         <span
             className={`htp-icon ${className ?? ''}`}
@@ -164,9 +165,11 @@ function onMenuKeyDown(event: React.KeyboardEvent<HTMLUListElement>): void {
     const at = stops.indexOf(document.activeElement as HTMLElement);
     const atEnd = event.shiftKey ? at === 0 : at === stops.length - 1;
     const turns = at !== -1 && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || (event.key === 'Tab' && atEnd));
+
     if (!turns) {
         return;
     }
+
     event.preventDefault();
     const step = event.key === 'ArrowUp' || event.shiftKey ? -1 : 1;
     stops[(at + step + stops.length) % stops.length]?.focus();
@@ -195,6 +198,7 @@ export function Dropdown({
         if (focusTarget && menu.current?.contains(document.activeElement)) {
             focusTarget.focus();
         }
+
         setExpanded(false);
     }, []);
 
@@ -208,11 +212,14 @@ export function Dropdown({
         if (!open) {
             return undefined;
         }
+
         const onPointerDown = (event: PointerEvent): void => {
             const target = event.target;
+
             if (!(target instanceof Node) || wrapper.current?.contains(target) || menu.current?.contains(target)) {
                 return;
             }
+
             // Whatever was pressed takes the focus, if it wants it; the trigger must not pull it back.
             focusIsInMenu.current = false;
             close();
@@ -225,8 +232,10 @@ export function Dropdown({
                 close();
             }
         };
+
         document.addEventListener('pointerdown', onPointerDown);
         document.addEventListener('keydown', onKeyDown);
+
         return (): void => {
             document.removeEventListener('pointerdown', onPointerDown);
             document.removeEventListener('keydown', onKeyDown);
@@ -236,9 +245,11 @@ export function Dropdown({
     useLayoutEffect(() => {
         const list = menu.current;
         const button = trigger.current;
+
         if (!open || !list || !button) {
             return undefined;
         }
+
         const position = {
             cap: Number.parseFloat(getComputedStyle(list).maxHeight) || Number.POSITIVE_INFINITY,
             prefer: up ? ('above' as const) : ('below' as const),
@@ -255,6 +266,7 @@ export function Dropdown({
             place();
             frame = requestAnimationFrame(follow);
         });
+
         return (): void => {
             cancelAnimationFrame(frame);
             // Closing the menu, or choosing from it, hands the keyboard back to the trigger, unless something else
@@ -262,6 +274,7 @@ export function Dropdown({
             // why the menu's own focus events are tracked.
             const wasInMenu = focusIsInMenu.current;
             focusIsInMenu.current = false;
+
             if (wasInMenu && document.activeElement === document.body) {
                 button.focus();
             }
@@ -331,9 +344,11 @@ export function ContextMenu({
     const menu = useRef<HTMLUListElement>(null);
     useLayoutEffect(() => {
         const list = menu.current;
+
         if (!list) {
             return undefined;
         }
+
         const x = Math.max(0, Math.min(anchor.x, document.documentElement.clientWidth));
         const y = Math.max(0, Math.min(anchor.y, window.innerHeight));
         placeMenu(new DOMRect(x, y, 0, 0), list, {
@@ -365,17 +380,20 @@ export function ContextMenu({
             restore = false;
             onClose();
         };
+
         document.addEventListener('pointerdown', pointer, true);
         document.addEventListener('keydown', keyboard, true);
         window.addEventListener('resize', onClose);
         window.addEventListener('scroll', scroll, true);
         window.addEventListener('blur', blur);
+
         return (): void => {
             document.removeEventListener('pointerdown', pointer, true);
             document.removeEventListener('keydown', keyboard, true);
             window.removeEventListener('resize', onClose);
             window.removeEventListener('scroll', scroll, true);
             window.removeEventListener('blur', blur);
+
             if (
                 restore &&
                 anchor.target.isConnected &&
@@ -385,6 +403,7 @@ export function ContextMenu({
             }
         };
     }, [anchor, onClose]);
+
     return createPortal(
         <ul
             ref={menu}
@@ -473,6 +492,7 @@ export function Badge({
     readonly title?: string;
 }): React.ReactNode {
     const modifier = tone ? `cyber-badge--${tone}` : '';
+
     return (
         <span className={`cyber-badge cyber-badge--sm ${modifier}`} title={title}>
             {children}
@@ -516,12 +536,15 @@ export function useBusy(): [boolean, <T>(action: () => Promise<T>) => Promise<T 
         if (busy) {
             return undefined;
         }
+
         setBusy(true);
+
         try {
             return await action();
         } finally {
             setBusy(false);
         }
     };
+
     return [busy, run];
 }

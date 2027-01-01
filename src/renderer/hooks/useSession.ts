@@ -87,9 +87,11 @@ function settleToolCard(
     const matches = (part: MastraDBMessage['content']['parts'][number]) =>
         part.type === 'tool-invocation' && part.toolInvocation.toolCallId === event.toolCallId;
     const index = messages.findLastIndex((message) => message.content.parts.some(matches));
+
     if (index === -1) {
         return undefined;
     }
+
     const message = messages[index];
     const parts = message.content.parts.map((part) =>
         part.type === 'tool-invocation' && matches(part) && isRunningInvocation(part.toolInvocation.state)
@@ -104,18 +106,22 @@ function settleToolCard(
               }
             : part,
     );
+
     if (parts.every((part, partIndex) => part === message.content.parts[partIndex])) {
         return messages;
     }
+
     return messages.with(index, { ...message, content: { ...message.content, parts } });
 }
 
 /** Applies a compact stream delta to its message, as described by the Agent Controller event contract. */
 export function applyMessageUpdate(message: MastraDBMessage, update: MessageUpdate): MastraDBMessage {
     const parts = [...message.content.parts] as MastraDBMessage['content']['parts'];
+
     if (update.type === 'text-delta') {
         const index = parts.findLastIndex((part) => part.type === 'text');
         const part = index >= 0 ? parts[index] : undefined;
+
         if (part?.type === 'text') {
             parts[index] = { ...part, text: part.text + update.delta };
         } else {
@@ -132,6 +138,7 @@ export function applyMessageUpdate(message: MastraDBMessage, update: MessageUpda
     } else {
         parts[update.index] = update.part;
     }
+
     return { ...message, content: { ...message.content, parts } };
 }
 
@@ -166,15 +173,18 @@ const IDLE_VIEW: SessionViewState = {
 
 function describeError(event: Extract<KnownAgentControllerEvent, { type: 'error' }>): string {
     const error = event.error as { message?: string; responseBody?: string } | undefined;
+
     try {
         const body: unknown = JSON.parse(error?.responseBody ?? '');
         const providerMessage = (body as { error?: { message?: unknown } } | null)?.error?.message;
+
         if (typeof providerMessage === 'string') {
             return providerMessage;
         }
     } catch {
         // The provider did not send a JSON error body; keep the message.
     }
+
     return error?.message ?? 'The agent run failed';
 }
 
@@ -189,6 +199,7 @@ function messageAttachments(
     if (images?.length) {
         return [disabledTools, images];
     }
+
     return disabledTools?.length ? [disabledTools] : [];
 }
 
@@ -247,15 +258,20 @@ export class SessionConnection {
         this.#openId = id;
         this.view.set({ status: 'connecting', error: undefined });
         const isOpen = (): boolean => this.#openId === id;
+
         try {
             await this.api.resumeSession(this.threadId, this.workspacePath);
+
             if (!isOpen()) {
                 return;
             }
+
             const snapshot = await this.#snapshot();
+
             if (!isOpen()) {
                 return;
             }
+
             this.view.set({ ...snapshot, display: null, snapshotLoaded: true });
             void this.refreshContextWindow();
             const subscription = await this.#session.subscribe({
@@ -279,14 +295,19 @@ export class SessionConnection {
                 reconnect: true,
                 idleTimeoutMs: 90_000,
             });
+
             if (!isOpen()) {
                 subscription.unsubscribe();
+
                 return;
             }
+
             this.#subscription = subscription;
+
             if (this.view.state.status === 'connecting') {
                 this.view.set({ status: 'live' });
             }
+
             // Recover changes made after the initial snapshot but before the stream was attached.
             await Promise.all([this.#reload('reconcile'), this.#refreshQueuedMessages()]);
         } catch (error) {
@@ -312,6 +333,7 @@ export class SessionConnection {
             perPage: false,
             orderBy: { field: 'createdAt', direction: 'ASC' },
         });
+
         return result.messages;
     }
 
@@ -330,6 +352,7 @@ export class SessionConnection {
                 (error: unknown) => ({ runStatus: null, runStatusError: errorMessage(error) }),
             ),
         ]);
+
         return {
             ...runStatus,
             tasks: state.tasks ?? [],
@@ -346,6 +369,7 @@ export class SessionConnection {
         const id = this.#openId;
         const load = ++this.#contextLoad;
         const contextWindow = await this.api.contextWindow(this.threadId, this.workspacePath).catch(() => null);
+
         if (id !== undefined && this.#openId === id && load === this.#contextLoad) {
             this.view.set({ contextWindow });
         }
@@ -355,6 +379,7 @@ export class SessionConnection {
         if (this.#contextTimer !== undefined) {
             return;
         }
+
         this.#contextTimer = setTimeout(() => {
             this.#contextTimer = undefined;
             void this.refreshContextWindow();
@@ -365,6 +390,7 @@ export class SessionConnection {
         const feedback = compactionFeedback(this.view.state.compaction, event);
         this.view.set({ compaction: feedback });
         clearTimeout(this.#compactionTimer);
+
         if (feedback?.phase === 'complete') {
             this.#compactionTimer = setTimeout(() => {
                 if (this.view.state.compaction === feedback) {
@@ -372,6 +398,7 @@ export class SessionConnection {
                 }
             }, 10_000);
         }
+
         this.#scheduleContextRefresh();
     }
 
@@ -379,6 +406,7 @@ export class SessionConnection {
         const id = this.#openId;
         const load = ++this.#routingLoad;
         const routing = await this.api.sessionRouting(this.threadId, this.workspacePath);
+
         if (id !== undefined && this.#openId === id && load === this.#routingLoad) {
             this.view.set({ routing });
         }
@@ -386,15 +414,20 @@ export class SessionConnection {
 
     async #refreshQueuedMessages(): Promise<void> {
         const opened = this.#openId;
+
         if (opened === undefined) {
             return;
         }
+
         const load = ++this.#queueLoad;
+
         try {
             const messages = await this.api.queuedMessages(this.threadId, this.workspacePath);
+
             if (this.#openId !== opened || this.#queueLoad !== load) {
                 return;
             }
+
             this.view.set((current) => {
                 const delivered = new Set([...current.messages, ...current.liveMessages].map(({ id }) => id));
                 const pending = new Map(
@@ -402,8 +435,10 @@ export class SessionConnection {
                 );
                 const queuedMessages = messages.map((item) => {
                     const busy = pending.delete(item.id);
+
                     return { ...item, pending: busy };
                 });
+
                 return {
                     queuedMessages: [...queuedMessages, ...pending.values()].filter(({ id }) => !delivered.has(id)),
                 };
@@ -415,18 +450,24 @@ export class SessionConnection {
 
     async #reload(reason: 'refresh' | 'reconcile' = 'refresh'): Promise<void> {
         const id = this.#openId;
+
         if (id === undefined) {
             return;
         }
+
         if (this.#reloading) {
             this.#reloadAgain = true;
+
             return;
         }
+
         this.#reloading = true;
         const routingLoad = this.#routingLoad;
+
         if (reason === 'refresh') {
             void this.refreshContextWindow();
         }
+
         const taskRevision = this.#taskRevision;
         const runStatusRevision = this.#runStatusRevision;
         const modeRevision = this.#modeRevision;
@@ -439,8 +480,10 @@ export class SessionConnection {
                       .filter((message) => !message.id.startsWith('pending-'))
                       .map(({ id }) => id),
         );
+
         try {
             const snapshot = await this.#snapshot();
+
             if (this.#openId === id) {
                 const latest = this.view.state;
                 const modelId = modelRevision === this.#modelRevision ? snapshot.modelId : latest.modelId;
@@ -471,6 +514,7 @@ export class SessionConnection {
                     status: 'live',
                     error: undefined,
                 }));
+
                 if (needsContextRefresh && this.#openId === id) {
                     void this.refreshContextWindow();
                 }
@@ -486,6 +530,7 @@ export class SessionConnection {
             }
         } finally {
             this.#reloading = false;
+
             if (this.#reloadAgain) {
                 this.#reloadAgain = false;
                 void this.#reload();
@@ -497,9 +542,11 @@ export class SessionConnection {
         if (!isKnownAgentControllerEvent(event)) {
             return;
         }
+
         switch (event.type) {
             case 'goal_evaluation': {
                 const { objective, status, iteration, maxRuns, pausedReason, waitingForUser, pending } = event.payload;
+
                 if (!pending) {
                     this.view.set({
                         goal: {
@@ -512,6 +559,7 @@ export class SessionConnection {
                         },
                     });
                 }
+
                 break;
             }
             case 'task_updated':
@@ -587,6 +635,7 @@ export class SessionConnection {
                               )
                             : undefined;
                     const replace = existing ?? pending;
+
                     return {
                         liveMessages: replace
                             ? liveMessages.map((message) => (message.id === replace.id ? incoming : message))
@@ -596,9 +645,11 @@ export class SessionConnection {
                             : current.queuedMessages,
                     };
                 });
+
                 if (incoming.role === 'assistant') {
                     void this.refreshRouting().catch(() => undefined);
                 }
+
                 break;
             }
             case 'message_update':
@@ -623,9 +674,11 @@ export class SessionConnection {
                 break;
             case 'tool_start':
                 this.#clearToolExecutionFeedback(event.toolCallId);
+
                 if (FILE_CHANGING_TOOLS.has(event.toolName)) {
                     this.#fileChangingCalls.add(event.toolCallId);
                 }
+
                 break;
             case 'tool_update':
                 if (
@@ -636,23 +689,28 @@ export class SessionConnection {
                         finishedToolCalls: new Set(this.view.state.finishedToolCalls).add(event.toolCallId),
                     });
                 }
+
                 break;
             case 'tool_end': {
                 this.#clearToolExecutionFeedback(event.toolCallId);
                 // A resumed or reconnected stream may deliver the outcome without the corresponding part update.
                 const current = this.view.state;
                 const liveMessages = settleToolCard(current.liveMessages, event);
+
                 if (liveMessages && liveMessages !== current.liveMessages) {
                     this.view.set({ liveMessages });
                 } else if (!liveMessages) {
                     const messages = settleToolCard(current.messages, event);
+
                     if (messages && messages !== current.messages) {
                         this.view.set({ messages });
                     }
                 }
+
                 if (this.#fileChangingCalls.delete(event.toolCallId)) {
                     this.#listener.onFilesChanged?.();
                 }
+
                 break;
             }
             case 'thread_title_updated':
@@ -676,6 +734,7 @@ export class SessionConnection {
                 if (event.retryable === true) {
                     break;
                 }
+
                 this.#runStatusRevision++;
                 this.view.set({ runError: describeError(event) });
                 // The journal may already be terminal while native teardown is still running.
@@ -689,6 +748,7 @@ export class SessionConnection {
 
     #clearToolExecutionFeedback(toolCallId: string): void {
         const finished = this.view.state.finishedToolCalls;
+
         if (finished?.has(toolCallId)) {
             const remaining = new Set(finished);
             remaining.delete(toolCallId);
@@ -698,13 +758,16 @@ export class SessionConnection {
 
     public async decideHandoff(runId: string, choice: number | null): Promise<void> {
         this.view.set({ submitting: true });
+
         try {
             await this.api.decideHandoff(this.threadId, this.workspacePath, runId, choice);
             this.view.set((current) => {
                 const status = current.runStatus;
+
                 if (status?.current?.id !== runId) {
                     return {};
                 }
+
                 return { runStatus: { ...status, current: { ...status.current, handoff: undefined } } };
             });
         } finally {
@@ -723,6 +786,7 @@ export class SessionConnection {
         const pending = optimistic ?? pendingUserMessage(`pending-${++this.#pendingMessageId}`, content, images);
         // Show the message at once; the stored copy replaces it when the stream echoes it.
         this.view.set((current) => ({ liveMessages: [...current.liveMessages, pending], submitting: true }));
+
         try {
             await this.api.sendMessage(
                 this.threadId,
@@ -737,6 +801,7 @@ export class SessionConnection {
             this.view.set((current) => ({
                 liveMessages: current.liveMessages.filter((message) => message.id !== pending.id),
             }));
+
             throw error;
         } finally {
             this.view.set({ submitting: false });
@@ -749,6 +814,7 @@ export class SessionConnection {
         this.view.set((current) => ({
             queuedMessages: [...current.queuedMessages, { id, text: content, pending: true }],
         }));
+
         try {
             await this.api.sendMessage(
                 this.threadId,
@@ -762,6 +828,7 @@ export class SessionConnection {
             this.#setQueuedMessagePending(id, false);
         } catch (error) {
             this.#removeQueuedMessage(id);
+
             throw error;
         } finally {
             void this.#refreshQueuedMessages();
@@ -786,16 +853,20 @@ export class SessionConnection {
 
     public async actOnQueuedMessage(id: string, action: 'cancel' | 'steer'): Promise<void> {
         const message = this.view.state.queuedMessages.find((item) => item.id === id);
+
         if (!message || message.pending) {
             return;
         }
+
         this.#setQueuedMessagePending(id, true);
+
         try {
             if (action === 'steer') {
                 await this.send(message.text, undefined, true, id);
             } else {
                 await this.api.cancelQueuedMessage(this.threadId, this.workspacePath, id);
             }
+
             this.#removeQueuedMessage(id);
         } catch (error) {
             if (error instanceof ApiError && error.status === 410) {
@@ -803,6 +874,7 @@ export class SessionConnection {
             } else {
                 this.#setQueuedMessagePending(id, false);
             }
+
             throw error;
         } finally {
             void this.#refreshQueuedMessages();
@@ -824,8 +896,10 @@ export class SessionConnection {
         ) {
             return;
         }
+
         this.#continuing = true;
         this.view.set({ continuing: true, continuationError: undefined });
+
         try {
             await this.api.continueSession(this.threadId, stopId, this.workspacePath);
             this.#runStatusRevision++;
@@ -838,6 +912,7 @@ export class SessionConnection {
             await this.#reload();
         } catch (error) {
             this.view.set({ continuationError: errorMessage(error) });
+
             throw error;
         } finally {
             this.#continuing = false;
@@ -859,15 +934,21 @@ export class SessionConnection {
 
     public async respond(toolCallId: string, resumeData: SuspensionResume): Promise<'sent' | 'unavailable'> {
         const ack = await this.#session.respondToToolSuspension(toolCallId, resumeData);
+
         if (!ack.ok) {
             if (ack.reason === 'no_pending_suspension' || ack.reason === 'not_pending') {
                 void this.#refreshSuspensionHistory(toolCallId);
+
                 return 'unavailable';
             }
+
             const detail = ack.reason ? ` (${ack.reason})` : '';
+
             throw new Error(`The server could not accept the response${detail}.`);
         }
+
         void this.#refreshSuspensionHistory(toolCallId);
+
         return 'sent';
     }
 
@@ -875,9 +956,11 @@ export class SessionConnection {
         const opened = this.#openId;
         const previousMessages = this.view.state.messages;
         const history = await this.history().catch(() => undefined);
+
         if (!history || this.#openId !== opened || this.view.state.messages !== previousMessages) {
             return;
         }
+
         this.view.set((current) => {
             const settled = history.flatMap((message) =>
                 message.content.parts.flatMap((part) =>
@@ -888,24 +971,31 @@ export class SessionConnection {
                         : [],
                 ),
             );
+
             if (settled.length === 0) {
                 return {};
             }
+
             const completed = new Map(settled.map((invocation) => [invocation.toolCallId, invocation]));
             const liveMessages = current.liveMessages.map((message) => {
                 const parts = message.content.parts.map((part) => {
                     if (part.type !== 'tool-invocation') {
                         return part;
                     }
+
                     const invocation = completed.get(part.toolInvocation.toolCallId);
+
                     if (!invocation) {
                         return part;
                     }
+
                     return { ...part, toolInvocation: invocation };
                 });
                 const changed = parts.some((part, index) => part !== message.content.parts[index]);
+
                 return changed ? { ...message, content: { ...message.content, parts } } : message;
             });
+
             return { messages: history, liveMessages };
         });
     }
@@ -915,13 +1005,16 @@ export class SessionConnection {
         const id = this.#openId;
         const revision = this.#modeRevision;
         await this.#session.switchMode(modeId);
+
         if (id !== undefined && this.#openId === id) {
             if (revision === this.#modeRevision) {
                 this.#modeRevision++;
                 this.view.set({ modeId });
             }
+
             this.#listener.onChanged();
         }
+
         if (modelId && !this.view.state.routing.selection) {
             await this.setSelection({ kind: 'model', modelId }, true);
         }
@@ -930,10 +1023,13 @@ export class SessionConnection {
     public async setSelection(selection: ModelSelection, implicit?: boolean): Promise<void> {
         const id = this.#openId;
         await this.api.setSelection(this.threadId, selection, this.workspacePath, implicit);
+
         if (id === undefined || this.#openId !== id) {
             return;
         }
+
         await Promise.all([this.#refreshSelectedModel(id), this.refreshRouting().catch(() => undefined)]);
+
         if (this.#openId === id) {
             this.#listener.onChanged();
         }
@@ -944,9 +1040,11 @@ export class SessionConnection {
         // A model event received during this read takes precedence over the snapshot.
         const revision = this.#modelRevision;
         const state = await this.#session.state().catch(() => undefined);
+
         if (state && this.#openId === id && revision === this.#modelRevision) {
             const changed = state.modelId !== this.view.state.modelId;
             this.#applyModel(state.modelId);
+
             if (changed) {
                 void this.refreshContextWindow();
             }
@@ -970,6 +1068,7 @@ export class SessionConnection {
         } else {
             await this.#session.setPermissionForTool(scope.tool, policy);
         }
+
         this.view.set({ permissions: await this.#session.getPermissions() });
     }
 }

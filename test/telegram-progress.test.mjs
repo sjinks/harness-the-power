@@ -49,6 +49,7 @@ test('failed replies do not block subsequent ordered replies', async () => {
         if (text === 'First') throw new Error('Delivery rejected');
         if (text === 'Third') completed.resolve();
     });
+
     progress.reply('First');
     progress.reply('Second');
     progress.reply('Third');
@@ -64,6 +65,7 @@ test('a slow Telegram send does not queue obsolete updates ahead of the result',
         if (message === 'Task received.') await receipt.promise;
         delivered.push(message);
     });
+
     progress.reply('Task received.');
     progress.working('Preparing the session.');
     t.mock.timers.tick(360_000);

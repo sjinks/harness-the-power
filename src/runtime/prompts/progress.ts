@@ -27,6 +27,7 @@ export const COMPLETION_EVIDENCE_DESCRIPTION = [
     'Inspect integrity, known failures, later mutation attempts, blockers, and semantic relevance before deciding. A zero exit code is not a passing-test certificate; arbitrary shell output remains unclassified.',
     'This is a bounded, truncated snapshot, not a full transcript or current-workspace inspection. Omitted references have not been resolved. Later mutation attempts are conservative signals, and external changes are untracked. No remote existence checks, shell commands, or new permissions are provided by this tool.',
 ];
+
 export function progressWarning(stagnant: number, limit: number, recovery?: string): string {
     return [
         `Execution progress warning (${stagnant}/${limit}).`,

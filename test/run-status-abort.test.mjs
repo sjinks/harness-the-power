@@ -49,6 +49,7 @@ for (const action of ['cancel', 'delete']) {
             }),
             abort: () => {
                 started.resolve();
+
                 return settlement.promise;
             },
             abortSettled: () => settlement.promise,
@@ -61,6 +62,7 @@ for (const action of ['cancel', 'delete']) {
                 },
             },
         };
+
         strictSettingsFixture(session);
         t.mock.method(WorkspaceManager, 'resume', async () => session);
         t.mock.method(manager, 'quick', () => workspace);
@@ -75,6 +77,7 @@ for (const action of ['cancel', 'delete']) {
         ).then(() => {
             completed = true;
         });
+
         await started.promise;
         // Let all immediately runnable work finish while native settlement remains explicitly blocked.
         await setImmediate();
@@ -100,6 +103,7 @@ for (const failure of ['begin validation', 'stop validation', 'stop write']) {
             mcp: { onToolsChanged: () => () => undefined },
             log: { warn() {} },
         });
+
         t.after(async () => {
             session.getMemory = async () => ({
                 getThreadById: async () => ({ resourceId: 'workspace', metadata: {} }),
@@ -135,6 +139,7 @@ for (const failure of ['begin validation', 'stop validation', 'stop write']) {
             }),
             abort: () => execution.abort(),
         };
+
         strictSettingsFixture(session);
         t.mock.method(WorkspaceManager, 'resume', async () => session);
         const expected = failure === 'stop write' ? /Fixture persistence write failed/ : /Stored run status is invalid/;
@@ -158,6 +163,7 @@ test('journal rejection is handled while asynchronous session abort is pending',
             resolve = res;
             reject = rej;
         });
+
         return { promise, resolve, reject };
     };
     const abort = deferred();
@@ -196,11 +202,13 @@ test('journal rejection is handled while asynchronous session abort is pending',
             }),
             updateThread: () => {
                 persistenceStarted.resolve();
+
                 return persistence.promise;
             },
         }),
         abort: () => abort.promise,
     };
+
     strictSettingsFixture(session);
     t.mock.method(WorkspaceManager, 'resume', async () => session);
 
@@ -225,6 +233,7 @@ for (const action of ['pause', 'clear']) {
                 mcp: { onToolsChanged: () => () => undefined },
                 log: { warn() {} },
             });
+
             t.after(async () => {
                 await manager.shutdown();
                 await rm(dir, { recursive: true, force: true });
@@ -267,6 +276,7 @@ for (const action of ['pause', 'clear']) {
                     agent: { getObjective: async () => ({ status: 'active' }) },
                 },
             };
+
             strictSettingsFixture(session);
             t.mock.method(WorkspaceManager, 'resume', async () => session);
             await assert.rejects(

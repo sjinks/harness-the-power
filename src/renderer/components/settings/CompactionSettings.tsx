@@ -20,9 +20,11 @@ function strategyDescription(strategy: AppSettings['compactionStrategy']): strin
     if (strategy === 'pi') {
         return 'Pi summarizes older conversation turns while keeping a recent raw tail.';
     }
+
     if (strategy === 'codex') {
         return 'Codex compaction summarizes the conversation and keeps recent user requests available.';
     }
+
     return 'Observational Memory records observations and can reflect them into a shorter summary.';
 }
 
@@ -30,9 +32,11 @@ function observeOption(value: AppSettings['compactionObserveAttachments']): stri
     if (value === true) {
         return 'true';
     }
+
     if (value === false) {
         return 'false';
     }
+
     return value ?? 'sdk-default';
 }
 
@@ -40,9 +44,11 @@ function parseObserveOption(value: string): NonNullable<AppSettings['compactionO
     if (value === 'true') {
         return true;
     }
+
     if (value === 'false') {
         return false;
     }
+
     return value === 'auto' ? 'auto' : 'sdk-default';
 }
 

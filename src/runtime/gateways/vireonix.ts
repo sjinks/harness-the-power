@@ -39,6 +39,7 @@ function processFrame(frame: string, controller: ReadableStreamDefaultController
         if (data !== '[DONE]') {
             try {
                 const payload: unknown = JSON.parse(data);
+
                 if (isVireonixPayload(payload)) {
                     return false;
                 }
@@ -49,6 +50,7 @@ function processFrame(frame: string, controller: ReadableStreamDefaultController
     }
 
     controller.enqueue(encoder.encode(`${frame}\n\n`));
+
     return true;
 }
 
@@ -69,6 +71,7 @@ export async function vireonixFetch(
     const stream = new ReadableStream<Uint8Array>({
         async pull(controller): Promise<void> {
             let emitted = false;
+
             while (!emitted) {
                 const { done, value } = await reader.read();
 
@@ -81,6 +84,7 @@ export async function vireonixFetch(
                     }
 
                     controller.close();
+
                     return;
                 }
 
@@ -94,6 +98,7 @@ export async function vireonixFetch(
                 buffer = frames.pop() ?? '';
 
                 emitted = false;
+
                 for (const frame of frames) {
                     emitted = processFrame(frame, controller) || emitted;
                 }
@@ -145,6 +150,7 @@ export class VireonixGateway implements MastraModelGatewayInterface {
         } catch {
             this.#cache = { at: Date.now(), models: [] };
         }
+
         return { models: [...this.#cache.models] };
     }
 
@@ -158,11 +164,13 @@ export class VireonixGateway implements MastraModelGatewayInterface {
 
     public async fetchProviders(): Promise<Record<string, ProviderConfig>> {
         const { models } = await this.listModels();
+
         if (models.length === 0) {
             return {};
         }
 
         process.env.VIREONIX_READY = 'true';
+
         return {
             [VIREONIX_PROVIDER_ID]: {
                 apiKeyEnvVar: 'VIREONIX_READY',

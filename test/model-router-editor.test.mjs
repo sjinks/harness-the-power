@@ -33,6 +33,7 @@ async function fixture(t) {
     const home = await mkdtemp(join(tmpdir(), 'htp-router-editor-'));
     const copilotHome = join(home, '.copilot');
     t.after(() => rm(home, { recursive: true, force: true }));
+
     return { home, copilotHome };
 }
 
@@ -53,6 +54,7 @@ test('create writes every schema field to the personal directory and discovery i
 
 test('editing either personal directory accepts normalized single models and rejects stale documents without writes', async (t) => {
     const paths = await fixture(t);
+
     for (const directory of [join(paths.home, '.agents/model-routers'), join(paths.copilotHome, 'model-routers')]) {
         await mkdir(directory, { recursive: true });
         const file = join(directory, 'editable.model-router.yaml');
@@ -83,6 +85,7 @@ test('validation rejects invalid routes and destinations before changing files',
     const paths = await fixture(t);
     const file = saveModelRouter(paths, { name: 'valid', document });
     const before = await readFile(file, 'utf8');
+
     for (const invalid of [
         { ...document, switching: 'automatic' },
         { ...document, routes: [] },
@@ -96,9 +99,11 @@ test('validation rejects invalid routes and destinations before changing files',
         });
         assert.equal(await readFile(file, 'utf8'), before);
     }
+
     for (const name of ['../escape', '', '/absolute', 'bad/name']) {
         assert.throws(() => saveModelRouter(paths, { name, document }), { status: 400 });
     }
+
     const outside = join(paths.home, 'workspace.model-router.yaml');
     await writeFile(outside, dump(document));
     assert.throws(() => saveModelRouter(paths, { path: outside, expected: document, document }), { status: 403 });
@@ -121,10 +126,12 @@ for (const redirected of ['.agents', '.agents/model-routers', '.copilot', '.copi
         const original = join(root, 'existing.model-router.yaml');
         await writeFile(original, dump(document));
         const before = (await readdir(workspace, { recursive: true })).sort();
+
         if (redirected.startsWith('.agents')) {
             assert.throws(() => saveModelRouter(paths, { name: 'new-router', document }), { status: 403 });
             assert.equal(existsSync(join(root, 'new-router.model-router.yaml')), false);
         }
+
         const edited = { ...document, 'display-name': 'Must not replace the workspace router' };
         assert.throws(
             () =>
@@ -153,14 +160,19 @@ function failRouterWrites(t, code) {
     const write = t.mock.method(fs, 'writeFileSync', (destination, content, options) => {
         descriptor = destination;
         original(destination, String(content).slice(0, 20), options);
+
         throw error;
     });
+
     syncBuiltinESMExports();
+
     const restore = () => {
         write.mock.restore();
         syncBuiltinESMExports();
     };
+
     t.after(restore);
+
     return { error, restore, descriptor: () => descriptor };
 }
 
@@ -208,14 +220,17 @@ test('an exclusive-open collision never removes the file created by the competin
     const open = t.mock.method(fs, 'openSync', (destination, flags, mode) => {
         if (destination === file && flags === 'wx') {
             const descriptor = original(file, 'wx', 0o600);
+
             try {
                 fs.writeSync(descriptor, 'competing writer contents');
             } finally {
                 fs.closeSync(descriptor);
             }
         }
+
         return original(destination, flags, mode);
     });
+
     syncBuiltinESMExports();
     t.after(() => {
         open.mock.restore();
@@ -263,6 +278,7 @@ test('management API creates and updates discoverable routers while reporting ca
         { name: 'api-router', document: initial },
         { raw: true },
     );
+
     assert.equal(created.status, 200);
     const first = await runtime.call('GET', '/htp/model-routers');
     assert.equal(first.routers[0].displayName, 'API router');
@@ -274,6 +290,7 @@ test('management API creates and updates discoverable routers while reporting ca
         { path: created.body.path, expected: initial, document: updated },
         { raw: true },
     );
+
     assert.equal(saved.status, 200);
     const refreshed = await runtime.call('GET', '/htp/model-routers');
     assert.equal(refreshed.routers[0].displayName, 'Renamed router');
@@ -283,6 +300,7 @@ test('management API creates and updates discoverable routers while reporting ca
         { path: created.body.path, expected: initial, document: initial },
         { raw: true },
     );
+
     assert.equal(conflict.status, 409);
     assert.match(conflict.body.error, /changed since it was opened/);
 });

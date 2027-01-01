@@ -54,6 +54,7 @@ export function createWorkspace() {
         mkdirSync(join(root, relative, '..'), { recursive: true });
         writeFileSync(join(root, relative), content);
     };
+
     write('README.md', '# Sample\n');
     write('app.ts', 'export const answer: number = "text";\n');
     write('src/feature/feature.ts', 'export const feature = 1;\n');
@@ -92,6 +93,7 @@ export function createWorkspace() {
         '.github/agents/delegator.agent.md',
         "---\nname: delegator\ndescription: May start the reviewer, and nothing else\ntools: ['read', 'Agent(reviewer)']\n---\nDelegate the review.\n",
     );
+
     // Two agents that may start each other, for the nesting limit.
     for (const [from, to] of [
         ['a', 'b'],
@@ -102,6 +104,7 @@ export function createWorkspace() {
             `---\nname: chain-${from}\ndescription: May start chain-${to}, and nothing else\ntools: ['read', 'Agent(chain-${to})']\n---\nDelegate.\n`,
         );
     }
+
     // An agent that has every tool except the ones its file takes away.
     write(
         '.github/agents/picky.agent.md',
@@ -149,5 +152,6 @@ export function createWorkspace() {
     fixtureGit(root, 'commit', '-q', '-m', 'init');
     write('app.ts', 'export const answer: number = 42;\n');
     write('notes.txt', 'untracked\n');
+
     return { root, write };
 }

@@ -31,6 +31,7 @@ export function offlineResponse(index, diagnostic) {
         type: 'response.created',
         response: { id: `resp_fixture_${index}`, created_at: 0, model: 'offline-fixture' },
     };
+
     return new Response(
         `data: ${JSON.stringify(created)}\n\ndata: ${JSON.stringify({
             type: 'response.completed',
@@ -61,6 +62,7 @@ export async function runPromptCacheComparison({ model, tokenBudget, requests = 
     ) {
         throw new Error('Require a positive integer token budget and 2–20 requests.');
     }
+
     const report = {
         format: 'htp-prompt-cache-comparison',
         version: 1,
@@ -83,20 +85,24 @@ export async function runPromptCacheComparison({ model, tokenBudget, requests = 
         { role: 'user', content: [{ type: 'text', text: 'Reply with exactly OK.' }] },
     ];
     let previousResponseId;
+
     for (let index = 0; index < requests; index += 1) {
         const trial = { index, wire: [] };
         report.trials.push(trial);
         // Keep identical calls adjacent, then append once, then repeat the appended input: A, A, B, B.
         const appended = index % 4 >= 2;
         trial.control = 'identical';
+
         if (index % 4 === 0) {
             trial.control = 'baseline';
         } else if (index % 4 === 2) {
             trial.control = 'append-only';
         }
+
         const prompt = appended
             ? [...base, { role: 'user', content: [{ type: 'text', text: 'Still reply with exactly OK.' }] }]
             : base;
+
         try {
             await withResponsesRequestCapture(
                 { recorder, scope: 'comparison', record: (row) => trial.wire.push(row) },
@@ -117,6 +123,7 @@ export async function runPromptCacheComparison({ model, tokenBudget, requests = 
                     const reader = stream.getReader();
                     let finish;
                     let responseId;
+
                     try {
                         for (;;) {
                             const { value, done } = await reader.read();
@@ -129,6 +136,7 @@ export async function runPromptCacheComparison({ model, tokenBudget, requests = 
                         await reader.cancel().catch(() => undefined);
                         reader.releaseLock();
                     }
+
                     const usage = finish?.usage;
                     const input = count(usage?.inputTokens?.total);
                     const output = count(usage?.outputTokens?.total);
@@ -149,6 +157,7 @@ export async function runPromptCacheComparison({ model, tokenBudget, requests = 
                             : undefined;
                     trial.responseId = previousResponseId;
                     const diagnostic = metadata?.promptCacheDiagnostics;
+
                     if (diagnostic) {
                         trial.providerDiagnostic = {
                             type: diagnosticTypes.has(diagnostic.type) ? diagnostic.type : 'other',
@@ -157,12 +166,14 @@ export async function runPromptCacheComparison({ model, tokenBudget, requests = 
                             cacheMissedTokens: count(diagnostic.cache_missed_tokens),
                         };
                     }
+
                     if (input === undefined || output === undefined) {
                         report.usageComplete = false;
                         report.stop = 'unknown-usage';
                     } else {
                         report.reportedTokens += input + output;
                     }
+
                     if (providerComparison && finishReason && finishReason !== 'stop') {
                         report.stop = 'incomplete-response';
                     }
@@ -179,16 +190,20 @@ export async function runPromptCacheComparison({ model, tokenBudget, requests = 
             report.usageComplete = false;
             report.stop = 'provider-error';
         }
+
         if (report.stop !== 'request-limit') break;
+
         if (report.reportedTokens >= tokenBudget) {
             report.stop = 'token-budget';
             break;
         }
+
         if (providerComparison && !previousResponseId) {
             report.stop = 'missing-response-id';
             break;
         }
     }
+
     return report;
 }
 
@@ -204,11 +219,13 @@ export async function main(args = process.argv.slice(2)) {
             'provider-comparison': { type: 'boolean', default: false },
         },
     });
+
     if (!['openai', 'chatgpt'].includes(values.provider)) throw new Error('Provider must be openai or chatgpt.');
     if (values.live && (!values.model || !values['token-budget']))
         throw new Error('Live mode requires --model and --token-budget.');
     const tokenBudget = Number(values['token-budget'] ?? 10_000);
     const requests = Number(values.requests);
+
     if (
         !Number.isSafeInteger(tokenBudget) ||
         tokenBudget <= 0 ||
@@ -218,13 +235,16 @@ export async function main(args = process.argv.slice(2)) {
     ) {
         throw new Error('Require a positive integer token budget and 2–20 requests.');
     }
+
     let model;
+
     if (!values.live) {
         let index = 0;
         model = createOpenAI({
             apiKey: 'offline-fixture',
             fetch: async (url, init) => {
                 recordResponsesRequest(url, init);
+
                 return offlineResponse(index++);
             },
         }).responses(values.model ?? 'offline-fixture');
@@ -247,12 +267,14 @@ export async function main(args = process.argv.slice(2)) {
             fetch: fetchWithDaybreak,
         }).responses(values.model);
     }
+
     const report = await runPromptCacheComparison({
         model,
         tokenBudget,
         requests,
         providerComparison: values['provider-comparison'],
     });
+
     return {
         ...report,
         mode: values.live ? 'live' : 'offline-synthetic',

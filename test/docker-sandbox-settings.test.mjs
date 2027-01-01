@@ -28,6 +28,7 @@ async function fixture(t) {
         pidsLimit: 32,
     };
     const configuration = { profiles: [profile], assignments: [{ workspacePath, profileId }] };
+
     return { directory, workspacePath, assets, profile, configuration };
 }
 
@@ -63,6 +64,7 @@ test('Invalid Docker profiles and dangling assignments leave saved workspace exe
         { ...configuration, profiles: [{ ...profile, cpus: 0 }] },
         { ...configuration, assignments: [...configuration.assignments, ...configuration.assignments] },
     ];
+
     for (const dockerSandboxes of invalid) {
         assert.throws(() => settings.update({ dockerSandboxes }), { status: 400 });
         assert.deepEqual(settings.dockerSandboxFor(workspacePath), profile);
@@ -91,11 +93,13 @@ test(
             } else {
                 process.env.COPILOT_HOME = previousCopilotHome;
             }
+
             if (previousMockModel === undefined) {
                 delete process.env.HTP_MOCK_MODEL;
             } else {
                 process.env.HTP_MOCK_MODEL = previousMockModel;
             }
+
             if (previousOllamaHost === undefined) {
                 delete process.env.OLLAMA_HOST;
             } else {
@@ -109,6 +113,7 @@ test(
             dataDir: directory,
             appRoot: directory,
         });
+
         t.after(() => runtime.shutdown());
         const { settings, workspaces } = runtime.services;
         const workspace = await workspaces.open(workspacePath);
@@ -143,8 +148,10 @@ test(
             const session = await WorkspaceManager.resume(workspace, threadId);
             const requestContext = await session.machinery.buildRequestContext();
             const tools = await createWorkspaceTools(session.getWorkspace(), { requestContext });
+
             return (await tools.execute_command.execute({ command: 'pwd', cwd: 'src' }, { requestContext })).trimEnd();
         };
+
         assert.equal(localChat.sandboxProfileId, null);
         assert.equal(await chatCommand(localChat.id), join(workspacePath, 'src'));
         assert.equal(await chatCommand(defaultChat.id), '/workspace/src');
@@ -155,6 +162,7 @@ test(
         const chatDocker = await nativeSession.getWorkspace().resolveSandbox({
             requestContext: await nativeSession.machinery.buildRequestContext(),
         });
+
         assert.equal(chatDocker.status, 'pending');
         await nativeSession.sendMessage({ content: '[mock:generic-command]', untilIdle: true });
         assert.equal(chatDocker.status, 'running', 'a fresh subagent command starts the chat-owned Docker sandbox');
@@ -195,6 +203,7 @@ test(
         const closing = workspaces.close(workspacePath);
         await teardownEntered.promise;
         const reopening = workspaces.open(workspacePath);
+
         try {
             // A parallel open must wait for the old controller and Docker container to finish disposal.
             assert.equal(
@@ -208,6 +217,7 @@ test(
         } finally {
             finishTeardown.resolve();
         }
+
         await closing;
         const reopened = await reopening;
         await assert.rejects(beforeClose.inspect(), { statusCode: 404 });

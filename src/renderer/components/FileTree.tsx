@@ -47,12 +47,15 @@ function InlineRename({
         input.current?.focus();
         input.current?.setSelectionRange(0, end > 0 ? end : name.length);
     }, [name, target.type]);
+
     const submit = async (): Promise<void> => {
         if (saving.current) {
             return;
         }
+
         saving.current = true;
         setPending(true);
+
         try {
             const path = await renameFileEntry(app, target, value);
             finish(document.activeElement === input.current ? path : undefined);
@@ -64,6 +67,7 @@ function InlineRename({
             setError(errorMessage(cause));
         }
     };
+
     return (
         <span className="htp-filerow__rename">
             <input
@@ -88,14 +92,19 @@ function InlineRename({
                     if (event.key !== 'Enter' && event.key !== 'Escape') {
                         return;
                     }
+
                     event.stopPropagation();
+
                     if (event.nativeEvent.isComposing) {
                         return;
                     }
+
                     event.preventDefault();
+
                     if (saving.current) {
                         return;
                     }
+
                     if (event.key === 'Escape') {
                         finish(target.path);
                     } else {
@@ -124,10 +133,12 @@ function keyboardMenu(event: React.KeyboardEvent<HTMLElement>, target: FileTarge
     if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) {
         return false;
     }
+
     event.preventDefault();
     event.stopPropagation();
     const bounds = event.currentTarget.getBoundingClientRect();
     open(target, { x: bounds.left, y: bounds.bottom, target: event.currentTarget });
+
     return true;
 }
 
@@ -172,6 +183,7 @@ function Directory({
         if (!open) {
             return undefined;
         }
+
         let cancelled = false;
         void app.api
             .listDirectory(path)
@@ -186,6 +198,7 @@ function Directory({
                     setError(errorMessage(cause));
                 }
             });
+
         return (): void => {
             cancelled = true;
         };
@@ -194,6 +207,7 @@ function Directory({
     const childPadding = treeIndent(depth + 1);
     const target: FileTarget = { path, workspacePath, type: 'directory' };
     const renaming = renameTarget?.path === path;
+
     return (
         <div>
             <div
@@ -208,6 +222,7 @@ function Directory({
                     if (renaming || (event.target instanceof Element && event.target.closest('button'))) {
                         return;
                     }
+
                     setOpen((current) => !current);
                 }}
                 onKeyDown={(event) => {
@@ -263,6 +278,7 @@ function Directory({
             {open &&
                 entries?.map((entry) => {
                     const entryPath = treePath(path, entry.name);
+
                     if (entry.type === 'directory') {
                         return (
                             <Directory
@@ -278,7 +294,9 @@ function Directory({
                             />
                         );
                     }
+
                     const file: FileTarget = { path: entryPath, workspacePath, type: 'file' };
+
                     if (renameTarget?.path === entryPath) {
                         return (
                             <div
@@ -293,6 +311,7 @@ function Directory({
                             </div>
                         );
                     }
+
                     return (
                         <button
                             key={entry.name}
@@ -333,30 +352,40 @@ export function FilesView({
     const tree = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
         const root = tree.current;
+
         if (!root || !focusRequest) {
             return undefined;
         }
+
         const focus = (): boolean => {
             const row = [...root.querySelectorAll<HTMLElement>('[data-file-path]')].find(
                 (entry) => entry.dataset.filePath === focusRequest.path,
             );
+
             if (!row) {
                 return false;
             }
+
             row.focus();
+
             return true;
         };
+
         if (focus()) {
             return undefined;
         }
+
         const observer = new MutationObserver(() => {
             if (focus()) {
                 observer.disconnect();
             }
         });
+
         observer.observe(root, { childList: true, subtree: true });
+
         return () => observer.disconnect();
     }, [focusRequest]);
+
     const finishRename: FinishRename = (path) => {
         setRenameTarget(undefined);
         setFocusRequest(path ? { path } : undefined);
@@ -369,13 +398,16 @@ export function FilesView({
     };
     const closeMenu = useCallback(() => setContext(undefined), []);
     const openMenu: OpenMenu = (target, anchor) => setContext({ target, anchor });
+
     if (!workspacePath) {
         return <p className="htp-panel__note">Open a workspace to browse its files.</p>;
     }
+
     const root: FileTarget = { path: workspacePath, workspacePath, type: 'directory' };
     const actions = ACTIONS.filter(
         (action) => context?.target.path !== workspacePath || (action.id !== 'rename' && action.id !== 'delete'),
     );
+
     return (
         <div
             ref={tree}
@@ -387,6 +419,7 @@ export function FilesView({
             onKeyDown={(event) => {
                 if (event.key === 'F2' && event.target instanceof HTMLElement) {
                     const path = event.target.dataset.filePath;
+
                     if (path && path !== workspacePath) {
                         event.preventDefault();
                         event.stopPropagation();
@@ -396,8 +429,10 @@ export function FilesView({
                             type: event.target.hasAttribute('aria-expanded') ? 'directory' : 'file',
                         });
                     }
+
                     return;
                 }
+
                 keyboardMenu(event, root, openMenu);
             }}
         >
@@ -426,6 +461,7 @@ export function FilesView({
                             danger={action.id === 'delete'}
                             onSelect={() => {
                                 closeMenu();
+
                                 if (action.id === 'rename') {
                                     startRename(context.target);
                                 } else {

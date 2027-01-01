@@ -42,6 +42,7 @@ for (const strategy of ['pi', 'codex']) {
                         const index = workerPrompts.length;
                         const tool = !summary && index <= 2;
                         let text;
+
                         if (summary) {
                             text = 'CONTROLLER_CHECKPOINT: inspected earlier items.';
                         } else if (index === 3) {
@@ -49,10 +50,12 @@ for (const strategy of ['pi', 'codex']) {
                         } else {
                             text = 'Later turn completed.';
                         }
+
                         return {
                             stream: new ReadableStream({
                                 start(controller) {
                                     controller.enqueue({ type: 'stream-start', warnings: [] });
+
                                     if (tool) {
                                         controller.enqueue({
                                             type: 'tool-call',
@@ -65,6 +68,7 @@ for (const strategy of ['pi', 'codex']) {
                                         controller.enqueue({ type: 'text-delta', id: 'text', delta: text });
                                         controller.enqueue({ type: 'text-end', id: 'text' });
                                     }
+
                                     controller.enqueue({
                                         type: 'finish',
                                         finishReason: tool ? 'tool-calls' : 'stop',
@@ -140,6 +144,7 @@ for (const strategy of ['pi', 'codex']) {
                 agents: { worker: built.agent },
                 agentControllers: { controller: built.controller },
             });
+
             t.after(async () => {
                 await built.controller.destroy();
                 await mastra.shutdown();
@@ -163,12 +168,15 @@ for (const strategy of ['pi', 'codex']) {
             const store = await storage.getStore('memory');
             const firstRows = (await store.listMessages({ threadId, resourceId: thread.resourceId, perPage: false }))
                 .messages;
+
             for (const index of [1, 2]) {
                 const rows = firstRows.filter((message) =>
                     JSON.stringify(message).includes(`INSPECTION_RESULT_${index}`),
                 );
+
                 assert.equal(rows.length, 1, `tool result ${index} is stored in exactly one response row`);
             }
+
             assert.equal(new Set(firstRows.map((message) => message.id)).size, firstRows.length);
             assert.equal(
                 firstRows.filter((message) => JSON.stringify(message).includes('Finished both inspections.')).length,
@@ -192,6 +200,7 @@ for (const strategy of ['pi', 'codex']) {
             assert.deepEqual(after.metadata.htpCompactionCheckpoints[strategy], checkpoint);
             const finalRows = (await store.listMessages({ threadId, resourceId: thread.resourceId, perPage: false }))
                 .messages;
+
             assert.equal(
                 finalRows.filter((message) => JSON.stringify(message).includes('Later turn completed.')).length,
                 1,

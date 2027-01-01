@@ -26,6 +26,7 @@ test('shutdown during webhook verification does not start Telegram polling', { t
         calls += 1;
         if (calls > 1) return Promise.reject(new Error('unexpected polling request'));
         entered.resolve();
+
         return webhook.promise;
     });
     const service = new TelegramService(file, {}, { warn() {} }, 'http://127.0.0.1:1');

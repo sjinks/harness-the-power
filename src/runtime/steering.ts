@@ -11,12 +11,14 @@ export function isSteeringInterruption(event: AgentControllerEvent): boolean {
 /** Suppress only startup cancellation caused by a later steering dispatch. */
 export async function guardSessionStartup(session: Session, dispatch: () => Promise<void>): Promise<void> {
     const steering = latestSteering.get(session);
+
     try {
         await dispatch();
     } catch (error) {
         if (isSessionStartupCancelledError(error) && latestSteering.get(session) !== steering) {
             return;
         }
+
         throw error;
     }
 }
@@ -34,7 +36,9 @@ export async function steerSession(
               if (context.runId !== runId) {
                   return;
               }
+
               unsubscribe();
+
               if (event.reason === 'aborted' && event.abortReason !== 'thread-lease-lost') {
                   steering.interrupted = true;
                   steeringInterruptions.add(event);
@@ -48,14 +52,17 @@ export async function steerSession(
         // Its terminal hook, rather than this promise, owns successful cleanup.
     } catch (error) {
         unsubscribe();
+
         // A later steer aborts pending SDK startup too. Only that superseded
         // dispatch is nonterminal; explicit cancellation and real failures still surface.
         if (isSessionStartupCancelledError(error) && latestSteering.get(session) !== steering) {
             return;
         }
+
         if (steering.interrupted) {
             onInterruptedFailure?.(error);
         }
+
         throw error;
     }
 }

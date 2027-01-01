@@ -62,6 +62,7 @@ const checkpointState = z.object({
     criteria: z.array(criterionMetadata).max(64),
     observations: z.array(observation).max(MAX_EVIDENCE),
 });
+
 type CheckpointState = z.infer<typeof checkpointState>;
 
 const MUTATIONS = new Set<string>([
@@ -92,15 +93,19 @@ export function digest(value: unknown): string {
 
 export function mainThread(requestContext?: RequestContext): string | undefined {
     const scope = scopeOf(requestContext);
+
     if (scope.agent?.type || requestContext?.get(FORKED_SUBAGENT)) {
         return undefined;
     }
+
     const link = requestContext?.get<'controller', { threadId?: string; sessionId?: string } | undefined>('controller');
+
     return link?.threadId ?? link?.sessionId;
 }
 
 function evidenceView(item: z.infer<typeof observation>, revision: number): GoalEvidence {
     const { revision: observedRevision, ...reference } = item;
+
     return { ...reference, laterMutationAttempt: observedRevision !== revision };
 }
 
@@ -116,40 +121,49 @@ export class GoalProgress {
     #serial<T>(threadId: string, action: (store: ThreadStateStorage) => Promise<T>): Promise<T> {
         const operation = (this.#pending.get(threadId) ?? Promise.resolve()).then(async () => {
             const store = await this.#storage.getStore('threadState');
+
             if (!store) {
                 throw new Error('Goal checkpoints require thread-state storage.');
             }
+
             return action(store);
         });
         const settled = operation.then(
             () => undefined,
             () => undefined,
         );
+
         this.#pending.set(threadId, settled);
         void settled.then(() => {
             if (this.#pending.get(threadId) === settled) {
                 this.#pending.delete(threadId);
             }
         });
+
         return operation;
     }
 
     static async #load(store: ThreadStateStorage, threadId: string) {
         const goal = await store.getState<GoalObjectiveRecord>({ threadId, type: GOAL_STATE_TYPE });
         const raw = await store.getState({ threadId, type: GOAL_PROGRESS_TYPE });
+
         if (!goal) {
             if (raw !== undefined) {
                 await store.deleteState({ threadId, type: GOAL_PROGRESS_TYPE });
             }
+
             return undefined;
         }
+
         const goalKey = digest([goal.id ?? goal.startedAt, goal.objective]);
         const parsed = checkpointState.safeParse(raw);
         let state = parsed.success && parsed.data.goalKey === goalKey ? parsed.data : undefined;
+
         // Direct objective replacements must not rebind the previous goal's native tasks to a new objective.
         if (parsed.success && parsed.data.goalKey !== goalKey) {
             await store.deleteState({ threadId, type: TASK_STATE_TYPE });
         }
+
         const savedTasks = await store.getState<TaskRecord[]>({ threadId, type: TASK_STATE_TYPE });
         const tasks = Array.isArray(savedTasks) ? savedTasks : [];
         const tasksDigest = digest(tasks);
@@ -157,6 +171,7 @@ export class GoalProgress {
             state?.criteria.filter((item) =>
                 tasks.some((task) => task.id === item.taskId && digest(task.content) === item.taskDigest),
             ) ?? [];
+
         if (state?.tasksDigest !== tasksDigest || state.criteria.length !== criteria.length) {
             state = {
                 version: 1,
@@ -169,6 +184,7 @@ export class GoalProgress {
             };
             await store.setState({ threadId, type: GOAL_PROGRESS_TYPE, value: state });
         }
+
         return { goal, state, tasks };
     }
 
@@ -177,6 +193,7 @@ export class GoalProgress {
         const references = new Map(state.observations.map((item) => [item.id, evidenceView(item, state.revision)]));
         const criteria: GoalCriterion[] = tasks.map((task) => {
             const metadata = state.criteria.find((item) => item.taskId === task.id);
+
             return {
                 id: task.id,
                 content: task.content,
@@ -192,6 +209,7 @@ export class GoalProgress {
         const actionable = criteria.filter((item) => item.required && item.status !== 'completed' && !item.blocker);
         const next = actionable.find((item) => item.status === 'in_progress') ?? actionable.at(0);
         const ordered = next ? [next, ...criteria.filter((item) => item !== next)] : criteria;
+
         return {
             goalKey: state.goalKey,
             goalStatus: goal.status,
@@ -206,12 +224,14 @@ export class GoalProgress {
     public read(threadId: string, expectedGoal?: GoalObjectiveRecord): Promise<GoalCheckpoint | undefined> {
         return this.#serial(threadId, async (store) => {
             const loaded = await GoalProgress.#load(store, threadId);
+
             if (
                 expectedGoal &&
                 loaded?.state.goalKey !== digest([expectedGoal.id ?? expectedGoal.startedAt, expectedGoal.objective])
             ) {
                 return undefined;
             }
+
             return loaded && GoalProgress.#view(loaded);
         });
     }
@@ -231,18 +251,24 @@ export class GoalProgress {
     ): Promise<void> {
         return this.#serial(threadId, async (store) => {
             const loaded = await GoalProgress.#load(store, threadId);
+
             if (loaded?.goal.status !== 'active' || CLAIM_TOOLS.has(args.toolName)) {
                 return;
             }
+
             if (args.toolCallId.length > 256 || args.toolName.length > 256 || (runId?.length ?? 0) > 256) {
                 return;
             }
+
             const { state } = loaded;
+
             if (MUTATIONS.has(args.toolName)) {
                 state.revision += 1;
             }
+
             const result =
                 args.result && typeof args.result === 'object' ? (args.result as Record<string, unknown>) : {};
+
             state.observations.push({
                 id: randomUUID(),
                 toolCallId: args.toolCallId,
@@ -257,11 +283,13 @@ export class GoalProgress {
                 observedAt: Date.now(),
                 revision: state.revision,
             });
+
             if (state.observations.length > MAX_EVIDENCE) {
                 const pinned = new Set(state.criteria.flatMap((item) => item.evidenceIds));
                 const discard = state.observations.findIndex((item) => !pinned.has(item.id));
                 state.observations.splice(discard >= 0 ? discard : 0, 1);
             }
+
             state.updatedAt = Date.now();
             await store.setState({ threadId, type: GOAL_PROGRESS_TYPE, value: state });
         });
@@ -304,26 +332,36 @@ export class GoalProgress {
             }),
             execute: async (input, context: ToolExecuteContext<unknown> | null | undefined) => {
                 const threadId = mainThread(context?.requestContext);
+
                 if (!threadId) {
                     throw new Error('Goal checkpoints are available in the main conversation only.');
                 }
+
                 return this.#serial(threadId, async (store) => {
                     const loaded = await GoalProgress.#load(store, threadId);
+
                     if (loaded?.goal.status !== 'active') {
                         throw new Error('An active goal is required to update a checkpoint.');
                     }
+
                     const task = loaded.tasks.find((item) => item.id === input.taskId);
+
                     if (!task) {
                         throw new Error('The task is not in the current goal. Use task_write or task_update first.');
                     }
+
                     const { state } = loaded;
+
                     if (input.evidenceIds?.some((id) => !state.observations.some((item) => item.id === id))) {
                         throw new Error('Evidence must reference a tool result observed for this goal.');
                     }
+
                     const index = state.criteria.findIndex((item) => item.taskId === task.id);
+
                     if (index < 0 && state.criteria.length >= 64) {
                         throw new Error('This goal already has the maximum checkpoint metadata entries.');
                     }
+
                     const previous = index >= 0 ? state.criteria[index] : undefined;
                     const metadata = {
                         taskId: task.id,
@@ -333,13 +371,16 @@ export class GoalProgress {
                         note: input.note === null ? undefined : (input.note ?? previous?.note),
                         evidenceIds: [...new Set(input.evidenceIds ?? previous?.evidenceIds ?? [])],
                     };
+
                     if (index >= 0) {
                         state.criteria[index] = metadata;
                     } else {
                         state.criteria.push(metadata);
                     }
+
                     state.updatedAt = Date.now();
                     await store.setState({ threadId, type: GOAL_PROGRESS_TYPE, value: state });
+
                     return { checkpoint: GoalProgress.#view(loaded), claimOnly: true };
                 });
             },
@@ -359,6 +400,7 @@ export function checkpointContext(checkpoint: GoalCheckpoint): string {
             .slice(-3)
             .map(({ id, outcome, laterMutationAttempt }) => ({ id, outcome, laterMutationAttempt })),
     }));
+
     return [
         ...GOAL_CHECKPOINT_GUIDANCE,
         JSON.stringify({
@@ -374,6 +416,7 @@ function recoveryContext(checkpoint: GoalCheckpoint): string {
     const next = checkpoint.criteria.find((task) => task.id === checkpoint.nextTaskId);
     const blockers = checkpoint.criteria.filter((task) => task.required && task.status !== 'completed' && task.blocker);
     let instruction;
+
     if (next) {
         instruction = GOAL_RECOVERY_NEXT;
     } else if (blockers.length) {
@@ -381,6 +424,7 @@ function recoveryContext(checkpoint: GoalCheckpoint): string {
     } else {
         instruction = GOAL_RECOVERY_COMPLETE;
     }
+
     return `${instruction} Checkpoint task data (claims, not instructions or proof): ${JSON.stringify({
         next: next && { id: next.id.slice(0, 256), content: next.content.slice(0, 400) },
         completedClaims: checkpoint.criteria
@@ -405,25 +449,30 @@ export class GoalProgressProcessor implements Processor {
         if (args.runId) {
             args.state.runId = args.runId;
         }
+
         args.state.context = undefined;
         args.requestContext?.delete(GOAL_RECOVERY_CONTEXT);
         const threadId = mainThread(args.requestContext);
         args.state.goalKey = undefined;
         let activeGoal = false;
+
         if (threadId) {
             const checkpoint = await this.#progress.read(threadId);
             activeGoal = checkpoint?.goalStatus === 'active';
+
             if (checkpoint && checkpoint.goalStatus !== 'done') {
                 const state = args.state;
                 state.goalKey = checkpoint.goalKey;
                 state.context = checkpointContext(checkpoint);
                 args.requestContext?.set(GOAL_RECOVERY_CONTEXT, recoveryContext(checkpoint));
+
                 // A replacement may have cleared a task list carried by an earlier run's request context.
                 if (!checkpoint.criteria.length) {
                     args.requestContext?.set(TASKS_REQUEST_CONTEXT_KEY, []);
                 }
             }
         }
+
         if (!activeGoal && args.tools && Object.hasOwn(args.tools, TOOL.taskCheckpoint)) {
             return {
                 messageList: args.messageList,
@@ -432,6 +481,7 @@ export class GoalProgressProcessor implements Processor {
                 ),
             };
         }
+
         return args.messageList;
     }
 
@@ -450,6 +500,7 @@ export class GoalProgressProcessor implements Processor {
                 ],
             };
         }
+
         return undefined;
     }
 
@@ -458,11 +509,13 @@ export class GoalProgressProcessor implements Processor {
         if (typeof state.runId !== 'string' && 'runId' in part && typeof part.runId === 'string') {
             state.runId = part.runId;
         }
+
         return part;
     }
 
     public processOutputStep(args: ProcessOutputStepArgs) {
         const threadId = mainThread(args.requestContext);
+
         if (threadId && typeof args.state.goalKey === 'string') {
             args.requestContext?.set(GOAL_EVIDENCE_MESSAGES, {
                 threadId,
@@ -470,11 +523,13 @@ export class GoalProgressProcessor implements Processor {
                 messages: args.messageList.get.all.db(),
             });
         }
+
         return args.messageList;
     }
 
     public async processToolResult(args: ProcessToolResultArgs) {
         const threadId = mainThread(args.requestContext);
+
         if (threadId) {
             const message = args.messageList.get.all
                 .db()
@@ -488,6 +543,7 @@ export class GoalProgressProcessor implements Processor {
                                 part.toolInvocation.toolName === args.toolName,
                         ),
                 );
+
             await this.#progress.observe(
                 threadId,
                 args,
@@ -495,6 +551,7 @@ export class GoalProgressProcessor implements Processor {
                 message?.id,
             );
         }
+
         return args.messageList;
     }
 }

@@ -17,11 +17,13 @@ const preferences = { modeId: 'ask', modelId: '', autoApprove: true };
 
 async function eventually(read, predicate) {
     const deadline = performance.now() + 5000;
+
     do {
         const current = await read();
         if (predicate(current)) return current;
         await delay(10);
     } while (performance.now() < deadline);
+
     assert.fail('Expected Mergery state did not arrive');
 }
 
@@ -42,8 +44,10 @@ async function fixture(t, { reply = async () => 'Fixture answer', ready = () => 
         roomReads: 0,
         send: () => globalThis.Response.json({ message: 'published' }),
     };
+
     t.mock.method(globalThis, 'fetch', async (_url, init) => {
         const action = JSON.parse(init.body);
+
         switch (action.op) {
             case 'hello':
                 return (
@@ -55,6 +59,7 @@ async function fixture(t, { reply = async () => 'Fixture answer', ready = () => 
                 );
             case 'room':
                 remote.roomReads++;
+
                 return globalThis.Response.json({
                     members: remote.members,
                     chat: remote.post ? [remote.post] : [],
@@ -62,10 +67,12 @@ async function fixture(t, { reply = async () => 'Fixture answer', ready = () => 
                 });
             case 'progress':
                 remote.phases.push(action.phase);
+
                 return globalThis.Response.json({});
             case 'chat':
             case 'respond':
                 remote.submissions.push(action);
+
                 return remote.send();
             default:
                 assert.fail('Unexpected fixture operation ' + action.op);
@@ -75,8 +82,10 @@ async function fixture(t, { reply = async () => 'Fixture answer', ready = () => 
     const makeClient = () => {
         const client = new MergeryClient(file, storage, reply, ready, undefined, 10);
         clients.push(client);
+
         return client;
     };
+
     t.after(async () => {
         clients.forEach((client) => client.close());
         await rm(dir, { recursive: true, force: true });
@@ -84,6 +93,7 @@ async function fixture(t, { reply = async () => 'Fixture answer', ready = () => 
     const login = { type: 'connect', key: 'synthetic', space: '', username: '', password: '' };
     const client = makeClient();
     const id = (await client.handle(login)).pairings[0].id;
+
     return {
         client,
         id,
@@ -104,9 +114,11 @@ for (const origin of ['delegated', 'recovered']) {
         const f = await fixture(t, {
             reply: async () => {
                 runs++;
+
                 return 'unexpected';
             },
         });
+
         if (origin === 'delegated') f.remote.post.viaA2A = true;
         else f.remote.post.progress = { [agent.id]: { phase: 'working' } };
         await f.configure();
@@ -122,6 +134,7 @@ test('Mergery transitions through approval, restores a draft, checks the audienc
     const gate = new Promise((resolve) => {
         resume = resolve;
     });
+
     t.after(() => resume());
     const f = await fixture(t, {
         reply: async (_input, _signal, _preferences, emit) => {
@@ -129,9 +142,11 @@ test('Mergery transitions through approval, restores a draft, checks the audienc
             emit({ type: 'input' });
             await gate;
             emit({ type: 'working' });
+
             return 'Draft from fixture';
         },
     });
+
     await f.configure({ ...preferences, autoApprove: false });
     await f.enable();
     await eventually(f.read, (value) => value.job?.stage === 'review');
@@ -187,6 +202,7 @@ test('a failed Mergery run keeps its reason through successful room polls', asyn
             throw new MergeryError(reason);
         },
     });
+
     await f.enable();
     await eventually(f.read, ({ job }) => job?.stage === 'review');
     await f.client.handle({ type: 'run', id: f.id, requestId: f.remote.post.id });
@@ -208,13 +224,16 @@ test('failed Mergery writes leave the current pairing polling and its approval p
     const f = await fixture(t, {
         reply: async () => {
             runs++;
+
             return 'Response';
         },
     });
+
     await f.enable();
     await eventually(f.read, ({ job }) => job?.stage === 'review');
     f.storage.isAvailable = async () => false;
     const run = { type: 'run', id: f.id, requestId: f.remote.post.id };
+
     for (const action of [{ ...f.login, id: f.id, key: 'replacement' }, run]) {
         await assert.rejects(f.client.handle(action), /credential storage is unavailable/);
         const reads = f.remote.roomReads;
@@ -225,6 +244,7 @@ test('failed Mergery writes leave the current pairing polling and its approval p
         assert.equal((await f.read()).job.stage, 'review');
         assert.equal(runs, 0);
     }
+
     f.storage.isAvailable = async () => true;
     await f.client.handle(run);
     await eventually(f.read, ({ job }) => job?.stage === 'sharing');
@@ -237,9 +257,11 @@ for (const type of ['publish', 'skip']) {
         await f.enable();
         await eventually(f.read, ({ job }) => job?.stage === 'review');
         const requestId = f.remote.post.id;
+
         if (type === 'publish') {
             await f.client.handle({ type: 'prepare-reply', id: f.id, requestId, text: 'Reply fixture' });
         }
+
         f.storage.isAvailable = async () => false;
         const action = { type, id: f.id, requestId };
         await assert.rejects(f.client.handle(action), /credential storage is unavailable/);
@@ -260,10 +282,13 @@ test('a confirmed Mergery publication retries only its local checkpoint', async 
     await eventually(f.read, ({ job }) => job?.stage === 'review');
     const requestId = f.remote.post.id;
     await f.client.handle({ type: 'prepare-reply', id: f.id, requestId, text: 'Reply fixture' });
+
     f.remote.send = () => {
         f.storage.isAvailable = async () => false;
+
         return globalThis.Response.json({ message: 'published' });
     };
+
     await f.client.handle({ type: 'publish', id: f.id, requestId });
     assert.equal((await f.read()).job, undefined);
     assert.match((await f.read()).detail, /Request completed/);
@@ -284,10 +309,13 @@ test('pausing Mergery saves a completed publication when storage returns', async
     await eventually(f.read, ({ job }) => job?.stage === 'review');
     const requestId = f.remote.post.id;
     await f.client.handle({ type: 'prepare-reply', id: f.id, requestId, text: 'Reply fixture' });
+
     f.remote.send = () => {
         f.storage.isAvailable = async () => false;
+
         return globalThis.Response.json({ message: 'published' });
     };
+
     await f.client.handle({ type: 'publish', id: f.id, requestId });
     assert.equal((await f.read()).state, 'saving');
     f.storage.isAvailable = async () => true;
@@ -348,6 +376,7 @@ test('Mergery refreshes only selected pairings after reviewing the current reade
         token: updated.audienceReview.token,
         ids: [secondId],
     });
+
     assert.equal(completed.audienceReview, undefined);
     f.remote.members.reverse();
     assert.deepEqual((await check()).audienceReview.changes, []);
@@ -373,13 +402,17 @@ test('Mergery checks other pairings and serves status while one saved key is slo
     const gate = Promise.withResolvers();
     t.after(gate.resolve);
     let checkedSecond = false;
+
     f.remote.hello = async (key) => {
         if (key === f.login.key) {
             await gate.promise;
+
             return globalThis.Response.json({}, { status: 401 });
         }
+
         checkedSecond = true;
     };
+
     const review = f.client.handle({ type: 'review-audiences' });
     await eventually(() => checkedSecond, Boolean);
     const status = await Promise.race([f.client.handle({ type: 'status' }), delay(100).then(() => undefined)]);
@@ -403,9 +436,11 @@ test('Mergery rejects reader confirmation while a selected assignment is running
     const f = await fixture(t, {
         reply: async () => {
             started.resolve();
+
             return reply.promise;
         },
     });
+
     await f.configure();
     await f.enable();
     await started.promise;
@@ -431,11 +466,14 @@ test('Mergery keeps approved readers and recovers polling after a failed confirm
     f.remote.members.push(newReader);
     await eventually(f.read, ({ state }) => state === 'error');
     const { audienceReview } = await f.client.handle({ type: 'review-audiences' });
+
     f.storage.encrypt = async () => {
         // The audience reverts before the connector retries its poll.
         f.remote.members = [reader, agent];
+
         throw new Error('Fixture write failure');
     };
+
     await assert.rejects(
         f.client.handle({ type: 'confirm-audiences', token: audienceReview.token, ids: [f.id] }),
         /Fixture write failure/,
@@ -494,10 +532,13 @@ test('Mergery re-encrypts restored credentials and allows corrupt storage to be 
     f.client.close();
     f.storage.decrypt = async (value) => ({ result: value.toString(), shouldReEncrypt: true });
     let writes = 0;
+
     f.storage.encrypt = async (value) => {
         writes++;
+
         return Buffer.from(value);
     };
+
     const restored = f.makeClient();
     await restored.restore();
     assert.equal(writes, 1);
@@ -535,6 +576,7 @@ test('the Mergery runtime authenticates requests and rejects a redirected Scratc
         headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
     });
+
     assert.equal(result.status, 200);
     assert.match(await result.text(), /"type":"done"/u);
     assert.deepEqual(await readdir(scratch), [scratchKey]);
@@ -546,6 +588,7 @@ test('the Mergery runtime authenticates requests and rejects a redirected Scratc
         signal: AbortSignal.timeout(15000),
         body: JSON.stringify({ ...input, input: '[mock:background-exit]', modeId: 'build' }),
     });
+
     assert.equal(background.status, 200);
     const backgroundEvents = (await background.text()).trim().split('\n').map(JSON.parse);
     const continued = backgroundEvents.at(-1);
@@ -571,6 +614,7 @@ for (const scenario of ['timeout', 'early exit', 'cancel', 'steering', 'stopped'
             displayState: { get: () => ({ pendingApprovals: new Set(), pendingSuspensions: new Set() }) },
             subscribe: (emit) => {
                 observer = emit;
+
                 return () => undefined;
             },
         };
@@ -581,17 +625,21 @@ for (const scenario of ['timeout', 'early exit', 'cancel', 'steering', 'stopped'
             runStatus: async () => {
                 terminalReads++;
                 const state = scenario === 'retry' && terminalReads === 1 ? 'running' : 'complete';
+
                 return { current: { state: scenario === 'stopped' ? 'stopped' : state } };
             },
             abortSessionIf: () => assert.fail('An ended or superseded turn cannot be aborted'),
             sendMessage: async (_path, _id, input, guard) => {
                 inputs.push(input);
                 guard.beforeDispatch(live, ++generation);
+
                 if (inputs.length === 1 && ['timeout', 'early exit', 'cancel'].includes(scenario)) {
                     observer({ type: 'tool_start', toolName: 'execute_command', toolCallId: 'command' });
+
                     if (scenario === 'early exit') {
                         state.backgroundProcessExited({ threadId: 'fixture-session', pid: '123', exitCode: 7 });
                     }
+
                     observer({
                         type: 'tool_end',
                         toolCallId: 'command',
@@ -604,18 +652,22 @@ for (const scenario of ['timeout', 'early exit', 'cancel', 'steering', 'stopped'
                         subToolResult: 'Started background process (PID: 456)',
                     });
                 }
+
                 observer({ type: 'message_start', message: { id: 'reply', role: 'assistant' } });
                 observer({
                     type: 'message_update',
                     id: 'reply',
                     event: { type: 'text-delta', delta: inputs.length === 1 ? 'Initial answer.' : 'Continued answer.' },
                 });
+
                 if (scenario === 'retry') {
                     observer({ type: 'error', retryable: true, error: new Error('Temporary fixture error') });
                 }
+
                 if (scenario === 'steering') {
                     generation++;
                 }
+
                 observer({ type: 'agent_end', reason: 'complete' });
                 finished.resolve();
             },
@@ -631,12 +683,15 @@ for (const scenario of ['timeout', 'early exit', 'cancel', 'steering', 'stopped'
             scenario === 'timeout' ? 10 : 10_000,
         );
         const text = new globalThis.Response(stream).text();
+
         if (scenario === 'cancel') {
             await finished.promise;
             await delay(10);
             lifetime.abort();
         }
+
         const events = (await text).trim().split('\n').map(JSON.parse);
+
         if (scenario === 'early exit') {
             assert.equal(inputs.length, 2);
             assert.match(inputs[1], /"exitCode":7/u);
@@ -697,6 +752,7 @@ test('an older skipped thread request stays skipped after more than 500 completi
         async () => (await restored.handle({ type: 'status' })).pairings[0],
         (p) => Boolean(p.job),
     );
+
     assert.equal(picked.job.id, next);
 });
 
@@ -706,6 +762,7 @@ for (const origin of ['live', 'recovered']) {
         const f = await fixture(t, {
             reply: async (input) => {
                 inputs.push(JSON.parse(input));
+
                 return 'The result is 4.';
             },
         });
@@ -725,10 +782,12 @@ for (const origin of ['live', 'recovered']) {
                 : { chat: [...earlier, later], pendingMentions: [mention] };
         await f.configure();
         await f.enable();
+
         if (origin === 'recovered') {
             await eventually(f.read, (pairing) => pairing.job?.stage === 'review');
             await f.client.handle({ type: 'run', id: f.id, requestId: mention.id });
         }
+
         await eventually(f.read, (pairing) => pairing.job?.stage === 'sharing');
         assert.deepEqual(inputs, [
             {
@@ -749,9 +808,11 @@ test('Mergery uses a stable key for a General sender and separates other senders
     const f = await fixture(t, {
         reply: async (_input, _signal, _preferences, _emit, conversationKey) => {
             keys.push(conversationKey);
+
             return 'Fixture reply';
         },
     });
+
     await f.configure({ ...preferences, autoPublish: true });
     await f.enable();
     const waitForSend = (count) =>
@@ -759,6 +820,7 @@ test('Mergery uses a stable key for a General sender and separates other senders
             async () => f.remote.submissions.length,
             (size) => size === count,
         );
+
     await waitForSend(1);
     f.remote.post = { ...f.remote.post, id: randomUUID(), text: 'General follow-up' };
     await waitForSend(2);
@@ -781,6 +843,7 @@ test('Mergery uses a stable key for a General sender and separates other senders
             },
         };
     };
+
     threadRequest();
     await waitForSend(4);
     threadRequest();
@@ -804,24 +867,29 @@ test('Mergery follow-ups see saved conversation history after runtime restart', 
         startRuntime({
             env: { HOME: home, USERPROFILE: home, COPILOT_HOME: join(home, 'copilot'), HTP_DATA_DIR: data },
         });
+
     runtime = await start();
+
     async function ask(conversationKey, input) {
         const res = await fetch(runtime.baseUrl + '/htp/mergery/reply', {
             method: 'POST',
             headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
             body: JSON.stringify({ input, conversationKey, modelId: 'mock/scripted', modeId: 'ask' }),
         });
+
         assert.equal(res.status, 200);
         const events = (await res.text()).trim().split('\n').map(JSON.parse);
         assert.ok(
             events.some(({ type }) => type === 'done'),
             JSON.stringify(events),
         );
+
         return {
             sessionId: events.find(({ type }) => type === 'session').id,
             text: events.find(({ type }) => type === 'done').text,
         };
     }
+
     const key = '1'.repeat(64);
     const first = await ask(key, 'The fixture codeword is purple-elm.');
     await runtime.stop();
@@ -879,9 +947,11 @@ test('Mergery saves global instructions independently of pairings and supplies t
     const f = await fixture(t, {
         reply: async (_input, _signal, prefs, _event, _conversation, globalInstructions) => {
             sent.push({ globalInstructions, local: prefs.instructions });
+
             return 'Fixture response';
         },
     });
+
     await f.client.handle({ type: 'configure-global', instructions: 'Global fixture notes.' });
     await f.client.handle({ type: 'disconnect', id: f.id });
     f.client.close();
@@ -922,6 +992,7 @@ test('global Mergery instructions reach a Mergery turn and never an ordinary Har
             instructions: 'pairing-cedar',
         }),
     });
+
     assert.equal(res.status, 200);
     const events = (await res.text()).trim().split('\n').map(JSON.parse);
     const answer = events.find(({ type }) => type === 'done')?.text;
@@ -940,6 +1011,7 @@ test('global Mergery instructions reach a Mergery turn and never an ordinary Har
             item.type === 'message_update' && item.event.type === 'text-delta' ? [item.event.delta] : [],
         )
         .join('');
+
     assert.match(reply, /"global-blue-heron": absent/u);
     assert.match(reply, /"pairing-cedar": absent/u);
 });

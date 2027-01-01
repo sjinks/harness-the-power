@@ -35,6 +35,7 @@ async function fixture(context, source = yaml(), decisionMock = false, agentChoi
     mkdirSync(dir, { recursive: true });
     const file = join(dir, 'fixture.model-router.yaml');
     writeFileSync(file, source);
+
     if (agentChoice !== undefined) {
         const agents = join(data, 'agents');
         mkdirSync(agents, { recursive: true });
@@ -47,10 +48,12 @@ async function fixture(context, source = yaml(), decisionMock = false, agentChoi
             '---\nname: manual\ndescription: Manual selection only\ndisable-model-invocation: true\n---\nManual instructions.',
         );
     }
+
     const decisionCalls = join(data, 'decision-calls');
     const decisionReady = join(data, 'decision-ready');
     const decisionRequest = join(data, 'decision-request');
     const preload = join(data, 'decision-fixture.mjs');
+
     if (decisionMock) {
         // Stub only OpenAI's external decision transport; the installed OpenAI SDK, Mastra Classifier and runtime
         // dispatch/persistence code still run unchanged. A file acts as a latch across the isolated child process.
@@ -77,6 +80,7 @@ globalThis.fetch = async (input, init) => {
 `,
         );
     }
+
     const start = () =>
         startRuntime({
             env: {
@@ -96,9 +100,11 @@ globalThis.fetch = async (input, init) => {
         if (runtime) {
             await runtime.stop();
         }
+
         rmSync(home, { recursive: true, force: true });
         rmSync(data, { recursive: true, force: true });
     });
+
     return {
         get runtime() {
             return runtime;
@@ -123,10 +129,12 @@ function sessionOf(runtime, id) {
 async function eventually(action, predicate, description) {
     for (const start = performance.now(); performance.now() - start < 15_000; await delay(50)) {
         const result = await action();
+
         if (predicate(result)) {
             return result;
         }
     }
+
     assert.fail(`Timed out waiting for ${description}`);
 }
 
@@ -139,12 +147,15 @@ const select = (runtime, id, value) =>
 
 async function turn(runtime, id, content) {
     assert.deepEqual(await runtime.call('POST', `/htp/sessions/${id}/resume`), { ok: true });
+
     const messages = async () => {
         const page = await sessionOf(runtime, id).listMessages(id);
+
         return Array.isArray(page) ? page : page.messages;
     };
     const existing = new Set((await messages()).map((message) => message.id));
     const observed = observe(runtime.client, 'quick', id);
+
     try {
         assert.equal((await send(runtime, id, content)).status, 200);
         const end = await observed.waitFor((event) => event.type === 'agent_end');
@@ -158,6 +169,7 @@ async function turn(runtime, id, content) {
             .filter((part) => part.type === 'text')
             .map((part) => part.text)
             .join('');
+
         return { id: assistant.id, text };
     } finally {
         observed.close();
@@ -201,6 +213,7 @@ test('fixed routing persists the snapshotted definition and per-response history
         (value) => value.turns.some((entry) => entry.messageId === first.id),
         'first routed response',
     );
+
     assert.equal(initial.decision.routeName, 'original');
     assert.equal(initial.decision.modelId, concrete);
     assert.equal(initial.decision.classification, undefined, 'single eligible route needs no classifier');
@@ -217,6 +230,7 @@ test('fixed routing persists the snapshotted definition and per-response history
         (value) => value.turns.some((entry) => entry.messageId === next.id),
         'second routed response',
     );
+
     assert.equal(beforeManual.decision.modelId, concrete);
 
     // Exercise the existing Mastra model-switch API, not only the new picker route.
@@ -242,10 +256,12 @@ test(
         const env = await fixture(context, multiRouteYaml, true);
         const { runtime } = env;
         await runtime.call('PUT', '/htp/settings', { classifierModelId: 'openai/gpt-6-luna' });
+
         // Seed unequal, nonzero totals through the real counting API so missing/reset state cannot satisfy the oracle.
         for (const modelId of [concrete, concrete, alternate]) {
             await runtime.call('POST', '/htp/models/selections', { modelId });
         }
+
         const assertTotals = async () => {
             const { models } = await runtime.call('GET', '/htp/models');
             assert.deepEqual(
@@ -334,6 +350,7 @@ test('implicit custom-agent defaults remain implicit and cannot replace an expli
             { selection: model(modelId), implicit: true },
             { raw: true },
         );
+
     assert.equal((await implicit(alternate)).status, 200);
     assert.equal((await getSummary(runtime, id)).modelId, alternate);
     assert.equal((await getSummary(runtime, id)).selection, undefined);
@@ -386,6 +403,7 @@ test('cancelled classification dispatches no turn; retry selects the classified 
         (value) => value.turns.some((entry) => entry.messageId === next.id),
         'second response',
     );
+
     assert.equal(history.turns.find((entry) => entry.messageId === first.id)?.decision.modelId, alternate);
     assert.equal(history.turns.find((entry) => entry.messageId === next.id)?.decision.modelId, alternate);
     assert.equal(
@@ -399,6 +417,7 @@ test('a busy routed session rejects model changes and retains the decision for c
     const { runtime } = await fixture(context);
     const { id } = await runtime.call('POST', '/htp/sessions', { selection });
     const observed = observe(runtime.client, 'quick', id);
+
     try {
         assert.equal((await send(runtime, id, '[mock:slow]')).status, 200);
         await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta');
@@ -410,6 +429,7 @@ test('a busy routed session rejects model changes and retains the decision for c
         const replies = await eventually(
             async () => {
                 const page = await sessionOf(runtime, id).listMessages(id);
+
                 return (Array.isArray(page) ? page : page.messages)
                     .filter((message) => message.role === 'assistant')
                     .map((message) => ({
@@ -434,6 +454,7 @@ test('a busy routed session rejects model changes and retains the decision for c
             (value) => directions.every((direction) => value.turns.some((entry) => entry.messageId === direction.id)),
             'both routed responses',
         );
+
         assert.ok(reply.turns.every((entry) => entry.decision.modelId === concrete));
     } finally {
         observed.close();

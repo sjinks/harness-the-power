@@ -24,12 +24,14 @@ test('web URLs, invalid locations, and relative links escaping the workspace do 
     ]) {
         assert.equal(parseFileLink(location), undefined, location);
     }
+
     assert.equal(resolveFileLinkPath('../readme.txt', '/repo'), undefined);
     assert.equal(resolveFileLinkPath('readme.txt'), undefined);
 });
 
 test('the link context menu copies a local file target or an external URL verbatim', () => {
     const renderer = 'app://harness';
+
     for (const [linkURL, expected] of [
         [renderer + '/' + fileLinkHref('readme.txt:35'), 'readme.txt:35'],
         ['https://example.com/' + fileLinkHref('readme.txt:35'), 'https://example.com/#htp-file=readme.txt%3A35'],
@@ -38,6 +40,7 @@ test('the link context menu copies a local file target or an external URL verbat
         const [action] = contextMenuItems({ linkURL, isEditable: false, editFlags: {} }, renderer, (text) => {
             copied = text;
         });
+
         assert.equal(action.label, 'Copy Link Location');
         action.click();
         assert.equal(copied, expected);

@@ -40,6 +40,7 @@ for (const language of [
 ]) {
     hljs.registerLanguage(language.name, language);
 }
+
 hljs.registerLanguage('dockerfile', dockerfile);
 
 const ALIASES: Record<string, string> = {
@@ -66,7 +67,9 @@ marked.use({
             if (!parseFileLink(href)) {
                 return false;
             }
+
             const tooltip = title ? ` title="${escapeHtml(title)}"` : '';
+
             return `<a href="${fileLinkHref(href)}"${tooltip}>${this.parser.parseInline(tokens)}</a>`;
         },
         code({ text, lang }) {
@@ -78,6 +81,7 @@ marked.use({
             const highlighted = known ? hljs.highlight(text, { language: known }).value : escapeHtml(text);
             const label = escapeHtml(known ?? requested ?? 'text');
             const language = known ? ` language-${known}` : '';
+
             return `<div class="md-code"><div class="md-code__bar"><span>${label}</span><button type="button" class="md-code__copy">Copy</button></div><pre><code class="hljs${language}">${highlighted}</code></pre></div>`;
         },
     },
@@ -88,6 +92,7 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
         node.setAttribute('target', '_blank');
         node.setAttribute('rel', 'noopener noreferrer');
     }
+
     if (node.tagName === 'INPUT' && node.hasAttribute('type') && node.getAttribute('type') === 'checkbox') {
         node.setAttribute('disabled', '');
     }
@@ -96,5 +101,6 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
 /** Renders assistant Markdown to sanitized HTML. Model output is untrusted, so nothing reaches the DOM unsanitized. */
 export function renderMarkdown(text: string): string {
     const html = marked.parse(text, { async: false });
+
     return DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
 }

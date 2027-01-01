@@ -16,6 +16,7 @@ export class Store<T extends object> {
     public set(patch: Partial<T> | ((current: T) => Partial<T>)): void {
         const update = typeof patch === 'function' ? patch(this.#state) : patch;
         this.#state = { ...this.#state, ...update };
+
         for (const listener of this.#listeners) {
             listener();
         }
@@ -23,6 +24,7 @@ export class Store<T extends object> {
 
     public subscribe = (listener: () => void): (() => void) => {
         this.#listeners.add(listener);
+
         return (): void => {
             this.#listeners.delete(listener);
         };

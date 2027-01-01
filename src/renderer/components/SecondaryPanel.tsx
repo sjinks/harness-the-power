@@ -19,6 +19,7 @@ function FileRow({ file, onOpen }: { readonly file: GitFileInfo; readonly onOpen
     const status = STATUS_LETTERS[file.status];
     const cut = file.path.lastIndexOf('/');
     const previous = file.previousPath ? ` (was ${file.previousPath})` : '';
+
     return (
         <button type="button" className="htp-filerow" title={`${file.path}${previous}`} onClick={onOpen}>
             <span className={`htp-filerow__status cyber-text-${status.tone}`}>{status.letter}</span>
@@ -55,6 +56,7 @@ function ChangesView({
             void app.openFile(`${workspacePath ?? ''}/${path}`, workspacePath, path);
         }
     };
+
     return (
         <div className="htp-panel">
             <div className="htp-panel__head">
@@ -119,6 +121,7 @@ export function SecondaryPanel({ app }: { readonly app: AppController }): React.
     const workspacePath = session?.workspacePath ?? state.draft.workspacePath;
     const changeCount =
         tab === 'changes' && state.gitStatus?.isRepo ? state.gitStatus.files.length : state.sessionEdits.length;
+
     return (
         <aside className="htp-secondary" aria-label="Workspace panel">
             <div className="htp-secondary__tabs" role="tablist" aria-label="Views">

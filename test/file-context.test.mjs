@@ -14,6 +14,7 @@ const server = await createServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
 });
+
 after(() => server.close());
 const { AppController } = await server.ssrLoadModule('/src/renderer/state/controller.ts');
 const { contextScope, setContextDraft, removeContextSelection } = await server.ssrLoadModule(
@@ -27,6 +28,7 @@ async function fixture(t) {
     await mkdir(join(root, 'nested'), { recursive: true });
     await writeFile(join(root, 'α.txt'), 'original α\n');
     await writeFile(join(root, 'nested/b.txt'), 'nested content\n');
+
     return { home, root, file: join(root, 'α.txt') };
 }
 
@@ -88,11 +90,13 @@ test('outside, missing, symlink and symlink-ancestor selections reject instead o
 test('per-file and total byte boundaries reject whole collections without truncation', async (t) => {
     const { root } = await fixture(t);
     const paths = [];
+
     for (let index = 0; index < 5; index++) {
         const path = join(root, `limit-${index}.txt`);
         await writeFile(path, 'x'.repeat(256 * 1024));
         paths.push(path);
     }
+
     const accepted = await collectFileContext(root, paths.slice(0, 4));
     assert.equal(accepted.bytes, 1024 * 1024);
     assert.equal(accepted.files[0].content.length, 256 * 1024);
@@ -111,9 +115,11 @@ test('file-count and directory-scan limits refuse oversize folders', async (t) =
     await assert.rejects(collectFileContext(root, [many]), /Context exceeds/);
     const huge = join(root, 'huge');
     await mkdir(huge);
+
     for (let start = 0; start < 5000; start += 100) {
         await Promise.all(Array.from({ length: 100 }, (_, index) => writeFile(join(huge, `${start + index}.txt`), '')));
     }
+
     await assert.rejects(collectFileContext(root, [huge]), /5,000 entries/);
 });
 
@@ -165,15 +171,18 @@ test(
         const session = await runtime.call('POST', '/htp/sessions', { workspacePath: root, modelId: 'mock/scripted' });
         const content = withFileContext('Describe this file.', snapshot);
         const observer = observe(runtime.client, controller, session.id);
+
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, { workspacePath: root, content });
             const ended = await observer.waitFor((event) => event.type === 'agent_end' || event.type === 'error', {
                 label: 'context turn end',
             });
+
             assert.equal(ended.type, 'agent_end');
         } finally {
             observer.close();
         }
+
         await runtime.stop();
         runtime = undefined;
         await writeFile(file, 'changed after sending');
@@ -186,6 +195,7 @@ test(
             .filter((message) => message.role === 'user' || (message.role === 'signal' && message.type === 'user'))
             .flatMap((message) => message.content.parts ?? [])
             .map((part) => part.text ?? '');
+
         assert.ok(texts.includes(content));
         const persisted = JSON.parse(
             texts
@@ -194,6 +204,7 @@ test(
                 .at(-1)
                 .replace(/^```json\n|\n```$/g, ''),
         );
+
         assert.equal(persisted.files[0].content, 'original α\n');
         assert.equal(persisted.workspacePath, root);
         assert.equal(persisted.capturedAt, snapshot.capturedAt);

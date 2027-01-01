@@ -92,6 +92,7 @@ async function run() {
             },
         ],
     });
+
     try {
         await server.listen();
         await window.loadURL(`${server.resolvedUrls.local[0]}__diagnostic_composer`);
@@ -102,26 +103,32 @@ async function run() {
                 timer = setTimeout(() => reject(new Error('Composer fixture did not load')), 15_000);
             }),
         ]).finally(() => clearTimeout(timer));
+
         for (const command of ['/export debug', '/EXPORT DEBUG']) {
             const result = await window.webContents.executeJavaScript(
                 `window.submitCommand(${JSON.stringify(command)})`,
             );
+
             assert.match(result.warning, /credentials or other sensitive information/);
             assert.equal(result.saved.length, 1);
             assert.equal(result.saved[0].filename, 'session-thread-debug.json');
             assert.equal(JSON.parse(result.saved[0].content).runningAtStart, true);
         }
+
         const declined = await window.webContents.executeJavaScript("window.submitCommand('/export debug', false)");
         assert.match(declined.warning, /credentials or other sensitive information/);
         assert.deepEqual(declined.saved, []);
+
         for (const command of ['/export', '/export jsonl', '/export markdown', '/export debug extra']) {
             const result = await window.webContents.executeJavaScript(
                 `window.submitCommand(${JSON.stringify(command)})`,
             );
+
             assert.equal(result.warning, undefined);
             assert.deepEqual(result.saved, []);
             assert.ok(result.toasts.includes('Wait for the current turn to finish.'));
         }
+
         console.log('Composer diagnostic export: active-turn consent, save, decline and legacy guards passed');
     } finally {
         window.destroy();

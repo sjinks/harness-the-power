@@ -57,6 +57,7 @@ test('catalog discovery starts on first available controller, shares the load an
     f.setSource({
         listAvailableModels: () => {
             loads++;
+
             return pending.promise;
         },
         invalidateAvailableModelsCache: assert.fail,
@@ -118,6 +119,7 @@ test('failed discovery keeps the known catalog and can retry; explicit selection
         listAvailableModels: async () => {
             calls++;
             if (reject) throw new Error('fixture discovery failure');
+
             return [model('ollama/local'), model('openai/remote'), model('openai/locked', false)];
         },
     });

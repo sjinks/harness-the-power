@@ -44,16 +44,19 @@ export class WorkspaceFilesystem extends LocalFilesystem {
                 .filter((grant) => grant.access === 'write' && currentFolder(grant))
                 .map(({ path }) => path),
         );
+
         return this.#writer;
     }
 
     public override resolveAbsolutePath(path: string): string | undefined {
         this.#reader();
+
         return super.resolveAbsolutePath(path);
     }
 
     public override async exists(path: string): Promise<boolean> {
         this.#reader();
+
         try {
             return await super.exists(path);
         } catch (error) {
@@ -61,27 +64,32 @@ export class WorkspaceFilesystem extends LocalFilesystem {
             if (error instanceof PermissionError) {
                 return false;
             }
+
             throw error;
         }
     }
 
     public override readFile(...args: Parameters<LocalFilesystem['readFile']>) {
         this.#reader();
+
         return super.readFile(...args);
     }
 
     public override stat(...args: Parameters<LocalFilesystem['stat']>) {
         this.#reader();
+
         return super.stat(...args);
     }
 
     public override readdir(...args: Parameters<LocalFilesystem['readdir']>) {
         this.#reader();
+
         return super.readdir(...args);
     }
 
     public override realpath(...args: Parameters<LocalFilesystem['realpath']>) {
         this.#reader();
+
         return super.realpath(...args);
     }
 

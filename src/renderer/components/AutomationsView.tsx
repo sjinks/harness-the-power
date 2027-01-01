@@ -28,25 +28,33 @@ export function describeSchedule(automation: ScheduleInfo): string {
     if (!automation.cron) {
         return automation.status === 'completed' ? 'Ran once' : 'Runs once';
     }
+
     const [minute = '', hour = '', , , day = '*'] = automation.cron.split(/\s+/u);
     const time = `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`;
     const every = (unit: string, step: string): string => (step === '1' ? `Every ${unit}` : `Every ${step} ${unit}s`);
+
     if (/^\*\/\d+$/u.test(minute) && hour === '*') {
         return every('minute', minute.slice(2));
     }
+
     if (minute === '0' && hour === '*') {
         return 'Every hour';
     }
+
     if (/^\*\/\d+$/u.test(hour) && day === '*') {
         return every('hour', hour.slice(2));
     }
+
     if (!hour.includes('*') && day === '*') {
         return `Every day at ${time}`;
     }
+
     if (!hour.includes('*') && day === '1-5') {
         return `Weekdays at ${time}`;
     }
+
     const weekday = /^\d$/u.test(day) ? WEEKDAYS[Number(day)] : undefined;
+
     return weekday && !hour.includes('*') ? `${weekday}s at ${time}` : `Cron ${automation.cron}`;
 }
 
@@ -65,6 +73,7 @@ function AutomationRow({
         setConfirming(false);
         void app.automationAction(automation.id, action);
     };
+
     return (
         <li className="htp-automations__item cyber-card">
             <div className="htp-automations__head">
@@ -157,11 +166,14 @@ function NewAutomationForm({
 
     const submit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
         event.preventDefault();
+
         if (!ready) {
             return;
         }
+
         // Time passes while the form is open, so the moment is checked again here.
         const runAtTime = new Date(runAt).getTime();
+
         if (repeat === 'once' && runAtTime <= Date.now()) {
             setRunAtPassed(true);
             app.toast(
@@ -169,8 +181,10 @@ function NewAutomationForm({
                 'That time is already over',
                 'Choose a moment in the future for a one-off automation.',
             );
+
             return;
         }
+
         const created = await app.createAutomation({
             name: name.trim(),
             prompt: prompt.trim(),
@@ -178,6 +192,7 @@ function NewAutomationForm({
             modelId,
             ...(repeat === 'cron' ? { cron: cron.trim() } : { runAt: new Date(runAtTime).toISOString() }),
         });
+
         if (created) {
             setName('');
             setPrompt('');
@@ -266,11 +281,13 @@ function NewAutomationForm({
                         <div className="cyber-tabs cyber-tabs--pills htp-pills" role="tablist" aria-label="Schedule">
                             {[...CRON_PRESETS, { label: 'Custom', cron: '' }].map((preset) => {
                                 let activeClass: boolean | string;
+
                                 if (preset.label === 'Custom') {
                                     activeClass = !isPreset;
                                 } else {
                                     activeClass = preset.cron === cron ? 'htp-pill--active' : '';
                                 }
+
                                 return (
                                     <button
                                         key={preset.label}
@@ -323,6 +340,7 @@ function NewAutomationForm({
 export function AutomationsView({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
     const [creating, setCreating] = useState(false);
+
     return (
         <div className="htp-view htp-automations">
             <header className="htp-view__header">

@@ -1,5 +1,6 @@
 import MyrotvoretsConfig from '@myrotvorets/eslint-config-myrotvorets-ts';
 import reactHooks from 'eslint-plugin-react-hooks';
+import stylistic from '@stylistic/eslint-plugin';
 
 /** What the plain Node scripts use: the tests and the development workflow. */
 const NODE_SCRIPT_GLOBALS = {
@@ -69,6 +70,36 @@ export default [
         languageOptions: {
             sourceType: 'module',
             globals: NODE_SCRIPT_GLOBALS,
+        },
+    },
+    {
+        // Separate logical stages, not each line: adjacent declarations and
+        // overloads stay together, and short fields do not need blank lines.
+        files: ['**/*.{ts,tsx,cts,mts,js,jsx,mjs,cjs}'],
+        plugins: { '@stylistic': stylistic },
+        rules: {
+            '@stylistic/padding-line-between-statements': [
+                'error',
+                { blankLine: 'always', prev: ['import', 'cjs-import'], next: '*' },
+                { blankLine: 'any', prev: ['import', 'cjs-import'], next: ['import', 'cjs-import'] },
+                { blankLine: 'always', prev: '*', next: ['return', 'throw'] },
+                { blankLine: 'always', prev: 'multiline-block-like', next: '*' },
+                { blankLine: 'always', prev: '*', next: 'multiline-block-like' },
+                { blankLine: 'always', prev: ['multiline-const', 'multiline-let', 'multiline-var'], next: '*' },
+                { blankLine: 'any', prev: ['const', 'let', 'var'], next: ['const', 'let', 'var'] },
+                { blankLine: 'any', prev: 'function-overload', next: ['function-overload', 'function'] },
+                { blankLine: 'any', prev: 'case', next: ['case', 'default'] },
+            ],
+            '@stylistic/lines-between-class-members': [
+                'error',
+                {
+                    enforce: [
+                        { blankLine: 'always', prev: 'method', next: '*' },
+                        { blankLine: 'always', prev: '*', next: 'method' },
+                    ],
+                },
+                { exceptAfterOverload: true },
+            ],
         },
     },
     {

@@ -19,6 +19,7 @@ export function ModelCapabilitiesSettings({
         if (!active || original !== undefined) {
             return undefined;
         }
+
         let abandoned = false;
         const readFile = async () => app.api.modelCapabilities();
         void readFile().then(
@@ -35,6 +36,7 @@ export function ModelCapabilitiesSettings({
                 }
             },
         );
+
         return () => {
             abandoned = true;
         };
@@ -43,11 +45,13 @@ export function ModelCapabilitiesSettings({
     const update = async (save: boolean): Promise<void> => {
         setPending(true);
         setSaved(false);
+
         try {
             const file =
                 save && original !== undefined
                     ? await app.api.saveModelCapabilities(text, original)
                     : await app.api.modelCapabilities();
+
             setOriginal(file.text);
             setText(file.text);
             setError(file.error);

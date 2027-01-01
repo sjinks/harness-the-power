@@ -19,6 +19,7 @@ describe('an agent starting other agents', () => {
     before(async () => {
         userHome = mkdtempSync(join(tmpdir(), 'htp-test-home-'));
         workspace = createWorkspace();
+
         for (const name of ['user-test-skill', 'disabled-test-skill', 'audit']) {
             const skillDir = join(userHome, '.agents', 'skills', name);
             mkdirSync(skillDir, { recursive: true });
@@ -27,6 +28,7 @@ describe('an agent starting other agents', () => {
                 `---\nname: ${name}\ndescription: User fixture skill\n---\n\nUse personal fixture instructions.\n`,
             );
         }
+
         runtime = await startRuntime({ env: { HOME: userHome, COPILOT_HOME: join(userHome, '.copilot') } });
         await runtime.call('POST', '/htp/workspaces/open', { path: workspace.root, trusted: true });
         const query = new URLSearchParams({ workspace: workspace.root });
@@ -41,10 +43,12 @@ describe('an agent starting other agents', () => {
     after(async () => {
         if (runtime) {
             const log = await runtime.stop();
+
             if (process.env.HTP_TEST_LOG) {
                 console.log(log);
             }
         }
+
         for (const dir of [workspace?.root, userHome]) {
             rmSync(dir, { recursive: true, force: true });
         }
@@ -57,6 +61,7 @@ describe('an agent starting other agents', () => {
     async function answerOf(session, content, events = []) {
         const controller = session.workspacePath ? controllerId : 'quick';
         const observed = observe(runtime.client, controller, session.id);
+
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                 workspacePath: session.workspacePath,
@@ -66,12 +71,15 @@ describe('an agent starting other agents', () => {
                 (candidate) => candidate.type === 'agent_end' || candidate.type === 'error',
                 { label: 'turn end' },
             );
+
             assert.notEqual(event.type, 'error', `the turn failed: ${JSON.stringify(event.error)}`);
         } finally {
             events.push(...observed.events);
             observed.close();
         }
+
         const page = await runtime.client.getAgentController(controller).session(session.id).listMessages(session.id);
+
         return (Array.isArray(page) ? page : page.messages)
             .filter((message) => message.role === 'assistant')
             .flatMap((message) => (message.content.parts ?? []).map((part) => part.text ?? ''))
@@ -91,6 +99,7 @@ describe('an agent starting other agents', () => {
             '[mock:prompt] "One subagent is enough for one useful task." "same model step" ' +
                 '"Handle symbol lookups and reads of a few known files directly." "Only use subagents when you will spawn"',
         );
+
         assert.match(guidance, /"One subagent is enough for one useful task\.": present/);
         assert.match(guidance, /"same model step": present/);
         assert.match(guidance, /"Handle symbol lookups and reads of a few known files directly\.": present/);
@@ -120,6 +129,7 @@ describe('an agent starting other agents', () => {
         );
         assert.ok(offered.includes('view'));
         assert.ok(offered.includes('search_content'));
+
         for (const name of ['write_file', 'execute_command', 'subagent']) {
             assert.ok(!offered.includes(name), `Explorer should not receive ${name}: ${offered.join(' ')}`);
         }
@@ -130,6 +140,7 @@ describe('an agent starting other agents', () => {
         const manual = offeredIn(
             await answerOf(await newSession({ permissions: 'manual' }), '[mock:generic-tools]', events),
         );
+
         assert.equal(
             events.find((event) => event.type === 'subagent_start' && event.agentType === 'generic')?.forked,
             false,
@@ -140,6 +151,7 @@ describe('an agent starting other agents', () => {
         const allowed = offeredIn(
             await answerOf(await newSession({ permissions: 'allow-all' }), '[mock:generic-tools]'),
         );
+
         assert.ok(allowed.includes('execute_command'));
         const attempted = await answerOf(await newSession({ permissions: 'manual' }), '[mock:generic-command]');
         assert.doesNotMatch(attempted, /hello from the agent shell/);
@@ -153,6 +165,7 @@ describe('an agent starting other agents', () => {
         const lifecycle = events.filter(
             (event) => event.agentType === 'generic' && ['subagent_start', 'subagent_end'].includes(event.type),
         );
+
         assert.deepEqual(
             lifecycle.map(({ type }) => type),
             ['subagent_start', 'subagent_start', 'subagent_end', 'subagent_end'],
@@ -239,6 +252,7 @@ describe('an agent starting other agents', () => {
             await newSession({ workspacePath: undefined }),
             '[mock:generic-skill] user-test-skill',
         );
+
         assert.match(answer, /Use personal fixture instructions\./);
     });
 
@@ -285,9 +299,11 @@ describe('an agent starting other agents', () => {
     it("takes away what a file's disallowedTools names, the agent tool among it", async () => {
         // The picky agent's file lists no tools, so it has them all but the editing ones and the agent tool.
         const picky = offeredIn(await answerOf(await newSession(), '[mock:picky-tools]'));
+
         for (const name of ['view', 'find_files', 'execute_command', 'search_content']) {
             assert.ok(picky.includes(name), `${name} is not taken away: ${picky.join(' ')}`);
         }
+
         for (const name of ['edit_file', 'write_file', 'delete_path', 'apply_patch', 'subagent']) {
             assert.ok(!picky.includes(name), `${name} is taken away: ${picky.join(' ')}`);
         }
@@ -333,6 +349,7 @@ describe('an agent starting other agents', () => {
             const review = events.find(
                 ({ type, agentType }) => type === 'subagent_end' && agentType === 'agent:reviewer',
             );
+
             assert.equal(review?.isError, true, prompt);
             assert.match(review.result, /reached its 1-step limit \(observed steps: 1\)/);
         }
@@ -340,6 +357,7 @@ describe('an agent starting other agents', () => {
 
     it('uses the current session step limit as the default for custom agents', async () => {
         const { executionMaxSteps } = await runtime.call('GET', '/htp/settings');
+
         try {
             await runtime.call('PUT', '/htp/settings', { executionMaxSteps: 5 });
             const events = [];
@@ -347,6 +365,7 @@ describe('an agent starting other agents', () => {
             const review = events.find(
                 ({ type, agentType }) => type === 'subagent_end' && agentType === 'agent:reviewer',
             );
+
             assert.equal(review?.isError, true);
             assert.match(review.result, /reached its 5-step limit \(observed steps: 5\)/);
         } finally {
@@ -361,6 +380,7 @@ describe('an agent starting other agents', () => {
         const review = events.find(({ type, agentType }) => type === 'subagent_end' && agentType === 'agent:reviewer');
         const expected =
             'The subagent reached its 1-step limit (observed steps: 1).\n\nPartial output:\nI found a missing validation check.';
+
         assert.equal(review?.result, expected);
 
         const messages = await runtime.client
@@ -370,6 +390,7 @@ describe('an agent starting other agents', () => {
         const invocation = messages
             .flatMap(({ content }) => content.parts)
             .find(({ toolInvocation }) => toolInvocation?.toolCallId === review.toolCallId)?.toolInvocation;
+
         assert.equal(invocation?.result?.content, expected);
     });
 
@@ -388,6 +409,7 @@ describe('an agent starting other agents', () => {
         const previousCall = messages
             .flatMap(({ content }) => content.parts)
             .find(({ type, toolInvocation }) => type === 'tool-invocation' && toolInvocation.toolName === 'subagent');
+
         assert.equal(previousCall.toolInvocation.toolCallId, 'call-nested');
 
         const events = [];
@@ -396,6 +418,7 @@ describe('an agent starting other agents', () => {
             ({ type, agentType }) =>
                 agentType === 'agent:reviewer' && ['subagent_start', 'subagent_end'].includes(type),
         );
+
         assert.deepEqual(
             lifecycle.map(({ type }) => type),
             ['subagent_start', 'subagent_end'],

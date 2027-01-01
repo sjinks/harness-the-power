@@ -50,16 +50,19 @@ function FileContextPicker({
         const element = dialog.current;
         mounted.current = true;
         element?.showModal();
+
         return () => {
             mounted.current = false;
             element?.close();
         };
     }, []);
+
     const navigate = (path: string): void => {
         setEntries(undefined);
         setError(undefined);
         setDirectory(path);
     };
+
     useEffect(() => {
         let cancelled = false;
         void app.api
@@ -74,18 +77,22 @@ function FileContextPicker({
                     setError(errorMessage(cause));
                 }
             });
+
         return () => {
             cancelled = true;
         };
     }, [app, directory]);
+
     const toggle = (path: string): void => {
         setPaths((current) => {
             const next = new Set(current);
+
             if (next.has(path)) {
                 next.delete(path);
             } else {
                 next.add(path);
             }
+
             return next;
         });
     };
@@ -93,14 +100,19 @@ function FileContextPicker({
         if (!paths.size) {
             return;
         }
+
         const request = beginContextCollection(app, scope);
+
         if (!request) {
             return;
         }
+
         setCollecting(true);
         setError(undefined);
+
         try {
             const snapshot = await app.api.collectFileContext(workspacePath, [...paths]);
+
             if (mounted.current) {
                 const current = app.state.contextDrafts.get(scope);
                 onCollected(
@@ -117,11 +129,13 @@ function FileContextPicker({
             }
         } finally {
             finishContextCollection(app, scope, request);
+
             if (mounted.current) {
                 setCollecting(false);
             }
         }
     };
+
     return createPortal(
         <dialog
             ref={dialog}
@@ -168,6 +182,7 @@ function FileContextPicker({
                 )}
                 {entries?.map((entry) => {
                     const path = joinContextPath(directory, entry.name);
+
                     return (
                         <div key={path} className="htp-file-picker__entry">
                             <label>
@@ -255,10 +270,13 @@ export function ComposerFileContext({
         if (!files.length) {
             return;
         }
+
         const request = beginContextCollection(app, scope);
+
         if (!request) {
             return;
         }
+
         const current = app.state.contextDrafts.get(scope) ?? {
             workspacePath: workspacePath ?? '',
             capturedAt: new Date().toISOString(),
@@ -267,6 +285,7 @@ export function ComposerFileContext({
             excluded: [],
             bytes: 0,
         };
+
         try {
             const collected = await readChatAttachments(files, current);
             setContextDraft(app, scope, { ...collected, capturedAt: new Date().toISOString() });
@@ -276,6 +295,7 @@ export function ComposerFileContext({
             finishContextCollection(app, scope, request);
         }
     };
+
     return (
         <div className={`htp-composer-files${snapshot ? ' htp-composer-files--attached' : ''}`}>
             <input
@@ -359,6 +379,7 @@ export function ComposerFileContext({
                                         snapshot,
                                         snapshot.attachments?.filter((_, i) => i !== index) ?? [],
                                     );
+
                                     setContextDraft(
                                         app,
                                         scope,

@@ -36,13 +36,16 @@ const DEFAULT_LIMITS: ExecutionLimits = {
 
 function resolveLimits(limits: Partial<ExecutionLimits>): ExecutionLimits {
     const result = { ...DEFAULT_LIMITS, ...limits };
+
     for (const value of Object.values(result)) {
         if (!Number.isSafeInteger(value) || value < 0) {
             throw new Error('Execution limits must be non-negative integers.');
         }
     }
+
     return result;
 }
+
 const MUTATIONS = new Set<string>([
     TOOL.writeFile,
     TOOL.editFile,
@@ -61,6 +64,7 @@ const PLANNING = new Set<string>([
     TOOL.taskCheck,
     TOOL.taskCheckpoint,
 ]);
+
 interface ReadLine {
     path: string;
     signature: string;
@@ -95,6 +99,7 @@ function canonical(value: unknown): string {
             if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
                 return Object.fromEntries(Object.entries(entry).sort(([a], [b]) => a.localeCompare(b)));
             }
+
             return entry;
         }) ?? 'undefined'
     );
@@ -108,10 +113,13 @@ function fingerprint(value: unknown): string {
 function codeModeEvidence(result: Record<string, unknown>): Record<string, unknown> {
     const { resultId, ...outcome } = result;
     const page = outcome.page;
+
     if (typeof resultId !== 'string' || !page || typeof page !== 'object') {
         return outcome;
     }
+
     const { offset, totalCharacters, text } = page as Record<string, unknown>;
+
     if (
         typeof offset !== 'number' ||
         !Number.isSafeInteger(offset) ||
@@ -124,6 +132,7 @@ function codeModeEvidence(result: Record<string, unknown>): Record<string, unkno
     ) {
         return outcome;
     }
+
     // Code Mode appends resultId to the original outcome before paging its JSON.
     // Normalize only that final metadata value, even when an offset splits it;
     // replacing arbitrary occurrences would hide genuine changes in user data.
@@ -132,6 +141,7 @@ function codeModeEvidence(result: Record<string, unknown>): Record<string, unkno
     const suffixStart = totalCharacters - suffix.length;
     const overlapStart = Math.max(offset, suffixStart);
     const overlapEnd = Math.min(offset + text.length, totalCharacters);
+
     if (
         suffixStart < 0 ||
         overlapEnd <= overlapStart ||
@@ -140,15 +150,18 @@ function codeModeEvidence(result: Record<string, unknown>): Record<string, unkno
     ) {
         return outcome;
     }
+
     const idStart = totalCharacters - encodedId.length - 2;
     const start = Math.max(0, idStart - offset);
     const end = Math.min(text.length, totalCharacters - 2 - offset);
+
     if (end > start) {
         outcome.page = {
             ...page,
             text: text.slice(0, start) + '0'.repeat(end - start) + text.slice(end),
         };
     }
+
     return outcome;
 }
 
@@ -158,15 +171,18 @@ function toolFingerprint(toolName: string, args: unknown, result: unknown): stri
             const { resultId: _resultId, ...inputs } = args as Record<string, unknown>;
             args = inputs;
         }
+
         if (result && typeof result === 'object') {
             result = codeModeEvidence(result as Record<string, unknown>);
         }
     }
+
     if (toolName === TOOL.executeCommand) {
         if (args && typeof args === 'object') {
             const { description: _description, ...inputs } = args as Record<string, unknown>;
             args = inputs;
         }
+
         if (typeof result === 'string') {
             // Node's test reporter adds elapsed times even when the assertions and results are unchanged.
             result = stripVTControlCharacters(result)
@@ -178,6 +194,7 @@ function toolFingerprint(toolName: string, args: unknown, result: unknown): stri
                 .join('\n');
         }
     }
+
     return fingerprint([toolName, args, result]);
 }
 
@@ -185,40 +202,51 @@ function remember(keys: string[], key: string): boolean {
     if (keys.includes(key)) {
         return false;
     }
+
     keys.push(key);
+
     // Retain digests, not command output, and bound memory even on long runs.
     if (keys.length > 4096) {
         keys.shift();
     }
+
     return true;
 }
 
 function rememberEvidence(state: ProgressState, keys: string[], surfaced = false): boolean {
     const reads = surfaced ? state.surfacedReads : state.reads;
     const lines = surfaced ? state.surfaced : state.seen;
+
     if (surfaced && state.pending) {
         const retained = new Set(state.surfaced);
         const reused = [...new Set(keys)].filter((key) => retained.has(key)).length;
         state.pending.reusedReadUnits = (state.pending.reusedReadUnits ?? 0) + reused;
     }
+
     // Whole-read digests prevent a replay from churning the finer-grained line cache.
     if (!remember(reads, fingerprint([...new Set(keys)].sort((a, b) => Number(a > b) - Number(a < b))))) {
         return false;
     }
+
     let novel = false;
+
     for (const key of keys) {
         novel = remember(lines, key) || novel;
     }
+
     return novel;
 }
 
 function jsonContainer(text: string): object | undefined {
     const first = text.trimStart()[0];
+
     if (first !== '{' && first !== '[') {
         return undefined;
     }
+
     try {
         const value: unknown = JSON.parse(text);
+
         return value && typeof value === 'object' ? value : undefined;
     } catch {
         return undefined;
@@ -234,10 +262,12 @@ function matchingFragments(
     const matches = (candidates.fragments.get(fingerprint(value)) ?? []).filter(
         (match) => (!requireSource && !source) || !match.source || match.source === source,
     );
+
     // Generic output cannot identify which query produced it.
     if (requireSource && new Set(matches.map(({ origin, key }) => origin ?? key)).size > 1) {
         return [];
     }
+
     return matches;
 }
 
@@ -252,24 +282,31 @@ function surfacedKeys(
     if (value && typeof value === 'object' && partialStrings?.has(value)) {
         const text = (value as { text: string }).text;
         const end = text.lastIndexOf('\n');
+
         if (end < 0) {
             return [];
         }
+
         // A cut through a longer line may look exactly like an older, shorter
         // source version. Only a delimiter proves that this line is complete.
         value = text.slice(0, end + 1);
     }
+
     if (value && typeof value === 'object' && 'path' in value && typeof value.path === 'string') {
         source = value.path;
     }
+
     const parsed = typeof value === 'string' ? jsonContainer(value) : undefined;
     const partial = value && typeof value === 'object' && partialContainers?.has(value);
+
     if (requireSource && !source && !partial) {
         const structured = parsed ?? (value && typeof value === 'object' ? value : undefined);
+
         if (structured) {
             const sources = new Set(
                 (candidates.fragments.get(fingerprint(structured)) ?? []).map(({ source }) => source),
             );
+
             // Exact structured content can identify its fetched source, but
             // identical objects from different files remain ambiguous.
             if (sources.size === 1) {
@@ -277,30 +314,40 @@ function surfacedKeys(
             }
         }
     }
+
     const keys = partial ? [] : matchingFragments(value, candidates, source, requireSource).map(({ key }) => key);
+
     if (typeof value === 'string') {
         if (parsed) {
             keys.push(...surfacedKeys(parsed, candidates, source, partialStrings, requireSource, partialContainers));
         }
+
         for (const text of value.split('\n')) {
             const header = [...candidates.paths].find(
                 (path) => text.trim() === path || text.trim().startsWith(`${path} (`),
             );
             const fragmentSource = requireSource && header ? header : source;
             const entry = text === value ? undefined : jsonContainer(text);
+
             if (entry) {
                 keys.push(...surfacedKeys(entry, candidates, source, partialStrings, requireSource, partialContainers));
             }
+
             keys.push(...matchingFragments(text, candidates, fragmentSource, requireSource).map(({ key }) => key));
+
             if (header) {
                 source = header;
             }
+
             const line = /^(\d+)→(.*)$/u.exec(text.trimStart());
+
             if (!line) {
                 continue;
             }
+
             const signature = fingerprint([Number(line[1]), line[2]]);
             const paths = candidates.lines.get(signature);
+
             if (paths && (!source || paths.has(source))) {
                 // Headerless subsets have no reliable file identity; do not consume named-file evidence.
                 keys.push(
@@ -310,8 +357,10 @@ function surfacedKeys(
                 );
             }
         }
+
         return keys;
     }
+
     if (Array.isArray(value)) {
         return [
             ...keys,
@@ -320,6 +369,7 @@ function surfacedKeys(
             ),
         ];
     }
+
     if (value && typeof value === 'object') {
         return [
             ...keys,
@@ -335,6 +385,7 @@ function surfacedKeys(
             ),
         ];
     }
+
     return keys;
 }
 
@@ -343,6 +394,7 @@ function readFragments(toolName: string, args: unknown, result: unknown): ReadFr
     if (toolName === TOOL.view || !CODE_MODE_TOOLS.includes(toolName)) {
         return [];
     }
+
     const origin = fingerprint([toolName, args]);
     const fragments: ReadFragment[] = [];
     const add = (value: unknown, source: string | undefined, location: string[]) => {
@@ -358,13 +410,16 @@ function readFragments(toolName: string, args: unknown, result: unknown): ReadFr
         if (fragments.length >= 16384) {
             return;
         }
+
         if (typeof value === 'string') {
             for (const line of value.split('\n')) {
                 if (line.trim() && fragments.length < 16384) {
                     add(line, source, location);
                 }
             }
+
             const parsed = jsonContainer(value);
+
             if (parsed) {
                 visit(parsed, source, location);
             }
@@ -376,7 +431,9 @@ function readFragments(toolName: string, args: unknown, result: unknown): ReadFr
             if ('path' in value && typeof value.path === 'string') {
                 source = value.path;
             }
+
             add(value, source, location);
+
             for (const [key, entry] of Object.entries(value)) {
                 visit(entry, source, [...location, key]);
             }
@@ -387,17 +444,22 @@ function readFragments(toolName: string, args: unknown, result: unknown): ReadFr
         (toolName === TOOL.fileInfo || toolName === TOOL.lspInspect) && args && typeof args === 'object'
             ? (args as { path?: unknown }).path
             : undefined;
+
     visit(result, typeof path === 'string' ? path : undefined, []);
+
     return fragments;
 }
 
 function readLines(toolName: string, args: unknown, result: unknown): ReadLine[] {
     const path = args && typeof args === 'object' ? (args as { path?: unknown }).path : undefined;
+
     if (toolName !== TOOL.view || typeof path !== 'string' || typeof result !== 'string') {
         return [];
     }
+
     return result.split('\n').flatMap((text) => {
         const line = /^(\d+)→(.*)$/u.exec(text.trimStart());
+
         return line ? [{ path, signature: fingerprint([Number(line[1]), line[2]]) }] : [];
     });
 }
@@ -405,16 +467,19 @@ function readLines(toolName: string, args: unknown, result: unknown): ReadLine[]
 function evidenceKeys(toolName: string, args: unknown, result: unknown): string[] {
     if (toolName === TOOL.view && typeof result === 'string' && args && typeof args === 'object') {
         const path = (args as { path?: unknown }).path;
+
         if (typeof path === 'string') {
             const lines = result
                 .split('\n')
                 .map((line) => /^(\d+)→(.*)$/u.exec(line.trimStart()))
                 .filter((line) => line !== null);
+
             if (lines.length > 0) {
                 return lines.map((line) => fingerprint(['file-line', path, Number(line[1]), line[2]]));
             }
         }
     }
+
     return [toolFingerprint(toolName, args, result)];
 }
 
@@ -473,6 +538,7 @@ function progressState(state: Record<string, unknown>, getLimits: () => Executio
         tokens: 0,
         toolEvidence: false,
     };
+
     return state.progress as ProgressState;
 }
 
@@ -480,7 +546,9 @@ function successful(result: unknown): boolean {
     if (!result || typeof result !== 'object') {
         return true;
     }
+
     const value = result as Record<string, unknown>;
+
     return value.isError !== true && value.success !== false && !value.error;
 }
 
@@ -501,19 +569,24 @@ export class ExecutionProgressProcessor implements Processor {
     public async processInputStep(args: ProcessInputStepArgs) {
         const state = progressState(args.state, this.#getLimits);
         const { limits } = state;
+
         if (!state.goalBudgetInitialized) {
             state.goalBudgetInitialized = true;
             const { sessionId, agent: subagent } = scopeOf(args.requestContext);
+
             if (sessionId && args.agent && !subagent && !args.requestContext?.get(FORKED_SUBAGENT)) {
                 const goal = await args.agent.getObjective({ threadId: sessionId });
+
                 if (goal?.status === 'active') {
                     const maxRuns = nativeGoalMaxRuns(limits.maxGoalRuns, goal.runsUsed);
+
                     if (goal.maxRuns !== maxRuns) {
                         await args.agent.updateObjectiveOptions({ threadId: sessionId, maxRuns });
                     }
                 }
             }
         }
+
         const user = args.messages.findLast(
             (message) =>
                 // Mastra's Observational Memory inserts this prompt-only user-role reminder after compaction.
@@ -522,9 +595,11 @@ export class ExecutionProgressProcessor implements Processor {
                     (message.role === 'signal' &&
                         (message.content.metadata?.signal as { type?: string } | undefined)?.type === 'user')),
         );
+
         if (user) {
             // Hooks and context compaction may rewrite content; only a new message renews the budget.
             const key = fingerprint(user.id);
+
             if (state.userMessage !== key) {
                 state.steps = 0;
                 state.tokens = 0;
@@ -539,10 +614,13 @@ export class ExecutionProgressProcessor implements Processor {
                 state.toolEvidence = false;
                 state.pending = undefined;
             }
+
             state.userMessage = key;
         }
+
         const previous = state.pending;
         state.readReuseWarning = (previous?.reusedReadUnits ?? 0) >= 8 ? READ_REUSE_WARNING : undefined;
+
         if (previous) {
             // Unfinished tool calls include approval and background work, not evidence of stagnation.
             if (previous.polling || previous.results < previous.calls) {
@@ -551,6 +629,7 @@ export class ExecutionProgressProcessor implements Processor {
                 state.stagnant = previous.novel ? 0 : state.stagnant + 1;
             } else if (previous.text.trim()) {
                 const novel = remember(state.seen, fingerprint(['answer', previous.text.trim()]));
+
                 // New wording is not new tool evidence. Preserve repetition across interleaved status reports.
                 if (!novel) {
                     state.stagnant += 1;
@@ -558,10 +637,13 @@ export class ExecutionProgressProcessor implements Processor {
                     state.stagnant = 0;
                 }
             }
+
             state.pending = undefined;
         }
+
         state.warning = undefined;
         let reason: string | undefined;
+
         if (limits.maxSteps > 0 && state.steps >= limits.maxSteps) {
             reason = `Execution paused: the ${limits.maxSteps}-step budget was exhausted (${state.steps} observed steps since the latest user message).`;
         } else if (limits.maxTokens > 0 && state.tokens >= limits.maxTokens) {
@@ -569,11 +651,14 @@ export class ExecutionProgressProcessor implements Processor {
         } else if (limits.stagnantSteps > 0 && state.stagnant >= limits.stagnantSteps) {
             reason = `Execution stalled: ${state.stagnant} evidence steps repeated work without new evidence (configured stagnation limit: ${limits.stagnantSteps}).`;
         }
+
         if (reason) {
             const { sessionId, agent: subagent } = scopeOf(args.requestContext);
+
             // Forked subagents share the parent's thread but must never pause its objective.
             if (sessionId && args.agent && !subagent && !args.requestContext?.get(FORKED_SUBAGENT)) {
                 const goal = await args.agent.getObjective({ threadId: sessionId });
+
                 if (goal?.status === 'active') {
                     await args.agent.updateObjectiveOptions({
                         threadId: sessionId,
@@ -582,10 +667,12 @@ export class ExecutionProgressProcessor implements Processor {
                     });
                 }
             }
+
             args.abort(`${reason} Review the outstanding work before explicitly resuming.`, {
                 metadata: { code: 'execution-paused', reason },
             });
         }
+
         if (limits.stagnantSteps > 0 && state.stagnant > 0) {
             state.warning = progressWarning(
                 state.stagnant,
@@ -593,6 +680,7 @@ export class ExecutionProgressProcessor implements Processor {
                 args.requestContext?.get<typeof GOAL_RECOVERY_CONTEXT, string | undefined>(GOAL_RECOVERY_CONTEXT),
             );
         }
+
         if (args.requestContext) {
             nestedReads.set(args.requestContext, (keys, lines, fragments) => {
                 if (state.pending) {
@@ -601,20 +689,25 @@ export class ExecutionProgressProcessor implements Processor {
                     state.pending.novel = fetched || state.pending.novel;
                     state.pending.lines = [...(state.pending.lines ?? []), ...lines].slice(-16384);
                     state.pending.fragments = [...(state.pending.fragments ?? []), ...fragments].slice(-16384);
+
                     for (const path of new Set(
                         [...lines, ...fragments].flatMap((entry) => {
                             const path = 'path' in entry ? entry.path : entry.source;
+
                             return path ? [path] : [];
                         }),
                     )) {
                         state.paths ??= [];
                         remember(state.paths, path);
                     }
+
                     if (fetched || !state.fragments) {
                         const retained = new Map((state.fragments ?? []).map((entry) => [entry.key, entry]));
+
                         for (const fragment of fragments) {
                             retained.set(fragment.key, fragment);
                         }
+
                         state.fragments = [...retained.values()].slice(-4096);
                     }
                 }
@@ -623,9 +716,11 @@ export class ExecutionProgressProcessor implements Processor {
                 if (!state.pending || !outcome.page) {
                     return;
                 }
+
                 if (!state.paths?.length && !state.fragments?.length) {
                     return;
                 }
+
                 const fetched = new Set(state.seen);
                 const paths = new Set(state.paths ?? []);
                 const page = index.read(outcome.page, paths);
@@ -633,11 +728,13 @@ export class ExecutionProgressProcessor implements Processor {
                     .map(({ path, number, text }) => fingerprint(['file-line', path, number, text]))
                     .filter((key) => fetched.has(key));
                 const candidates: SurfacedEvidence = { paths, lines: new Map(), fragments: new Map() };
+
                 for (const fragment of state.fragments ?? []) {
                     const matches = candidates.fragments.get(fragment.signature) ?? [];
                     matches.push(fragment);
                     candidates.fragments.set(fragment.signature, matches);
                 }
+
                 keys.push(
                     ...page.fragments.flatMap(({ value, source }) =>
                         surfacedKeys(value, candidates, source, undefined, true),
@@ -649,13 +746,16 @@ export class ExecutionProgressProcessor implements Processor {
                 ].slice(-128);
             });
         }
+
         state.steps += 1;
+
         return args.messageList;
     }
 
     public processLLMRequest({ prompt, state }: ProcessLLMRequestArgs) {
         const progress = state.progress as ProgressState | undefined;
         const warning = [progress?.warning, progress?.readReuseWarning].filter(Boolean).join('\n');
+
         if (warning) {
             // This request-only reminder neither rewrites cached history nor becomes a new user turn.
             return {
@@ -668,6 +768,7 @@ export class ExecutionProgressProcessor implements Processor {
                 ],
             };
         }
+
         return undefined;
     }
 
@@ -682,17 +783,21 @@ export class ExecutionProgressProcessor implements Processor {
             polling: false,
             text: args.text ?? '',
         };
+
         return args.messageList;
     }
 
     public processToolResult(args: ProcessToolResultArgs) {
         const state = progressState(args.state, this.#getLimits);
         const pending = state.pending;
+
         if (!pending) {
             return args.messageList;
         }
+
         pending.results += 1;
         state.toolEvidence = true;
+
         if (args.toolName === TOOL.getProcessOutput) {
             // Polling is bounded by the execution budgets, not the repetition heuristic.
             pending.polling = true;
@@ -708,6 +813,7 @@ export class ExecutionProgressProcessor implements Processor {
             const nestedProgram = args.toolName === TOOL.codeMode && pending.nested && !pageRequest;
             const keys = nestedProgram ? [] : evidenceKeys(args.toolName, args.args, args.result);
             let novel = keys.length > 0 && rememberEvidence(state, keys);
+
             if (CODE_MODE_TOOLS.includes(args.toolName)) {
                 // Native reader results have already crossed their output boundary.
                 // Reuse the same identities as the Code Mode projection, including
@@ -716,30 +822,38 @@ export class ExecutionProgressProcessor implements Processor {
                     args.toolName === TOOL.view
                         ? keys
                         : readFragments(args.toolName, args.args, args.result).map(({ key }) => key);
+
                 novel = (delivered.length > 0 && rememberEvidence(state, delivered, true)) || novel;
             }
+
             if (pageRequest) {
                 const delivered = pending.pages?.find(({ signature }) => signature === fingerprint(args.result));
+
                 if (delivered?.keys.length) {
                     novel = rememberEvidence(state, delivered.keys, true) || novel;
                 }
             }
+
             if (nestedProgram && args.result && typeof args.result === 'object') {
                 const candidates: SurfacedEvidence = { paths: new Set(), lines: new Map(), fragments: new Map() };
+
                 for (const fragment of pending.fragments ?? []) {
                     const matches = candidates.fragments.get(fragment.signature) ?? [];
                     matches.push(fragment);
                     candidates.fragments.set(fragment.signature, matches);
+
                     if (fragment.source) {
                         candidates.paths.add(fragment.source);
                     }
                 }
+
                 for (const { path, signature } of pending.lines ?? []) {
                     candidates.paths.add(path);
                     const paths = candidates.lines.get(signature) ?? new Set<string>();
                     paths.add(path);
                     candidates.lines.set(signature, paths);
                 }
+
                 const visible = visibleCodeModeEvidence(args.result);
                 const surfaced = visible
                     ? surfacedKeys(
@@ -751,10 +865,13 @@ export class ExecutionProgressProcessor implements Processor {
                           visible.partialContainers,
                       )
                     : [];
+
                 novel = (surfaced.length > 0 && rememberEvidence(state, surfaced, true)) || novel;
             }
+
             pending.novel ||= novel;
             const key = toolFingerprint(args.toolName, args.args, args.result);
+
             if (
                 novel &&
                 (MUTATIONS.has(args.toolName) || args.toolName === TOOL.executeCommand) &&
@@ -771,6 +888,7 @@ export class ExecutionProgressProcessor implements Processor {
                 pending.reusedReadUnits = 0;
             }
         }
+
         return args.messageList;
     }
 }

@@ -6,12 +6,14 @@ import { loadDotEnv } from './util.js';
  */
 export function loadEnvFile(file: string): Record<string, string> {
     const applied: Record<string, string> = {};
+
     for (const [key, value] of Object.entries(loadDotEnv(file))) {
         if (process.env[key] === undefined) {
             process.env[key] = value;
             applied[key] = value;
         }
     }
+
     return applied;
 }
 

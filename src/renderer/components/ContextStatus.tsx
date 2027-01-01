@@ -74,6 +74,7 @@ export function ContextStatus({
     const label = usage
         ? `Retained context ~${Math.round(percent)}% · ${formatTokens(usage.estimatedTokens)} / ${formatTokens(usage.workingContextTokens ?? usage.contextWindowTokens)}`
         : 'Context unavailable';
+
     function compactionStatus(): React.ReactNode {
         if (compacting) {
             return (
@@ -83,6 +84,7 @@ export function ContextStatus({
                 </>
             );
         }
+
         if (feedback?.phase === 'complete') {
             return (
                 <>
@@ -90,6 +92,7 @@ export function ContextStatus({
                 </>
             );
         }
+
         if (feedback?.phase === 'failed') {
             return (
                 <>
@@ -97,8 +100,10 @@ export function ContextStatus({
                 </>
             );
         }
+
         return null;
     }
+
     return (
         <div className="htp-context-status">
             <span
@@ -119,6 +124,7 @@ export function ContextStatus({
                     if (app.state.sessionActions.has(connection.threadId)) {
                         return;
                     }
+
                     runSessionCommand(app, connection, '/context', '').catch((error: unknown) =>
                         app.fail(error, 'Reading context'),
                     );

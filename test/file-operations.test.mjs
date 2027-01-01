@@ -10,12 +10,14 @@ import { mutateEntry } from '../dist/runtime/file-mutations.js';
 function fixture(t) {
     const root = fs.mkdtempSync(join(tmpdir(), 'htp-file-operations-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
     return root;
 }
 
 test('creation without parent creation never recreates a missing parent', (t) => {
     const root = fixture(t);
     const missing = join(root, 'missing');
+
     for (const type of ['file', 'directory']) {
         assert.throws(() => createEntry(join(missing, type), type, '', false), { code: 'ENOENT' });
         assert.equal(fs.existsSync(missing), false);
@@ -80,9 +82,11 @@ for (const type of ['file', 'directory']) {
         const source = join(root, 'notes');
         const target = join(root, 'Notes');
         createEntry(source, type, 'KEEP_FILE');
+
         if (type === 'directory') {
             createEntry(join(source, 'child.txt'), 'file', 'KEEP_CHILD');
         }
+
         renameEntry(source, target);
         assert.deepEqual(fs.readdirSync(root), ['Notes']);
         const contentPath = type === 'directory' ? join(target, 'child.txt') : target;
@@ -95,11 +99,14 @@ for (const type of ['file', 'directory']) {
         const target = join(root, 'destination');
         createEntry(source, type, 'SOURCE');
         createEntry(target, type, 'DESTINATION');
+
         if (type === 'directory') {
             createEntry(join(source, 'child.txt'), 'file', 'SOURCE_CHILD');
         }
+
         assert.throws(() => renameEntry(source, target), { status: 409 });
         assert.deepEqual(fs.readdirSync(root).sort(), ['destination', 'source']);
+
         if (type === 'directory') {
             assert.equal(fs.readFileSync(join(source, 'child.txt'), 'utf8'), 'SOURCE_CHILD');
             assert.deepEqual(fs.readdirSync(target), []);
@@ -122,8 +129,10 @@ test('case-only staging succeeds and leaves no temporary entry', (t) => {
         if (path === target) {
             return lstatSync(source, options);
         }
+
         return lstatSync(path, options);
     });
+
     syncBuiltinESMExports();
     t.after(() => {
         mocked.mock.restore();
@@ -171,6 +180,7 @@ test('invalid editor snapshots and failed identity reads reject before mutation'
     const source = join(root, 'source');
     const target = join(root, 'target');
     createEntry(source, 'file', 'UNCHANGED');
+
     for (const tabs of [
         null,
         {},
@@ -181,14 +191,17 @@ test('invalid editor snapshots and failed identity reads reject before mutation'
         assert.equal(fs.readFileSync(source, 'utf8'), 'UNCHANGED');
         assert.equal(fs.existsSync(target), false);
     }
+
     const lstatSync = fs.lstatSync;
     // Permission bits are not a reliable failure fixture under privileged runners; inject only the failed metadata read.
     const mocked = t.mock.method(fs, 'lstatSync', (path, options) => {
         if (path === source) {
             throw Object.assign(new Error('identity read denied'), { code: 'EACCES' });
         }
+
         return lstatSync(path, options);
     });
+
     syncBuiltinESMExports();
     t.after(() => {
         mocked.mock.restore();
@@ -213,15 +226,19 @@ test('a case-only collision restores the source without changing a distinct dest
     const source = join(root, 'notes');
     const target = join(root, 'Notes');
     createEntry(source, 'file', 'SOURCE');
+
     try {
         fs.writeFileSync(target, 'DESTINATION', { flag: 'wx' });
     } catch (error) {
         if (error.code === 'EEXIST') {
             t.skip('This volume cannot contain distinct case-only sibling entries.');
+
             return;
         }
+
         throw error;
     }
+
     assert.throws(() => renameEntry(source, target), { status: 409 });
     assert.equal(fs.readFileSync(source, 'utf8'), 'SOURCE');
     assert.equal(fs.readFileSync(target, 'utf8'), 'DESTINATION');

@@ -31,10 +31,12 @@ describe('code mode', () => {
     after(async () => {
         if (runtime) {
             const log = await runtime.stop();
+
             if (process.env.HTP_TEST_LOG) {
                 console.log(log);
             }
         }
+
         for (const dir of [workspace?.root, userHome]) {
             rmSync(dir, { recursive: true, force: true });
         }
@@ -46,6 +48,7 @@ describe('code mode', () => {
     /** Sends one message and resolves with the assistant's text and the turn's events once the turn has ended. */
     async function turn(session, content, options = {}) {
         const observed = observe(runtime.client, controllerId, session.id);
+
         try {
             await runtime.call('POST', `/htp/sessions/${session.id}/messages`, {
                 workspacePath: workspace.root,
@@ -56,15 +59,18 @@ describe('code mode', () => {
                 (candidate) => candidate.type === 'agent_end' || candidate.type === 'error',
                 { label: 'turn end' },
             );
+
             assert.notEqual(event.type, 'error', `the turn failed: ${JSON.stringify(event.error)}`);
         } finally {
             observed.close();
         }
+
         const page = await runtime.client.getAgentController(controllerId).session(session.id).listMessages(session.id);
         const text = (Array.isArray(page) ? page : page.messages)
             .filter((message) => message.role === 'assistant')
             .flatMap((message) => (message.content.parts ?? []).map((part) => part.text ?? ''))
             .join('\n');
+
         return { text: text.trim(), events: observed.events };
     }
 
@@ -74,16 +80,19 @@ describe('code mode', () => {
             'GET',
             `/htp/customizations?workspace=${encodeURIComponent(workspace.root)}`,
         );
+
         return toolListing.modes.find((mode) => mode.modeId === modeId)?.tools.find((tool) => tool.name === name);
     };
 
     /** Switches Code Mode on or off, and waits until the tools are listed for it. */
     async function setCodeMode(on) {
         await runtime.call('PUT', '/htp/settings', { codeMode: on });
+
         for (const start = performance.now(); ; await delay(200)) {
             if ((typeof (await listedTool('build', TOOL)) === 'object') === on) {
                 return;
             }
+
             if (performance.now() - start > 20000) {
                 throw new Error(`Code Mode did not turn ${on ? 'on' : 'off'}`);
             }
@@ -126,9 +135,11 @@ describe('code mode', () => {
                 'Run one TypeScript program that combines the reading tools into a single result.',
             );
         }
+
         // What a run is offered is what the listing says.
         const listed =
             (await listedTool('ask', TOOL)) && (await turn(await newSession({ modeId: 'ask' }), '[mock:code]'));
+
         assert.match(listed.text, /^The program answered: ran, and returned/);
         assert.equal(
             listed.events.filter((event) => event.type === 'tool_approval_required').length,
@@ -147,6 +158,7 @@ describe('code mode', () => {
         const results = (Array.isArray(page) ? page : page.messages)
             .flatMap((message) => message.content.parts ?? [])
             .filter((part) => part.type === 'tool-invocation' && part.toolInvocation.toolName === TOOL);
+
         assert.equal(results.length, 2);
         const first = results[0];
         assert.equal(first.toolInvocation.result.result, 'A'.repeat(12000) + 'END_OF_FIXTURE');
@@ -203,6 +215,7 @@ describe('code mode', () => {
         const result = await turn(await newSession({ modeId: 'build' }), '[mock:code-view]', {
             disabledTools: ['view'],
         });
+
         assert.equal(result.text, "The program answered: failed with ReferenceError: 'external_view' is not defined");
     });
 

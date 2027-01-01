@@ -11,27 +11,33 @@ function fixture(t) {
     const data = join(root, 'profile');
     const project = join(root, 'project');
     mkdirSync(project);
+
     const write = (base, file, content) => {
         const path = join(base, file);
         mkdirSync(dirname(path), { recursive: true });
         writeFileSync(path, typeof content === 'string' ? content : JSON.stringify(content));
+
         return path;
     };
     let runtime;
     const restart = async () => {
         await runtime?.stop();
         runtime = await startRuntime({ env: { HOME: root, COPILOT_HOME: join(root, 'copilot'), HTP_DATA_DIR: data } });
+
         return runtime;
     };
+
     t.after(async () => {
         await runtime?.stop();
         rmSync(root, { recursive: true, force: true });
     });
+
     return { data, project, restart, write };
 }
 
 function customizations(runtime, workspace) {
     const suffix = workspace ? `?workspace=${encodeURIComponent(workspace)}` : '';
+
     return {
         view: () => runtime.call('GET', `/htp/customizations${suffix}`),
         set: (item, enabled) =>
@@ -49,6 +55,7 @@ function customizations(runtime, workspace) {
 
 async function turn(runtime, workspace, controllerId, threadId, content) {
     const observed = observe(runtime.client, controllerId, threadId);
+
     try {
         const sent = await runtime.call(
             'POST',
@@ -56,12 +63,14 @@ async function turn(runtime, workspace, controllerId, threadId, content) {
             { workspacePath: workspace, content },
             { raw: true },
         );
+
         assert.equal(sent.status, 200, JSON.stringify(sent.body));
         const end = await observed.waitFor((event) => event.type === 'agent_end' || event.type === 'error');
         assert.equal(end.reason, 'complete', JSON.stringify(end));
         const session = runtime.client.getAgentController(controllerId).session(threadId);
         const page = await session.listMessages(threadId);
         const messages = Array.isArray(page) ? page : page.messages;
+
         return messages
             .filter((message) => message.role === 'assistant')
             .map(({ content: reply }) =>
@@ -101,6 +110,7 @@ test(
         for (const item of [...before.skills, ...before.instructions]) {
             assert.equal((await set(item, false)).status, 200);
         }
+
         const after = await view();
         assert.equal(after.skills.find((item) => item.name === 'deploy').disabledByUser, true);
         const changed = await ask(prompt);
@@ -129,6 +139,7 @@ test(
             modelId: MOCK_MODEL,
             modeId: 'agent:release',
         });
+
         assert.equal(session.modeId, 'agent:release');
         const agent = (await view()).agents.find((item) => item.name === 'release');
         assert.equal((await set(agent, false)).status, 200);
@@ -165,6 +176,7 @@ test(
             exec: process.execPath,
             args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(join(data, id))}, 'ran')`],
         });
+
         write(data, 'hooks/markers.json', { version: 1, hooks: { sessionStart: [hooked('first'), hooked('second')] } });
         const script = write(data, 'mcp-server.cjs', MCP_SERVER_SOURCE);
         write(data, 'mcp-config.json', { mcpServers: { fixture: { command: process.execPath, args: [script] } } });

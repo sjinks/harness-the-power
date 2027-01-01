@@ -34,6 +34,7 @@ const callerSchema = z.object({
     createdAt: z.iso.datetime(),
     revoked: z.boolean(),
 });
+
 export const metadataSchema = z.object({
     enabled: z.boolean(),
     requireAuthentication: z.boolean(),
@@ -93,6 +94,7 @@ export class A2aLedger {
         // dataDir is the trusted runtime profile, not an A2A request parameter.
         await mkdir(dataDir, { recursive: true, mode: 0o700 });
         const client = createClient({ url: pathToFileURL(join(dataDir, 'a2a.db')).href, concurrency: 1 });
+
         try {
             await client.execute('PRAGMA busy_timeout = 1000');
             await client.execute('PRAGMA journal_mode = WAL');
@@ -125,20 +127,25 @@ export class A2aLedger {
                 ],
                 'write',
             );
+
             return new A2aLedger(client);
         } catch (error) {
             client.close();
+
             throw error;
         }
     }
 
     public async metadata(): Promise<A2aMetadata> {
         const result = await this.#client.execute('SELECT value FROM a2a_metadata WHERE id = 1');
+
         if (!result.rows.length) {
             const defaults = { enabled: false, requireAuthentication: true, publications: [], callers: [] };
             await this.saveMetadata(defaults);
+
             return defaults;
         }
+
         return metadataSchema.parse(JSON.parse(z.string().parse(result.rows[0].value)));
     }
 
@@ -153,13 +160,16 @@ export class A2aLedger {
     public async recover(): Promise<void> {
         // Replay durable deletion intents before any saved result becomes accessible.
         const deleted = await this.#client.execute('SELECT workspace_path, session_id FROM a2a_deleted_sessions');
+
         for (const row of deleted.rows) {
             await this.redactSession(z.string().parse(row.workspace_path), z.string().parse(row.session_id));
         }
+
         const rows = await this.#client.execute(
             "SELECT value FROM a2a_tasks WHERE state NOT IN ('completed', 'failed', 'canceled')",
         );
         const tasks = rows.rows.map((row) => taskSchema.parse(JSON.parse(z.string().parse(row.value))));
+
         if (tasks.length) {
             await this.#client.batch(
                 tasks.map((task) => {
@@ -167,6 +177,7 @@ export class A2aLedger {
                     task.statusMessage =
                         'Execution was interrupted by runtime shutdown or restart. It was not replayed; inspect local work before submitting a new message.';
                     task.timestamp = new Date().toISOString();
+
                     return {
                         sql: 'UPDATE a2a_tasks SET state = ?, value = ? WHERE id = ?',
                         args: [task.state, JSON.stringify(task), task.id],
@@ -179,6 +190,7 @@ export class A2aLedger {
 
     public async get(id: string): Promise<A2aTask | undefined> {
         const result = await this.#client.execute({ sql: 'SELECT value FROM a2a_tasks WHERE id = ?', args: [id] });
+
         return result.rows.length ? taskSchema.parse(JSON.parse(z.string().parse(result.rows[0].value))) : undefined;
     }
 
@@ -191,16 +203,20 @@ export class A2aLedger {
             sql: 'SELECT value FROM a2a_tasks WHERE caller_id = ? AND agent_id = ? AND message_id = ?',
             args: [callerId, agentId, messageId],
         });
+
         if (result.rows.length) {
             return taskSchema.parse(JSON.parse(z.string().parse(result.rows[0].value)));
         }
+
         const archived = await this.#client.execute({
             sql: 'SELECT id, content_digest FROM a2a_tombstones WHERE caller_id = ? AND agent_id = ? AND message_id = ?',
             args: [callerId, agentId, messageId],
         });
+
         if (!archived.rows.length) {
             return undefined;
         }
+
         return {
             id: z.string().parse(archived.rows[0].id),
             contentDigest: z.string().parse(archived.rows[0].content_digest),
@@ -236,10 +252,13 @@ export class A2aLedger {
     public async capacity(): Promise<boolean> {
         const result = await this.#client.execute(`SELECT COUNT(*) AS total,
             SUM(CASE WHEN state NOT IN ('completed', 'failed', 'canceled') THEN 1 ELSE 0 END) AS active FROM a2a_tasks`);
+
         if (Number(result.rows[0].active) >= A2A_LIMITS.activeTasks) {
             return false;
         }
+
         const reclaim = Number(result.rows[0].total) - A2A_LIMITS.tasks + 1;
+
         if (reclaim > 0) {
             // Atomically retain every idempotency key before removing its full result.
             await this.#client.batch(
@@ -261,6 +280,7 @@ export class A2aLedger {
                 'write',
             );
         }
+
         return true;
     }
 
@@ -288,6 +308,7 @@ export class A2aLedger {
             statusMessage:
                 'The local conversation was deleted. Its saved result was removed; this message will not be replayed.',
         });
+
         // Conditional update preserves ordinary terminal states. The atomic tombstone check
         // prevents a late association or event write from restoring a deleted conversation.
         await this.#client.execute({

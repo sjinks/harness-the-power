@@ -83,6 +83,7 @@ async function run() {
     });
     const window = new BrowserWindow({ show: false, width: 900, height: 600 });
     window.webContents.on('console-message', (event) => console.error(event.message));
+
     try {
         await server.listen();
         await window.loadURL(server.resolvedUrls.local[0]);
@@ -250,6 +251,7 @@ async function run() {
             await wait(() => !document.querySelector('[role="menu"]'));
             return { requests: window.fixture.requests, copied: window.fixture.copied };
         })()`);
+
         assert.deepEqual(result.requests, [
             { action: 'create', path: '/workspace with spaces/new root folder', type: 'directory' },
             { action: 'create', path: '/workspace with spaces/src folder/new café.md', type: 'file' },
@@ -273,6 +275,7 @@ function finish(code) {
     rmSync(profile, { recursive: true, force: true });
     app.exit(code);
 }
+
 run().then(
     () => finish(0),
     (error) => {

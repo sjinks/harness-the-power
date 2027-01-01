@@ -23,11 +23,13 @@ export function Dialog({
     const input = useRef<HTMLInputElement>(null);
     const textarea = useRef<HTMLTextAreaElement>(null);
     let initialValue = '';
+
     if (asking) {
         initialValue = request.value ?? '';
     } else if (choosing) {
         initialValue = request.choices[0]?.value ?? '';
     }
+
     const [value, setValue] = useState(initialValue);
     const danger = request.kind === 'confirm' && request.danger;
     const confirmLabel = choosing ? 'Continue' : (request.confirmLabel ?? 'OK');
@@ -39,6 +41,7 @@ export function Dialog({
     useLayoutEffect(() => {
         const element = dialog.current;
         element?.showModal();
+
         // Something in the dialog has the keyboard from the start: the field, with its text selected so that a new
         // name replaces it, or else the safe action for an irreversible decision.
         if (asking) {
@@ -50,11 +53,13 @@ export function Dialog({
         } else {
             (danger ? cancelButton.current : confirmButton.current)?.focus();
         }
+
         return () => element?.close();
     }, [asking, choosing, multiline, danger]);
 
     const role = request.kind === 'confirm' ? 'alertdialog' : 'dialog';
     const empty = (asking || choosing) && value.trim().length === 0;
+
     function answer(result: string | boolean | undefined): void {
         // Closing first releases native modality and restores the opener before a queued question or
         // the calling action tries to move focus. The open check also prevents duplicate answers.
@@ -98,6 +103,7 @@ export function Dialog({
                 </>
             );
         }
+
         if (request.kind === 'choice') {
             return (
                 <select
@@ -115,6 +121,7 @@ export function Dialog({
                 </select>
             );
         }
+
         if (request.monospace) {
             return (
                 <>
@@ -123,6 +130,7 @@ export function Dialog({
                 </>
             );
         }
+
         return <p className="htp-dialog__message">{request.message}</p>;
     }
 
@@ -141,6 +149,7 @@ export function Dialog({
             onPointerDown={(event) => {
                 if (event.target === event.currentTarget) {
                     const bounds = event.currentTarget.getBoundingClientRect();
+
                     if (
                         event.clientX < bounds.left ||
                         event.clientX > bounds.right ||
@@ -164,6 +173,7 @@ export function Dialog({
                     (!multiline || event.ctrlKey || event.metaKey)
                 ) {
                     event.preventDefault();
+
                     if (!empty) {
                         answer(value.trim());
                     }
@@ -204,6 +214,7 @@ export function Dialog({
 /** Keep the active question mounted when another request joins the queue. */
 export function DialogHost({ app }: { readonly app: AppController }): React.ReactNode {
     const request = useStore(app.store).dialogs.at(0);
+
     return request ? (
         <Dialog key={request.id} request={request} onAnswer={(answer) => app.answerDialog(answer)} />
     ) : null;

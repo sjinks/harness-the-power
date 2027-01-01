@@ -46,29 +46,35 @@ test(
                     args: [session.id],
                 })
             ).rows.length;
+
         try {
             const deleted = await Promise.race([
                 runtime.call('DELETE', `/htp/sessions/${session.id}`, undefined, { raw: true }),
                 delay(3000, { status: 'blocked by telemetry cleanup' }, { ref: false }),
             ]);
+
             assert.equal(deleted.status, 200);
             assert.deepEqual(deleted.body, { ok: true });
             const opened = await Promise.race([
                 runtime.call('POST', '/htp/workspaces/open', { path: workspacePath, backgroundMcp: true }),
                 delay(3000, null, { ref: false }),
             ]);
+
             assert.equal(opened?.path, workspacePath);
             assert.equal(await queued(), 1, 'the deletion is durable while the worker waits on the lock');
         } finally {
             await lock.rollback();
         }
+
         for (let attempt = 0; attempt < 100 && (await queued()); attempt++) {
             await delay(25);
         }
+
         assert.equal(await queued(), 0, 'the worker drains the queue after the lock is released');
         const { rows } = await telemetry.execute(
             `EXPLAIN QUERY PLAN SELECT spanId FROM "${TABLE_SPANS}" WHERE traceId = 'parent' AND parentSpanId = 'span'`,
         );
+
         assert.match(rows[0].detail, /htp_trace_parent_idx \(traceId=\? AND parentSpanId=\?\)/u);
     },
 );
@@ -99,6 +105,7 @@ test('existing databases can look up diagnostic trace pages without scanning unr
               LIMIT ? OFFSET ?`,
         args: ['root', 'workspace', 101, 100],
     });
+
     assert.equal(rows.length, 1, 'the lookup should require no separate sort');
     assert.match(rows[0].detail, /SEARCH .* USING COVERING INDEX/u);
 });
@@ -123,6 +130,7 @@ async function fixture(t) {
         await rm(directory, { recursive: true, force: true });
     });
     const memoryApi = new Memory({ storage });
+
     for (const [threadId, metadata] of [
         ['root', { currentModelId: 'mock/scripted', htpRouterTurns: [{ route: 'main' }], usage: { tokens: 10 } }],
         ['fork', { forkedSubagent: true, parentThreadId: 'root' }],
@@ -130,6 +138,7 @@ async function fixture(t) {
     ]) {
         await memoryApi.createThread({ threadId, resourceId: 'workspace', metadata });
     }
+
     await memoryApi.createThread({ threadId: 'traced-child', resourceId: 'child-resource' });
     const memory = await storage.getStore('memory');
     const observability = await storage.getStore('observability');
@@ -171,6 +180,7 @@ async function fixture(t) {
             { type: 'text', text: 'The tool failed.' },
         ]),
     ];
+
     await memory.saveMessages({ messages: [...messages].reverse() });
     await memory.saveMessages({
         messages: [
@@ -198,6 +208,7 @@ async function fixture(t) {
         scope: 'thread',
         config: {},
     });
+
     await memory.updateActiveObservations({
         id: compaction.id,
         observations: 'Persisted compacted summary',
@@ -230,6 +241,7 @@ async function fixture(t) {
                 ...properties,
             },
         });
+
     await span(rootSpanId);
     await span('2'.repeat(16), {
         parentSpanId: rootSpanId,
@@ -281,8 +293,10 @@ async function fixture(t) {
     const protect = async (path) => {
         const root = await initializeDiagnosticAttachmentRoot(path);
         t.after(async () => root.handle?.close());
+
         return root;
     };
+
     return { options, storage, memory, observability, directory, attachment, messages, span, protect };
 }
 
@@ -301,6 +315,7 @@ test('portable diagnostics export persisted wire fingerprints separately from in
         settings: fingerprint,
         inputItems: 80,
     };
+
     await f.span('4'.repeat(16), {
         parentSpanId: '2'.repeat(16),
         spanType: SpanType.GENERIC,
@@ -334,6 +349,7 @@ test('portable diagnostics preserve native history, structured failures, traces,
         perPage: false,
         orderBy: { field: 'createdAt', direction: 'ASC' },
     });
+
     assert.deepEqual(root.messages, stored.messages);
     assert.deepEqual(
         root.messages.map((message) => message.id),
@@ -353,6 +369,7 @@ test('portable diagnostics preserve native history, structured failures, traces,
     const recorded = bundle.traces
         .flatMap((trace) => trace.spans)
         .find((span) => span.spanType === SpanType.MODEL_INFERENCE);
+
     assert.equal(recorded.input[0].content, 'Actual historical system prompt');
     assert.equal(recorded.attributes.tools[0].name, 'read_file');
     assert.equal(recorded.attributes.usage.totalTokens, 17);
@@ -369,9 +386,11 @@ test('portable diagnostics preserve native history, structured failures, traces,
         bundle.assets.map((asset) => asset.status),
         ['embedded', 'embedded', 'external', 'missing', 'missing'],
     );
+
     for (const asset of bundle.assets.filter((asset) => asset.status === 'embedded')) {
         assert.deepEqual(Buffer.from(asset.data, 'base64'), Buffer.from([0, 255, 15]));
     }
+
     const copy = join(f.directory, 'portable.json');
     await writeFile(copy, JSON.stringify(bundle));
     await f.memory.deleteThread({ threadId: 'root' });
@@ -450,6 +469,7 @@ test('deleting a conversation purges its trace branches, subagent traces and thr
     const telemetry = createClient({
         url: pathToFileURL(join(f.directory, 'diagnostics.db.telemetry')).href,
     });
+
     try {
         await telemetry.batch(
             [
@@ -467,6 +487,7 @@ test('deleting a conversation purges its trace branches, subagent traces and thr
     } finally {
         telemetry.close();
     }
+
     await f.storage.close();
 
     // Restart between deleting the conversation and flushing telemetry to exercise the durable queue.
@@ -482,15 +503,18 @@ test('deleting a conversation purges its trace branches, subagent traces and thr
     const reopenedTelemetry = createClient({
         url: pathToFileURL(join(f.directory, 'diagnostics.db.telemetry')).href,
     });
+
     try {
         const { rows } = await reopenedTelemetry.execute({
             sql: `SELECT spanId FROM "${TABLE_SPANS}" WHERE traceId = ? AND spanId = ?`,
             args: [legacyForkTrace, orphanedSpan],
         });
+
         assert.deepEqual(rows, [], 'a descendant on the durable worklist is removed after restart');
     } finally {
         reopenedTelemetry.close();
     }
+
     assert.ok(await observability.getTrace({ traceId: otherWorkspaceTrace }));
     assert.equal(await reopenedState.getState({ threadId: 'root', type: 'goal' }), undefined);
     assert.ok(await observability.getTrace({ traceId: '9'.repeat(32) }));
@@ -531,6 +555,7 @@ test('exporting a traced descendant includes its branches and descendants withou
         threadId: 'traced-child',
         workspace: { ...f.options.workspace, resourceId: 'child-resource' },
     });
+
     assert.equal(bundle.rootThreadId, 'traced-child');
     assert.deepEqual(bundle.sessions.map((session) => session.threadId).sort(), ['grandchild', 'traced-child']);
     assert.equal(bundle.sessions[0].relationship, 'root');
@@ -554,6 +579,7 @@ test('exporting a traced descendant includes its branches and descendants withou
 test('descendant branch discovery includes anchors beyond the first identity page', async (t) => {
     const f = await fixture(t);
     const ids = Array.from({ length: 101 }, (_, index) => (index + 100).toString(16).padStart(16, '0'));
+
     for (const spanId of ids) {
         await f.span(spanId, {
             parentSpanId: rootSpanId,
@@ -562,6 +588,7 @@ test('descendant branch discovery includes anchors beyond the first identity pag
             input: `Child branch ${spanId}`,
         });
     }
+
     const bundle = await exportSessionDiagnostics({
         ...f.options,
         threadId: 'traced-child',
@@ -609,6 +636,7 @@ test('data URIs preserve media parameters and percent-encoded binary octets, rej
         ['data:,bad%0', undefined, undefined],
         ['data:,bad%GG', undefined, undefined],
     ];
+
     await f.memory.saveMessages({
         messages: [
             message(
@@ -622,6 +650,7 @@ test('data URIs preserve media parameters and percent-encoded binary octets, rej
     const bundle = await exportSessionDiagnostics(f.options);
     const assets = bundle.assets.filter((asset) => asset.messageId === 'uri-cases');
     assert.equal(assets.length, cases.length);
+
     for (const [index, [, mediaType, data]] of cases.entries()) {
         assert.equal(assets[index].status, data === undefined ? 'missing' : 'embedded');
         assert.equal(assets[index].data, data);
@@ -736,6 +765,7 @@ test(
                 timeout: 15_000,
             },
         );
+
         assert.deepEqual(JSON.parse(stdout), [{ status: 'missing' }, { status: 'missing' }]);
     },
 );
@@ -755,6 +785,7 @@ test(
             join(workspace, 'payload.bin'),
             pathToFileURL(join(workspace, 'payload.bin')).href,
         ];
+
         await f.memory.saveMessages({
             messages: [
                 message(
@@ -768,6 +799,7 @@ test(
         const before = await exportSessionDiagnostics(f.options);
         const safeAssets = before.assets.filter((asset) => asset.messageId === 'workspace-root-file');
         assert.equal(safeAssets.length, sources.length);
+
         for (const asset of safeAssets) {
             assert.equal(asset.status, 'embedded');
             assert.equal(Buffer.from(asset.data, 'base64').toString(), 'SAFE_ATTACHMENT');
@@ -783,10 +815,12 @@ test(
             rejectedAssets.map((asset) => asset.source),
             sources,
         );
+
         for (const asset of rejectedAssets) {
             assert.equal(asset.status, 'missing');
             assert.equal(asset.data, undefined);
         }
+
         const inline = after.assets.find((asset) => asset.messageId === 'user' && asset.partIndex === 1);
         assert.equal(inline.status, 'embedded');
         assert.equal(inline.data, 'AP8P');
@@ -819,6 +853,7 @@ for (const destination of ['outside', 'protected']) {
                 // real rename/symlink race. Actual descriptors, checks and reads are unchanged.
                 const mocked = t.mock.method(fs, 'open', async (path, ...args) => {
                     const trigger = phase === 'before-directory-open' ? '/race' : '/payload.bin';
+
                     if (
                         !swapped &&
                         (String(path) === join(ancestor, 'payload.bin') || String(path).endsWith(trigger))
@@ -831,12 +866,15 @@ for (const destination of ['outside', 'protected']) {
                         ) {
                             return open(path, ...args);
                         }
+
                         swapped = true;
                         await rename(ancestor, join(workspace, 'parked'));
                         await symlink(target, ancestor, 'dir');
                     }
+
                     return open(path, ...args);
                 });
+
                 syncBuiltinESMExports();
                 t.after(() => {
                     mocked.mock.restore();
@@ -845,6 +883,7 @@ for (const destination of ['outside', 'protected']) {
                 const bundle = await exportSessionDiagnostics({ ...f.options, excludedAttachmentRoots: [protection] });
                 assert.equal(swapped, true, 'the race must occur at the intended file-system boundary');
                 const asset = bundle.assets.find((asset) => asset.messageId === 'racing-file');
+
                 if (phase === 'before-directory-open') {
                     assert.equal(asset.status, 'missing');
                     assert.equal(asset.data, undefined);
@@ -887,8 +926,10 @@ test(
                 await rename(protectedRoot, ancestor);
                 await mkdir(protectedRoot);
             }
+
             return open(path, ...args);
         });
+
         syncBuiltinESMExports();
         t.after(() => {
             mocked.mock.restore();
@@ -919,9 +960,11 @@ for (const relocated of ['directory', 'file', 'new-file']) {
             await mkdir(ancestor);
             await mkdir(child, { recursive: true });
             await writeFile(join(ancestor, 'payload.bin'), 'SAFE_ATTACHMENT');
+
             if (relocated !== 'new-file') {
                 await writeFile(join(child, 'payload.bin'), 'DO_NOT_EXPORT_DESCENDANT_CREDENTIALS');
             }
+
             const rootIdentity = await stat(protectedRoot, { bigint: true });
             await f.memory.saveMessages({
                 messages: [message('descendant-race', 15, 'user', [{ type: 'file', url: './race/payload.bin' }])],
@@ -933,15 +976,19 @@ for (const relocated of ['directory', 'file', 'new-file']) {
             // before opening the attachment. Native descriptors and reads stay real.
             const mocked = t.mock.method(fs, 'open', async (path, ...args) => {
                 const trigger = relocated === 'directory' ? '/race' : '/payload.bin';
+
                 if (moved || !String(path).endsWith(trigger)) {
                     return open(path, ...args);
                 }
+
                 // Protected-file pinning also opens payload.bin; only race after
                 // its parent is the allowed attachment directory.
                 if (relocated !== 'directory' && (await fs.realpath(dirname(String(path)))) !== ancestor) {
                     return open(path, ...args);
                 }
+
                 moved = true;
+
                 if (relocated === 'directory') {
                     await rename(ancestor, join(workspace, 'parked'));
                     await rename(child, ancestor);
@@ -949,10 +996,13 @@ for (const relocated of ['directory', 'file', 'new-file']) {
                     if (relocated === 'new-file') {
                         await writeFile(join(child, 'payload.bin'), 'DO_NOT_EXPORT_DESCENDANT_CREDENTIALS');
                     }
+
                     await rename(join(child, 'payload.bin'), join(ancestor, 'payload.bin'));
                 }
+
                 return open(path, ...args);
             });
+
             syncBuiltinESMExports();
             t.after(() => {
                 mocked.mock.restore();
@@ -1013,6 +1063,7 @@ test('unavailable protected roots disable local embedding but preserve inline by
         ...f.options,
         excludedAttachmentRoots: [await f.protect(join(f.directory, 'absent-runtime'))],
     });
+
     assert.equal(bundle.sessions[0].messages.length, 3);
     assert.equal(bundle.assets.find((asset) => asset.source?.endsWith('attached.bin')).status, 'missing');
     assert.equal(bundle.assets.find((asset) => asset.source?.startsWith('data:')).data, 'AP8P');
@@ -1034,8 +1085,10 @@ test(
         const mocked = t.mock.method(fs, 'open', async (...args) => {
             const handle = await open(...args);
             handles.push(handle);
+
             return handle;
         });
+
         syncBuiltinESMExports();
         t.after(() => {
             mocked.mock.restore();
@@ -1047,6 +1100,7 @@ test(
         assert.equal(bundle.sessions[0].messages.length, 3);
         assert.ok(bundle.completeness.some((issue) => issue.code === 'unavailable-attachment'));
         assert.ok(handles.length > 0);
+
         for (const handle of handles) {
             await assert.rejects(handle.stat(), { code: 'EBADF' });
         }
@@ -1069,8 +1123,10 @@ test(
         const mocked = t.mock.method(fs, 'open', async (...args) => {
             const handle = await open(...args);
             handles.push(handle);
+
             return handle;
         });
+
         syncBuiltinESMExports();
         t.after(() => {
             mocked.mock.restore();
@@ -1084,6 +1140,7 @@ test(
             /History unavailable/,
         );
         assert.ok(handles.length > 0);
+
         for (const handle of handles) {
             await assert.rejects(handle.stat(), { code: 'EBADF' });
         }
@@ -1112,10 +1169,12 @@ test('disabled tracing, missing historical payloads and a running turn are expli
         tracingEnabled: false,
         isRunning: async () => states.shift(),
     });
+
     assert.equal(bundle.runningAtStart, true);
     assert.equal(bundle.runningAtEnd, false);
     assert.equal(bundle.sessions[0].messages.length, 3);
     assert.ok(bundle.traces.length > 0, 'disabling tracing must not hide previously recorded traces');
+
     for (const code of [
         'tracing-disabled',
         'missing-model-input',
@@ -1186,6 +1245,7 @@ for (const representation of ['data URI', 'inline data']) {
             ['Zh==', undefined],
             ['Zm9=', undefined],
         ];
+
         await f.memory.saveMessages({
             messages: [
                 message(
@@ -1205,6 +1265,7 @@ for (const representation of ['data URI', 'inline data']) {
         const bundle = await exportSessionDiagnostics(f.options);
         const assets = bundle.assets.filter((asset) => asset.messageId === 'base64-padding');
         assert.equal(assets.length, cases.length);
+
         for (const [index, [encoded, expected]] of cases.entries()) {
             assert.equal(assets[index].status, expected === undefined ? 'missing' : 'embedded', encoded);
             assert.equal(assets[index].data, expected, encoded);
@@ -1230,6 +1291,7 @@ test('missing inference payload notices belong to the recorded descendant or fal
         threadId: null,
     });
     const bundle = await exportSessionDiagnostics(f.options);
+
     for (const code of ['missing-model-input', 'missing-model-output', 'unavailable-tool-definitions']) {
         assert.deepEqual(
             bundle.completeness
@@ -1266,8 +1328,10 @@ test(
                 await rename(root, moved);
                 await mkdir(root);
             }
+
             return open(path, ...args);
         });
+
         syncBuiltinESMExports();
         t.after(() => {
             mocked.mock.restore();

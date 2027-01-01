@@ -14,6 +14,7 @@ test('runtime fetch guard blocks external destinations and unsafe redirect follo
     const fetch = guardFetch(
         async (input, init) => {
             calls.push({ input, init });
+
             return new Response(null, { status: 200 });
         },
         (message) => reports.push(message),

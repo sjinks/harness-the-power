@@ -6,6 +6,7 @@ const system = { role: 'system', content: 'Private instruction fixture' };
 const user = { role: 'user', content: 'Private user fixture' };
 const state = { role: 'user', content: '<state>Private state fixture</state>' };
 const tools = [{ name: 'read', parameters: { fixture: 'Private schema fixture' } }];
+
 function span(index, input, attributes = {}, scope = 'thread') {
     return {
         spanId: `span-${index}`,
@@ -25,6 +26,7 @@ test('compares consecutive recorded prefixes and individual prompt components, u
     const rows = promptCacheDiagnostics([
         { traceId: 'trace', spans: [third, second, first, { ...first, spanType: 'model_step' }] },
     ]);
+
     assert.equal(rows.length, 3);
     assert.equal(rows[0].cacheHitRatio, 0.8);
     assert.equal(rows[1].cacheHitRatio, 0);
@@ -62,6 +64,7 @@ test('missing usage and truncated or unavailable request previews are unknown, n
             ],
         },
     ]);
+
     assert.equal(rows[0].cacheHitRatio, 0.5);
     assert.equal(rows[1].cacheHitRatio, undefined);
     assert.equal(rows[1].commonPrefix, undefined);
@@ -82,6 +85,7 @@ test('tool names without recorded schemas cannot establish schema stability', ()
             ],
         },
     ]);
+
     assert.equal(rows[0].toolSchemasComplete, true);
     assert.equal(rows[1].toolSchemasComplete, false);
     assert.equal(rows[2].changes.tools, 'unknown');
@@ -97,6 +101,7 @@ test('same-second inferences retain millisecond order for Date and ISO-string ti
         { traceId: 'middle', spans: [middle] },
         { traceId: 'early', spans: [early] },
     ]);
+
     assert.deepEqual(
         rows.map((row) => row.spanId),
         ['span-0', 'span-1', 'span-2'],
@@ -127,6 +132,7 @@ test('serializer array markers do not count as common messages or partial-messag
             ],
         },
     ]);
+
     assert.deepEqual(rows[1].commonPrefix, { messages: 50, messageBytes: 1450 });
     assert.deepEqual(rows[2].commonPrefix, { messages: 50, messageBytes: 1450 });
     assert.equal(rows[1].changes.input, 'unchanged');
@@ -135,6 +141,7 @@ test('serializer array markers do not count as common messages or partial-messag
 
 test('unknown preview entries stop prefix evidence instead of bridging to later messages', () => {
     const known = { role: 'user', content: 'x' };
+
     for (const unknown of ['[…10 more items]', null, 0, {}, [], { role: 'user' }, { role: 'invalid', content: 'x' }]) {
         const rows = promptCacheDiagnostics([
             {
@@ -142,13 +149,16 @@ test('unknown preview entries stop prefix evidence instead of bridging to later 
                 spans: [span(0, [known, unknown, known]), span(1, [known, unknown, known])],
             },
         ]);
+
         assert.deepEqual(rows[1].commonPrefix, { messages: 1, messageBytes: 29 }, JSON.stringify(unknown));
     }
+
     const markerOnly = promptCacheDiagnostics([
         {
             traceId: 'trace',
             spans: [span(0, ['[…10 more items]']), span(1, ['[…10 more items]'])],
         },
     ]);
+
     assert.deepEqual(markerOnly[1].commonPrefix, { messages: 0, messageBytes: 0 });
 });

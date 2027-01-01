@@ -53,14 +53,17 @@ try {
             assert.equal(error.code, 1, 'a real Composer assertion failure must exit unsuccessfully');
             assert.match(error.stderr, /Intentional Composer assertion failure/);
             assert.match(error.stderr, /Profile cleaned before app.exit/);
+
             return true;
         },
     );
     console.log('Composer assertion failures exit with status 1 after profile cleanup');
 } finally {
     const profile = await readFile(capture, 'utf8').catch(() => undefined);
+
     if (profile) {
         await rm(profile, { recursive: true, force: true });
     }
+
     await rm(directory, { recursive: true, force: true });
 }

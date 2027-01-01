@@ -20,6 +20,7 @@ const APP_ORIGIN = `${APP_SCHEMA}://${APP_HOST}`;
 /** Vite dev server URL; when unset the packaged renderer is served from the `app://` scheme. */
 const DEV_RENDERER_URL = process.env.HTP_RENDERER_URL;
 const offscreen = process.env.HTP_OFFSCREEN === '1';
+
 function dirname(path: string): string {
     return path.slice(0, path.lastIndexOf(sep));
 }
@@ -62,10 +63,13 @@ const CONTENT_SECURITY_POLICY = [
 function workspaceArgument(argv: string[] = process.argv): string | undefined {
     const args = argv.slice(app.isPackaged ? 1 : 2);
     const candidate = args.find((arg) => !arg.startsWith('-') && (arg === '.' || isAbsolute(arg)));
+
     if (!candidate) {
         return undefined;
     }
+
     const path = resolve(app.getAppPath(), candidate);
+
     return existsSync(path) && statSync(path).isDirectory() ? path : undefined;
 }
 
@@ -91,7 +95,9 @@ function saveWindowState(window: BrowserWindow): void {
     if (window.isMinimized() && !window.isMaximized()) {
         return;
     }
+
     const state: WindowState = { bounds: window.getBounds(), maximized: window.isMaximized() };
+
     try {
         writeFileSync(windowStateFile(), JSON.stringify(state));
     } catch {
@@ -106,23 +112,29 @@ const browsers = new BrowserTabs();
 
 function lockUserData(): boolean {
     const override = process.env.HTP_USER_DATA_DIR;
+
     if (override) {
         app.setPath('userData', override);
     } else if (process.platform === 'linux') {
         const legacy = app.getPath('userData');
         const dataDir = join(app.getPath('appData'), 'harness-the-power');
+
         if (!existsSync(dataDir) && existsSync(legacy)) {
             // A previous version may still be using the SQLite database in the old profile.
             if (!app.requestSingleInstanceLock()) {
                 return false;
             }
+
             app.releaseSingleInstanceLock();
+
             if (!existsSync(dataDir)) {
                 renameSync(legacy, dataDir);
             }
         }
+
         app.setPath('userData', dataDir);
     }
+
     return app.requestSingleInstanceLock();
 }
 
@@ -163,9 +175,11 @@ function createWindow(rendererUrl: string): BrowserWindow {
             ...(offscreen ? { offscreen: true } : {}),
         },
     });
+
     if (state.maximized) {
         window.maximize();
     }
+
     // With `HTP_OFFSCREEN=1` the window never appears and the page renders offscreen instead. The end-to-end test runs
     // this way, so that it neither disturbs the desktop nor picks up input meant for another window.
     if (offscreen) {
@@ -173,6 +187,7 @@ function createWindow(rendererUrl: string): BrowserWindow {
     } else {
         window.once('ready-to-show', () => window.show());
     }
+
     window.on('close', () => saveWindowState(window));
     const owner = window.webContents.id;
     window.webContents.once('destroyed', () => {
@@ -187,6 +202,7 @@ function createWindow(rendererUrl: string): BrowserWindow {
     });
     window.webContents.setWindowOpenHandler(({ url }) => {
         openExternalUrl(url);
+
         return { action: 'deny' };
     });
     window.webContents.on('context-menu', (_event, params) => {
@@ -195,6 +211,7 @@ function createWindow(rendererUrl: string): BrowserWindow {
                 .writeText(text)
                 .catch((error: unknown) => console.error('[htp] Could not copy the link:', error));
         });
+
         if (items.length > 0) {
             Menu.buildFromTemplate(items).popup({ window, x: params.x, y: params.y });
         }
@@ -211,6 +228,7 @@ function createWindow(rendererUrl: string): BrowserWindow {
         console.error(`[htp] Renderer gone: ${details.reason} (${details.exitCode})`);
     });
     void window.loadURL(rendererUrl);
+
     return window;
 }
 
@@ -283,6 +301,7 @@ function buildMenu(): Menu {
             ],
         },
     ];
+
     // Electron builds the menu from the template; the rule cannot see that as construction.
     // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
     return Menu.buildFromTemplate(template);
@@ -300,9 +319,11 @@ function isTrusted(event: Electron.IpcMainInvokeEvent): boolean {
     // Two references to the same frame are not the same object, so frames are told apart by their routing ids.
     const frame = event.senderFrame;
     const main = mainWindow?.webContents.mainFrame;
+
     if (frame === null || !main) {
         return false;
     }
+
     return frame.processId === main.processId && frame.routingId === main.routingId;
 }
 
@@ -329,16 +350,20 @@ function registerIpc(
     const renderer = new URL(rendererUrl);
     ipcMain.handle('htp:copy-text', async (event, text: unknown): Promise<void> => {
         const source = URL.parse(event.senderFrame?.url ?? '');
+
         if (!isTrusted(event) || source?.protocol !== renderer.protocol || source.host !== renderer.host) {
             throw new Error('The clipboard is available only from the app window.');
         }
+
         if (typeof text !== 'string') {
             throw new TypeError('Expected text to copy.');
         }
+
         await clipboard.writeText(text);
     });
     ipcMain.handle('htp:save-transcript', async (event, filename: unknown, content: unknown): Promise<boolean> => {
         const source = URL.parse(event.senderFrame?.url ?? '');
+
         if (
             !isTrusted(event) ||
             source?.protocol !== renderer.protocol ||
@@ -347,35 +372,45 @@ function registerIpc(
         ) {
             throw new Error('Transcript export is available only from the app window.');
         }
+
         if (typeof filename !== 'string' || typeof content !== 'string') {
             throw new TypeError('Expected a filename and transcript text.');
         }
+
         let title = 'Export conversation';
         const lowerFilename = filename.toLowerCase();
+
         if (lowerFilename.endsWith('-debug.json')) {
             title = 'Export session diagnostics';
         } else if (lowerFilename.endsWith('.json')) {
             title = 'Export context';
         }
+
         let filters = [{ name: 'Markdown', extensions: ['md'] }];
+
         if (lowerFilename.endsWith('.jsonl')) {
             filters = [{ name: 'JSON Lines', extensions: ['jsonl'] }];
         } else if (lowerFilename.endsWith('.json')) {
             filters = [{ name: 'JSON', extensions: ['json'] }];
         }
+
         const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
             title,
             defaultPath: join(app.getPath('downloads'), basename(filename)),
             filters,
         });
+
         if (canceled || !filePath) {
             return false;
         }
+
         await writeFile(filePath, content, 'utf8');
+
         return true;
     });
     ipcMain.handle('htp:browser', (event, payload: unknown): unknown => {
         const source = URL.parse(event.senderFrame?.url ?? '');
+
         if (
             !isTrusted(event) ||
             !mainWindow ||
@@ -384,42 +419,51 @@ function registerIpc(
         ) {
             throw new Error('Browser controls are available only from the app window.');
         }
+
         return browsers.handle(event.sender, mainWindow, payload);
     });
     ipcMain.handle('htp:terminal', (event, payload: unknown): void => {
         const source = URL.parse(event.senderFrame?.url ?? '');
+
         if (!isTrusted(event) || source?.protocol !== renderer.protocol || source.host !== renderer.host) {
             throw new Error('The terminal is available only from the app window.');
         }
+
         terminals.handle(event.sender, payload);
     });
     ipcMain.handle('htp:pick-folder', async (event, title: unknown): Promise<unknown> => {
         if (!isTrusted(event) || !mainWindow) {
             return undefined;
         }
+
         const result = await dialog.showOpenDialog(mainWindow, {
             title: typeof title === 'string' && title.trim() !== '' ? title : 'Open folder',
             properties: ['openDirectory'],
         });
+
         return result.canceled ? undefined : result.filePaths[0];
     });
     ipcMain.handle('htp:open-external', (event, url: unknown): unknown => {
         if (isTrusted(event) && typeof url === 'string') {
             openExternalUrl(url);
         }
+
         return undefined;
     });
     ipcMain.handle('htp:show-item', (event, path: unknown): unknown => {
         if (isTrusted(event) && typeof path === 'string' && path.startsWith('/')) {
             shell.showItemInFolder(path);
         }
+
         return undefined;
     });
     ipcMain.handle('htp:chatgpt', async (event, action: unknown, id: unknown) => {
         if (!isTrusted(event)) {
             throw new Error('ChatGPT account settings are available only from the main window.');
         }
+
         const accountId = typeof id === 'string' ? id : undefined;
+
         switch (action) {
             case 'sign-in':
                 await chatGpt.signIn(accountId);
@@ -428,6 +472,7 @@ function registerIpc(
                 if (!accountId) {
                     throw new Error('Choose a ChatGPT account.');
                 }
+
                 await chatGpt.select(accountId);
                 break;
             case 'sign-out':
@@ -441,31 +486,38 @@ function registerIpc(
             default:
                 throw new Error('Unknown ChatGPT account action.');
         }
+
         return chatGpt.status();
     });
     ipcMain.handle('htp:mergery', (event, request: unknown) => {
         if (!isTrusted(event)) {
             throw new Error('Mergery is available only from the main window.');
         }
+
         return mergery.handle(request);
     });
     ipcMain.handle('htp:provider-keys', (event, request: unknown) => {
         if (!isTrusted(event)) {
             throw new Error('Provider API keys are available only from the main window.');
         }
+
         const action = request as { type?: unknown; provider?: unknown; key?: unknown } | null | undefined;
+
         if (action?.type === 'status') {
             return providerKeys.status();
         }
+
         if (action?.type === 'update') {
             return providerKeys.update(action.provider, action.key);
         }
+
         throw new Error('Unknown provider API key action.');
     });
     ipcMain.handle('htp:window-action', (event, action: unknown): unknown => {
         if (!isTrusted(event) || !mainWindow || mainWindow.isDestroyed()) {
             return undefined;
         }
+
         if (action === 'close') {
             mainWindow.close();
         } else if (action === 'minimize') {
@@ -477,6 +529,7 @@ function registerIpc(
                 mainWindow.maximize();
             }
         }
+
         return undefined;
     });
 }
@@ -498,9 +551,11 @@ async function startApp(): Promise<void> {
         const url = new URL(request.url);
         const relative = decodeURIComponent(url.pathname) === '/' ? '/index.html' : decodeURIComponent(url.pathname);
         const file = resolve(uiDir, `.${relative}`);
+
         if (!file.startsWith(`${uiDir}${sep}`) || !existsSync(file)) {
             return new Response('Not found', { status: 404 });
         }
+
         return new Response(readFileSync(file), {
             headers: {
                 'Content-Type': MIME_TYPES[extname(file)] ?? 'application/octet-stream',
@@ -534,6 +589,7 @@ async function startApp(): Promise<void> {
             if (modelsChanged) {
                 runtimeHost?.chatGptChanged();
             }
+
             sendToRenderer('htp:chatgpt-changed', undefined);
         },
     );
@@ -566,6 +622,7 @@ async function startApp(): Promise<void> {
 
     hardenSession();
     runtimeHost = runtime;
+
     if (DEV_RENDERER_URL) {
         // Development: the runtime is rebuilt in the background, so its new code runs as soon as it is on disk.
         let timer: NodeJS.Timeout | undefined;
@@ -573,8 +630,10 @@ async function startApp(): Promise<void> {
             clearTimeout(timer);
             timer = setTimeout(() => runtime.restart('The runtime was rebuilt'), 500);
         });
+
         app.once('before-quit', () => rebuilt.close());
     }
+
     mainWindow = createWindow(rendererUrl);
     registerIpc(chatGpt, providerKeys, mergery, rendererUrl);
     app.once('before-quit', () => mergery.close());
@@ -607,13 +666,16 @@ void launch().catch((error: unknown) => {
 // Launching the app again with a folder opens that folder in the running window.
 app.on('second-instance', (_event, argv) => {
     const path = workspaceArgument(argv);
+
     if (path) {
         sendToRenderer('htp:open-path', path);
     }
+
     for (const window of BrowserWindow.getAllWindows()) {
         if (window.isMinimized()) {
             window.restore();
         }
+
         window.focus();
     }
 });
@@ -625,7 +687,9 @@ app.on('will-quit', (event) => {
     if (!runtimeHost || runtimeStopped) {
         return;
     }
+
     event.preventDefault();
+
     if (!stoppingRuntime) {
         stoppingRuntime = true;
         void runtimeHost.stop().finally(() => {

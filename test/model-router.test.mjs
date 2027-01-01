@@ -37,6 +37,7 @@ async function fixture(context) {
     await mkdir(agentsDir, { recursive: true });
     await mkdir(copilotDir, { recursive: true });
     context.after(() => rm(home, { recursive: true, force: true }));
+
     return { home, copilotHome, agentsDir, copilotDir };
 }
 
@@ -90,9 +91,11 @@ test('invalid files are excluded and diagnosed individually, while valid unavail
         ['empty-routes', 'version: 1\ndisplay-name: Empty\nroutes: []', /routes:/],
         ['too-many', `version: 1\ndisplay-name: Big\nroutes:\n${excessiveRoutes}`, /routes:/],
     ];
+
     for (const [name, contents] of malformed) {
         await writeFile(join(sources.agentsDir, `${name}.model-router.yaml`), contents);
     }
+
     await writeFile(
         join(sources.copilotDir, 'offline.model-router.yaml'),
         'version: 1\ndisplay-name: Offline\nroutes:\n  - name: local\n    model: ollama/missing:5b\n',
@@ -102,6 +105,7 @@ test('invalid files are excluded and diagnosed individually, while valid unavail
         discovered.routers.map((router) => router.id),
         ['router:offline'],
     );
+
     for (const [name, , expected] of malformed) {
         const path = join(sources.agentsDir, `${name}.model-router.yaml`);
         assert.ok(discovered.files.includes(path), 'invalid files participate in refresh fingerprints');
@@ -121,6 +125,7 @@ test('discovery accepts exactly ten routes and empty optional text in a single-r
         { length: 10 },
         (_, i) => `  - name: route-${i}\n    model: openai/gpt-5.1\n    when: Example ${i}`,
     ).join('\n');
+
     await writeFile(
         join(sources.agentsDir, 'ten.model-router.yaml'),
         `version: 1\ndisplay-name: Ten\nroutes:\n${tenRoutes}`,
@@ -215,6 +220,7 @@ test('one eligible route needs no classifier, resolves its concrete model, and d
         message: 'A task',
         classifier: () => assert.fail('Unexpected classifier'),
     });
+
     assert.equal(result.routeName, 'quick');
     assert.equal(result.modelId, 'openai/gpt-4o');
     assert.equal(result.effort, undefined);
@@ -238,6 +244,7 @@ test('no-match selects the first eligible route, and a user route named like the
             message: 'Task',
             classifier: classifier(async ({ criteria }) => {
                 assert.deepEqual(Object.keys(criteria), ['implementation', '__no_match__', '__no_match___']);
+
                 return { answer: { type: 'choice', choice } };
             }),
         });
@@ -286,12 +293,14 @@ test('selection sends the current bounded message and criteria, excludes executi
             });
             assert.match(request.instructions, /Prefer quick for simple tasks/);
             assert.doesNotMatch(request.instructions, /Run tests|Be brief/);
+
             return {
                 answer: { type: 'choice', choice: 'implementation' },
                 usage: { inputTokens: 42, outputTokens: 3, totalTokens: 45 },
             };
         }),
     });
+
     assert.equal(result.routeName, 'implementation');
     assert.equal(result.modelId, 'openai/gpt-5.2');
     assert.equal(result.effort, 'high');
@@ -325,6 +334,7 @@ for (const [description, decide, reason] of [
             classifier: classifier(decide),
             timeoutMs: 50,
         });
+
         assert.equal(result.routeName, 'implementation');
         assert.equal(result.modelId, 'openai/gpt-5.2');
         assert.equal(result.fallbackReason, reason);
@@ -345,9 +355,11 @@ test('cancellation rejects a classification in progress rather than resolving a 
         signal: controller.signal,
         classifier: classifier(async () => {
             started();
+
             return new Promise(() => {});
         }),
     });
+
     await ready;
     controller.abort(reason);
     await assert.rejects(pending, (error) => error === reason);
@@ -387,6 +399,7 @@ test('decision factory validates each supported provider and required credential
     context.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected provider request'));
     assert.equal(createRouterClassifier(undefined), undefined);
     assert.throws(() => createRouterClassifier('chatgpt/gpt-6-luna'), /supported model router decision model/);
+
     for (const [id, provider] of [
         ['typesafe-ai/jev-latest', 'typesafe-ai'],
         ['openai/gpt-6-luna', 'openai'],
@@ -470,6 +483,7 @@ for (const { provider, model, endpoint, header, envKeys, response } of [
         // Mock only HTTP; the installed provider adapter and Mastra validation run unchanged.
         context.mock.method(globalThis, 'fetch', async (url, init) => {
             requests.push({ url: String(url), headers: new Headers(init.headers), body: JSON.parse(init.body) });
+
             return failed
                 ? Response.json(
                       { error: { type: 'authentication_error', message: 'Invalid fixture key' } },
@@ -496,16 +510,19 @@ for (const { provider, model, endpoint, header, envKeys, response } of [
             assert.equal(result.fallbackReason, undefined);
             assert.equal(result.classification.usage.totalTokens, 23);
         };
+
         // Distinct environment values prove saved credentials take precedence.
         for (const key of envKeys) process.env[key] = 'fixture-env-shadowed';
         assertSelection(
             await resolve((requested) => {
                 assert.equal(requested, provider);
+
                 return requested === provider ? 'fixture-saved-key' : undefined;
             }),
         );
         assertRequest('fixture-saved-key');
         for (const key of envKeys) delete process.env[key];
+
         // Exercise each documented alias independently, including Google's fallback variable.
         for (const key of envKeys) {
             process.env[key] = `fixture-${key}`;
@@ -513,6 +530,7 @@ for (const { provider, model, endpoint, header, envKeys, response } of [
             assertRequest(`fixture-${key}`);
             delete process.env[key];
         }
+
         const savedKey = (requested) => (requested === provider ? 'fixture-saved-key' : undefined);
         choice = 'unknown';
         const invalid = await resolve(savedKey);
@@ -537,6 +555,7 @@ test('native Mastra classifier uses OpenAI Decisions with saved credentials, val
             { value: '__no_match__', probability: 0.05 },
         ],
     };
+
     // Only the external HTTP boundary is mocked: the OpenAI decision model and Mastra validation run unchanged.
     context.mock.method(globalThis, 'fetch', async (url, init) => {
         requests.push({
@@ -544,6 +563,7 @@ test('native Mastra classifier uses OpenAI Decisions with saved credentials, val
             authorization: new Headers(init.headers).get('authorization'),
             body: JSON.parse(init.body),
         });
+
         return Response.json({ model: 'gpt-6-luna', answers: [answer], usage: { input_tokens: 20, output_tokens: 3 } });
     });
     const resolve = () =>
