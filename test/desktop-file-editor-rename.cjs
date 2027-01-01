@@ -155,7 +155,13 @@ async function run() {
             check(active().getValue() === f.initial, 'folder rename lost undo history');
             active().trigger('fixture', 'redo', null);
             check(active().getValue() === before.content, 'folder rename lost redo history');
-            await rename('/project/pkg/lib/a.txt', 'file', 'renamed.md');
+            // Workspace LSP diagnostics must not disable Monaco's language-wide validation.
+            const defaults = f.monaco.typescript.typescriptDefaults;
+            const options = JSON.stringify(defaults.getDiagnosticsOptions());
+            await rename('/project/pkg/lib/a.txt', 'file', 'renamed.ts');
+            await wait(() => active().getModel().getLanguageId() === 'typescript');
+            check(JSON.stringify(defaults.getDiagnosticsOptions()) === options, 'workspace editor changed global TypeScript diagnostics');
+            await rename('/project/pkg/lib/renamed.ts', 'file', 'renamed.md');
             await wait(() => active().getModel().getLanguageId() === 'markdown');
             check(active().getValue() === before.content, 'file rename lost text');
             await wait(() => f.queries.some((query) => query.path === 'pkg/lib/renamed.md'));
