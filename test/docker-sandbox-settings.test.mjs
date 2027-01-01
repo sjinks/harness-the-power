@@ -317,7 +317,23 @@ test('scratch grants follow the selected sandbox without using the host temp dir
     );
     assert.equal(await readFile(approvedFile, 'utf8'), 'approved host marker');
 
+    const previousLocal = await resolveTools(localChat.id);
+    assert.match(await previousLocal.tools.view.execute({ path: scratch }, previousLocal.context), /host-only marker/u);
+    assert.equal(
+        (await previousLocal.context.workspace.resolveSandbox({ requestContext: previousLocal.context.requestContext }))
+            .provider,
+        'local',
+    );
+
     await workspaces.setChatSandbox(workspace, localChat.id, profile.id);
+    await assert.rejects(
+        previousLocal.tools.view.execute({ path: scratch }, previousLocal.context),
+        /retired or changed/u,
+    );
+    await assert.rejects(
+        previousLocal.context.workspace.resolveSandbox({ requestContext: previousLocal.context.requestContext }),
+        /retired or changed/u,
+    );
     await assert.rejects(execute(localChat.id, 'view', { path: scratch }), { name: 'PermissionError' });
     await workspaces.setChatSandbox(workspace, defaultChat.id, null);
     assert.match(await execute(defaultChat.id, 'view', { path: scratch }), /host-only marker/u);
@@ -332,6 +348,7 @@ test('scratch grants follow the selected sandbox without using the host temp dir
     assert.equal(await localLsp.resolveRoot(scratchSource, ['project-marker.json']), scratchProject);
     assert.equal(await localLsp.readFileContent(scratchSource), 'scratch source marker');
     const inheritedLocal = await workspaces.createSession({ workspacePath, modelId: 'mock/scripted' });
+    const siblingLocal = await workspaces.createSession({ workspacePath, modelId: 'mock/scripted' });
     assert.match(await execute(inheritedLocal.id, 'view', { path: scratch }), /host-only marker/u);
 
     const selectedSandbox = async (threadId) => {
@@ -341,7 +358,36 @@ test('scratch grants follow the selected sandbox without using the host temp dir
     };
 
     assert.equal(await selectedSandbox(inheritedLocal.id), 'local');
+    const previousInherited = await resolveTools(inheritedLocal.id);
+    assert.match(
+        await previousInherited.tools.view.execute({ path: scratch }, previousInherited.context),
+        /host-only marker/u,
+    );
+    assert.equal(
+        (
+            await previousInherited.context.workspace.resolveSandbox({
+                requestContext: previousInherited.context.requestContext,
+            })
+        ).provider,
+        'local',
+    );
+
     await workspaces.setChatSandbox(workspace, inheritedLocal.id, profile.id);
+    await assert.rejects(
+        previousInherited.tools.view.execute({ path: scratch }, previousInherited.context),
+        /retired or changed/u,
+    );
+    await assert.rejects(
+        previousInherited.context.workspace.resolveSandbox({
+            requestContext: previousInherited.context.requestContext,
+        }),
+        /retired or changed/u,
+    );
+    await assert.rejects(
+        previousInherited.tools.execute_command.execute({ command: 'echo stale-context' }, previousInherited.context),
+        /retired or changed/u,
+    );
+    assert.match(await execute(siblingLocal.id, 'view', { path: scratch }), /host-only marker/u);
     assert.equal(await selectedSandbox(inheritedLocal.id), 'docker');
     await assert.rejects(execute(inheritedLocal.id, 'view', { path: scratch }), { name: 'PermissionError' });
     await workspaces.setChatSandbox(workspace, inheritedLocal.id, null);

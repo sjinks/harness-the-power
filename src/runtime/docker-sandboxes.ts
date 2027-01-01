@@ -5,8 +5,7 @@ import { z } from 'zod';
 import { SCRATCH_ROOT } from './docker-scratch/helper.js';
 import { DOCKER_WORKSPACE_DIRECTORY, type DockerSandboxProfile } from '../shared/docker-sandboxes.js';
 
-export const CHAT_SANDBOX_SETTING = 'htpSandboxProfileId';
-export const chatSandboxSelection = z.uuid().nullable();
+export { CHAT_SANDBOX_SETTING, chatSandboxSelection } from './sandbox-backends/selection.js';
 
 const text = z.string().refine((value) => !value.includes('\0'), 'NUL characters are unsupported');
 const hostPath = text.refine(isAbsolute, 'Use an absolute host path');
@@ -20,32 +19,39 @@ const containerPath = text
             !value.startsWith(`${DOCKER_WORKSPACE_DIRECTORY}/`),
         'The container root and /workspace are reserved',
     );
-const profile = z.object({
-    id: z.uuid(),
-    name: z.string().trim().min(1),
-    image: z.string().trim().regex(/^\S+$/u, 'Enter a Docker image name without spaces').pipe(text),
-    mounts: z.array(z.object({ source: hostPath, target: containerPath, readOnly: z.boolean() })),
-    env: z.record(
-        z.string().regex(/^[a-zA-Z_]\w*$/u, 'Invalid environment variable name'),
-        text.refine((value) => !/[\r\n]/u.test(value), 'Use single-line environment variable values'),
-    ),
-    memoryMiB: z
-        .number()
-        .int()
-        .min(6)
-        .max(Math.floor(Number.MAX_SAFE_INTEGER / 1024 ** 2))
-        .optional(),
-    cpus: z
-        .number()
-        .min(0.01)
-        .max(Math.floor(Number.MAX_SAFE_INTEGER / 100_000))
-        .optional(),
-    pidsLimit: z.number().int().positive().optional(),
-});
+
+export const dockerSandboxProfileSchema = z
+    .object({
+        id: z.uuid(),
+        name: z.string().trim().min(1),
+        image: z.string().trim().regex(/^\S+$/u, 'Enter a Docker image name without spaces').pipe(text),
+        mounts: z.array(z.object({ source: hostPath, target: containerPath, readOnly: z.boolean() })),
+        env: z.record(
+            z.string().regex(/^[a-zA-Z_]\w*$/u, 'Invalid environment variable name'),
+            text.refine((value) => !/[\r\n]/u.test(value), 'Use single-line environment variable values'),
+        ),
+        memoryMiB: z
+            .number()
+            .int()
+            .min(6)
+            .max(Math.floor(Number.MAX_SAFE_INTEGER / 1024 ** 2))
+            .optional(),
+        cpus: z
+            .number()
+            .min(0.01)
+            .max(Math.floor(Number.MAX_SAFE_INTEGER / 100_000))
+            .optional(),
+        pidsLimit: z.number().int().positive().optional(),
+    })
+    .superRefine(({ mounts }, context) => {
+        if (new Set(mounts.map(({ target }) => target)).size !== mounts.length) {
+            context.addIssue({ code: 'custom', message: 'Mount targets must be unique within a profile' });
+        }
+    });
 
 export const dockerSandboxSettingsSchema = z
     .object({
-        profiles: z.array(profile),
+        profiles: z.array(dockerSandboxProfileSchema),
         assignments: z.array(z.object({ workspacePath: hostPath, profileId: z.uuid() })),
     })
     .superRefine(({ profiles, assignments }, context) => {
@@ -53,12 +59,6 @@ export const dockerSandboxSettingsSchema = z
 
         if (ids.size !== profiles.length) {
             context.addIssue({ code: 'custom', message: 'Profile IDs must be unique' });
-        }
-
-        for (const { mounts } of profiles) {
-            if (new Set(mounts.map(({ target }) => target)).size !== mounts.length) {
-                context.addIssue({ code: 'custom', message: 'Mount targets must be unique within a profile' });
-            }
         }
 
         if (new Set(assignments.map(({ workspacePath }) => workspacePath)).size !== assignments.length) {

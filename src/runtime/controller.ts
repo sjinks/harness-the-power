@@ -11,10 +11,12 @@ import { RequestContext } from '@mastra/core/request-context';
 import { mergeWorkspaceSkills, resolveAgentSkills } from '@mastra/core/skills';
 import { createCodingAgent } from '@mastra/core/coding-agent';
 import {
+    type WorkspaceFilesystem as AgentWorkspaceFilesystem,
     type CustomLSPServer,
-    LocalSandbox,
+    PermissionError,
     Workspace,
     type WorkspaceConfig,
+    callLifecycle,
     createWorkspaceTools,
 } from '@mastra/core/workspace';
 import { z } from 'zod';
@@ -76,7 +78,6 @@ import {
     reasoningProviderOptions,
     subagentReasoningEffort,
 } from './reasoning.js';
-import { sandboxEnvironment } from './sandbox-env.js';
 import { SkillsGuidanceProcessor } from './skills-guidance.js';
 import { ReadReuseProcessor } from './read-reuse.js';
 import { TaskCompletionProcessor } from './task-completion.js';
@@ -85,9 +86,10 @@ import { disabledRequestTools } from './request-tools.js';
 import { SUBAGENT_USAGE, addModelUsage, subagentUsage } from './token-usage.js';
 import { firstNonEmpty } from './util.js';
 import { WorkspaceFilesystem } from './workspace-filesystem.js';
-import { CHAT_SANDBOX_SETTING, createDockerSandbox } from './docker-sandboxes.js';
-import { DockerScratchFilesystem } from './docker-scratch/filesystem.js';
-import { DOCKER_WORKSPACE_DIRECTORY, type DockerSandboxProfile } from '../shared/docker-sandboxes.js';
+import { createBuiltinSandboxBackends } from './sandbox-backends/builtins.js';
+import { type SandboxBackendRegistry, type SandboxBinding } from './sandbox-backends/registry.js';
+import type { SandboxProfileSelection } from './sandbox-backends/selection.js';
+import { WorkspaceSandboxBindings } from './sandbox-backends/workspace-bindings.js';
 import {
     CODE_MODE_TOOLS,
     EXPLORER_SUBAGENT_ID,
@@ -116,7 +118,7 @@ class HookWorkspace extends Workspace {
     public constructor(
         config: WorkspaceConfig,
         private readonly sharedLsp?: Workspace,
-        private readonly agentFilesystem?: WorkspaceFilesystem,
+        private readonly agentFilesystem?: AgentWorkspaceFilesystem,
     ) {
         super(config);
     }
@@ -135,6 +137,17 @@ class HookWorkspace extends Workspace {
         return this.sharedLsp?.lsp ?? super.lsp;
     }
 
+    public override async destroy(): Promise<void> {
+        try {
+            await super.destroy();
+        } finally {
+            // When LSP uses a separate static host filesystem, the SDK only destroys that filesystem.
+            if (this.agentFilesystem) {
+                await callLifecycle(this.agentFilesystem, 'destroy');
+            }
+        }
+    }
+
     public override getToolsConfig() {
         const config = super.getToolsConfig();
 
@@ -150,6 +163,33 @@ class HookWorkspace extends Workspace {
         } finally {
             this.plain = false;
         }
+    }
+}
+
+/** Bypass the SDK's per-request provider caches so every tool call checks the owner's current generation. */
+class ChatHookWorkspace extends HookWorkspace {
+    public constructor(
+        config: WorkspaceConfig,
+        sharedLsp: Workspace,
+        private readonly resolveBinding: (requestContext: RequestContext) => Promise<SandboxBinding>,
+    ) {
+        super(
+            {
+                ...config,
+                filesystem: async ({ requestContext }) => (await resolveBinding(requestContext)).filesystem,
+                sandbox: async ({ requestContext }) => (await resolveBinding(requestContext)).sandbox,
+                instructions: { dynamicSandbox: 'resolve' },
+            },
+            sharedLsp,
+        );
+    }
+
+    public override async resolveFilesystem({ requestContext }: Parameters<Workspace['resolveFilesystem']>[0]) {
+        return (await this.resolveBinding(requestContext)).filesystem;
+    }
+
+    public override async resolveSandbox({ requestContext }: Parameters<Workspace['resolveSandbox']>[0]) {
+        return (await this.resolveBinding(requestContext)).sandbox;
     }
 }
 
@@ -182,8 +222,9 @@ export interface ControllerInputs {
     workspaceName: string;
     /** Only this workspace's trusted project defaults and the global application environment. */
     environment?: NodeJS.ProcessEnv;
-    dockerSandbox?: DockerSandboxProfile;
-    sandboxProfiles?: readonly DockerSandboxProfile[];
+    sandboxBackends?: SandboxBackendRegistry;
+    defaultSandboxProfile?: SandboxProfileSelection;
+    sandboxProfiles?: readonly SandboxProfileSelection[];
     gitCoAuthor: () => string;
     systemPrompt: () => string | null;
     systemPromptSettings?: () => Pick<
@@ -192,7 +233,7 @@ export interface ControllerInputs {
     >;
     executionSettings?: () => ExecutionSettings;
     externalFolders: (includeTemporaryDirectory?: boolean) => readonly ExternalFolderGrant[];
-    dockerScratchAccess?: () => boolean;
+    temporaryAccessEnabled?: () => boolean;
     customizations: CustomizationSnapshot;
     mcpTools: ToolsInput;
     mcpSkillServers?: () => McpSkillServer[];
@@ -486,7 +527,7 @@ const diagnosticsOutputSchema = z.object({
     error: z.string().optional(),
 });
 
-function createLspDiagnosticsTool(workspacePath: string) {
+function createLspDiagnosticsTool() {
     return createTool({
         id: TOOL.lspDiagnostics,
         description:
@@ -516,13 +557,14 @@ function createLspDiagnosticsTool(workspacePath: string) {
                         throw new Error('No filesystem is configured for this workspace.');
                     }
 
-                    if (filesystem instanceof WorkspaceFilesystem && filesystem.isContainerOnlyPath(path)) {
-                        throw new Error('Language servers are unavailable for container-only Docker scratch files.');
+                    const absolutePath = filesystem.resolveAbsolutePath?.(path);
+
+                    if (!absolutePath) {
+                        throw new PermissionError(path, 'resolve a mapped host path for language servers');
                     }
 
                     const content = await filesystem.readFile(path);
                     const text = typeof content === 'string' ? content : content.toString('utf8');
-                    const absolutePath = filesystem.resolveAbsolutePath?.(path) ?? resolve(workspacePath, path);
                     const diagnostics = await lsp.getDiagnosticsMulti(absolutePath, text);
                     files.push({
                         path,
@@ -586,12 +628,10 @@ function createPlanWriterTool(plans: { directory: string; base: string }) {
  */
 export function buildController(inputs: ControllerInputs): BuiltController {
     const { workspacePath, customizations } = inputs;
-    let sandboxFor:
-        | ((requestContext?: RequestContext) => Promise<LocalSandbox | ReturnType<typeof createDockerSandbox>>)
-        | undefined;
+    let sandboxFor: ((requestContext?: RequestContext) => Promise<SandboxBinding>) | undefined;
     const externalFileTools = workspacePath
         ? createExternalFileTools(workspacePath, async (requestContext) =>
-              inputs.externalFolders((await sandboxFor?.(requestContext))?.provider !== 'docker'),
+              inputs.externalFolders((await sandboxFor?.(requestContext))?.filePolicy.temporaryAccess === 'host-grant'),
           )
         : {};
     const mcpSkillTools = inputs.mcpSkillServers ? createMcpSkillTools(inputs.mcpSkillServers) : undefined;
@@ -656,7 +696,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         ...(inputs.extraTools ?? {}),
         ...inputs.agentMemory.tools(),
         [TOOL.taskCheckpoint]: progress.tool(),
-        ...(workspacePath ? { [TOOL.lspDiagnostics]: createLspDiagnosticsTool(workspacePath) } : {}),
+        ...(workspacePath ? { [TOOL.lspDiagnostics]: createLspDiagnosticsTool() } : {}),
         ...(inputs.plans ? { [TOOL.writePlan]: createPlanWriterTool(inputs.plans) } : {}),
     };
     const mcpToolNames = Object.keys(inputs.mcpTools);
@@ -750,21 +790,13 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     // from a Code Mode program does.
     let hookWorkspace: HookWorkspace | undefined;
     let chatWorkspace: HookWorkspace | undefined;
-    const chatSandboxes = new Map<string, LocalSandbox | ReturnType<typeof createDockerSandbox>>();
-    const dockerFilesystems = new WeakMap<ReturnType<typeof createDockerSandbox>, WorkspaceFilesystem>();
-    const releasedDockerSandboxes = new WeakSet<ReturnType<typeof createDockerSandbox>>();
+    let sandboxBindings: WorkspaceSandboxBindings | undefined;
     const releaseChatSandbox = async (threadId: string): Promise<void> => {
-        const sandbox = chatSandboxes.get(threadId);
-        chatSandboxes.delete(threadId);
-
-        if (sandbox?.provider === 'docker') {
-            releasedDockerSandboxes.add(sandbox);
-            dockerFilesystems.get(sandbox)?.revokeDockerScratch();
-        }
-
-        if (sandbox && sandbox.status !== 'pending') {
-            await sandbox._destroy().catch(() => inputs.log.warn('Could not remove chat sandbox', { threadId }));
-        }
+        await sandboxBindings
+            ?.releaseChat(threadId)
+            .catch((error: unknown) =>
+                inputs.log.warn('Could not remove chat sandbox', { threadId, error: String(error) }),
+            );
     };
     let plainTools: Promise<ToolsInput> | undefined;
     /** The workspace's tools without the hooks, and the diagnostics tool; read once. */
@@ -774,7 +806,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
 
             return {
                 ...(await toolWorkspace?.plainTools().catch(() => ({}))),
-                ...(workspacePath ? { [TOOL.lspDiagnostics]: createLspDiagnosticsTool(workspacePath) } : {}),
+                ...(workspacePath ? { [TOOL.lspDiagnostics]: createLspDiagnosticsTool() } : {}),
             };
         })();
 
@@ -791,15 +823,24 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         inputs.offerHandoff && createHandoffTool(modes, inputs.subagentModels ?? (async () => []), inputs.offerHandoff);
 
     if (workspacePath) {
-        const local = () =>
-            new LocalSandbox({
-                workingDirectory: workspacePath,
-                env: sandboxEnvironment(inputs.environment),
-                timeout: 600_000,
-            });
-        const defaultSandbox = inputs.dockerSandbox
-            ? createDockerSandbox(workspacePath, inputs.dockerSandbox, inputs.dockerScratchAccess?.())
-            : local();
+        const workspaceSandboxes = new WorkspaceSandboxBindings(
+            inputs.sandboxBackends ?? createBuiltinSandboxBackends(),
+            {
+                workspacePath,
+                localEnvironment: inputs.environment ?? process.env,
+                externalFolders: inputs.externalFolders,
+                temporaryAccessEnabled: inputs.temporaryAccessEnabled ?? (() => false),
+            },
+            inputs.defaultSandboxProfile,
+            inputs.sandboxProfiles,
+        );
+
+        sandboxBindings = workspaceSandboxes;
+        const defaultBinding = workspaceSandboxes.default;
+        const resolveBinding = (requestContext?: RequestContext) =>
+            workspaceSandboxes.resolve(controllerOf(requestContext), requestContext);
+
+        sandboxFor = resolveBinding;
         const workspaceConfig = {
             id: `ws:${inputs.controllerId}`,
             name: inputs.workspaceName,
@@ -813,42 +854,20 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             },
         };
 
-        const localFilesystem = new WorkspaceFilesystem(workspacePath, inputs.externalFolders);
-        const filesystemFor = (sandbox: LocalSandbox | ReturnType<typeof createDockerSandbox>) => {
-            if (sandbox.provider !== 'docker') {
-                return localFilesystem;
-            }
-
-            let filesystem = dockerFilesystems.get(sandbox);
-
-            if (!filesystem) {
-                filesystem = new WorkspaceFilesystem(
-                    workspacePath,
-                    () => inputs.externalFolders(false),
-                    DOCKER_WORKSPACE_DIRECTORY,
-                    new DockerScratchFilesystem(
-                        sandbox,
-                        sandbox.scratchProvisioned,
-                        () => !releasedDockerSandboxes.has(sandbox) && inputs.dockerScratchAccess?.() === true,
-                    ),
-                );
-                dockerFilesystems.set(sandbox, filesystem);
-            }
-
-            return filesystem;
-        };
-
         // Skills belong to the host project, not a chat's selected command sandbox.
         const skillSource = new WorkspaceFilesystem(workspacePath, () => inputs.externalFolders(false));
-        const agentFilesystem = filesystemFor(defaultSandbox);
-        const lspHostFilesystem = inputs.lsp && defaultSandbox.provider === 'docker' ? skillSource : undefined;
+        const agentFilesystem = defaultBinding.filesystem;
+        const lspEnabled = inputs.lsp && defaultBinding.filePolicy.hostLsp !== 'unavailable';
+        const lspHostFilesystem =
+            lspEnabled && defaultBinding.filePolicy.hostLsp === 'project-only' ? skillSource : undefined;
+
         hookWorkspace = new HookWorkspace(
             {
                 ...workspaceConfig,
                 skillSource,
                 filesystem: lspHostFilesystem ?? agentFilesystem,
-                sandbox: defaultSandbox,
-                ...(inputs.lsp
+                sandbox: defaultBinding.sandbox,
+                ...(lspEnabled && inputs.lsp
                     ? {
                           lsp: {
                               root: inputs.lsp.root,
@@ -867,55 +886,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         );
 
         if (inputs.sandboxProfiles) {
-            const profiles = inputs.sandboxProfiles;
-            const resolveSandbox = async (requestContext?: RequestContext) => {
-                const source = controllerOf(requestContext);
-                const threadId = source?.sandboxThreadId ?? source?.threadId;
-
-                if (!threadId || !source?.getThreadSetting) {
-                    return defaultSandbox;
-                }
-
-                const selection = await source.getThreadSetting(CHAT_SANDBOX_SETTING);
-
-                if (selection === undefined || selection === 'workspace') {
-                    return defaultSandbox;
-                }
-
-                const existing = chatSandboxes.get(threadId);
-
-                if (existing) {
-                    return existing;
-                }
-
-                const profile = profiles.find(({ id }) => id === selection);
-
-                if (selection !== null && !profile) {
-                    throw new Error('This chat’s Docker profile is unavailable. Choose an available sandbox.');
-                }
-
-                const sandbox = profile
-                    ? createDockerSandbox(workspacePath, profile, inputs.dockerScratchAccess?.())
-                    : local();
-
-                chatSandboxes.set(threadId, sandbox);
-
-                return sandbox;
-            };
-
-            sandboxFor = resolveSandbox;
-            chatWorkspace = new HookWorkspace(
-                {
-                    ...workspaceConfig,
-                    skillSource,
-                    filesystem: async ({ requestContext }) => filesystemFor(await resolveSandbox(requestContext)),
-                    sandbox: ({ requestContext }) => resolveSandbox(requestContext),
-                    instructions: { dynamicSandbox: 'resolve' },
-                },
-                hookWorkspace,
-            );
-        } else {
-            sandboxFor = async () => defaultSandbox;
+            chatWorkspace = new ChatHookWorkspace({ ...workspaceConfig, skillSource }, hookWorkspace, resolveBinding);
         }
     }
 
@@ -1300,17 +1271,8 @@ export function buildController(inputs: ControllerInputs): BuiltController {
             }
 
             const activeSandbox = await sandboxFor?.(requestContext);
-            const docker = activeSandbox?.provider === 'docker';
-            const folders = inputs.externalFolders(!docker);
-
-            if (docker) {
-                guidance.push(
-                    '- Docker /tmp remains command-only. Use /workspace for project files, or the dedicated container-owned /htp-scratch for temporary files.',
-                    activeSandbox.scratchProvisioned && inputs.dockerScratchAccess?.()
-                        ? '- Docker scratch file tools are enabled for /htp-scratch (Linux Node 22+ required). It is shared with this sandbox’s commands; inspect TMPDIR before using it. LSP does not support container-only scratch files.'
-                        : '- Docker scratch file tools are disabled or unavailable; use sandbox commands or workspace-relative paths.',
-                );
-            }
+            const folders = inputs.externalFolders(activeSandbox?.filePolicy.temporaryAccess === 'host-grant');
+            guidance.push(...(activeSandbox?.instructions?.() ?? []));
 
             if (workspacePath && !requestContext?.get(FORKED_SUBAGENT)) {
                 guidance.push(EXTERNAL_FILE_GUIDANCE);
@@ -1551,18 +1513,25 @@ export function buildController(inputs: ControllerInputs): BuiltController {
     });
 
     bindings.controller = controller;
+    const ownedSandboxes = sandboxBindings;
     const built: BuiltController = {
         controller,
         agent,
         progress,
         workspace,
-        releaseChatSandbox: chatWorkspace && releaseChatSandbox,
-        disposeChatSandboxes: chatWorkspace
+        releaseChatSandbox: ownedSandboxes && releaseChatSandbox,
+        disposeChatSandboxes: ownedSandboxes
             ? async () => {
+                  ownedSandboxes.revoke();
+
                   try {
-                      await chatWorkspace.destroy();
+                      await chatWorkspace?.destroy();
                   } finally {
-                      await Promise.all([...chatSandboxes.keys()].map(releaseChatSandbox));
+                      await ownedSandboxes
+                          .disposeOverrides()
+                          .catch((error: unknown) =>
+                              inputs.log.warn('Could not dispose all chat sandboxes', { error: String(error) }),
+                          );
                   }
               }
             : undefined,
