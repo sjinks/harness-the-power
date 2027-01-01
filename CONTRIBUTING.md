@@ -51,7 +51,8 @@ Tests use isolated temporary profiles/workspaces, local fixtures and the scripte
 configuration or paid model calls. Do not add provider credentials, production data or a dependency on a developer's
 running local services. Test helpers configure mock runtimes explicitly; avoid globally forcing model settings that
 would change tests for unavailable/real-provider behavior. The subprocess runtime helper enables the fixture catalog
-and installs a fetch guard before starting the runtime. It permits loopback fixture servers and data URLs, and fails
+and installs a fetch guard before starting the runtime. The test scripts preload the SDK offline setting before
+any imports, including when a developer has enabled Mastra development discovery. It permits loopback fixture servers and data URLs, and fails
 the test on unexpected external fetch attempts even if the provider catches the error. The test catalog does not
 register live Vireonix/ChatGPT discovery, Mastra default gateways, or fetch models.dev context limits; non-mock inference tests use local
 provider endpoints. Tests of gateway-specific behavior supply their own HTTP mocks.

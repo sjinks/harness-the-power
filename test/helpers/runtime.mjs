@@ -1,15 +1,15 @@
 // Starts the built agent runtime as a child process, with the scripted model and an isolated data directory.
+import './offline-sdk.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import { EXTERNAL_FETCH_MARKER } from './guarded-fetch.mjs';
 import { MastraClient } from '@mastra/client-js';
 
 const TOKEN = 'test-token';
-const fetchGuard = fileURLToPath(new URL('./runtime-fetch-guard.mjs', import.meta.url));
+const fetchGuard = new URL('./runtime-fetch-guard.mjs', import.meta.url).href;
 /** The scripted model reads the directive and leaves the rest of the text alone. */
 export const MOCK_MODEL = 'mock/scripted';
 

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { delay, observe, startRuntime } from './helpers/runtime.mjs';
 
 const routerId = 'router:fixture';
@@ -93,7 +94,7 @@ globalThis.fetch = async (input, init) => {
                 GOOGLE_API_KEY: '',
                 GOOGLE_GENERATIVE_AI_API_KEY: '',
             },
-            nodeArgs: decisionMock ? ['--import', preload] : [],
+            nodeArgs: decisionMock ? ['--import', pathToFileURL(preload).href] : [],
         });
     let runtime = await start();
     context.after(async () => {
