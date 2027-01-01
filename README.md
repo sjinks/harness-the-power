@@ -120,8 +120,10 @@ for chats that inherit that workspace’s default.
 
 In a workspace chat, the **Chat sandbox** picker offers **Workspace default**, **Local (host)**, and saved Docker
 profiles. You can choose before the first message or change the choice when the chat is idle. The selection is
-saved per chat and applies to agent shell commands, including those run by subagents. Workspace file tools and the
-desktop terminal still use the host.
+saved per chat and applies to agent shell commands, including those run by subagents. Workspace file tools still use
+the host-mounted project (relative paths, `/workspace/...`, or absolute paths within the host project), and the
+desktop terminal still uses the host. Container-only paths such as `/tmp` are not supported by the file tools; use sandbox
+commands for those paths, or create scratch files under the mounted project.
 
 ### External folders
 
@@ -129,14 +131,16 @@ In **Settings → Workspace & data → External folders**, select a workspace an
 **Read-only** to let agents open, list, and search files there, or **Read/write** to also allow in-place edits.
 Grants apply to that workspace’s file tools, including its Telegram sessions. Removing a grant revokes the access it provides.
 
-**Allow access to the system temporary directory** grants every workspace read/write access to the host’s temp
-directory. While this option is active, a read-only or removed folder grant inside the temp directory still leaves
-that folder writable under the global grant. Turn off the option to rely on individual folder grants again.
+**Allow access to the system temporary directory** grants every workspace using local execution read/write access to
+the host’s temp directory. The implicit host temp grant does not apply to Docker chats. While this option is active
+for local execution, a read-only or removed folder grant inside the temp directory still leaves that folder writable
+under the global grant. Turn off the option to rely on individual folder grants again.
 
-For one-off access, give the agent the full path to an external file. In a workspace chat, `read_external_file`,
+For one-off access to a host file, give the agent its full host path. In a workspace chat, `read_external_file`,
 `write_external_file`, and `edit_external_file` ask for confirmation for each operation, including with **Allow All**
 enabled. Ask, Plan and Review offer the read tool. Writes and edits respect read-only folder grants unless the
-global temporary-directory grant covers the file.
+local-execution temporary-directory grant covers the file. In Docker chats, normal file tools cannot use `/tmp`
+for host paths outside the project, even with an explicit grant; use an external-file tool for an explicitly confirmed host operation.
 
 ### Agent memory
 

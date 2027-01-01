@@ -1,14 +1,16 @@
 import './helpers/offline-sdk.mjs';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { createWorkspaceTools } from '@mastra/core/workspace';
+import { DockerSandbox } from '@mastra/docker';
 import { startRuntime } from '../dist/runtime/runtime.js';
 import { SettingsStore } from '../dist/runtime/settings.js';
 import { WorkspaceManager } from '../dist/runtime/workspaces.js';
+import { guardFetch } from './helpers/guarded-fetch.mjs';
 
 const profileId = 'acc23837-bbc5-4101-82be-cb1788811498';
 
@@ -71,6 +73,194 @@ test('Invalid Docker profiles and dangling assignments leave saved workspace exe
         assert.deepEqual(settings.dockerSandboxFor(workspacePath), profile);
         assert.equal(await readFile(file, 'utf8'), saved);
     }
+});
+
+test('scratch grants follow the selected sandbox without using the host temp directory for Docker', async (t) => {
+    const { directory, workspacePath, assets, profile, configuration } = await fixture(t);
+    const scratch = join(directory, 'host-marker.txt');
+    // The container path is deliberately not a host path; Docker I/O is forbidden by the mocks below.
+
+    const containerTemp = '/tmp';
+    const containerFile = `${containerTemp}/container-marker.txt`;
+    const workspaceFile = join(workspacePath, 'src', 'marker.txt');
+    await writeFile(scratch, 'host-only marker');
+    await writeFile(workspaceFile, 'mounted workspace marker');
+    const approvedFile = join(assets, 'read-only.txt');
+    await writeFile(approvedFile, 'approved host marker');
+    const skill = join(workspacePath, '.agents', 'skills', 'scratch-fixture');
+    await mkdir(skill, { recursive: true });
+    await writeFile(
+        join(skill, 'SKILL.md'),
+        '---\nname: scratch-fixture\ndescription: Scratch fixture\n---\nWorkspace skill marker.',
+    );
+    const externalSkill = join(assets, 'external-fixture');
+    await mkdir(externalSkill);
+    await writeFile(
+        join(externalSkill, 'SKILL.md'),
+        '---\nname: external-fixture\ndescription: External fixture\n---\nApproved external skill marker.',
+    );
+    await symlink(
+        externalSkill,
+        join(workspacePath, '.agents', 'skills', 'external-fixture'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+    );
+
+    const env = { HOME: directory, COPILOT_HOME: directory, HTP_MOCK_MODEL: '1' };
+    const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+    Object.assign(process.env, env);
+    const unexpectedFetch = [];
+    t.mock.method(
+        globalThis,
+        'fetch',
+        guardFetch(fetch, (message) => unexpectedFetch.push(message)),
+    );
+    t.mock.method(DockerSandbox.prototype, 'start', async () => assert.fail('Unexpected Docker start'));
+    t.mock.method(DockerSandbox.prototype, 'destroy', async () => assert.fail('Unexpected Docker destroy'));
+    t.mock.method(DockerSandbox.prototype, 'stop', async () => assert.fail('Unexpected Docker stop'));
+
+    let runtime;
+    t.after(async () => {
+        try {
+            await runtime?.shutdown();
+        } finally {
+            for (const [key, value] of Object.entries(previous)) {
+                if (value === undefined) {
+                    delete process.env[key];
+                } else {
+                    process.env[key] = value;
+                }
+            }
+        }
+
+        assert.deepEqual(unexpectedFetch, []);
+    });
+    runtime = await startRuntime({
+        token: 'docker-scratch-fixture',
+        testProviderCatalogEnabled: true,
+        rendererOrigin: 'http://localhost',
+        dataDir: directory,
+        appRoot: directory,
+    });
+    const { settings, workspaces } = runtime.services;
+    settings.update(
+        {
+            dockerSandboxes: configuration,
+            allowTemporaryDirectoryAccess: true,
+            externalFolderGrants: [{ workspacePath, path: assets, access: 'read' }],
+        },
+        await realpath(tmpdir()),
+    );
+    const workspace = await workspaces.open(workspacePath, { trusted: true });
+    const defaultChat = await workspaces.createSession({ workspacePath, modelId: 'mock/scripted' });
+    const localChat = await workspaces.createSession({
+        workspacePath,
+        modelId: 'mock/scripted',
+        sandboxProfileId: null,
+    });
+    const resolveTools = async (threadId) => {
+        const session = await WorkspaceManager.resume(workspace, threadId);
+        const requestContext = await session.machinery.buildRequestContext();
+        const tools = await createWorkspaceTools(session.getWorkspace(), { requestContext });
+
+        return { session, tools, context: { requestContext, workspace: session.getWorkspace() } };
+    };
+    const execute = async (threadId, tool, input) => {
+        const { tools, context } = await resolveTools(threadId);
+
+        return tools[tool].execute(input, context);
+    };
+
+    assert.match(await execute(localChat.id, 'view', { path: scratch }), /host-only marker/u);
+    await assert.rejects(execute(defaultChat.id, 'view', { path: scratch }), { name: 'PermissionError' });
+    await assert.rejects(execute(defaultChat.id, 'view', { path: containerFile }), /Docker \/tmp/u);
+    await assert.rejects(execute(defaultChat.id, 'write_file', { path: scratch, content: 'do not mutate' }), {
+        name: 'PermissionError',
+    });
+
+    for (const [tool, input] of [
+        ['edit_file', { path: containerFile, old_string: 'old', new_string: 'new' }],
+        ['file_info', { path: containerFile }],
+        ['find_files', { path: containerTemp }],
+        ['delete_path', { path: containerFile }],
+        ['mkdir', { path: `${containerTemp}/new-directory` }],
+    ]) {
+        await assert.rejects(execute(defaultChat.id, tool, input), /Docker \/tmp/u, tool);
+    }
+
+    const blockedSearch = await execute(defaultChat.id, 'search_content', { path: containerTemp, pattern: 'marker' });
+    assert.match(blockedSearch, /0 matches.*skipped/u);
+    assert.doesNotMatch(blockedSearch, /host-only marker/u);
+    await assert.rejects(
+        execute(defaultChat.id, 'view', { path: '/workspace/../host-marker.txt' }),
+        /contained in the Docker workspace/u,
+    );
+    assert.equal(await readFile(scratch, 'utf8'), 'host-only marker');
+    assert.match(await execute(defaultChat.id, 'view', { path: 'src/marker.txt' }), /mounted workspace marker/u);
+    assert.match(
+        await execute(defaultChat.id, 'view', { path: '/workspace/src/marker.txt' }),
+        /mounted workspace marker/u,
+    );
+    await execute(defaultChat.id, 'write_file', { path: '/workspace/src/marker.txt', content: 'updated workspace' });
+    assert.equal(await readFile(workspaceFile, 'utf8'), 'updated workspace');
+    assert.match(await execute(defaultChat.id, 'find_files', { path: '/workspace/src' }), /marker\.txt/u);
+    assert.match(
+        await execute(defaultChat.id, 'search_content', { path: '/workspace/src', pattern: 'updated' }),
+        /updated workspace/u,
+    );
+
+    const { session, context } = await resolveTools(defaultChat.id);
+    const { filesystem } = context.workspace;
+    assert.equal(filesystem, undefined, 'chat filesystem is resolved per request');
+    const effectiveFilesystem = await context.workspace.resolveFilesystem({ requestContext: context.requestContext });
+    assert.equal(await effectiveFilesystem.exists(workspaceFile), true);
+    assert.equal(await effectiveFilesystem.exists(scratch), false);
+    assert.equal(await effectiveFilesystem.readFile(workspaceFile, { encoding: 'utf8' }), 'updated workspace');
+    assert.ok(await context.workspace.skills.has('scratch-fixture'));
+    assert.match((await context.workspace.skills.get('scratch-fixture')).instructions, /Workspace skill marker/u);
+    assert.match(
+        (await context.workspace.skills.get('external-fixture')).instructions,
+        /Approved external skill marker/u,
+    );
+
+    const diagnosticsCalls = [];
+    t.mock.getter(workspace.built.workspace, 'lsp', () => ({
+        root: workspacePath,
+        getDiagnosticsMulti: async (path, content) => {
+            diagnosticsCalls.push({ path, content });
+
+            return [];
+        },
+    }));
+    const toolsets = await session.machinery.buildToolsets(context.requestContext);
+    const controllerTools = Object.assign({}, ...Object.values(toolsets));
+    const diagnostics = await controllerTools.lsp_diagnostics.execute(
+        { paths: ['/workspace/src/marker.txt', 'src/marker.txt', workspaceFile, scratch] },
+        context,
+    );
+
+    assert.deepEqual(diagnosticsCalls, [
+        { path: workspaceFile, content: 'updated workspace' },
+        { path: workspaceFile, content: 'updated workspace' },
+        { path: workspaceFile, content: 'updated workspace' },
+    ]);
+    assert.deepEqual(diagnostics.files[0], { path: '/workspace/src/marker.txt', diagnostics: [] });
+    assert.deepEqual(diagnostics.files[1], { path: 'src/marker.txt', diagnostics: [] });
+    assert.deepEqual(diagnostics.files[2], { path: workspaceFile, diagnostics: [] });
+    assert.match(diagnostics.files[3].error, /Permission denied/u);
+    assert.equal(controllerTools.write_external_file.requireApproval, true);
+    await assert.rejects(
+        controllerTools.write_external_file.execute({ path: approvedFile, content: 'do not overwrite' }, context),
+        /read-only grant/u,
+    );
+    assert.equal(await readFile(approvedFile, 'utf8'), 'approved host marker');
+
+    await workspaces.setChatSandbox(workspace, localChat.id, profile.id);
+    await assert.rejects(execute(localChat.id, 'view', { path: scratch }), { name: 'PermissionError' });
+    await workspaces.setChatSandbox(workspace, defaultChat.id, null);
+    assert.match(await execute(defaultChat.id, 'view', { path: scratch }), /host-only marker/u);
+
+    settings.update({ allowTemporaryDirectoryAccess: false });
+    await assert.rejects(execute(defaultChat.id, 'view', { path: scratch }), { name: 'PermissionError' });
 });
 
 test(

@@ -1087,7 +1087,8 @@ export class WorkspaceManager {
             systemPrompt: () => this.#options.settings.get().systemPrompt,
             systemPromptSettings: () => this.#options.settings.get(),
             executionSettings: () => this.#options.settings.get(),
-            externalFolders: () => this.#options.settings.externalFoldersFor(workspace.path),
+            externalFolders: (includeTemporaryDirectory) =>
+                this.#options.settings.externalFoldersFor(workspace.path, includeTemporaryDirectory),
             customizations: workspace.customizations,
             mcpTools: workspace.mcpTools,
             mcpSkillServers: workspace.mcpConfig.some((config) => config.enabled)

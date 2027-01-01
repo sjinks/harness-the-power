@@ -347,12 +347,18 @@ export class SettingsStore {
         return undefined;
     }
 
-    public externalFoldersFor(workspacePath: string | undefined): ExternalFolderGrant[] {
+    public externalFoldersFor(
+        workspacePath: string | undefined,
+        includeTemporaryDirectory = true,
+    ): ExternalFolderGrant[] {
         if (!workspacePath) {
             return [];
         }
 
-        const temp = this.#value.allowTemporaryDirectoryAccess ? this.#temporaryDirectory(true) : undefined;
+        const temp =
+            includeTemporaryDirectory && this.#value.allowTemporaryDirectoryAccess
+                ? this.#temporaryDirectory(true)
+                : undefined;
         const grants = (this.#value.externalFolderGrants ?? []).filter(
             (grant) => grant.workspacePath === workspacePath && (!temp || !containsFolder(temp, grant.path)),
         );
