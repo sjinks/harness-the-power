@@ -11,9 +11,11 @@ import {
 } from '../../../shared/mergery.js';
 import type { Logger } from '../../log.js';
 import { type MergeryWorkspaceSessions, runMergerySession } from './session.js';
+import type { MergerySessionState } from './session-state.js';
 import type { WorkspaceManager } from '../../workspaces.js';
 
 interface MergeryHttpOptions {
+    state: MergerySessionState;
     token: string;
     dataDir: string;
     log: Pick<Logger, 'warn'>;
@@ -21,7 +23,7 @@ interface MergeryHttpOptions {
 }
 
 /** Register before Mastra's routes; this endpoint owns its explicit authentication. */
-export function createMergeryReplyHandler({ token, dataDir, log, getWorkspaces }: MergeryHttpOptions) {
+export function createMergeryReplyHandler({ state, token, dataDir, log, getWorkspaces }: MergeryHttpOptions) {
     return async (c: Context): Promise<Response> => {
         if (c.req.header('Authorization') !== `Bearer ${token}`) {
             return c.json({ error: 'Unauthorized' }, 401);
@@ -96,6 +98,7 @@ export function createMergeryReplyHandler({ token, dataDir, log, getWorkspaces }
         }
         return new Response(
             runMergerySession(
+                state,
                 workspaces,
                 payload.data.input,
                 {

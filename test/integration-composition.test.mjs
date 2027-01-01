@@ -8,6 +8,9 @@ import { MergeryError } from '../dist/electron/integrations/mergery/client.js';
 import { createBuiltinGateways } from '../dist/runtime/gateways/builtins.js';
 import { createA2aRoutes } from '../dist/runtime/integrations/a2a/routes.js';
 import { createMergeryReplyHandler } from '../dist/runtime/integrations/mergery/http.js';
+import { MergerySessionState } from '../dist/runtime/integrations/mergery/session-state.js';
+import { workspaceToolsConfig } from '../dist/runtime/tools.js';
+import { WORKSPACE_TOOLS } from '@mastra/core/workspace';
 import { Hono } from 'hono';
 
 const { Response } = globalThis;
@@ -150,6 +153,7 @@ test('Mergery handler verifies auth and payload before obtaining workspace capab
     app.post(
         '/htp/mergery/reply',
         createMergeryReplyHandler({
+            state: new MergerySessionState(),
             token: 'fixture-token',
             dataDir: '/unused',
             log: logger,
@@ -237,4 +241,56 @@ test('the fixture provider catalog requires both explicit test switches', async 
             }
         }
     }
+});
+
+test('Mergery session state does not cross runtime instances, and releases completed sessions', () => {
+    const first = new MergerySessionState();
+    const second = new MergerySessionState();
+    const key = 'matching-conversation-key';
+    const id = 'same-thread-in-two-runtimes';
+
+    assert.equal(first.reserveConversation(key), true);
+    assert.equal(first.reserveConversation(key), false);
+    assert.equal(second.reserveConversation(key), true);
+
+    const a = first.beginSession(id, 'first private prompt');
+    const b = second.beginSession(id, 'second private prompt');
+    assert.equal(first.promptForSession(id), 'first private prompt');
+    assert.equal(second.promptForSession(id), 'second private prompt');
+
+    first.backgroundProcessExited({ threadId: id, pid: '123', exitCode: 7 });
+    assert.equal(a.exits.get('123'), 7);
+    assert.equal(b.exits.size, 0);
+
+    first.finishSession(id);
+    first.releaseConversation(key);
+    assert.equal(first.promptForSession(id), undefined);
+    assert.equal(first.reserveConversation(key), true);
+    assert.equal(second.promptForSession(id), 'second private prompt');
+    assert.equal(second.reserveConversation(key), false);
+
+    first.backgroundProcessExited({ threadId: id, pid: '456', exitCode: 1 });
+    assert.equal(a.exits.has('456'), false);
+    assert.equal(b.exits.has('456'), false);
+});
+
+test('workspace tools need no channel and forward only the narrow background-exit metadata when supplied', () => {
+    const key = WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND;
+    const withoutChannel = workspaceToolsConfig();
+    assert.equal(withoutChannel[key].backgroundProcesses?.onExit, undefined);
+    assert.equal(withoutChannel[key].name, 'execute_command');
+
+    const received = [];
+    const configured = workspaceToolsConfig((event) => received.push(event));
+    configured[key].backgroundProcesses.onExit({
+        threadId: 'fixture-thread',
+        pid: '123',
+        exitCode: 7,
+        stdout: 'private workspace text',
+        stderr: 'private error',
+        resourceId: 'fixture-resource',
+        runId: 'fixture-run',
+    });
+
+    assert.deepEqual(received, [{ threadId: 'fixture-thread', pid: '123', exitCode: 7 }]);
 });

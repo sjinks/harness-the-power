@@ -9,6 +9,7 @@ import { Mastra } from '@mastra/core/mastra';
 import { SimpleAuth } from '@mastra/core/server';
 import { MastraStorageExporter, Observability, SamplingStrategyType } from '@mastra/observability';
 import { createMergeryReplyHandler } from './integrations/mergery/http.js';
+import { MergerySessionState } from './integrations/mergery/session-state.js';
 import { AgentMemory } from './agent-memory.js';
 import { A2aListener } from './integrations/a2a/listener.js';
 import { AutomationService } from './automations.js';
@@ -133,6 +134,7 @@ async function startInitializedRuntime(
         },
     });
 
+    const mergery = new MergerySessionState();
     const app = new Hono<{ Bindings: HonoBindings; Variables: HonoVariables }>();
     // Native Mastra A2A must never bypass HtP publication, ownership, and caller checks.
     // Register directly before MastraServer.init(): configured middleware skips framework-public routes.
@@ -169,6 +171,7 @@ async function startInitializedRuntime(
     app.post(
         '/htp/mergery/reply',
         createMergeryReplyHandler({
+            state: mergery,
             token: options.token,
             dataDir: paths.dataDir,
             log,
@@ -305,6 +308,10 @@ async function startInitializedRuntime(
         initializedServices.mcp = mcp;
         services.workspaces = new WorkspaceManager({
             mastra,
+            channelSessionHooks: {
+                promptForSession: (sessionId) => mergery.promptForSession(sessionId),
+                backgroundProcessExited: (event) => mergery.backgroundProcessExited(event),
+            },
             storage,
             memory,
             modelCapabilities,
