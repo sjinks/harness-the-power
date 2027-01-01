@@ -7,14 +7,11 @@ import { TITLE_PINNED_THREAD_METADATA_KEY, isThreadTitlePinned } from '@mastra/c
 import type {
     AgentController,
     AgentControllerThinkingLevel,
-    AvailableModel,
-    CustomAvailableModel,
     PermissionPolicy,
     Session,
 } from '@mastra/core/agent-controller';
 import type { Mastra } from '@mastra/core/mastra';
 import type { MastraModelGatewayInterface } from '@mastra/core/llm';
-import { SpanType } from '@mastra/core/observability';
 import { RequestContext } from '@mastra/core/request-context';
 import type { MastraCompositeStore } from '@mastra/core/storage';
 import type { ContextWindowSnapshot, ContextWindowUsage } from '../shared/context-window.js';
@@ -39,7 +36,6 @@ import type {
     HookIssue,
     LspServerInfo,
     McpServerInfo,
-    ModelInfo,
     PermissionPreset,
     QueuedMessage,
     RecordedSystemMessage,
@@ -52,7 +48,7 @@ import { type CustomizationSnapshot, discoverCustomizations } from './customizat
 import { type HookConfig, emptyHookSet, hookInfos } from './customizations/hooks.js';
 import { customizationToggle } from './customizations/preferences.js';
 import type { ChannelSessionHooks } from './channel-session-hooks.js';
-import { type BuiltController, buildController, pickDefaultModel } from './controller.js';
+import { type BuiltController, buildController } from './controller.js';
 import type { CompactionMemory } from './compaction.js';
 import type { ModelCapabilitiesStore } from './model-capabilities.js';
 import type { AgentMemory } from './agent-memory.js';
@@ -74,18 +70,29 @@ import {
     resolveModelRouter,
 } from './model-router.js';
 import type { OllamaGateway } from './models.js';
-import { REASONING_SETTING, reasoningEfforts, reasoningSelection, validateEffort } from './reasoning.js';
+import { REASONING_SETTING, reasoningSelection, validateEffort } from './reasoning.js';
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
 import { DAYBREAK_SETTING } from './daybreak.js';
-import { providerApiKeyName } from './gateways/provider-api-keys.js';
-import { type DiagnosticAttachmentRoot, exportSessionDiagnostics } from './session-diagnostics.js';
+import type { DiagnosticAttachmentRoot } from './session-diagnostics.js';
 import { RuntimeStorage } from './storage.js';
-import { readLatestRecordedContext } from './recorded-context.js';
 import type { SettingsStore } from './settings.js';
 import { CHAT_SANDBOX_SETTING, chatSandboxSelection } from './docker-sandboxes.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
 import { listTools } from './tool-listing.js';
 import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, loadDotEnv, trimToSnippet } from './util.js';
+
+import { CATALOG_WAIT_MS, type CatalogModel, WorkspaceModelCatalog } from './workspace/model-catalog.js';
+import { WorkspaceContextReader } from './workspace/context-reader.js';
+import {
+    MODEL_SELECTION,
+    ROUTER_DECISION,
+    ROUTER_SNAPSHOT,
+    ROUTER_TURNS,
+    type RoutedTurn,
+    routedTurnValues,
+    routerDecision,
+    selectionValue,
+} from './workspace/router-metadata.js';
 
 export const QUICK_CONTROLLER_ID = 'quick';
 
@@ -100,63 +107,6 @@ const MCP_CONFIG_WATCH_MS = 750;
 const TITLE_SNIPPET_LENGTH = 80;
 
 type Variables = Record<string, string | undefined>;
-
-type CatalogModel = (AvailableModel | CustomAvailableModel) &
-    Pick<ModelInfo, 'displayName' | 'reasoningEfforts' | 'apiKeyProviderName' | 'inputModalities'>;
-
-const CATALOG_WAIT_MS = 8_000;
-/** Shape of a model id that names its provider, such as `ollama/qwen3:8b`. */
-const AVAILABLE_ID_PATTERN = /^[\w.-]+\/[\w:.-]+$/u;
-
-const MODEL_SELECTION = 'htpModelSelection';
-const ROUTER_SNAPSHOT = 'htpRouterSnapshot';
-const ROUTER_DECISION = 'htpRouterDecision';
-const ROUTER_TURNS = 'htpRouterTurns';
-
-interface RoutedTurn {
-    messageId: string;
-    decision: ModelRouterDecision;
-}
-
-function selectionValue(value: unknown): ModelSelection | undefined {
-    if (!value || typeof value !== 'object') {
-        return undefined;
-    }
-    const candidate = value as Partial<ModelSelection>;
-    if (candidate.kind === 'model' && typeof candidate.modelId === 'string' && candidate.modelId.trim()) {
-        return { kind: 'model', modelId: candidate.modelId };
-    }
-    if (candidate.kind === 'router' && typeof candidate.routerId === 'string' && candidate.routerId.trim()) {
-        return { kind: 'router', routerId: candidate.routerId };
-    }
-    return undefined;
-}
-
-function routerDecision(value: unknown): ModelRouterDecision | undefined {
-    if (!value || typeof value !== 'object') {
-        return undefined;
-    }
-    const decision = value as ModelRouterDecision;
-    return typeof decision.routerId === 'string' &&
-        typeof decision.routeName === 'string' &&
-        typeof decision.modelId === 'string'
-        ? decision
-        : undefined;
-}
-
-function routedTurnValues(value: unknown): RoutedTurn[] {
-    if (!Array.isArray(value)) {
-        return [];
-    }
-    return (value as unknown[]).flatMap((entry) => {
-        if (!entry || typeof entry !== 'object') {
-            return [];
-        }
-        const { messageId, decision: stored } = entry as Partial<RoutedTurn>;
-        const decision = routerDecision(stored);
-        return typeof messageId === 'string' && decision ? [{ messageId, decision }] : [];
-    });
-}
 
 export interface OpenWorkspace {
     /** Resolved workspace folder; `undefined` for quick chats without a workspace. */
@@ -334,14 +284,39 @@ export class WorkspaceManager {
     #shuttingDown = false;
     readonly #refreshes = new WeakMap<OpenWorkspace, Promise<boolean>>();
     #notifySessions: NodeJS.Timeout | undefined;
-    #modelCatalog: CatalogModel[] = [];
-    #catalogLoad: Promise<CatalogModel[]> | undefined;
-    #catalogGeneration = 0;
+    readonly #catalog: WorkspaceModelCatalog;
+    readonly #contextReader: WorkspaceContextReader;
     readonly #stopMcpConfigWatch: () => void;
     readonly #stopMcpToolWatch: () => void;
 
     public constructor(options: WorkspaceManagerOptions) {
         this.#options = options;
+        this.#catalog = new WorkspaceModelCatalog({
+            source: () =>
+                (this.quick() ?? [...this.#open.values()].find((candidate) => builtIfReady(candidate)))?.built
+                    .controller,
+            applyDefaultModel: (model) => {
+                for (const workspace of this.#all()) {
+                    workspace.built.setDefaultModel(model);
+                }
+            },
+            settings: options.settings,
+            modelUsage: options.modelUsage,
+            modelCapabilities: options.modelCapabilities,
+            modelDisplayName: options.modelDisplayName,
+            log: options.log,
+        });
+        this.#contextReader = new WorkspaceContextReader({
+            mastra: options.mastra,
+            storage: options.storage,
+            memory: options.memory,
+            settings: options.settings,
+            diagnosticAttachmentRoot: options.diagnosticAttachmentRoot,
+            isRunning: async (workspace, threadId) => {
+                const live = await workspace.built.controller.getSession(threadId);
+                return this.#routingAborts.has(threadId) || Boolean(live && this.#hasActiveTurn(live, threadId));
+            },
+        });
         this.#runStatus = new RunStatusJournal((error) =>
             options.log.warn('Could not persist session stop status', { error: String(error) }),
         );
@@ -482,15 +457,8 @@ export class WorkspaceManager {
         return Object.keys(applied).length > 0;
     }
 
-    /** Resolves a model reference from a custom agent file: a bare name such as `gpt-5.4`, or a full `provider/model` id. */
     public resolveModelReference(reference: string): string | undefined {
-        const wanted = reference.trim();
-        return (
-            this.#modelCatalog.find((model) => model.hasApiKey && model.id === wanted)?.id ??
-            this.#modelCatalog.find(
-                (model) => model.hasApiKey && model.modelName.toLowerCase() === wanted.toLowerCase(),
-            )?.id
-        );
+        return this.#catalog.resolveModelReference(reference);
     }
 
     #register(controller: AgentController): void {
@@ -1073,17 +1041,7 @@ export class WorkspaceManager {
         }
         // Assembling the tools asks the agent for a model, and which model that is awaits the model catalog, whose
         // first load may have to download it.
-        if (!this.#catalogLoad && this.#all().length > 0) {
-            this.#catalogLoad = this.#loadCatalog();
-        }
-        if (this.#catalogLoad) {
-            await Promise.race([
-                this.#catalogLoad.catch(() => undefined),
-                new Promise<void>((resolve) => {
-                    setTimeout(resolve, CATALOG_WAIT_MS);
-                }),
-            ]);
-        }
+        await this.#catalog.waitForToolListing();
         for (;;) {
             const refresh = this.#refreshes.get(workspace);
             if (refresh) {
@@ -1116,129 +1074,21 @@ export class WorkspaceManager {
         return [...this.#open.values()].filter((workspace) => builtIfReady(workspace));
     }
 
-    /** The model new sessions start with when neither they nor their agent names one. */
     public defaultModel(): string | undefined {
-        return pickDefaultModel(this.#modelCatalog, this.#options.settings.get().defaultModelId);
-    }
-
-    #applyDefaultModel(): void {
-        const model = this.defaultModel();
-        for (const workspace of this.#all()) {
-            workspace.built.setDefaultModel(model);
-        }
-    }
-
-    #refreshModelUsage(): void {
-        this.#modelCatalog = this.#modelCatalog.map((model) => ({
-            ...model,
-            useCount: this.#options.modelUsage.counts[model.id] ?? 0,
-        }));
-        this.#applyDefaultModel();
-    }
-
-    async #loadCatalog(refresh = false): Promise<CatalogModel[]> {
-        const generation = ++this.#catalogGeneration;
-        const source = this.quick() ?? [...this.#open.values()].find((candidate) => builtIfReady(candidate));
-        try {
-            if (refresh && source) {
-                source.built.controller.invalidateAvailableModelsCache();
-            }
-            const models = source ? await source.built.controller.listAvailableModels() : [];
-            if (generation !== this.#catalogGeneration) {
-                return this.#modelCatalog;
-            }
-            this.#modelCatalog = models.map((model) => ({
-                ...model,
-                displayName: this.#options.modelDisplayName?.(model.id),
-                apiKeyProviderName: providerApiKeyName(model.provider),
-            }));
-            this.#refreshModelUsage();
-            runtimeEvents.emit({ type: 'models-changed' });
-            return this.#modelCatalog;
-        } catch (error) {
-            // Leave the load uncached so that a later request tries again.
-            if (generation === this.#catalogGeneration) {
-                this.#catalogLoad = undefined;
-            }
-            this.#options.log.warn('Could not load the model catalog', { error: String(error) });
-            return this.#modelCatalog;
-        }
+        return this.#catalog.defaultModel();
     }
 
     /**
-     * The models every workspace can use, the same for all of them. The first load may have to download the model
-     * catalog; `timeoutMs` bounds how long to wait for a load that is still running, and answers with what is known.
+     * Returns the runtime-wide model catalog. The default wait is unbounded; a finite timeout returns known results.
+     * Explicit refresh invalidates the controller's cached discovery.
      */
-    public async models({ timeoutMs = Infinity, refresh = false } = {}): Promise<CatalogModel[]> {
-        if (refresh || (!this.#catalogLoad && this.#all().length > 0)) {
-            this.#catalogLoad = this.#loadCatalog(refresh);
-        }
-        if (this.#catalogLoad) {
-            await (Number.isFinite(timeoutMs)
-                ? Promise.race([
-                      this.#catalogLoad,
-                      new Promise<void>((resolve) => {
-                          setTimeout(resolve, timeoutMs);
-                      }),
-                  ])
-                : this.#catalogLoad);
-        }
-        this.#refreshModelUsage();
-        const overrides = this.#options.modelCapabilities?.current();
-        return this.#modelCatalog.map((model) => {
-            const override = overrides?.get(model.id);
-            return {
-                ...model,
-                reasoningEfforts: reasoningEfforts(model.id, override?.reasoningEfforts),
-                inputModalities: override?.inputModalities,
-            };
-        });
+    public async models(options: { timeoutMs?: number; refresh?: boolean } = {}): Promise<CatalogModel[]> {
+        return this.#catalog.models(options);
     }
 
-    /** Record one accepted draft picker choice; session creation must not count it again. */
+    /** Records one accepted draft picker choice; session creation must not count the same choice again. */
     public async recordModelSelection(modelId: string): Promise<void> {
-        await this.models({ timeoutMs: CATALOG_WAIT_MS });
-        const resolved = this.#sessionModel(modelId);
-        this.#trackModelSelection(resolved);
-    }
-
-    #trackModelSelection(modelId: string): void {
-        this.#options.modelUsage.track(modelId);
-        this.#refreshModelUsage();
-        runtimeEvents.emit({ type: 'models-changed' });
-    }
-
-    /** The model a new session starts with: the one asked for, else the default. Fails with a reason when neither works. */
-    #sessionModel(requested: string | undefined): string {
-        if (!requested) {
-            const model = this.defaultModel();
-            if (!model) {
-                throw new RouteError(
-                    'No model is available. Add a provider API key, or start Ollama, then try again.',
-                    400,
-                );
-            }
-            return model;
-        }
-        const known = this.#modelCatalog.find((model) => model.id === requested);
-        if (known && !known.hasApiKey) {
-            throw new RouteError(
-                `No API key is configured for ${known.provider}. Set ${known.apiKeyEnvVar}, then try again.`,
-                400,
-            );
-        }
-        if (known) {
-            return known.id;
-        }
-        const byName = this.resolveModelReference(requested);
-        if (byName) {
-            return byName;
-        }
-        if (AVAILABLE_ID_PATTERN.test(requested)) {
-            // A full id is taken as given: the catalog can lag behind, for example right after a model is pulled into Ollama.
-            return requested;
-        }
-        throw new RouteError(`Model "${requested}" is not available. Pick one from the model list.`, 400);
+        await this.#catalog.recordModelSelection(modelId);
     }
 
     public async setCustomizationEnabled(id: string, enabled: boolean): Promise<void> {
@@ -1463,7 +1313,7 @@ export class WorkspaceManager {
         }
         this.#open.set(workspace.controllerId, workspace);
         // Catalog discovery needs an initialized controller, but opening a folder doesn't wait for it.
-        this.#catalogLoad ??= this.#loadCatalog();
+        this.#catalog.start();
         if (path) {
             this.#options.settings.rememberWorkspace(path);
         }
@@ -1685,7 +1535,7 @@ export class WorkspaceManager {
             throw new RouteError('Invalid model selection.', 400);
         }
         let models = await this.models({ timeoutMs: selection ? CATALOG_WAIT_MS : 0 });
-        if (models.length === 0 && !request.modelId && this.#catalogLoad) {
+        if (models.length === 0 && !request.modelId && this.#catalog.hasLoad) {
             models = await this.models();
         }
         this.#requireCurrentController(workspace);
@@ -1704,7 +1554,7 @@ export class WorkspaceManager {
         } else {
             modelId =
                 (selection ? undefined : mode?.defaultModelId) ??
-                this.#sessionModel(selection?.kind === 'model' ? selection.modelId : undefined);
+                this.#catalog.sessionModel(selection?.kind === 'model' ? selection.modelId : undefined);
         }
         const selected = request.reasoning;
         if (router && selected !== undefined) {
@@ -1869,7 +1719,7 @@ export class WorkspaceManager {
                 if (router) {
                     modelId = WorkspaceManager.#routerPlaceholder(router, models);
                 } else {
-                    modelId = this.#sessionModel(selection.kind === 'model' ? selection.modelId : undefined);
+                    modelId = this.#catalog.sessionModel(selection.kind === 'model' ? selection.modelId : undefined);
                 }
                 const changed = session.model.get() !== modelId;
                 if (this.#hasActiveTurn(session, threadId)) {
@@ -1899,7 +1749,7 @@ export class WorkspaceManager {
                         value: selection.kind === 'model' ? { kind: 'model', modelId } : selection,
                     });
                     if (selection.kind === 'model') {
-                        this.#trackModelSelection(modelId);
+                        this.#catalog.trackModelSelection(modelId);
                     }
                 }
                 runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
@@ -2254,107 +2104,20 @@ export class WorkspaceManager {
         };
     }
 
-    /** System messages from the earliest recorded model call in this conversation. */
     public async recordedSystemPrompt(workspace: OpenWorkspace, threadId: string): Promise<RecordedSystemMessage[]> {
-        const { resourceId } = workspace;
-        const thread = await workspace.built.controller.queryThreadById({ threadId });
-        if (thread?.resourceId !== resourceId) {
-            throw new RouteError('Session not found', 404);
-        }
-        await this.#options.mastra.observability.flush();
-        const store = await this.#options.storage.getStore('observability');
-        if (!store) {
-            return [];
-        }
-        for (let page = 0; ; page += 1) {
-            const result = await store.listTracesLight({
-                filters: { threadId, resourceId, spanType: SpanType.AGENT_RUN },
-                pagination: { page, perPage: 10 },
-                orderBy: { field: 'startedAt', direction: 'ASC' },
-            });
-            for (const { traceId } of result.spans) {
-                const trace = await store.getStructure({ traceId });
-                const first = trace?.spans
-                    .filter(
-                        (span) =>
-                            span.spanType === SpanType.MODEL_INFERENCE &&
-                            span.threadId === threadId &&
-                            span.resourceId === resourceId,
-                    )
-                    .sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime())[0];
-                if (!first) {
-                    continue;
-                }
-                const recorded = await store.getSpan({ traceId, spanId: first.spanId });
-                const input = recorded?.span.input;
-                return Array.isArray(input)
-                    ? input.flatMap<RecordedSystemMessage>((message: unknown) => {
-                          const item = message as { role?: unknown; content?: unknown } | null | undefined;
-                          return item?.role === 'system' && typeof item.content === 'string'
-                              ? [{ role: 'system', content: item.content, createdAt: first.startedAt.toISOString() }]
-                              : [];
-                      })
-                    : [];
-            }
-            if (!result.pagination?.hasMore) {
-                return [];
-            }
-        }
-    }
-
-    /** The selected model and stored context always belong to the requested workspace's thread. */
-    static async #contextModel(workspace: OpenWorkspace, threadId: string): Promise<string | undefined> {
-        const { controller } = workspace.built;
-        const thread = await controller.queryThreadById({ threadId });
-        if (thread?.resourceId !== workspace.resourceId) {
-            throw new RouteError('Session not found', 404);
-        }
-        // Inspect saved selection without recreating live sessions or restoring disabled modes.
-        const live = await controller.getSession(threadId);
-        if (live?.thread.getId() === threadId && live.identity.getResourceId() === workspace.resourceId) {
-            return live.model.get() || undefined;
-        }
-        const stored = thread.metadata?.currentModelId;
-        return typeof stored === 'string' && stored ? stored : undefined;
+        return this.#contextReader.recordedSystemPrompt(workspace, threadId);
     }
 
     public async contextWindow(workspace: OpenWorkspace, threadId: string): Promise<ContextWindowUsage> {
-        const modelId = await WorkspaceManager.#contextModel(workspace, threadId);
-        return this.#options.memory.contextWindow(threadId, workspace.resourceId, modelId);
+        return this.#contextReader.contextWindow(workspace, threadId);
     }
 
     public async sessionDiagnostics(workspace: OpenWorkspace, threadId: string, appVersion: string) {
-        await WorkspaceManager.#contextModel(workspace, threadId);
-        return exportSessionDiagnostics({
-            mastra: this.#options.mastra,
-            storage: this.#options.storage,
-            appVersion,
-            threadId,
-            workspace: { path: workspace.path, resourceId: workspace.resourceId, controllerId: workspace.controllerId },
-            tracingEnabled: this.#options.settings.get().conversationTracing === true,
-            excludedAttachmentRoots: [this.#options.diagnosticAttachmentRoot],
-            isRunning: async () => {
-                const live = await workspace.built.controller.getSession(threadId);
-                return this.#routingAborts.has(threadId) || Boolean(live && this.#hasActiveTurn(live, threadId));
-            },
-            retainedContext: async (id, resourceId) => {
-                if (resourceId !== workspace.resourceId) {
-                    throw new Error('Linked session retained context belongs to a different resource.');
-                }
-                const modelId = await WorkspaceManager.#contextModel(workspace, id);
-                return this.#options.memory.context(id, resourceId, modelId);
-            },
-        });
+        return this.#contextReader.sessionDiagnostics(workspace, threadId, appVersion);
     }
 
     public async contextSnapshot(workspace: OpenWorkspace, threadId: string): Promise<ContextWindowSnapshot> {
-        const modelId = await WorkspaceManager.#contextModel(workspace, threadId);
-        const snapshot = await this.#options.memory.context(threadId, workspace.resourceId, modelId);
-        const lastModelRequest = await readLatestRecordedContext(this.#options.mastra, this.#options.storage, {
-            threadId,
-            resourceId: workspace.resourceId,
-        }).catch(() => undefined);
-        return { ...snapshot, lastModelRequest };
+        return this.#contextReader.contextSnapshot(workspace, threadId);
     }
 
     public async summarizeConversation(workspace: OpenWorkspace, threadId: string, command: 'compact' | 'recap') {
@@ -2522,7 +2285,7 @@ export class WorkspaceManager {
             await session.thread.setSetting({ key: ROUTER_SNAPSHOT, value: router });
         } else {
             const configuredModel =
-                (modelId ? undefined : mode.defaultModelId) ?? this.#sessionModel(modelId || undefined);
+                (modelId ? undefined : mode.defaultModelId) ?? this.#catalog.sessionModel(modelId || undefined);
             if (session.model.get() !== configuredModel) {
                 await session.model.switch(configuredModel);
             }
