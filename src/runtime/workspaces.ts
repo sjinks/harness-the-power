@@ -167,6 +167,20 @@ export interface SessionDispatchGuard {
     beforeDispatch: (session: Session, generation: number) => void;
 }
 
+interface MessageDispatchOptions {
+    steer?: boolean;
+    routeUserTurn?: boolean;
+    queue?: boolean;
+    queuedMessageId?: string;
+    interactive?: boolean;
+    disabledTools?: readonly string[];
+    images?: ChatImage[];
+    mergeryPolicy?: { modeId: string; modelId: string; routerId?: string };
+}
+
+type BeforeSend = ((session: Session) => void | Promise<void>) | SessionDispatchGuard;
+type DispatchOutcome = { kind: 'started'; settled: Promise<void> } | { kind: 'busy' | 'missing' | 'handled' };
+
 export interface WorkspaceManagerOptions {
     mastra: Mastra;
     channelSessionHooks?: ChannelSessionHooks;
@@ -736,15 +750,6 @@ export class WorkspaceManager {
             this.#options.log.debug('Could not write a session transcript', { error: String(error) });
 
             return undefined;
-        }
-    }
-
-    /** Lets the hooks see a prompt that is about to reach a session by another way than the user typing it. */
-    public async announce(workspacePath: string | undefined, session: Session, content: string): Promise<void> {
-        const workspace = workspacePath ? this.find(workspacePath) : this.quick();
-
-        if (workspace) {
-            await announcePrompt(workspace, session, content);
         }
     }
 
@@ -2600,18 +2605,42 @@ export class WorkspaceManager {
         workspacePath: string | undefined,
         threadId: string,
         input: string | HandoffDecision,
-        beforeSend?: ((session: Session) => void | Promise<void>) | SessionDispatchGuard,
-        options: {
-            steer?: boolean;
-            routeUserTurn?: boolean;
-            queue?: boolean;
-            queuedMessageId?: string;
-            interactive?: boolean;
-            disabledTools?: readonly string[];
-            images?: ChatImage[];
-            mergeryPolicy?: { modeId: string; modelId: string; routerId?: string };
-        } = {},
+        beforeSend?: BeforeSend,
+        options: MessageDispatchOptions = {},
     ): Promise<void> {
+        await this.#dispatchMessage(workspacePath, threadId, input, beforeSend, options, 'message');
+    }
+
+    /** Automation fires only into an idle session, and waits for the native dispatch to settle outside the mutation lock. */
+    public async runScheduledMessage(
+        workspacePath: string | undefined,
+        threadId: string,
+        prompt: string,
+    ): Promise<'started' | 'busy' | 'missing'> {
+        const outcome = await this.#dispatchMessage(workspacePath, threadId, prompt, undefined, {}, 'automation');
+
+        if (outcome.kind === 'started') {
+            await outcome.settled;
+
+            return 'started';
+        }
+
+        if (outcome.kind === 'handled') {
+            throw new Error('Scheduled dispatch did not start a turn');
+        }
+
+        return outcome.kind;
+    }
+
+    async #dispatchMessage(
+        workspacePath: string | undefined,
+        threadId: string,
+        input: string | HandoffDecision,
+        beforeSend: BeforeSend | undefined,
+        options: MessageDispatchOptions,
+        source: 'message' | 'automation',
+    ): Promise<DispatchOutcome> {
+        const scheduled = source === 'automation';
         const {
             steer = false,
             routeUserTurn = typeof beforeSend !== 'function',
@@ -2624,6 +2653,10 @@ export class WorkspaceManager {
         } = options;
 
         if (this.#conversationCommands.has(threadId)) {
+            if (scheduled) {
+                return { kind: 'busy' };
+            }
+
             throw new RouteError('Wait for the current conversation command to finish.', 409);
         }
 
@@ -2633,10 +2666,14 @@ export class WorkspaceManager {
         this.#routingAborts.set(threadId, pending);
 
         try {
-            await this.#serializeSession(threadId, async () => {
+            return await this.#serializeSession<DispatchOutcome>(threadId, async () => {
                 abort.signal.throwIfAborted();
 
                 if (this.#conversationCommands.has(threadId)) {
+                    if (scheduled) {
+                        return { kind: 'busy' };
+                    }
+
                     throw new RouteError('Wait for the current conversation command to finish.', 409);
                 }
 
@@ -2644,21 +2681,46 @@ export class WorkspaceManager {
                 const thread = await workspace?.built.controller.queryThreadById({ threadId });
 
                 if (!workspace || thread?.resourceId !== workspace.resourceId) {
+                    if (scheduled) {
+                        return { kind: 'missing' };
+                    }
+
                     throw new RouteError('Session not found', 404);
+                }
+
+                if (scheduled) {
+                    const active = await workspace.built.controller.getSession(threadId);
+
+                    if (active && this.#hasActiveTurn(active, threadId)) {
+                        return { kind: 'busy' };
+                    }
                 }
 
                 await this.refresh(workspace);
 
                 if (this.#open.get(workspace.controllerId) !== workspace || this.#shuttingDown) {
+                    if (scheduled) {
+                        return { kind: 'missing' };
+                    }
+
                     throw new RouteError('The workspace closed before the message could run.', 409);
                 }
 
                 this.#requireCurrentController(workspace, threadId);
-                await this.#withWorkspaceMutation(workspace, async () => {
+
+                return this.#withWorkspaceMutation<DispatchOutcome>(workspace, async () => {
                     const session = await WorkspaceManager.resume(workspace, threadId);
 
                     if (!session) {
+                        if (scheduled) {
+                            return { kind: 'missing' };
+                        }
+
                         throw new RouteError('Session not found', 404);
+                    }
+
+                    if (scheduled && this.#hasActiveTurn(session, threadId)) {
+                        return { kind: 'busy' };
                     }
 
                     if (mergeryPolicy) {
@@ -2704,7 +2766,7 @@ export class WorkspaceManager {
                         if (input.choice === null) {
                             await this.#runStatus.dismissHandoff(session, input.runId);
 
-                            return;
+                            return { kind: 'handled' };
                         }
 
                         if (this.#hasActiveTurn(session, threadId)) {
@@ -2755,7 +2817,7 @@ export class WorkspaceManager {
                             requestContext,
                         );
 
-                        return;
+                        return { kind: 'handled' };
                     }
 
                     const routedMode = await this.#classifyAgentMode(
@@ -2937,6 +2999,8 @@ export class WorkspaceManager {
                             });
                         });
                     }
+
+                    return { kind: 'started', settled: dispatched };
                 });
             });
         } catch (error) {

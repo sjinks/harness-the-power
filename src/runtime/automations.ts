@@ -4,7 +4,7 @@ import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 import type { CreateScheduleRequest, ScheduleInfo } from '../shared/protocol.js';
 import type { Logger } from './log.js';
-import { WorkspaceManager } from './workspaces.js';
+import type { WorkspaceManager } from './workspaces.js';
 
 export const AUTOMATION_WORKFLOW_ID = 'htp-automation';
 
@@ -76,34 +76,26 @@ export class AutomationService {
 
     public register(): void {
         const workflow = createAutomationWorkflow(async (input) => {
-            const workspace = input.workspacePath
-                ? this.#workspaces.find(input.workspacePath)
-                : this.#workspaces.quick();
+            const result = await this.#workspaces.runScheduledMessage(
+                input.workspacePath,
+                input.threadId,
+                input.prompt,
+            );
 
-            if (!workspace) {
-                this.#log.warn('Automation fired for a workspace that is not open', {
+            if (result === 'missing') {
+                this.#log.warn('Automation fired for an unavailable session or workspace', {
+                    threadId: input.threadId,
                     workspacePath: input.workspacePath,
                 });
 
                 return false;
             }
 
-            const session = await WorkspaceManager.resume(workspace, input.threadId);
-
-            if (!session) {
-                this.#log.warn('Automation fired for a session that no longer exists', { threadId: input.threadId });
+            if (result === 'busy') {
+                this.#log.info('Automation skipped because its session is still active', { threadId: input.threadId });
 
                 return false;
             }
-
-            if (session.run.isRunning()) {
-                this.#log.info('Automation skipped because its session is still running', { threadId: input.threadId });
-
-                return false;
-            }
-
-            await this.#workspaces.announce(input.workspacePath, session, input.prompt);
-            await session.sendMessage({ content: input.prompt });
 
             return true;
         });
