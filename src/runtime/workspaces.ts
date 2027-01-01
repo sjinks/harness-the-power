@@ -47,6 +47,7 @@ import type {
 import { type CustomizationSnapshot, discoverCustomizations } from './customizations/index.js';
 import { type HookConfig, emptyHookSet, hookInfos } from './customizations/hooks.js';
 import { customizationToggle } from './customizations/preferences.js';
+import type { ChannelSessionHooks } from './channel-session-hooks.js';
 import { type BuiltController, buildController } from './controller.js';
 import type { CompactionMemory } from './compaction.js';
 import type { ModelCapabilitiesStore } from './model-capabilities.js';
@@ -168,6 +169,7 @@ export interface SessionDispatchGuard {
 
 export interface WorkspaceManagerOptions {
     mastra: Mastra;
+    channelSessionHooks?: ChannelSessionHooks;
     storage: MastraCompositeStore;
     memory: CompactionMemory;
     modelCapabilities?: ModelCapabilitiesStore;
@@ -960,6 +962,7 @@ export class WorkspaceManager {
         const sandboxProfiles = workspace.path ? this.#options.settings.get().dockerSandboxes?.profiles : undefined;
         const built = buildController({
             controllerId: workspace.controllerId,
+            channelSessionHooks: this.#options.channelSessionHooks,
             workspacePath: workspace.path,
             workspaceName: workspace.name,
             dockerSandbox,

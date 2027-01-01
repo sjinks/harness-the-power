@@ -1268,7 +1268,7 @@ try {
                 ${assignmentTable}?.querySelector('td')?.textContent === 'Smoke Docker profile'`,
         ),
     );
-    await click('table[aria-label="Current sandbox assignments"] button', 'Remove');
+    await click('table[aria-label="Current sandbox assignments"] button', 'Unassign');
     await waitFor('the workspace to return to local execution', () =>
         evaluate(
             `${sandboxExecution}.value === '' && !${sandboxExecution}.matches(':disabled') &&

@@ -1,0 +1,243 @@
+/* Settings layout and sandbox editor; integration-specific controls remain in app.css. */
+.htp-settings {
+    container: settings / inline-size;
+    inline-size: 100%;
+    min-inline-size: 0;
+    max-inline-size: 980px;
+}
+
+.htp-settings__tabs {
+    flex-wrap: wrap;
+}
+
+.htp-settings__tabs .htp-section {
+    transition: none;
+}
+
+/* The application already draws the tab's active border. Avoid a second,
+ * animated indicator inherited from CyberCore's tab pseudo-element. */
+.htp-settings__tabs .htp-section::after {
+    content: none;
+}
+
+@container settings (width < 28rem) {
+    .htp-settings__tabs {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: thin;
+        scroll-padding-inline: var(--space-lg);
+    }
+}
+
+.htp-settings__section {
+    margin-block-end: var(--space-xl);
+}
+
+.htp-settings__title {
+    margin: 0 0 var(--space-sm);
+    font-family: var(--font-display);
+    font-size: var(--text-base);
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--htp-accent-300);
+}
+
+.htp-settings__row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-lg);
+    padding: var(--space-sm) 0;
+    border-block-end: 1px solid var(--htp-line);
+}
+
+.htp-settings__label {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    font-size: var(--text-base);
+    overflow-wrap: anywhere;
+}
+
+.htp-settings__label .htp-text-muted {
+    margin-block-start: var(--space-3xs);
+    font-size: var(--text-sm);
+}
+
+.htp-settings__control {
+    flex: none;
+    min-inline-size: 0;
+    max-inline-size: 60%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-xs);
+    user-select: text;
+}
+
+.htp-settings__control > :is(input, select, textarea) {
+    max-inline-size: 100%;
+}
+
+@container settings (width < 34rem) {
+    .htp-settings__row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: var(--space-xs);
+    }
+
+    .htp-settings__control {
+        max-inline-size: 100%;
+    }
+}
+
+/* Docker sandbox profiles and workspace assignment are distinct operations. */
+.htp-sandbox-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-lg);
+    font-size: var(--text-base);
+}
+
+@container settings (width >= 53rem) {
+    .htp-sandbox-layout {
+        grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    }
+}
+
+.htp-sandbox-layout p {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.htp-sandbox-intro {
+    grid-column: 1 / -1;
+    padding: var(--space-md);
+    border-inline-start: 2px solid var(--htp-accent-500);
+    background: var(--htp-panel);
+    line-height: 1.6;
+}
+
+.htp-sandbox-card {
+    display: grid;
+    gap: var(--space-md);
+    min-inline-size: 0;
+    padding: var(--space-lg);
+    background: var(--htp-panel-deep);
+    border: 1px solid var(--htp-line);
+}
+
+.htp-sandbox-card > .htp-settings__title {
+    margin: 0;
+}
+
+.htp-sandbox-fields,
+.htp-sandbox-group {
+    display: grid;
+    gap: var(--space-sm);
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.htp-sandbox-fields {
+    gap: var(--space-md);
+}
+
+.htp-sandbox-fields :is(input:not([type='checkbox']), select, textarea) {
+    inline-size: 100%;
+    min-inline-size: 0;
+    font-size: var(--text-base);
+}
+
+.htp-sandbox-fields :is(input:not([type='checkbox']), select) {
+    min-block-size: 2rem;
+}
+
+.htp-sandbox-fields select {
+    font-family: var(--font-body);
+    letter-spacing: normal;
+    text-transform: none;
+}
+
+.htp-sandbox-path {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    overflow-wrap: anywhere;
+}
+
+.htp-sandbox-fields > label,
+.htp-sandbox-mount > label,
+.htp-sandbox-limits > label {
+    display: grid;
+    gap: var(--space-2xs);
+    min-inline-size: 0;
+    color: var(--color-text-primary);
+}
+
+.htp-sandbox-group {
+    padding: var(--space-md);
+    border: 1px solid var(--htp-line);
+}
+
+.htp-sandbox-group legend {
+    padding-inline: var(--space-xs);
+    font-weight: 600;
+    color: var(--color-text-secondary);
+}
+
+.htp-sandbox-id summary {
+    cursor: pointer;
+}
+
+.htp-sandbox-id code {
+    overflow-wrap: anywhere;
+}
+
+.htp-sandbox-mount,
+.htp-sandbox-limits {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+    gap: var(--space-sm);
+    align-items: start;
+}
+
+.htp-sandbox-mount + .htp-sandbox-mount {
+    padding-block-start: var(--space-sm);
+    border-block-start: 1px solid var(--htp-line);
+}
+
+.htp-sandbox-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-sm);
+}
+
+.htp-sandbox-mount__actions {
+    grid-column: 1 / -1;
+    justify-content: space-between;
+}
+
+.htp-sandbox-assignments {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.htp-sandbox-assignments th {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.htp-sandbox-feedback:not(:empty) {
+    padding: var(--space-sm) var(--space-md);
+    border-inline-start: 2px solid var(--htp-accent-500);
+    color: var(--color-text-primary);
+    overflow-wrap: anywhere;
+}
+
+.htp-sandbox-feedback[role='alert']:not(:empty) {
+    border-inline-start-color: var(--color-error);
+    color: var(--color-error);
+}

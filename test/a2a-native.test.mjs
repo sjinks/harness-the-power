@@ -9,7 +9,7 @@ import { AgentController } from '@mastra/core/agent-controller';
 import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
 import { z } from 'zod';
-import { A2aService } from '../dist/runtime/a2a.js';
+import { A2aService } from '../dist/runtime/integrations/a2a/service.js';
 import { RunStatusJournal } from '../dist/runtime/run-status.js';
 
 const { Request } = globalThis;

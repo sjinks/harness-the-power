@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MergeryClient, MergeryError } from '../dist/electron/mergery.js';
-import { recordMergeryBackgroundExit, runMergerySession } from '../dist/runtime/mergery-session.js';
+import { MergeryClient, MergeryError } from '../dist/electron/integrations/mergery/client.js';
+import { runMergerySession } from '../dist/runtime/integrations/mergery/session.js';
+import { MergerySessionState } from '../dist/runtime/integrations/mergery/session-state.js';
 import { MERGERY_SCRATCH_WORKSPACE } from '../dist/shared/mergery.js';
 import { observe, startRuntime } from './helpers/runtime.mjs';
 
@@ -558,6 +559,7 @@ test('the Mergery runtime authenticates requests and rejects a redirected Scratc
 for (const scenario of ['timeout', 'early exit', 'cancel', 'steering', 'stopped', 'delegated', 'retry']) {
     test('Mergery handles background and terminal events: ' + scenario, async () => {
         const workspace = { path: '/fixture', trusted: true };
+        const state = new MergerySessionState();
         const lifetime = new AbortController();
         const finished = Promise.withResolvers();
         const inputs = [];
@@ -588,7 +590,7 @@ for (const scenario of ['timeout', 'early exit', 'cancel', 'steering', 'stopped'
                 if (inputs.length === 1 && ['timeout', 'early exit', 'cancel'].includes(scenario)) {
                     observer({ type: 'tool_start', toolName: 'execute_command', toolCallId: 'command' });
                     if (scenario === 'early exit') {
-                        recordMergeryBackgroundExit({ threadId: 'fixture-session', pid: '123', exitCode: 7 });
+                        state.backgroundProcessExited({ threadId: 'fixture-session', pid: '123', exitCode: 7 });
                     }
                     observer({
                         type: 'tool_end',
@@ -619,6 +621,7 @@ for (const scenario of ['timeout', 'early exit', 'cancel', 'steering', 'stopped'
             },
         };
         const stream = runMergerySession(
+            state,
             workspaces,
             'fixture',
             { ...preferences, workspacePath: workspace.path, instructions: '', assignmentPrompt: '' },
@@ -852,6 +855,7 @@ test('a Mergery follow-up leaves a suspended conversation parked', async () => {
         abortSession: () => assert.fail('A follow-up should not cancel the parked session'),
     };
     const stream = runMergerySession(
+        new MergerySessionState(),
         workspaces,
         'Follow-up',
         {
