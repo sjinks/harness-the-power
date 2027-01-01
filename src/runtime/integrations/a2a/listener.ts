@@ -69,7 +69,7 @@ export class A2aListener {
     }
 
     #serialize<T>(action: () => Promise<T>): Promise<T> {
-        if (this.#closing) {
+        if (this.#closing !== undefined) {
             return Promise.reject(new RouteError('A2A service is closing.', 503));
         }
         const operation = this.#operation.then(action);
@@ -113,7 +113,7 @@ export class A2aListener {
     }
 
     public status(): Promise<A2aSettingsView> {
-        return this.#serialize(async () => this.#view());
+        return this.#serialize(() => Promise.resolve(this.#view()));
     }
 
     public resetStorage(input: { confirmation?: unknown }): Promise<A2aSettingsView> {
@@ -218,7 +218,7 @@ export class A2aListener {
             port: 0,
             // No Mastra router, runtime endpoints, or CORS middleware on this socket.
             fetch: (request) => {
-                if (!this.#url || this.#closing || this.#failure) {
+                if (!this.#url || this.#closing !== undefined || this.#failure) {
                     return new Response(null, { status: 503 });
                 }
                 return this.#requireService().handle(request);

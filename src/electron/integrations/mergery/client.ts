@@ -837,7 +837,7 @@ export class MergeryClient {
 
     #schedule(pairing: Pairing, delay: number) {
         const saved = pairing.profile;
-        if (this.#closed || !saved.enabled || pairing.worker) {
+        if (this.#closed || !saved.enabled || pairing.worker !== undefined) {
             return;
         }
         clearTimeout(pairing.timer);
