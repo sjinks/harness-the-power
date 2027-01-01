@@ -69,11 +69,24 @@ with respect to external resources; discovery and network failure behavior
 remain the responsibility of the existing gateway implementation. Host-owned
 Ollama and ChatGPT instance references are retained without a service locator.
 
-No runtime plugin management, enablement UI, connector or lifecycle registration,
-settings or slash-command execution is implemented by this boundary. Extend
-the contract with actual consumers as the next steps: Mergery/A2A connector
-composition and lifecycle, then typed settings and slash-command contributions.
-No arbitrary third-party code is loaded.
+**Implemented connector boundary:** `src/runtime/plugins/connectors.ts`
+and the Mergery runtime contribution in `src/runtime/plugins/mergery.ts`.
+A trusted built-in connector contributes narrow channel-session hooks.
+The host validates namespaced IDs before collecting callbacks, rejects
+competing nonempty session prompts, and notifies synchronous exit observers in
+registration order. Each Mergery contribution owns fresh in-flight state
+and provides its existing reply handler. The host still mounts the fixed
+HTTP route after readiness and security middleware; the handler retains
+explicit bearer authorization, Zod payload checks, scratch containment and
+workspace dispatch. Electron's pairing, credential storage, consent and
+publication policy remain unchanged. No connector receives the Hono app,
+whole runtime services, or a new authorization capability.
+
+No runtime plugin management, enablement UI, generic connector lifecycle
+registration, settings or slash-command execution is implemented yet.
+Extend the contract with actual consumers: A2A lifecycle composition
+without making its durable redaction optional, then typed settings and slash
+commands. No arbitrary third-party code is loaded.
 
 Keep global provider credentials in the existing application credential
 store and configuration. Do not let plugin discovery mutate `process.env`,

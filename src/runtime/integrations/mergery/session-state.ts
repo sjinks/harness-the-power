@@ -50,7 +50,7 @@ export class MergerySessionState {
         return sessionId ? this.#prompts.get(sessionId) : undefined;
     }
 
-    public backgroundProcessExited({ threadId, pid, exitCode }: BackgroundProcessExit): void {
+    public backgroundProcessExited({ threadId, pid, exitCode }: BackgroundProcessExit): undefined {
         const jobs = threadId ? this.#jobs.get(threadId) : undefined;
 
         if (jobs) {

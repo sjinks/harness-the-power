@@ -46,8 +46,11 @@ async function fixture(t) {
         appRoot: root,
         testProviderCatalogEnabled: true,
     };
-    const request = (path) =>
-        fetch(`http://127.0.0.1:${port}${path}`, { headers: { Authorization: 'Bearer readiness-fixture' } });
+    const request = (path, init = {}) =>
+        fetch(`http://127.0.0.1:${port}${path}`, {
+            ...init,
+            headers: { Authorization: 'Bearer readiness-fixture', ...init.headers },
+        });
 
     return { options, request };
 }
@@ -79,6 +82,10 @@ test('HTTP remains unavailable until complete services are published', { timeout
         assert.equal(earlyNative.status, 503);
         assert.deepEqual(await earlyNative.json(), { error: 'Runtime is starting or stopping.' });
 
+        const earlyMergery = await request('/htp/mergery/reply', { method: 'POST' });
+        assert.equal(earlyMergery.status, 503);
+        assert.deepEqual(await earlyMergery.json(), { error: 'Runtime is starting or stopping.' });
+
         // The native A2A bypass is blocked independently of readiness.
         assert.equal((await request('/api/a2a/fixture')).status, 404);
         release.resolve();
@@ -90,6 +97,16 @@ test('HTTP remains unavailable until complete services are published', { timeout
         const native = await request('/api/agents');
         assert.equal(native.status, 200);
         assert.ok(Object.keys(await native.json()).length > 0, 'the native route is registered and populated');
+
+        const unauthorizedMergery = await request('/htp/mergery/reply', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer incorrect' },
+        });
+
+        assert.equal(unauthorizedMergery.status, 401);
+        const malformedMergery = await request('/htp/mergery/reply', { method: 'POST' });
+        assert.equal(malformedMergery.status, 400);
+        assert.deepEqual(await malformedMergery.json(), { error: 'Invalid Mergery assignment settings.' });
     } finally {
         release.resolve();
         runtime ??= await pending.catch(() => undefined);

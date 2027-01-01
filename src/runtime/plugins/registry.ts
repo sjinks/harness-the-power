@@ -11,6 +11,19 @@ export interface BuiltinPlugin {
 const pluginIdPattern = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/u;
 const gatewayIdPattern = /^[a-z][a-z0-9._-]*$/u;
 
+/** Collect identity once per contribution list, using the same rules for every capability. */
+export function addBuiltinPluginId(ids: Set<BuiltinPluginId>, id: BuiltinPluginId): void {
+    if (!pluginIdPattern.test(id)) {
+        throw new Error(`Invalid built-in plugin ID: ${JSON.stringify(id)}`);
+    }
+
+    if (ids.has(id)) {
+        throw new Error(`Duplicate built-in plugin ID: ${id}`);
+    }
+
+    ids.add(id);
+}
+
 /**
  * Validate selected built-in contributions before Mastra can discover models.
  * Keep gateway identity and order: public SDK IDs must not be renamed or overwritten.
@@ -21,15 +34,7 @@ export function collectModelGateways(plugins: readonly BuiltinPlugin[]): MastraM
     const gateways: MastraModelGatewayInterface[] = [];
 
     for (const plugin of plugins) {
-        if (!pluginIdPattern.test(plugin.id)) {
-            throw new Error(`Invalid built-in plugin ID: ${JSON.stringify(plugin.id)}`);
-        }
-
-        if (pluginIds.has(plugin.id)) {
-            throw new Error(`Duplicate built-in plugin ID: ${plugin.id}`);
-        }
-
-        pluginIds.add(plugin.id);
+        addBuiltinPluginId(pluginIds, plugin.id);
 
         for (const gateway of plugin.modelGateways) {
             if (!gatewayIdPattern.test(gateway.id)) {
