@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { createWorkspaceTools } from '@mastra/core/workspace';
 import { startRuntime } from '../dist/runtime/runtime.js';
 import { SandboxBackendRegistry } from '../dist/runtime/sandbox-backends/registry.js';
@@ -26,6 +27,7 @@ async function fixture(t, defaultProfile) {
     const mappedPath = join(workspacePath, 'mapped.ts');
     const unmappedPath = join(workspacePath, 'unmapped.ts');
     await writeFile(mappedPath, 'const mapped = 1;');
+    await writeFile(join(workspacePath, 'alias.ts'), 'const alias = 1;');
     await writeFile(unmappedPath, 'const unmapped = 2;');
     const outsidePath = join(directory, 'outside.ts');
     await writeFile(outsidePath, 'const outside = 3;');
@@ -84,6 +86,10 @@ async function fixture(t, defaultProfile) {
             binding.filesystem.resolveAbsolutePath = (path) => {
                 if (path === 'unmapped.ts') {
                     return undefined;
+                }
+
+                if (path === 'alias.ts') {
+                    return mappedPath;
                 }
 
                 return path === 'outside.ts' ? outsidePath : resolve(path);
@@ -320,6 +326,8 @@ for (const defaultProfile of [undefined, 'unavailable', 'project-only']) {
         assert.ok(hostLsp, 'the LSP manager is shared with eligible chat overrides');
         const diagnostics = [];
         const inspections = [];
+        const changes = [];
+        const closes = [];
         t.mock.getter(workspace.built.workspace, 'lsp', () => ({
             root: hostLsp.root,
             getDiagnosticsMulti: async (path) => {
@@ -330,7 +338,25 @@ for (const defaultProfile of [undefined, 'unavailable', 'project-only']) {
             prepareQuery: async (path) => {
                 inspections.push(path);
 
-                return null;
+                // The native Local override uses this no-server result. The
+                // eligible editor queries exercise actual client dispatch.
+                if (defaultProfile === 'unavailable') {
+                    return null;
+                }
+
+                return {
+                    uri: pathToFileURL(path).href,
+                    client: {
+                        notifyChange: (file) => changes.push(file),
+                        notifyClose: (file) => closes.push(file),
+                        queryHover: async () => ({ contents: 'mapped hover' }),
+                        queryDefinition: async (uri) => ({
+                            uri,
+                            range: { start: { line: 0, character: 6 } },
+                        }),
+                    },
+                    release: () => undefined,
+                };
             },
         }));
 
@@ -357,7 +383,7 @@ for (const defaultProfile of [undefined, 'unavailable', 'project-only']) {
         };
 
         if (defaultProfile === 'unavailable') {
-            for (const kind of ['diagnostics', 'hover']) {
+            for (const kind of ['diagnostics', 'hover', 'definition']) {
                 const denied = await query(kind, 'mapped.ts');
                 assert.equal(denied.kind, 'error');
                 assert.match(denied.message, /language servers are unavailable/i);
@@ -382,7 +408,7 @@ for (const defaultProfile of [undefined, 'unavailable', 'project-only']) {
         }
 
         if (defaultProfile === 'project-only') {
-            for (const kind of ['diagnostics', 'hover']) {
+            for (const kind of ['diagnostics', 'hover', 'definition']) {
                 for (const path of ['unmapped.ts', 'outside.ts']) {
                     const denied = await query(kind, path);
                     assert.equal(denied.kind, 'error');
@@ -394,11 +420,18 @@ for (const defaultProfile of [undefined, 'unavailable', 'project-only']) {
             assert.deepEqual(inspections, []);
         }
 
-        assert.deepEqual(await query('diagnostics', 'mapped.ts'), { kind: 'diagnostics', diagnostics: [] });
-        const hover = await query('hover', 'mapped.ts');
-        assert.equal(hover.kind, 'error');
-        assert.match(hover.message, /No language server handles/u);
+        // A distinct lexical editor path maps to another real project file:
+        // authorizing the path but discarding the returned mapping must fail.
+        const editorPath = defaultProfile === 'project-only' ? 'alias.ts' : 'mapped.ts';
+        assert.deepEqual(await query('diagnostics', editorPath), { kind: 'diagnostics', diagnostics: [] });
+        assert.deepEqual(await query('hover', editorPath), { kind: 'hover', hover: 'mapped hover' });
+        assert.deepEqual(await query('definition', editorPath), {
+            kind: 'definition',
+            locations: [{ path: mappedPath, line: 1, character: 7 }],
+        });
         assert.deepEqual(diagnostics, [mappedPath]);
-        assert.deepEqual(inspections, [mappedPath]);
+        assert.deepEqual(inspections, [mappedPath, mappedPath]);
+        assert.deepEqual(changes, [mappedPath, mappedPath]);
+        assert.deepEqual(closes, [mappedPath, mappedPath]);
     });
 }
