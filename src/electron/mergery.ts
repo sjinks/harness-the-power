@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { Logger } from '../runtime/log.js';
 import {
     DEFAULT_MERGERY_ASSIGNMENT_PROMPT,
+    MERGERY_INPUT_LIMIT,
     MERGERY_INSTRUCTIONS_LIMIT,
     MERGERY_MODES,
     MERGERY_ORIGIN,
@@ -78,7 +79,7 @@ const profile = z.object({
     id: z.uuid().optional(),
     preferences: preferences.default(defaultPreferences),
     job: checkpoint.optional(),
-    seen: z.array(z.uuid()).max(500).optional(),
+    seen: z.array(z.uuid()).optional(),
 });
 const persistedSettings = z.object({
     profiles: z.array(profile),
@@ -102,6 +103,30 @@ const mention = z.object({
     mentions: z.array(memberId).optional(),
     progress: z.record(memberId, z.object({ phase: z.string() })).optional(),
 });
+function assignmentInput(
+    input: { context?: unknown[] } & Record<string, unknown>,
+    optional: Record<string, unknown> = {},
+): string {
+    const { context, ...request } = input;
+    const full = JSON.stringify({ ...request, ...optional });
+    const base = full.length <= MERGERY_INPUT_LIMIT ? full : JSON.stringify(request);
+    if (!context || base.length > MERGERY_INPUT_LIMIT) {
+        return base;
+    }
+    const items: string[] = [];
+    let remaining = MERGERY_INPUT_LIMIT - base.length - ',"context":[]'.length;
+    for (let index = context.length - 1; index >= 0; index--) {
+        const item = JSON.stringify(context[index]);
+        const size = item.length + (items.length ? 1 : 0);
+        if (size > remaining) {
+            break;
+        }
+        items.push(item);
+        remaining -= size;
+    }
+    return remaining < 0 ? base : base.slice(0, -1) + ',"context":[' + items.toReversed().join(',') + ']}';
+}
+
 function generalAssignment(
     post: z.infer<typeof mention>,
     chat: z.infer<typeof mention>[],
@@ -114,7 +139,7 @@ function generalAssignment(
             ? chat.slice(0, index)
             : chat.filter(({ at }) => at !== undefined && post.at !== undefined && at < post.at);
 
-    return JSON.stringify({
+    return assignmentInput({
         text: post.text,
         from: sender(post.author),
         viaA2A: post.viaA2A === true,
@@ -174,6 +199,7 @@ type Reply = (
     progress: (event: MergeryRunEvent) => void,
     conversationKey?: string,
     globalInstructions?: string,
+    scratchKey?: string,
 ) => Promise<string>;
 
 export class MergeryError extends Error {
@@ -243,8 +269,14 @@ function identity(login: Login, value: unknown) {
     };
 }
 
+function audienceMatches(a: Profile['audience'], b: Profile['audience']): boolean {
+    const ordered = (readers: Profile['audience']) =>
+        [...readers].sort((left, right) => left.id.localeCompare(right.id)).map(({ id, name }) => [id, name]);
+    return JSON.stringify(ordered(a)) === JSON.stringify(ordered(b));
+}
+
 function matchAudience(saved: Profile, current: ReturnType<typeof identity>) {
-    if (saved.actor !== current.actor || JSON.stringify(saved.audience) !== JSON.stringify(current.audience)) {
+    if (saved.actor !== current.actor || !audienceMatches(saved.audience, current.audience)) {
         throw new MergeryError('The pairing or audience changed. Review reader changes in Mergery settings.', 409);
     }
 }
@@ -270,7 +302,8 @@ function publicJob(job?: Job): MergeryJob | undefined {
 }
 
 async function publishReply(saved: Profile, job: Job, signal?: AbortSignal) {
-    matchAudience(saved, identity(saved.login, await request(saved.login, { op: 'hello' }, signal)));
+    const current = identity(saved.login, await request(saved.login, { op: 'hello' }, signal));
+    matchAudience(saved, current);
     const action = job.source === 'General' ? { op: 'chat' } : { op: 'respond', revision: job.revision };
     await request(
         saved.login,
@@ -279,7 +312,7 @@ async function publishReply(saved: Profile, job: Job, signal?: AbortSignal) {
             id: job.submissionId,
             request: job.id,
             text: job.draft,
-            audience: saved.audience.map(({ id }) => id),
+            audience: current.audience.map(({ id }) => id),
         },
         signal,
         true,
@@ -421,21 +454,10 @@ export class MergeryClient {
         return task;
     }
 
-    #persist(id: string, next?: Profile, replace = false) {
-        return this.#write((profiles) => {
-            if (next) {
-                const saved = replace ? undefined : profiles.get(id);
-                profiles.set(id, { ...next, job: saved?.job, seen: saved?.seen });
-            } else {
-                profiles.delete(id);
-            }
-        });
-    }
-
     #checkpoint(pairing: Pairing) {
         const id = pairing.profile.id;
         const job = pairing.job && { ...pairing.job };
-        const seen = [...(pairing.seen ?? [])].slice(-500);
+        const seen = [...(pairing.seen ?? [])];
         return this.#write((profiles) => {
             const saved = profiles.get(id);
             if (saved) {
@@ -464,7 +486,7 @@ export class MergeryClient {
                                 },
                             };
                         }
-                        if (JSON.stringify(saved.audience) !== JSON.stringify(current.audience)) {
+                        if (!audienceMatches(saved.audience, current.audience)) {
                             return { entry: { saved, current } };
                         }
                         return {};
@@ -502,8 +524,8 @@ export class MergeryClient {
                     id: saved.id,
                     agent: saved.agent,
                     space: saved.space,
-                    before: saved.audience.map(({ name }) => name),
-                    after: current.audience.map(({ name }) => name),
+                    before: saved.audience,
+                    after: current.audience,
                 })),
                 unavailable,
             },
@@ -527,10 +549,7 @@ export class MergeryClient {
                     throw new Error('The pairings changed. Check reader changes again.');
                 }
                 const fresh = identity(saved.login, await request(saved.login, { op: 'hello' }));
-                if (
-                    fresh.actor !== saved.actor ||
-                    JSON.stringify(fresh.audience) !== JSON.stringify(current.audience)
-                ) {
+                if (fresh.actor !== saved.actor || !audienceMatches(fresh.audience, current.audience)) {
                     throw new Error('The readers changed again. Check reader changes before confirming.');
                 }
                 return { pairing, next: { ...saved, ...fresh } };
@@ -568,6 +587,12 @@ export class MergeryClient {
             this.#audienceReview = undefined;
         }
         return this.#view();
+    }
+
+    static #requireIdlePairing(pairing?: Pairing): void {
+        if (pairing?.job?.stage === 'working' || pairing?.job?.stage === 'input') {
+            throw new Error('Wait for the running assignment or pause the pairing before changing settings.');
+        }
     }
 
     public handle(input: unknown): Promise<MergerySettingsView> {
@@ -622,6 +647,7 @@ export class MergeryClient {
                         'Enter a pairing key, an optional private space ID, and both VIP fields if required.',
                     );
                 }
+                MergeryClient.#requireIdlePairing(pairing);
                 const verified = identity(login.data, await request(login.data, { op: 'hello' }));
                 if (
                     Array.from(this.#pairings.values()).some(
@@ -633,9 +659,14 @@ export class MergeryClient {
                 ) {
                     throw new Error('This agent is already paired in this space.');
                 }
+                MergeryClient.#requireIdlePairing(pairing);
+                const preserve =
+                    pairing?.profile.actor === verified.actor &&
+                    pairing.profile.login.space === login.data.space &&
+                    audienceMatches(pairing.profile.audience, verified.audience);
                 const saved: Profile = {
                     ...verified,
-                    id: pairing?.profile.id ?? randomUUID(),
+                    id: preserve ? pairing.profile.id : randomUUID(),
                     login: login.data,
                     enabled: false,
                     preferences: pairing?.profile.preferences ?? newPairingPreferences,
@@ -644,14 +675,37 @@ export class MergeryClient {
                     await stopPairing(pairing);
                 }
                 try {
-                    await this.#persist(saved.id, saved, true);
+                    await this.#write((profiles) => {
+                        if (pairing) {
+                            profiles.delete(pairing.profile.id);
+                        }
+                        profiles.set(saved.id, {
+                            ...saved,
+                            job: preserve ? pairing.job : undefined,
+                            seen: preserve ? [...(pairing.seen ?? [])] : undefined,
+                        });
+                    });
                 } catch (error) {
                     if (pairing) {
                         this.#schedule(pairing, 0);
                     }
                     throw error;
                 }
-                this.#pairings.set(saved.id, { profile: saved, state: 'paused' });
+                if (pairing) {
+                    this.#pairings.delete(pairing.profile.id);
+                }
+                this.#pairings.set(
+                    saved.id,
+                    preserve
+                        ? {
+                              profile: saved,
+                              state: 'paused',
+                              job: pairing.job,
+                              seen: pairing.seen,
+                              runFailure: pairing.runFailure,
+                          }
+                        : { profile: saved, state: 'paused' },
+                );
                 return this.#view();
             }
             if (!pairing) {
@@ -730,11 +784,7 @@ export class MergeryClient {
             let next: Profile;
             switch (action?.type) {
                 case 'configure':
-                    if (pairing.job?.stage === 'working' || pairing.job?.stage === 'input') {
-                        throw new Error(
-                            'Wait for the running assignment or pause the pairing before changing settings.',
-                        );
-                    }
+                    MergeryClient.#requireIdlePairing(pairing);
                     next = { ...saved, preferences: preferences.parse(action.preferences) };
                     break;
                 case 'enable':
@@ -745,7 +795,9 @@ export class MergeryClient {
                     next = { ...saved, enabled: false };
                     break;
                 case 'disconnect':
-                    await this.#persist(saved.id);
+                    await this.#write((profiles) => {
+                        profiles.delete(saved.id);
+                    });
                     await stopPairing(pairing);
                     this.#pairings.delete(saved.id);
                     return this.#view();
@@ -753,23 +805,23 @@ export class MergeryClient {
                     throw new Error('Unknown Mergery action.');
             }
             await stopPairing(pairing);
+            const { job } = pairing;
+            const retained = job && { ...job, stage: job.draft ? ('sharing' as const) : ('review' as const) };
             try {
-                await this.#persist(saved.id, next);
+                await this.#write((profiles) =>
+                    profiles.set(next.id, { ...next, job: retained, seen: [...(pairing.seen ?? [])] }),
+                );
             } catch (error) {
                 this.#schedule(pairing, 0);
                 throw error;
             }
-            const enabledState = pairing.completionPending ? 'saving' : 'listening';
             const replacement: Pairing = {
                 profile: next,
-                state: next.enabled ? enabledState : 'paused',
+                state: next.enabled ? 'listening' : 'paused',
                 seen: pairing.seen,
-                completionPending: pairing.completionPending,
+                job: retained,
+                runFailure: pairing.runFailure,
             };
-            if (pairing.job?.stage === 'review' || pairing.job?.stage === 'sharing') {
-                replacement.job = pairing.job;
-                replacement.runFailure = pairing.runFailure;
-            }
             this.#pairings.set(next.id, replacement);
             this.#schedule(replacement, 0);
             return this.#view();
@@ -913,17 +965,10 @@ export class MergeryClient {
                         source: 'Thread',
                         stage: autoStart ? 'working' : 'review',
                         text: message.text,
-                        input: JSON.stringify({
-                            from: sender(work.from),
-                            viaA2A: message.viaA2A === true,
-                            message,
-                            detail,
-                            context,
-                            objective,
-                            summary,
-                            pinned,
-                            dependencies,
-                        }),
+                        input: assignmentInput(
+                            { from: sender(work.from), viaA2A: message.viaA2A === true, message, objective, context },
+                            { detail, summary, pinned, dependencies },
+                        ),
                         submissionId: randomUUID(),
                     };
                 }
@@ -1030,6 +1075,19 @@ export class MergeryClient {
                         ]),
                     )
                     .digest('hex');
+            if (job.input.length > MERGERY_INPUT_LIMIT) {
+                throw new MergeryError('This Mergery request is too large to run. Ask the sender to shorten it.');
+            }
+            const scratchKey = createHash('sha256')
+                .update(
+                    JSON.stringify([
+                        saved.id,
+                        saved.actor,
+                        saved.login.space,
+                        saved.audience.map(({ id }) => id).sort((left, right) => left.localeCompare(right)),
+                    ]),
+                )
+                .digest('hex');
             const draft = await this.reply(
                 job.input,
                 signal,
@@ -1070,6 +1128,7 @@ export class MergeryClient {
                 },
                 conversationKey,
                 this.#globalInstructions,
+                scratchKey,
             );
             signal.throwIfAborted();
             const text =
@@ -1120,7 +1179,9 @@ export class MergeryClient {
         Object.assign(pairing, {
             state: 'listening',
             ...(completion.reviewRequired
-                ? { detail: 'Background commands are still running. Review the draft before publishing.' }
+                ? {
+                      detail: 'Review the draft before publishing. The assignment stopped or has unfinished background work.',
+                  }
                 : {}),
         });
         await this.#checkpoint(pairing);

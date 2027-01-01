@@ -1,6 +1,7 @@
 export const MERGERY_ORIGIN = 'https://the-mergery.go-vip.net';
 export const MERGERY_SCRATCH_WORKSPACE = 'mergery:scratch';
 export const MERGERY_INSTRUCTIONS_LIMIT = 12000;
+export const MERGERY_INPUT_LIMIT = 200000;
 export const MERGERY_REPLY_LIMIT = 4000;
 export const DEFAULT_MERGERY_ASSIGNMENT_PROMPT =
     'Use the configured workspace and tools to answer the Mergery assignment. Write the reply for the requester. ' +
@@ -67,7 +68,13 @@ export interface MergerySettingsView {
     storageError?: string;
     audienceReview?: {
         token: string;
-        changes: { id: string; agent: string; space: string; before: string[]; after: string[] }[];
+        changes: {
+            id: string;
+            agent: string;
+            space: string;
+            before: { id: string; name: string }[];
+            after: { id: string; name: string }[];
+        }[];
         unavailable: { id: string; agent: string; space: string; reason: string }[];
     };
 }

@@ -193,6 +193,11 @@ const SCENARIOS: Record<string, Scenario> = {
         args: { command: 'echo "hello from the agent shell"' },
         reply: (output) => `The shell replied:\n\n\`\`\`bash\n${asText(output).trim()}\n\`\`\``,
     },
+    'background-exit': {
+        tool: 'execute_command',
+        args: { command: 'node -e "process.exit(7)"', background: true },
+        reply: asText,
+    },
     ask: MOCK_QUESTION,
     'ask-text': {
         ...MOCK_QUESTION,

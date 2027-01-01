@@ -558,7 +558,7 @@ async function startApp(): Promise<void> {
     const mergery = new MergeryClient(
         join(app.getPath('userData'), 'mergery.enc'),
         protectedStorage,
-        async (input, signal, preferences, onEvent, conversationKey, globalInstructions) => {
+        async (input, signal, preferences, onEvent, conversationKey, globalInstructions, scratchKey) => {
             const state = runtimeState;
             if (state.type !== 'ready') {
                 throw new Error('The runtime is unavailable.');
@@ -566,7 +566,7 @@ async function startApp(): Promise<void> {
             const response = await fetch(new URL('/htp/mergery/reply', state.url), {
                 method: 'POST',
                 headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ input, ...preferences, conversationKey, globalInstructions }),
+                body: JSON.stringify({ input, ...preferences, conversationKey, globalInstructions, scratchKey }),
                 redirect: 'error',
                 signal,
             });

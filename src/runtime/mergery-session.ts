@@ -53,6 +53,7 @@ export function mergerySessionPrompt(sessionId?: string): string | undefined {
 interface MergeryTurnResult {
     completed: boolean;
     answer: string;
+    reviewRequired?: boolean;
 }
 
 function observeMergeryTurn(
@@ -61,19 +62,29 @@ function observeMergeryTurn(
     signal: AbortSignal,
     emit: (event: MergeryRunEvent) => void,
     finish: (result: MergeryTurnResult) => void,
+    ownsSession: () => boolean,
+    terminalState: () => Promise<string | undefined>,
 ): () => void {
     let answer = '';
     let messageId: string | undefined;
     let waiting = false;
+    let reviewRequired = false;
     const commandCalls = new Set<string>();
     return live.subscribe((event) => {
         if (signal.aborted) {
             return;
         }
-        if (isSteeringInterruption(event)) {
-            answer = '';
-            messageId = undefined;
+        if (!ownsSession() || isSteeringInterruption(event)) {
+            finish({ completed: false, answer: '' });
             return;
+        }
+        if (
+            event.type === 'subagent_tool_end' &&
+            event.subToolName === 'execute_command' &&
+            typeof event.subToolResult === 'string' &&
+            event.subToolResult.startsWith('Started background process (PID: ')
+        ) {
+            reviewRequired = true;
         }
         if (event.type === 'tool_start' && event.toolName === 'execute_command') {
             commandCalls.add(event.toolCallId);
@@ -108,7 +119,19 @@ function observeMergeryTurn(
             answer += event.event.delta;
         }
         if (event.type === 'error' || (event.type === 'agent_end' && event.reason !== 'suspended')) {
-            finish({ completed: event.type === 'agent_end' && event.reason === 'complete', answer });
+            const text = answer;
+            void terminalState().then(
+                (state) => {
+                    if (!ownsSession()) {
+                        finish({ completed: false, answer: '' });
+                    } else if (event.type === 'agent_end' || state === 'stopped') {
+                        const completed =
+                            event.type === 'agent_end' && event.reason === 'complete' && state === 'complete';
+                        finish({ completed, answer: text, reviewRequired: reviewRequired || !completed });
+                    }
+                },
+                () => finish({ completed: false, answer: '' }),
+            );
         }
     });
 }
@@ -163,7 +186,10 @@ export function runMergerySession(
                 }
                 const heartbeat = setInterval(() => emit({ type: 'heartbeat' }), 25000);
                 let sessionId: string | undefined;
-                const ownership = { dispatched: false };
+                let owned: { session: Session; generation: number } | undefined;
+                let previous: typeof owned;
+                const ownsSession = (session: Session) =>
+                    owned?.session === session && workspaces.dispatchGeneration(session) === owned.generation;
                 try {
                     signal.throwIfAborted();
                     const tags: Record<string, string> = conversation
@@ -244,28 +270,58 @@ export function runMergerySession(
                                 workspace.path,
                                 session.id,
                                 message,
-                                (live) => {
-                                    signal.throwIfAborted();
-                                    const state = live.displayState.get();
-                                    if (
-                                        state.isRunning ||
-                                        state.pendingApprovals.size ||
-                                        state.pendingSuspensions.size
-                                    ) {
-                                        throw new RouteError(
-                                            'Finish the current turn in this Mergery session before starting a follow-up.',
-                                            409,
+                                {
+                                    beforeDispatch: (live, generation) => {
+                                        signal.throwIfAborted();
+                                        if (
+                                            previous &&
+                                            (previous.session !== live || generation !== previous.generation + 1)
+                                        ) {
+                                            throw new RouteError(
+                                                'The linked Harness session changed before the Mergery assignment could continue.',
+                                                409,
+                                            );
+                                        }
+                                        const state = live.displayState.get();
+                                        if (
+                                            state.isRunning ||
+                                            state.pendingApprovals.size ||
+                                            state.pendingSuspensions.size
+                                        ) {
+                                            throw new RouteError(
+                                                'Finish the current turn in this Mergery session before starting a follow-up.',
+                                                409,
+                                            );
+                                        }
+                                        owned = { session: live, generation };
+                                        unsubscribe?.();
+                                        unsubscribe = observeMergeryTurn(
+                                            live,
+                                            pending,
+                                            signal,
+                                            emit,
+                                            completion.resolve,
+                                            () => ownsSession(live),
+                                            async () =>
+                                                (await workspaces.runStatus(workspace, session.id)).current?.state,
                                         );
-                                    }
-                                    ownership.dispatched = true;
-                                    unsubscribe?.();
-                                    unsubscribe = observeMergeryTurn(live, pending, signal, emit, completion.resolve);
+                                    },
                                 },
-                                { routeUserTurn: Boolean(preferences.routerId), mergeryPolicy: preferences },
+                                {
+                                    routeUserTurn: Boolean(preferences.routerId),
+                                    mergeryPolicy: preferences,
+                                    disabledTools: ['read_memory', 'update_memory'],
+                                },
                             );
                             const result = await finished;
                             if (!signal.aborted) {
-                                ownership.dispatched = false;
+                                const current = owned;
+                                if (current && !ownsSession(current.session)) {
+                                    owned = undefined;
+                                    return { completed: false, answer: '' };
+                                }
+                                previous = current;
+                                owned = undefined;
                             }
                             return result;
                         } finally {
@@ -275,10 +331,14 @@ export function runMergerySession(
                     };
                     let message = `Mergery assignment:\n\n${input}`;
                     for (;;) {
-                        const { completed, answer } = await turn(message);
+                        const { completed, answer, reviewRequired } = await turn(message);
                         signal.throwIfAborted();
-                        if (!completed) {
-                            emit({ type: 'error' });
+                        if (!completed || reviewRequired) {
+                            emit(
+                                answer.trim()
+                                    ? { type: 'done', text: answer.trim(), reviewRequired: true }
+                                    : { type: 'error' },
+                            );
                             break;
                         }
                         if (!pending.size) {
@@ -318,8 +378,16 @@ export function runMergerySession(
                     }
                 } finally {
                     clearInterval(heartbeat);
-                    if (signal.aborted && sessionId && ownership.dispatched) {
-                        await workspaces.abortSession(workspace, sessionId).catch(() => undefined);
+                    if (signal.aborted && sessionId && owned) {
+                        await workspaces
+                            .abortSessionIf(
+                                workspace,
+                                sessionId,
+                                (live) =>
+                                    ownsSession(live) &&
+                                    (live.run.isRunning() || live.approval.isArmed() || live.suspensions.hasPending()),
+                            )
+                            .catch(() => undefined);
                     }
                     if (sessionId) {
                         sessionPrompts.delete(sessionId);
