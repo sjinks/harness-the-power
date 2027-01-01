@@ -260,7 +260,9 @@ export function useTemporaryDirectoryAccess(
     if (tempUnknown) {
         temporaryDirectoryAccessLabel = 'Access unknown';
     } else if (settings?.temporaryDirectoryAvailable === false) {
-        temporaryDirectoryAccessLabel = temporaryDirectoryAccess ? 'Access suspended' : 'Directory unavailable';
+        temporaryDirectoryAccessLabel = temporaryDirectoryAccess
+            ? 'Host access suspended'
+            : 'Host directory unavailable';
     }
 
     return {

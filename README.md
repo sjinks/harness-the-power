@@ -122,8 +122,26 @@ In a workspace chat, the **Chat sandbox** picker offers **Workspace default**, *
 profiles. You can choose before the first message or change the choice when the chat is idle. The selection is
 saved per chat and applies to agent shell commands, including those run by subagents. Workspace file tools still use
 the host-mounted project (relative paths or `/workspace/...`), and the desktop terminal still uses the host.
-The Docker `/workspace` namespace takes precedence over host paths of the same name. Container-only paths such as `/tmp` are not supported by the file tools; use sandbox
-commands for those paths, or create scratch files under the mounted project. The language-server manager follows
+The Docker `/workspace` namespace takes precedence over host paths of the same name. Container `/tmp` remains
+command-only. Docker profiles with no conflicting custom mounts get a dedicated, container-owned `/htp-scratch`
+tmpfs (64 MiB, non-executable, no device files or set-user-ID programs). If temporary directory access is enabled
+when a sandbox instance is created, its default `TMPDIR` points there unless the profile supplies its own value.
+Otherwise the existing image default is unchanged. Toggling the switch while a sandbox exists changes file-tool
+permissions immediately, not the shell environment; use the explicit `/htp-scratch` path in that case. Scratch files are temporary, vanish when the container stops or is destroyed,
+and are shared only by chats that share the same sandbox. On Linux images with Node.js 22 or newer, enabling
+temporary directory access makes ordinary scratch files available through the usual file tools (`view`, `write_file`,
+`edit_file`, `find_files`, `search_content`, `file_info`, `mkdir`, `delete_path`). The helper rejects symlinks,
+hardlinks, special files, noncanonical paths, and files larger than 4 MiB per operation. Copy/move of scratch files
+requires sandbox commands; host language-server tools are unavailable for container-only scratch files. Conflicting
+custom mounts (overlapping `/htp-scratch` or `/proc`) disable the scratch capability, not the profile's commands.
+Native scratch operations are serialized per sandbox. Independent shell commands can still race with file tools;
+they do not provide an atomic compare-and-swap against arbitrary concurrent shell modifications. An unrestricted
+listing that exceeds the internal traversal limit fails instead of returning truncated results. Each helper process
+has a 15-second execution deadline after spawn; startup and cleanup may take longer.
+No Docker scratch operation falls back to a host file. A failed mutation (for example, a recursive deletion
+interrupted by an unsupported entry or a timeout) may be incomplete; check the sandbox state before retrying.
+If the helper process cannot be confirmed terminated, recreate the sandbox before further scratch operations.
+The language-server manager follows
 the workspace's default sandbox, not individual chat overrides. It can discover host temporary projects when
 Local is the default and the host temporary grant is enabled, but a Docker default keeps its host project view
 restricted to the project and individually granted folders. A chat's Local override does not widen that shared
@@ -136,7 +154,9 @@ In **Settings → Workspace & data → External folders**, select a workspace an
 Grants apply to that workspace’s file tools, including its Telegram sessions. Removing a grant revokes the access it provides.
 
 **Allow access to the system temporary directory** grants every workspace using local execution read/write access to
-the host’s temp directory. The implicit host temp grant does not apply to Docker chats. While this option is active
+the host’s temp directory. The implicit host temp grant does not apply to Docker chats; the same switch enables only the dedicated scratch
+mount there, independently of the host directory approval status. Changes apply to later operations immediately.
+While this option is active
 for local execution, a read-only or removed folder grant inside the temp directory still leaves that folder writable
 under the global grant. Turn off the option to rely on individual folder grants again.
 

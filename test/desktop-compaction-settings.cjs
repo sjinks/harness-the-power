@@ -589,7 +589,7 @@ async function run() {
         await wait('fixture.stalledReads === 2', 'second stalled availability read');
         await evaluate('fixture.saved.temporaryDirectoryAvailable = false');
         await wait('fixture.abortedReads === 2', 'stalled availability request timed out');
-        await wait(`${tempLabel} === 'Access suspended'`, 'poll resumed after the timeout');
+        await wait(`${tempLabel} === 'Host access suspended'`, 'poll resumed after the timeout');
         await evaluate('fixture.saved.temporaryDirectoryAvailable = true');
         await wait(`${tempLabel} === 'On'`, 'poll reports recovered directory');
         await evaluate(`${tempSwitch}.click()`);
@@ -604,7 +604,10 @@ async function run() {
             'temporary access enabled for availability check',
         );
         await evaluate('fixture.saved.temporaryDirectoryAvailable = false');
-        await wait(`${tempLabel} === 'Access suspended'`, 'poll reports unavailable directory');
+        await wait(
+            `${tempLabel} === 'Host access suspended' && ${tempSwitch}.checked && !${tempSwitch}.disabled`,
+            'poll reports unavailable host directory but permits disabling access',
+        );
         await evaluate('fixture.saved.temporaryDirectoryAvailable = true');
         await wait(`${tempLabel} === 'On'`, 'poll reports recovered directory');
 
