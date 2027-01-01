@@ -6,8 +6,8 @@ import { createServer, request, Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { A2aListener } from '../dist/runtime/a2a-listener.js';
-import { A2aService } from '../dist/runtime/a2a.js';
+import { A2aListener } from '../dist/runtime/integrations/a2a/listener.js';
+import { A2aService } from '../dist/runtime/integrations/a2a/service.js';
 
 const enabled = { enabled: true, requireAuthentication: false };
 const cardPath = '/api/.well-known/fixture/agent-card.json';

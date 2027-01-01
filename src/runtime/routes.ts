@@ -3,8 +3,6 @@ import { userInfo } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ApiRoute } from '@mastra/core/server';
-import { registerApiRoute } from '@mastra/core/server';
-import type { Context } from 'hono';
 import type {
     AppSettings,
     CreateScheduleRequest,
@@ -37,59 +35,8 @@ import { handoffDecisionSchema, handoffTarget } from './handoff.js';
 import { saveModelRouter } from './model-router-editor.js';
 import { ROUTER_CLASSIFIER_MODELS, eligibleModelRoutes } from './model-router.js';
 
-import type { A2aCallerInput, A2aConfiguration, A2aPublicationInput } from '../shared/a2a.js';
-
-type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
-
-/** The slice of a Hono context the handlers use. */
-interface RouteContext {
-    req: {
-        param: (name: string) => string;
-        query: (name: string) => string | undefined;
-        json: () => Promise<unknown>;
-        raw: Request;
-    };
-    json: (data: unknown, status?: number) => Response;
-}
-
-type Handler = (c: RouteContext) => Promise<Response>;
-
-function asRouteContext(c: Context): RouteContext {
-    return c as unknown as RouteContext;
-}
-
-function route(path: string, method: Method, handler: Handler): ApiRoute {
-    return registerApiRoute(path, {
-        method,
-        handler: async (c: Context) => {
-            try {
-                return await handler(asRouteContext(c));
-            } catch (error) {
-                const status = error instanceof RouteError ? error.status : 500;
-                let message: string;
-                if (error instanceof RouteError) {
-                    message = error.message;
-                } else if (error instanceof Error) {
-                    message = error.message;
-                } else {
-                    message = String(error);
-                }
-                return new Response(JSON.stringify({ error: message }), {
-                    status,
-                    headers: { 'Content-Type': 'application/json' },
-                });
-            }
-        },
-    });
-}
-
-async function body<T extends object>(c: RouteContext): Promise<T> {
-    const parsed = (await c.req.json().catch(() => undefined)) as T | undefined;
-    if (!parsed || typeof parsed !== 'object') {
-        throw new RouteError('Expected a JSON object in the request body', 400);
-    }
-    return parsed;
-}
+import { type RouteContext, body, route } from './http/route.js';
+import { createA2aRoutes } from './integrations/a2a/routes.js';
 
 /** `undefined` for an absent or empty string, which is how a query parameter says "not given". */
 function blankToUndefined(value: string | undefined): string | undefined {
@@ -387,23 +334,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             }
             return c.json(services.settings.update(patch, expectedTemporaryDirectory));
         }),
-        route('/htp/a2a', 'GET', async (c) => c.json(await services.a2a.status())),
-        route('/htp/a2a', 'PUT', async (c) => c.json(await services.a2a.configure(await body<A2aConfiguration>(c)))),
-        route('/htp/a2a/reset', 'POST', async (c) =>
-            c.json(await services.a2a.resetStorage(await body<{ confirmation?: unknown }>(c))),
-        ),
-        route('/htp/a2a/publications', 'POST', async (c) =>
-            c.json(await services.a2a.publish(await body<A2aPublicationInput>(c))),
-        ),
-        route('/htp/a2a/publications/:id', 'DELETE', async (c) =>
-            c.json(await services.a2a.unpublish(c.req.param('id'))),
-        ),
-        route('/htp/a2a/callers', 'POST', async (c) =>
-            c.json(await services.a2a.issueCaller(await body<A2aCallerInput>(c))),
-        ),
-        route('/htp/a2a/callers/:id', 'DELETE', async (c) =>
-            c.json(await services.a2a.revokeCaller(c.req.param('id'))),
-        ),
+        ...createA2aRoutes(() => services.a2a),
         route('/htp/settings/telegram', 'GET', async (c) => c.json(services.telegram.view())),
         route('/htp/settings/telegram', 'PUT', async (c) =>
             c.json(await services.telegram.configure(await body<object>(c))),

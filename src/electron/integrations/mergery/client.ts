@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import { z } from 'zod';
-import type { Logger } from '../runtime/log.js';
+import type { Logger } from '../../../runtime/log.js';
 import {
     DEFAULT_MERGERY_ASSIGNMENT_PROMPT,
     MERGERY_INPUT_LIMIT,
@@ -15,8 +15,8 @@ import {
     type MergeryRunEvent,
     type MergerySettingsView,
     type MergeryStatus,
-} from '../shared/mergery.js';
-import { type ProtectedStorage, writeEncryptedFile } from './protected-storage.js';
+} from '../../../shared/mergery.js';
+import { type ProtectedStorage, writeEncryptedFile } from '../../protected-storage.js';
 
 const credential = z
     .string()
@@ -192,7 +192,7 @@ interface Pairing {
 }
 type Login = Profile['login'];
 type Job = MergeryJob & { input: string; revision?: string; submissionId: string; conversation?: string };
-type Reply = (
+export type MergeryReply = (
     input: string,
     signal: AbortSignal,
     preferences: MergeryPreferences,
@@ -332,7 +332,7 @@ export class MergeryClient {
     public constructor(
         private readonly path: string,
         private readonly storage: ProtectedStorage,
-        private readonly reply: Reply,
+        private readonly reply: MergeryReply,
         private readonly ready: () => boolean,
         private readonly log?: Pick<Logger, 'warn'>,
         private readonly pollInterval = 8000,

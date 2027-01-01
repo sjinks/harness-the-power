@@ -1,5 +1,4 @@
 import { mkdirSync, readFileSync } from 'node:fs';
-import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -7,19 +6,11 @@ import { cors } from 'hono/cors';
 import { type ServerType, serve } from '@hono/node-server';
 import { type HonoBindings, type HonoVariables, MastraServer } from '@mastra/hono';
 import { Mastra } from '@mastra/core/mastra';
-import type { ProviderConfig } from '@mastra/core/llm';
 import { SimpleAuth } from '@mastra/core/server';
 import { MastraStorageExporter, Observability, SamplingStrategyType } from '@mastra/observability';
-import { runMergerySession } from './mergery-session.js';
-import {
-    DEFAULT_MERGERY_ASSIGNMENT_PROMPT,
-    MERGERY_INPUT_LIMIT,
-    MERGERY_INSTRUCTIONS_LIMIT,
-    MERGERY_MODES,
-    MERGERY_SCRATCH_WORKSPACE,
-} from '../shared/mergery.js';
+import { createMergeryReplyHandler } from './integrations/mergery/http.js';
 import { AgentMemory } from './agent-memory.js';
-import { A2aListener } from './a2a-listener.js';
+import { A2aListener } from './integrations/a2a/listener.js';
 import { AutomationService } from './automations.js';
 import { CompactionMemory } from './compaction.js';
 import { ModelCapabilitiesStore } from './model-capabilities.js';
@@ -36,11 +27,7 @@ import { SettingsStore } from './settings.js';
 import { RuntimeStorage } from './storage.js';
 import type { RuntimeServices } from './services.js';
 import { WorkspaceManager } from './workspaces.js';
-import { OllamaGateway } from './models.js';
-import { ScriptedMockGateway } from './mock-model.js';
-import { VireonixGateway } from './gateways/vireonix.js';
-import { ChatGptGateway } from './gateways/chatgpt.js';
-import { ProviderApiKeyGateway } from './gateways/provider-api-keys.js';
+import { createBuiltinGateways } from './gateways/builtins.js';
 import type { ChatGptAccess } from '../shared/chatgpt.js';
 import { TelegramService } from './telegram.js';
 import { RouteError } from './util.js';
@@ -93,37 +80,18 @@ async function startInitializedRuntime(
 
     const settings = new SettingsStore(join(paths.dataDir, 'settings.json'));
     const modelCapabilities = new ModelCapabilitiesStore(join(paths.dataDir, 'models.json'), log);
-    const ollama = new OllamaGateway();
-    const vireonix = new VireonixGateway();
-    const chatGpt = options.chatGptAccess
-        ? new ChatGptGateway(options.chatGptAccess, (id) => modelCapabilities.current().get(id)?.reasoningEfforts)
-        : undefined;
+    const { ollama, chatGpt, gateways } = createBuiltinGateways({
+        chatGptAccess: options.chatGptAccess,
+        providerApiKey: options.providerApiKey,
+        reasoningOverride: (id) => modelCapabilities.current().get(id)?.reasoningEfforts,
+        mockModel: process.env.HTP_MOCK_MODEL === '1',
+        testProviderCatalogEnabled: process.env.HTP_TEST_PROVIDER_CATALOG === '1',
+    });
     const storage = new RuntimeStorage({
         id: 'htp-storage',
         path: join(paths.dataDir, 'htp.db'),
         telemetryPath: join(paths.dataDir, 'htp-telemetry.db'),
     });
-    const testProviderCatalog: Record<string, ProviderConfig> | undefined =
-        process.env.HTP_MOCK_MODEL === '1' && process.env.HTP_TEST_PROVIDER_CATALOG === '1'
-            ? {
-                  openai: {
-                      name: 'OpenAI',
-                      url: 'https://api.openai.com/v1',
-                      apiKeyEnvVar: 'OPENAI_API_KEY',
-                      apiKeyHeader: 'Authorization',
-                      models: ['gpt-5.1'],
-                      gateway: 'models.dev',
-                  },
-              }
-            : undefined;
-    // The scripted model exists for deterministic tests and demos; it is never registered otherwise.
-    const gateways = [
-        ollama,
-        vireonix,
-        new ProviderApiKeyGateway(options.providerApiKey ?? (() => undefined), testProviderCatalog),
-        ...(chatGpt ? [chatGpt] : []),
-        ...(process.env.HTP_MOCK_MODEL === '1' ? [new ScriptedMockGateway()] : []),
-    ];
     const memory = new CompactionMemory(storage, settings, ollama, gateways, modelCapabilities);
     const appVersion = readAppVersion(paths.appRoot);
     // The routes close over this object before Mastra exists; the manager is attached right after.
@@ -198,98 +166,15 @@ async function startInitializedRuntime(
         }
         return next();
     });
-    app.post('/htp/mergery/reply', async (c) => {
-        if (c.req.header('Authorization') !== `Bearer ${options.token}`) {
-            return c.json({ error: 'Unauthorized' }, 401);
-        }
-        const payload = z
-            .object({
-                input: z.string().min(1).max(MERGERY_INPUT_LIMIT),
-                conversationKey: z
-                    .string()
-                    .regex(/^[a-f0-9]{64}$/u)
-                    .optional(),
-                scratchKey: z
-                    .string()
-                    .regex(/^[a-f0-9]{64}$/u)
-                    .optional(),
-                workspacePath: z.string().max(8192).default(''),
-                instructions: z.string().max(MERGERY_INSTRUCTIONS_LIMIT).default(''),
-                globalInstructions: z.string().max(MERGERY_INSTRUCTIONS_LIMIT).default(''),
-                assignmentPrompt: z.string().max(MERGERY_INSTRUCTIONS_LIMIT).default(DEFAULT_MERGERY_ASSIGNMENT_PROMPT),
-                modelId: z.string().max(256).default(''),
-                routerId: z.string().min(1).max(256).optional(),
-                modeId: z.enum(MERGERY_MODES.map(({ id }) => id)).default('ask'),
-            })
-            .refine(({ routerId, modelId }) => !routerId || !modelId)
-            .refine(
-                ({ workspacePath, scratchKey }) => workspacePath !== MERGERY_SCRATCH_WORKSPACE || Boolean(scratchKey),
-            )
-            .safeParse(await c.req.json().catch(() => undefined));
-        if (!payload.success) {
-            log.warn('Invalid Mergery assignment', {
-                issues: payload.error.issues.map(({ path, code }) => ({ path: path.map(String).join('.'), code })),
-            });
-            return c.json({ error: 'Invalid Mergery assignment settings.' }, 400);
-        }
-        let modelId = '';
-        const { routerId } = payload.data;
-        if (!routerId) {
-            const catalog = await services.workspaces.models({ timeoutMs: 5000 });
-            modelId = (payload.data.modelId || services.workspaces.defaultModel()) ?? '';
-            if (!modelId) {
-                return c.json({ error: 'Configure a default model first' }, 503);
-            }
-            if (!catalog.some(({ id, hasApiKey }) => id === modelId && hasApiKey)) {
-                return c.json({ error: 'The selected model is unavailable' }, 422);
-            }
-        }
-        let scratch;
-        if (payload.data.workspacePath === MERGERY_SCRATCH_WORKSPACE) {
-            try {
-                const root = join(await realpath(paths.dataDir), 'mergery-scratch');
-                const path = join(root, payload.data.scratchKey!);
-                await mkdir(root, { recursive: true, mode: 0o700 });
-                if (!(await lstat(root)).isDirectory() || (await realpath(root)) !== root) {
-                    return c.json({ error: 'Mergery Scratch must be a directory in app storage' }, 424);
-                }
-                await mkdir(path, { mode: 0o700 }).catch((error: unknown) => {
-                    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-                        throw error;
-                    }
-                });
-                if (!(await lstat(path)).isDirectory() || (await realpath(path)) !== path) {
-                    return c.json({ error: 'Mergery Scratch must be a directory in app storage' }, 424);
-                }
-                scratch = await services.workspaces.open(path);
-                if (scratch.path !== path) {
-                    return c.json({ error: 'Mergery Scratch directory changed' }, 424);
-                }
-            } catch {
-                return c.json({ error: 'Could not open Mergery Scratch' }, 424);
-            }
-        }
-        return new Response(
-            runMergerySession(
-                services.workspaces,
-                payload.data.input,
-                {
-                    workspacePath: payload.data.workspacePath,
-                    modeId: payload.data.modeId,
-                    instructions: payload.data.instructions,
-                    globalInstructions: payload.data.globalInstructions,
-                    assignmentPrompt: payload.data.assignmentPrompt,
-                    modelId,
-                    routerId,
-                    conversationKey: payload.data.conversationKey,
-                },
-                c.req.raw.signal,
-                scratch,
-                log,
-            ),
-            { headers: { 'Content-Type': 'application/x-ndjson' } },
-        );
-    });
+    app.post(
+        '/htp/mergery/reply',
+        createMergeryReplyHandler({
+            token: options.token,
+            dataDir: paths.dataDir,
+            log,
+            getWorkspaces: () => services.workspaces,
+        }),
+    );
     // Keep SDK model switches on the same serialized path as the chat picker.
     // This middleware precedes Mastra's routes, so authenticate it explicitly.
     app.use('/api/agent-controller/:controllerId/sessions/:sessionId/*', async (c, next) => {

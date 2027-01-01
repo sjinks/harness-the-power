@@ -4,10 +4,10 @@ import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { inspect } from 'node:util';
 import { serve } from '@hono/node-server';
-import type { A2aConfiguration, A2aSettingsView } from '../shared/a2a.js';
-import { A2aService } from './a2a.js';
-import { A2A_LIMITS } from './a2a-ledger.js';
-import { RouteError } from './util.js';
+import type { A2aConfiguration, A2aSettingsView } from '../../../shared/a2a.js';
+import { A2aService } from './service.js';
+import { A2A_LIMITS } from './ledger.js';
+import { RouteError } from '../../util.js';
 
 /** Owns the protocol-only loopback socket and serializes it with local administration. */
 export class A2aListener {

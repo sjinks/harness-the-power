@@ -2,9 +2,10 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import type { ReadableStream } from 'node:stream/web';
 import type { AgentControllerEvent, Session } from '@mastra/core/agent-controller';
 import { z } from 'zod';
-import type { Logger } from './log.js';
-import { RouteError } from './util.js';
-import type { OpenWorkspace, WorkspaceManager } from './workspaces.js';
+import type { Logger } from '../../log.js';
+import { RouteError } from '../../util.js';
+import type { OpenWorkspace } from '../../workspaces.js';
+import type { IntegrationWorkspaceSessions } from '../workspace-sessions.js';
 import {
     A2A_LIMITS,
     A2aLedger,
@@ -16,7 +17,7 @@ import {
     labelSchema,
     publicationSchema,
     terminal,
-} from './a2a-ledger.js';
+} from './ledger.js';
 
 const ANONYMOUS_ID = 'anonymous';
 const configurationSchema = z.object({ enabled: z.boolean(), requireAuthentication: z.boolean() }).strict();
@@ -125,7 +126,7 @@ interface Watcher {
  * One service instance owns a profile database; close it before reopening that profile.
  */
 export class A2aService {
-    readonly #workspaces: WorkspaceManager;
+    readonly #workspaces: IntegrationWorkspaceSessions;
     readonly #ledger: A2aLedger;
     readonly #log?: Pick<Logger, 'error'>;
     #metadata: A2aMetadata;
@@ -141,7 +142,7 @@ export class A2aService {
     #closing?: Promise<void>;
 
     private constructor(options: {
-        workspaces: WorkspaceManager;
+        workspaces: IntegrationWorkspaceSessions;
         ledger: A2aLedger;
         metadata: A2aMetadata;
         log?: Pick<Logger, 'error'>;
@@ -153,7 +154,7 @@ export class A2aService {
     }
 
     public static async create(options: {
-        workspaces: WorkspaceManager;
+        workspaces: IntegrationWorkspaceSessions;
         dataDir: string;
         log?: Pick<Logger, 'error'>;
     }): Promise<A2aService> {
