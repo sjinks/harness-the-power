@@ -13,7 +13,7 @@ import { SANDBOX_OWNER_CONTEXT } from '../dist/runtime/sandbox-backends/workspac
 import { WorkspaceManager } from '../dist/runtime/workspaces.js';
 import { guardFetch } from './helpers/guarded-fetch.mjs';
 
-async function fixture(t) {
+async function fixture(t, defaultProfile) {
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'htp-sandbox-runtime-')));
     const workspacePath = join(directory, 'project');
     const home = join(directory, 'home');
@@ -129,7 +129,12 @@ async function fixture(t) {
         testProviderCatalogEnabled: true,
     });
     const { workspaces, settings } = runtime.services;
-    settings.update({ dockerSandboxes: { profiles, assignments: [] } });
+    settings.update({
+        dockerSandboxes: {
+            profiles,
+            assignments: defaultProfile ? [{ workspacePath, profileId: byName[defaultProfile] }] : [],
+        },
+    });
     const workspace = await workspaces.open(workspacePath, { trusted: true });
 
     const openSession = async (name) => {
@@ -137,13 +142,13 @@ async function fixture(t) {
             workspacePath,
             modelId: 'mock/scripted',
             permissions: 'allow-all',
-            sandboxProfileId: byName[name],
+            sandboxProfileId: name === null ? null : byName[name],
         });
 
         return WorkspaceManager.resume(workspace, chat.id);
     };
 
-    return { workspace, workspaces, openSession, created, mappedPath, unmappedPath };
+    return { runtime, workspace, workspaces, openSession, created, mappedPath, unmappedPath };
 }
 
 async function nativeTools(session, requestContext) {
@@ -307,3 +312,93 @@ test('selected host-LSP policy and explicit project mappings gate native and cus
     );
     assert.deepEqual(editDiagnosticCalls, [mappedPath]);
 });
+
+for (const defaultProfile of [undefined, 'unavailable', 'project-only']) {
+    test(`editor LSP uses the workspace default mapping (${defaultProfile ?? 'Local'}) without affecting chat overrides`, async (t) => {
+        const { runtime, workspace, openSession, mappedPath } = await fixture(t, defaultProfile);
+        const hostLsp = workspace.built.workspace.lsp;
+        assert.ok(hostLsp, 'the LSP manager is shared with eligible chat overrides');
+        const diagnostics = [];
+        const inspections = [];
+        t.mock.getter(workspace.built.workspace, 'lsp', () => ({
+            root: hostLsp.root,
+            getDiagnosticsMulti: async (path) => {
+                diagnostics.push(path);
+
+                return [];
+            },
+            prepareQuery: async (path) => {
+                inspections.push(path);
+
+                return null;
+            },
+        }));
+
+        const query = async (kind, path) => {
+            const response = await fetch(runtime.url + '/htp/lsp/query', {
+                method: 'POST',
+                headers: {
+                    Authorization: 'Bearer sandbox-runtime-fixture',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    kind,
+                    path,
+                    workspacePath: workspace.path,
+                    content: 'const mapped = 1;',
+                    line: 1,
+                    character: 7,
+                }),
+            });
+
+            assert.equal(response.status, 200);
+
+            return response.json();
+        };
+
+        if (defaultProfile === 'unavailable') {
+            for (const kind of ['diagnostics', 'hover']) {
+                const denied = await query(kind, 'mapped.ts');
+                assert.equal(denied.kind, 'error');
+                assert.match(denied.message, /language servers are unavailable/i);
+            }
+
+            assert.deepEqual(diagnostics, []);
+            assert.deepEqual(inspections, []);
+
+            // The unavailable workspace default must not globally disable the
+            // shared manager, because an explicit Local chat still uses it.
+            const local = await openSession(null);
+            const { tools, context } = await nativeTools(local);
+            const result = await tools.lsp_inspect.execute(
+                { path: 'mapped.ts', line: 1, match: 'const <<<mapped = 1;' },
+                context,
+            );
+
+            assert.match(result.error, /No language server available/u);
+            assert.deepEqual(inspections, [mappedPath]);
+
+            return;
+        }
+
+        if (defaultProfile === 'project-only') {
+            for (const kind of ['diagnostics', 'hover']) {
+                for (const path of ['unmapped.ts', 'outside.ts']) {
+                    const denied = await query(kind, path);
+                    assert.equal(denied.kind, 'error');
+                    assert.match(denied.message, /mapped host path/i);
+                }
+            }
+
+            assert.deepEqual(diagnostics, []);
+            assert.deepEqual(inspections, []);
+        }
+
+        assert.deepEqual(await query('diagnostics', 'mapped.ts'), { kind: 'diagnostics', diagnostics: [] });
+        const hover = await query('hover', 'mapped.ts');
+        assert.equal(hover.kind, 'error');
+        assert.match(hover.message, /No language server handles/u);
+        assert.deepEqual(diagnostics, [mappedPath]);
+        assert.deepEqual(inspections, [mappedPath]);
+    });
+}

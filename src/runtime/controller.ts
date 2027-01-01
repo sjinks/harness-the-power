@@ -291,6 +291,8 @@ export interface BuiltController {
     agent: ReturnType<typeof createCodingAgent>;
     progress: GoalProgress;
     workspace?: Workspace;
+    /** Editor queries have no chat context: use only the workspace's default binding. */
+    resolveEditorHostLspPath?: (path: string) => Promise<string>;
     releaseChatSandbox?: (threadId: string) => Promise<void>;
     disposeChatSandboxes?: () => Promise<void>;
     /** Has the Code Mode tools read the tools their programs may call. Call it once the controller is built. */
@@ -1554,6 +1556,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         agent,
         progress,
         workspace,
+        resolveEditorHostLspPath: hookWorkspace?.resolveHostLspPath.bind(hookWorkspace),
         releaseChatSandbox: ownedSandboxes && releaseChatSandbox,
         disposeChatSandboxes: ownedSandboxes
             ? async () => {
