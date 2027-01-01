@@ -812,11 +812,12 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         // Skills belong to the host project, not a chat's selected command sandbox.
         const skillSource = new WorkspaceFilesystem(workspacePath, () => inputs.externalFolders(false));
         const agentFilesystem = filesystemFor(defaultSandbox);
+        const lspHostFilesystem = inputs.lsp && defaultSandbox.provider === 'docker' ? skillSource : undefined;
         hookWorkspace = new HookWorkspace(
             {
                 ...workspaceConfig,
                 skillSource,
-                filesystem: inputs.lsp ? skillSource : agentFilesystem,
+                filesystem: lspHostFilesystem ?? agentFilesystem,
                 sandbox: defaultSandbox,
                 ...(inputs.lsp
                     ? {
@@ -833,7 +834,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
                     : {}),
             },
             undefined,
-            inputs.lsp ? agentFilesystem : undefined,
+            lspHostFilesystem ? agentFilesystem : undefined,
         );
 
         if (inputs.sandboxProfiles) {

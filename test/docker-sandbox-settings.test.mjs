@@ -84,6 +84,11 @@ test('scratch grants follow the selected sandbox without using the host temp dir
     const containerFile = `${containerTemp}/container-marker.txt`;
     const workspaceFile = join(workspacePath, 'src', 'marker.txt');
     await writeFile(scratch, 'host-only marker');
+    const scratchProject = join(directory, 'scratch-project');
+    const scratchSource = join(scratchProject, 'src', 'scratch.ts');
+    await mkdir(join(scratchProject, 'src'), { recursive: true });
+    await writeFile(join(scratchProject, 'project-marker.json'), '{}');
+    await writeFile(scratchSource, 'scratch source marker');
     await writeFile(workspaceFile, 'mounted workspace marker');
     const approvedFile = join(assets, 'read-only.txt');
     await writeFile(approvedFile, 'approved host marker');
@@ -241,6 +246,9 @@ test('scratch grants follow the selected sandbox without using the host temp dir
     assert.ok(nativeLsp);
     assert.equal(await nativeLsp.resolveRoot(workspaceFile, ['marker.txt']), join(workspacePath, 'src'));
     assert.equal(await nativeLsp.readFileContent(workspaceFile), 'updated workspace');
+    // The workspace default is Docker here: its shared LSP manager must not inherit host temp access.
+    assert.equal(await nativeLsp.resolveRoot(scratchSource, ['project-marker.json']), workspacePath);
+    assert.equal(await nativeLsp.readFileContent(scratchSource), '');
     assert.ok(await context.workspace.skills.has('scratch-fixture'));
     assert.match((await context.workspace.skills.get('scratch-fixture')).instructions, /Workspace skill marker/u);
     assert.match(
@@ -298,6 +306,11 @@ test('scratch grants follow the selected sandbox without using the host temp dir
     settings.update({ dockerSandboxes: { profiles: [profile], assignments: [] } });
     assert.equal(await workspaces.refresh(workspace), true);
     assert.equal(workspace.built.workspace.sandbox.provider, 'local');
+    // The real SDK LSP manager must discover the scratch project's own marker when Local is the default.
+    const localLsp = workspace.built.workspace.lsp;
+    assert.ok(localLsp);
+    assert.equal(await localLsp.resolveRoot(scratchSource, ['project-marker.json']), scratchProject);
+    assert.equal(await localLsp.readFileContent(scratchSource), 'scratch source marker');
     const inheritedLocal = await workspaces.createSession({ workspacePath, modelId: 'mock/scripted' });
     assert.match(await execute(inheritedLocal.id, 'view', { path: scratch }), /host-only marker/u);
 
@@ -317,6 +330,8 @@ test('scratch grants follow the selected sandbox without using the host temp dir
 
     settings.update({ allowTemporaryDirectoryAccess: false });
     await assert.rejects(execute(inheritedLocal.id, 'view', { path: scratch }), { name: 'PermissionError' });
+    assert.equal(await localLsp.resolveRoot(scratchSource, ['project-marker.json']), workspacePath);
+    assert.equal(await localLsp.readFileContent(scratchSource), '');
 });
 
 test(

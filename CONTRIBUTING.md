@@ -64,6 +64,13 @@ validates both shipped module formats before writing, is idempotent, and stops o
 When updating that dependency, verify `test/observation-skills-native.test.mjs` against the unpatched SDK before
 removing the compatibility patch. Keeping this in the build also covers existing installations after a pull.
 
+The same build and development entry points patch the locked `@mastra/core` 1.91.0 native `write_file`
+receipt so it can use the filesystem's optional `resolveModelPath` method. Docker workspace labels must remain
+reusable by later agent file tools; `resolveAbsolutePath` still returns the contained host path needed by LSP.
+The patch validates both shipped module formats before writing, is idempotent, and rejects unknown versions or
+layouts. When upgrading the SDK, verify the ESM and CommonJS write/view regression in
+`test/workspace-filesystem.test.mjs` against the unpatched SDK before removing it.
+
 ### Mastra SDK upgrades
 
 When updating the locked `@mastra/core` or `@mastra/memory` versions, verify these rolling-compaction contracts

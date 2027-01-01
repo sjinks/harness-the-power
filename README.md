@@ -123,7 +123,11 @@ profiles. You can choose before the first message or change the choice when the 
 saved per chat and applies to agent shell commands, including those run by subagents. Workspace file tools still use
 the host-mounted project (relative paths or `/workspace/...`), and the desktop terminal still uses the host.
 The Docker `/workspace` namespace takes precedence over host paths of the same name. Container-only paths such as `/tmp` are not supported by the file tools; use sandbox
-commands for those paths, or create scratch files under the mounted project.
+commands for those paths, or create scratch files under the mounted project. The language-server manager follows
+the workspace's default sandbox, not individual chat overrides. It can discover host temporary projects when
+Local is the default and the host temporary grant is enabled, but a Docker default keeps its host project view
+restricted to the project and individually granted folders. A chat's Local override does not widen that shared
+language-server view.
 
 ### External folders
 

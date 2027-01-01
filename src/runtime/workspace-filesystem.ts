@@ -86,6 +86,19 @@ export class WorkspaceFilesystem extends LocalFilesystem {
         }
     }
 
+    /** A reusable path for model-facing receipts, separate from host paths needed by LSP. */
+    public resolveModelPath(path: string): string | undefined {
+        const resolved = this.resolveAbsolutePath(path);
+
+        if (!resolved || !this.dockerWorkspaceDirectory) {
+            return resolved;
+        }
+
+        const mappedPath = this.#path(path);
+
+        return mappedPath === path ? path : posix.join(this.dockerWorkspaceDirectory, mappedPath);
+    }
+
     public override async exists(path: string): Promise<boolean> {
         this.#reader();
 
