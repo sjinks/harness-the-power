@@ -1,0 +1,169 @@
+# Plugin contribution design (proposal)
+
+The goal is to make extensions such as Software Factory possible without
+giving each extension its own agent runtime, permission system, or copy of the
+application UI. Start with built-in modules. This document proposes the
+boundaries and user experience; it is not a published plugin ABI.
+
+## Extension contributions
+
+A plugin may provide one or more of the following capabilities. Each
+contribution has a stable, namespaced ID and is registered explicitly by the
+host. The host rejects duplicate IDs instead of letting registration order
+silently override built-ins.
+
+| Contribution       | Responsibility                                                                        | Example                             |
+| ------------------ | ------------------------------------------------------------------------------------- | ----------------------------------- |
+| Model gateway      | Discover models, resolve credentials and supply the model adapter                     | Vireonix, Ollama                    |
+| Connector          | Connect a service and translate its events or requests into host operations           | Telegram, Mergery, GitHub, A2A      |
+| Tool provider      | Expose typed operations under the host's tool-approval policy                         | Issue tracker, artifact storage     |
+| Settings page      | Define validated configuration and status; credentials are separate secure references | Connector account, factory policies |
+| Slash command      | Supply a command label, arguments and action descriptor                               | `/factory`, `/factory:review`       |
+| Workflow           | Describe an executable template, required inputs, capabilities and steps              | Implement issue, review PR          |
+| Workspace provider | Supply workspace operations behind a host-owned resource identity                     | Local Git folder, remote checkout   |
+| Sandbox provider   | Provision and dispose of an isolated execution environment                            | Docker, remote runner               |
+
+Event triggers (connector events or schedules) and typed artifact views
+(diffs, test reports, PR status, links) are valuable later contributions.
+Start by letting workflows refer to the existing scheduler and host-rendered
+artifact kinds; add dedicated extension points only when the factory needs them.
+
+Do not create all eight extension interfaces now. Begin with the existing
+Mastra gateway interface and connector seams, then derive the next interface
+from a real contribution. Preserve current model IDs, session IDs,
+workspace permissions, storage and HTTP/IPC contracts.
+
+### Registry and runtime
+
+Use a small typed registry in the composition root, not a service locator.
+The host owns registration, validation, startup/shutdown, duplicate handling,
+settings persistence and cancellation. A plugin receives only the services
+its specific contribution needs. Its lifecycle cannot bypass the workspace
+manager or mandatory A2A deletion/redaction. A connector cannot create an
+authorized session just because it can receive a message.
+
+Keep global provider credentials in the existing application credential
+store and configuration. Do not let plugin discovery mutate `process.env`,
+read another workspace's environment, or advertise synthetic secrets as
+required API keys. The Vireonix gateway is the first small example: catalog
+availability and the gateway's credential-free auth marker are local to
+the adapter, not global environment state.
+
+For built-ins, the first registry can use ordinary typed functions and
+explicit imports. Third-party loading is a separate stage: a versioned
+manifest, capability grants, process isolation, bounded messages and
+timeouts, scoped credential access, disable/uninstall behavior, and durable
+data retention must be designed before executing third-party code. Arbitrary
+JavaScript in Electron main/renderer or runtime is not a security boundary.
+A manifest declaration alone cannot sandbox code.
+
+### Settings and slash commands
+
+Today `SettingsView` mounts hard-coded pages and `Composer` builds slash
+suggestions from skills, modes, and built-in session actions. These are useful
+existing entry points.
+
+- Add a **Plugins** settings section to display enabled modules, version,
+  connection status, permissions, and configuration. Model gateway settings
+  can also appear under Models; connector settings under Connections.
+- The initial built-in settings contribution can be an explicit typed React
+  component with a narrow host API. For third-party plugins, prefer form
+  descriptors rendered by the host: field types, validation, descriptions and
+  secret references. Do not hand plugin JavaScript the AppController.
+- Slash commands use a scoped ID and an explicit execution kind: prompt
+  template, host action, or start workflow. Keep skill and mode commands and
+  reserved built-ins compatible, reject collisions, and validate arguments.
+  A plugin action is not an instruction to execute arbitrary shell code.
+  Dispatch through the host's normal trust and authorization checks; display
+  a preview or approval where the action requires one.
+
+## Workspaces, sandboxes and workflows
+
+These are different concepts, not competing navigation destinations.
+
+**Workspace** is the project context: durable resource identity, repository
+or filesystem, trust, settings, connections, sessions, available workflows
+and history. Local folders keep the current identity. Remote/virtual
+workspace providers are a later contribution; do not silently change
+persisted path-to-resource mapping or grant trust to a new provider.
+
+**Sandbox** is the execution environment for an operation. Keep reusable
+profiles in global Settings → Sandboxes. Assign a workspace default and
+allow a per-chat or per-workflow-run override, using the current chat sandbox
+policy as the starting point. Show the effective sandbox on the run before
+execution; plugin-provided backends cannot bypass host approval or bind-mount
+restrictions. Refuse execution rather than silently falling back to the host
+if the chosen sandbox is unavailable.
+
+**Workflow** is a versioned reusable definition. **Run** is one persisted
+execution of that definition with input, step states, workspace, sandbox,
+model/tool policy, logs, artifacts and approval decisions. A workflow may
+orchestrate multiple ordinary Harness sessions rather than implementing its
+own model/agent loop. Mastra workflows and the existing automation scheduler
+are useful execution building blocks; the host still owns dispatch and
+resource access.
+
+### UI proposal
+
+Keep the present chat-first experience. Avoid turning every plugin into an
+unrelated application with its own navigation tree.
+
+- **Workspace sidebar:** existing chats, plus a compact Workflows/Runs entry
+  and a running/needs-input badge. Select a workspace before selecting a
+  workflow. A read-only global Runs view may aggregate across workspaces.
+- **Workflows:** cards or a simple searchable list showing template name,
+  description, provider/plugin, inputs and required capabilities. Start
+  with a form to launch a run. An editable visual DAG is not needed for MVP.
+- **Run detail:** a compact step list or timeline (pending, running, waiting
+  for approval, succeeded, failed, cancelled). Selecting a step reveals
+  its attempt, session/log output, linked artifact, diff or PR. Provide
+  cancel and an explicit retry or resume only where the operation is safe
+  to repeat; do not retry external writes blindly.
+- **Run launch:** display workspace, effective sandbox, model/agent choices,
+  estimated policy requirements and requested external operations. Never
+  hide a change of sandbox, permission grants or publishing actions.
+- **Settings:** global plugin installation/configuration, credentials and
+  reusable sandbox profiles; workspace settings govern enablement and
+  overrides. No plugin gets an unconstrained arbitrary navigation slot in
+  the first implementation.
+
+## First useful composite plugin: Software Factory
+
+A built-in factory module can contribute a GitHub connector, workflow
+templates, a settings page and slash commands without owning trust or
+execution infrastructure. A minimal `Implement issue` workflow:
+
+1. Accept repository/issue and a workspace/sandbox selection.
+2. Inspect requirements and create a bounded implementation plan.
+3. Create a branch/worktree through an authorized host operation.
+4. Dispatch implementation and tests through normal Harness sessions.
+5. Request independent review as an explicit step, collect findings, and
+   permit limited fix/review iterations.
+6. Present diff, tests, review results and PR preparation; opening or
+   merging the PR is a separately authorized operation.
+
+The run owns checkpointed progress and artifact references, not a duplicate
+conversation store. Restart recovery must reconcile any uncertain external
+write with the real repository before retrying. Deleting a session or
+removing a plugin must not silently delete the run's committed artifacts.
+
+## Incremental delivery and acceptance
+
+1. Remove the Vireonix global readiness flag, verify SDK model discovery/auth
+   and the existing streaming behavior with offline fixtures.
+2. Extract gateway and connector contributions against existing built-ins;
+   preserve existing registrations and permission behavior.
+3. Move fixed settings tabs and slash command discovery onto explicit,
+   typed built-in contributions with duplicate checks and regression
+   fixtures.
+4. Implement the smallest host-owned workflow/run projection and use one
+   Software Factory template to validate the interface. Keep workflows
+   independent of a new UI workflow editor.
+5. Only after this works, decide the external plugin versioning, package
+   format, trust model and isolated execution protocol.
+
+Acceptance at each step is behavior-based: existing integrations continue
+working, disabled plugins do not start discovery or listeners, settings and
+secrets stay scoped, workspace/sandbox permissions remain fail-closed, and
+offline fixtures verify failure, cancellation, and recovery. No package
+marketplace or arbitrary third-party loader is in scope yet.
