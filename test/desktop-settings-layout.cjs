@@ -294,6 +294,11 @@ async function run() {
         );
         assert.equal(await evaluate('fixture.saved.dockerSandboxes.assignments.length'), 1);
 
+        assert.equal(
+            await evaluate(`${findButton('Unassign')}.getAttribute('aria-label')`),
+            'Unassign sandbox for ' + (await evaluate('fixture.path')),
+            'the accessible name starts with the visible action and identifies the workspace',
+        );
         await evaluate(`${findButton('Unassign')}.click()`);
         await wait(`${assignmentFeedback}?.textContent === 'Workspace assignment saved.'`, 'assignment save feedback');
         assert.equal(await evaluate('fixture.saved.dockerSandboxes.assignments.length'), 0);

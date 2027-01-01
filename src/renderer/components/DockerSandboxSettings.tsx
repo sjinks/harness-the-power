@@ -282,7 +282,7 @@ export function DockerSandboxSettings({
                                             <button
                                                 type="button"
                                                 className="cyber-btn cyber-btn--sm"
-                                                aria-label={`Remove sandbox assignment for ${workspacePath}`}
+                                                aria-label={`Unassign sandbox for ${workspacePath}`}
                                                 disabled={saving !== undefined}
                                                 onClick={() => assign(workspacePath)}
                                             >
