@@ -52,12 +52,15 @@ test('Vireonix uses gateway-owned auth for the SDK catalog and model resolution 
 
         requests += 1;
 
-        return failure
-            ? new Response(null, { status: 503 })
-            : Response.json({ object: 'list', data: models.map((id) => ({ id, object: 'model' })) });
+        return Response.json(
+            { object: 'list', data: models.map((id) => ({ id, object: 'model' })) },
+            { status: failure ? 503 : 200 },
+        );
     });
 
     const gateway = new VireonixGateway();
+    // The legacy SDK fallback cannot satisfy auth. The gateway hook must do so.
+    const legacyAuth = t.mock.method(gateway, 'getApiKey', async () => '');
     const another = new VireonixGateway();
     const agent = new Agent({
         id: 'fixture',
@@ -102,6 +105,7 @@ test('Vireonix uses gateway-owned auth for the SDK catalog and model resolution 
     );
     assert.equal(parts.at(-1)?.type, 'finish');
     assert.deepEqual(inference, [{ model: 'fixture-model', authorization: null }]);
+    assert.equal(legacyAuth.mock.callCount(), 0, 'catalog and inference must use the gateway auth hook');
     assert.equal(process.env.VIREONIX_READY, undefined);
 
     // A pre-existing user-defined variable must not be changed by either instance.
@@ -116,9 +120,13 @@ test('Vireonix uses gateway-owned auth for the SDK catalog and model resolution 
     assert.deepEqual(await controller.listAvailableModels(), []);
     assert.equal(process.env.VIREONIX_READY, 'fixture-unrelated');
 
+    // A syntactically valid error response must never be accepted as a catalog.
     failure = true;
+    models = ['unexpected-error-model'];
+    const requestsBeforeFailure = requests;
     gateway.invalidate();
     assert.deepEqual(await gateway.fetchProviders(), {});
+    assert.equal(requests, requestsBeforeFailure + 1);
     assert.equal(process.env.VIREONIX_READY, 'fixture-unrelated');
 });
 
