@@ -19,6 +19,9 @@ import { WorkspaceManager } from '../dist/runtime/workspaces.js';
 import { guardFetch } from './helpers/guarded-fetch.mjs';
 
 const profileId = 'acc23837-bbc5-4101-82be-cb1788811498';
+const unavailableSandboxProfile = {
+    message: 'This chat’s sandbox profile is unavailable. Choose an available sandbox.',
+};
 
 async function fixture(t) {
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'htp-docker-sandbox-')));
@@ -398,6 +401,23 @@ test('scratch grants follow the selected sandbox without using the host temp dir
     await assert.rejects(execute(inheritedLocal.id, 'view', { path: scratch }), { name: 'PermissionError' });
     assert.equal(await localLsp.resolveRoot(scratchSource, ['project-marker.json']), workspacePath);
     assert.equal(await localLsp.readFileContent(scratchSource), '');
+
+    // A deleted saved profile cannot silently switch a chat to the host, even
+    // when Local is the workspace default. No Docker instance needs to start.
+    await workspaces.setChatSandbox(workspace, inheritedLocal.id, profile.id);
+    assert.equal(await selectedSandbox(inheritedLocal.id), 'docker');
+    settings.update({ dockerSandboxes: { profiles: [], assignments: [] } });
+    assert.equal(await workspaces.refresh(workspace), true);
+    assert.equal(workspace.built.workspace.sandbox.provider, 'local');
+
+    const command = { command: 'node -p "process.cwd()"', cwd: 'src' };
+    await assert.rejects(execute(inheritedLocal.id, 'execute_command', command), unavailableSandboxProfile);
+    await assert.rejects(execute(inheritedLocal.id, 'view', { path: 'src/marker.txt' }), unavailableSandboxProfile);
+    assert.equal((await execute(siblingLocal.id, 'execute_command', command)).trimEnd(), join(workspacePath, 'src'));
+
+    await workspaces.setChatSandbox(workspace, inheritedLocal.id, 'workspace');
+    assert.equal((await execute(inheritedLocal.id, 'execute_command', command)).trimEnd(), join(workspacePath, 'src'));
+    assert.match(await execute(inheritedLocal.id, 'view', { path: 'src/marker.txt' }), /updated workspace/u);
 });
 
 test(
@@ -512,7 +532,7 @@ test(
 
         settings.update({ dockerSandboxes: { profiles: [], assignments: [] } });
         assert.equal(await workspaces.refresh(workspace), true);
-        await assert.rejects(() => chatCommand(localChat.id), /Docker profile is unavailable/u);
+        await assert.rejects(() => chatCommand(localChat.id), unavailableSandboxProfile);
         await workspaces.setChatSandbox(workspace, localChat.id, 'workspace');
         assert.equal(await chatCommand(localChat.id), join(workspacePath, 'src'));
 
