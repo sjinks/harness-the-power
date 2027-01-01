@@ -139,6 +139,8 @@ test('built-in metadata preserves welcome, active-turn, argument, and Daybreak v
 test('registered Daybreak action uses only the selected conversation and suppresses busy or duplicate invocations', async () => {
     const app = new AppController();
     const requests = [];
+    const admitted = [];
+    const onAccepted = () => admitted.push(true);
     const first = Promise.withResolvers();
     let response = first.promise;
     Object.defineProperty(app, 'api', {
@@ -160,32 +162,34 @@ test('registered Daybreak action uses only the selected conversation and suppres
     app.set({ sessions: [{ id: 'target' }, { id: 'sibling', daybreakModelId: 'keep' }] });
 
     app.set({ sessionActions: new Map([['target', 'archive']]) });
-    await runSessionCommand(app, session, '/daybreak', '');
+    assert.equal(await runSessionCommand(app, session, '/daybreak', '', onAccepted), 'refused');
     assert.deepEqual(requests, []);
 
     app.set({ sessionActions: new Map() });
     session.view.state.running = true;
-    await runSessionCommand(app, session, '/daybreak', '');
+    assert.equal(await runSessionCommand(app, session, '/daybreak', '', onAccepted), 'refused');
     assert.deepEqual(requests, []);
     assert.equal(app.state.toasts.at(-1).message, 'Wait for the current turn to finish.');
 
     session.view.state.running = false;
     session.view.state.routing.selection = { kind: 'router', routerId: 'fixture-router' };
-    await runSessionCommand(app, session, '/daybreak', '');
+    assert.equal(await runSessionCommand(app, session, '/daybreak', '', onAccepted), 'refused');
     assert.deepEqual(requests, []);
     assert.equal(app.state.toasts.at(-1).message, 'Select a concrete model before changing Daybreak Blue.');
 
     session.view.state.routing.selection = undefined;
-    await runSessionCommand(app, session, '/daybreak', 'unexpected');
+    assert.equal(await runSessionCommand(app, session, '/daybreak', 'unexpected', onAccepted), 'refused');
     assert.deepEqual(requests, []);
     assert.equal(app.state.toasts.at(-1).message, '/daybreak takes no arguments.');
 
-    const pending = runSessionCommand(app, session, '/daybreak', '');
+    assert.deepEqual(admitted, []);
+    const pending = runSessionCommand(app, session, '/daybreak', '', onAccepted);
     assert.equal(app.state.commandProgress.get('target'), 'Updating Daybreak Blue…');
-    await runSessionCommand(app, session, '/daybreak', '');
+    assert.equal(await runSessionCommand(app, session, '/daybreak', '', onAccepted), 'duplicate');
+    assert.deepEqual(admitted, [true]);
     assert.deepEqual(requests, [{ threadId: 'target', workspacePath: '/fixture-project' }]);
     first.resolve({ enabled: true, modelId });
-    await pending;
+    assert.equal(await pending, 'handled');
     assert.deepEqual(app.state.sessions, [
         { id: 'target', daybreakModelId: modelId },
         { id: 'sibling', daybreakModelId: 'keep' },
@@ -249,4 +253,50 @@ test('the registered welcome goal opens no conversation until the objective is a
         },
     ]);
     assert.equal(app.state.toasts.at(-1).message, 'Goal started');
+});
+
+test('concurrent welcome goals share a command slot and release it after completion or failure', async () => {
+    const app = new AppController();
+    const created = [];
+    const goals = [];
+    const admitted = [];
+    const onAccepted = () => admitted.push(true);
+    const pendingCreation = Promise.withResolvers();
+    let creation = pendingCreation.promise;
+    Object.defineProperty(app, 'newSession', {
+        value: () => {
+            created.push(true);
+
+            return creation;
+        },
+    });
+    Object.defineProperty(app, 'api', {
+        value: {
+            goal: async (threadId, workspacePath, action) => {
+                goals.push({ threadId, workspacePath, action });
+
+                return { status: 'active', objective: action.objective };
+            },
+        },
+    });
+
+    const first = runSessionCommand(app, undefined, '/goal', 'One objective', onAccepted);
+    const duplicate = runSessionCommand(app, undefined, '/goal', 'One objective', onAccepted);
+    pendingCreation.resolve({ id: 'first-chat', workspacePath: '/fixture' });
+    const results = await Promise.all([first, duplicate]);
+    assert.equal(created.length, 1, 'concurrent starts must create only one conversation');
+    assert.deepEqual(admitted, [true]);
+    assert.deepEqual(results, ['handled', 'duplicate']);
+    assert.deepEqual(goals, [
+        { threadId: 'first-chat', workspacePath: '/fixture', action: { action: 'set', objective: 'One objective' } },
+    ]);
+    assert.equal(app.state.commandProgress.size, 0);
+
+    creation = Promise.reject(new Error('fixture creation failed'));
+    await assert.rejects(runSessionCommand(app, undefined, '/goal', 'Retry objective'), /fixture creation failed/);
+    creation = Promise.resolve({ id: 'retry-chat', workspacePath: '/fixture' });
+    assert.equal(await runSessionCommand(app, undefined, '/goal', 'Retry objective'), 'handled');
+    assert.equal(created.length, 3);
+    assert.equal(goals.length, 2);
+    assert.equal(goals[1].threadId, 'retry-chat');
 });

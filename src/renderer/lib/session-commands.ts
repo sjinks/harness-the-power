@@ -244,7 +244,9 @@ async function saveTranscript(filename: string, content: string, format: 'md' | 
     return true;
 }
 
-const pendingCommands = new WeakMap<AppController, Set<string>>();
+// No real thread ID can collide with the welcome screen's admission lock.
+const welcomeCommand = Symbol('welcome command');
+const pendingCommands = new WeakMap<AppController, Set<string | typeof welcomeCommand>>();
 
 function clearCommandProgress(app: AppController, threadId: string): void {
     app.set((state) => {
@@ -519,13 +521,19 @@ export const SESSION_COMMANDS = collectSlashCommands<CommandContext>([
     },
 ]);
 
-/** Shared by slash commands and direct controls, including duplicate suppression while a result dialog is open. */
+type SessionCommandResult = 'handled' | 'refused' | 'duplicate';
+
+/**
+ * Shared by slash commands and direct controls, including duplicate suppression while a result dialog is open.
+ * Notify the caller of admission only after checking the live session and claiming its command slot.
+ */
 export async function runSessionCommand(
     app: AppController,
     session: SessionConnection | undefined,
     name: SlashCommandName,
     args: string,
-): Promise<void> {
+    onAccepted?: () => void,
+): Promise<SessionCommandResult> {
     const command = SESSION_COMMANDS.find(({ id }) => id === name);
 
     if (!command) {
@@ -533,7 +541,7 @@ export async function runSessionCommand(
     }
 
     if (session && command.blockDuringSessionAction && app.state.sessionActions.has(session.threadId)) {
-        return;
+        return 'refused';
     }
 
     const view = session?.view.state;
@@ -552,15 +560,10 @@ export async function runSessionCommand(
     if (refused) {
         app.toast('info', refused);
 
-        return;
+        return 'refused';
     }
 
-    if (!session) {
-        await command.run({ app }, args);
-
-        return;
-    }
-
+    const key = session?.threadId ?? welcomeCommand;
     let pending = pendingCommands.get(app);
 
     if (!pending) {
@@ -568,19 +571,28 @@ export async function runSessionCommand(
         pendingCommands.set(app, pending);
     }
 
-    if (pending.has(session.threadId)) {
-        return;
+    if (pending.has(key)) {
+        return 'duplicate';
     }
 
-    pending.add(session.threadId);
-    app.set((state) => ({
-        commandProgress: new Map(state.commandProgress).set(session.threadId, command.progress),
-    }));
+    pending.add(key);
 
     try {
+        if (session) {
+            app.set((state) => ({
+                commandProgress: new Map(state.commandProgress).set(session.threadId, command.progress),
+            }));
+        }
+
+        onAccepted?.();
         await command.run({ app, session }, args);
+
+        return 'handled';
     } finally {
-        pending.delete(session.threadId);
-        clearCommandProgress(app, session.threadId);
+        pending.delete(key);
+
+        if (session) {
+            clearCommandProgress(app, session.threadId);
+        }
     }
 }

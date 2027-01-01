@@ -25,6 +25,8 @@ async function run() {
         import { flushSync } from 'react-dom';
         import { Composer } from '/src/renderer/components/Composer.tsx';
         import { AppController } from '/src/renderer/state/controller.ts';
+        import { Store, useStore } from '/src/renderer/state/store.ts';
+        import { contextScope, setPromptDraft } from '/src/renderer/lib/file-context.ts';
 
         const root = createRoot(document.getElementById('root'));
         function waitFor(app, predicate) {
@@ -74,7 +76,7 @@ async function run() {
             return { warning, saved, toasts: app.state.toasts.map(({ message }) => message) };
         };
         let slashFixtureKey = 0;
-        window.exerciseSlash = async ({ command, modelId = 'openai/gpt-6-sol', routerId, running = false, tab = false }) => {
+        window.exerciseSlash = async ({ command, modelId = 'openai/gpt-6-sol', routerId, running = false, tab = false, livePatch, newerDraft }) => {
             const app = new AppController();
             const requests = [];
             const sent = [];
@@ -83,13 +85,15 @@ async function run() {
                 routing: { selection: routerId ? {kind: 'router', routerId} : undefined },
                 permissions: {}, threadSettings: {}, queuedMessages: [],
             };
-            const session = {
-                connection: {
-                    threadId: 'thread', workspacePath: '/workspace', view: { state: view },
-                    send: async (content) => { sent.push(content); },
-                },
-                view,
+            const viewStore = new Store(view);
+            const connection = {
+                threadId: 'thread', workspacePath: '/workspace', view: viewStore,
+                send: async (content) => { sent.push(content); },
             };
+            function Panel() {
+                const current = useStore(viewStore);
+                return React.createElement(Composer, { app, session: { connection, view: current }, placeholder: '' });
+            }
             app.set({
                 sessions: [{id: 'thread'}, {id: 'sibling', daybreakModelId: 'keep'}],
                 customizations: {skills: [{name: 'daybreak', description: 'Colliding skill', userInvocable: true}]},
@@ -101,7 +105,7 @@ async function run() {
                     return { enabled: true, modelId };
                 },
             } });
-            flushSync(() => root.render(React.createElement(Composer, { key: 'slash-' + (++slashFixtureKey), app, session, placeholder: '' })));
+            flushSync(() => root.render(React.createElement(Panel, { key: 'slash-' + (++slashFixtureKey) })));
             const textarea = document.querySelector('textarea');
             const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
             flushSync(() => {
@@ -113,9 +117,42 @@ async function run() {
                 flushSync(() => textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })));
             }
             const completed = textarea.value;
+            // A live state change can precede Enter before React commits the new snapshot.
+            if (livePatch) viewStore.set(livePatch);
+            if (newerDraft !== undefined) setPromptDraft(app, contextScope('/workspace', 'thread'), newerDraft);
             textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
             await waitFor(app, () => !app.state.commandProgress.size && (app.state.toasts.length > 0 || sent.length > 0));
-            return { suggestions, completed, requests, sent, toasts: app.state.toasts, sessions: app.state.sessions };
+            await new Promise(resolve => setTimeout(resolve, 0));
+            return { suggestions, completed, draft: textarea.value, requests, sent, toasts: app.state.toasts, sessions: app.state.sessions };
+        };
+        window.exerciseDuplicateContext = async () => {
+            const app = new AppController();
+            const view = { running: false, submitting: false, status: 'live', routing: {},
+                permissions: {}, threadSettings: {}, queuedMessages: [] };
+            const requests = [];
+            const connection = { threadId: 'thread', workspacePath: '/workspace', view: { state: view },
+                refreshContextWindow: async () => undefined };
+            Object.defineProperty(app, 'api', { value: {
+                contextSnapshot: async () => { requests.push(true); return { messages: [] }; },
+            } });
+            flushSync(() => root.render(React.createElement(Composer, { key: 'duplicate-context',
+                app, session: { connection, view }, placeholder: '' })));
+            const textarea = document.querySelector('textarea');
+            const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+            const enter = (text) => {
+                flushSync(() => {
+                    setValue.call(textarea, text);
+                    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+                textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            };
+            enter('/context');
+            await waitFor(app, () => app.state.dialogs.length === 1 && !app.state.commandProgress.size);
+            enter('/context');
+            await new Promise(resolve => setTimeout(resolve, 0));
+            const result = { draft: textarea.value, requests, dialogs: app.state.dialogs.length };
+            app.answerDialog(false);
+            return result;
         };
         window.fixtureLoaded();
         </script></body></html>`;
@@ -175,6 +212,7 @@ async function run() {
         const daybreak = await slash({ command: '/dayb', tab: true });
         assert.deepEqual(daybreak.suggestions, ['/daybreak'], 'the contributed action wins over a colliding skill');
         assert.equal(daybreak.completed, '/daybreak');
+        assert.equal(daybreak.draft, '', 'an admitted command consumes its draft');
         assert.deepEqual(daybreak.requests, [['thread', '/workspace']]);
         assert.deepEqual(daybreak.sent, []);
         assert.ok(daybreak.toasts.some(({ message }) => message === 'Daybreak Blue on'));
@@ -191,6 +229,27 @@ async function run() {
         assert.deepEqual(busy.requests, []);
         assert.deepEqual(busy.sent, []);
         assert.ok(busy.toasts.some(({ message }) => message === 'Wait for the current turn to finish.'));
+        assert.equal(busy.draft, '/daybreak');
+
+        for (const livePatch of [
+            { running: true },
+            { submitting: true },
+            { routing: { selection: { kind: 'router', routerId: 'late-router' } } },
+        ]) {
+            const stale = await slash({ command: '/daybreak', livePatch });
+            assert.deepEqual(stale.requests, []);
+            assert.deepEqual(stale.sent, []);
+            assert.equal(stale.draft, '/daybreak', 'a late live-state refusal keeps the typed draft');
+        }
+
+        const newer = await slash({ command: '/daybreak', newerDraft: 'A newer prompt' });
+        assert.deepEqual(newer.requests, [['thread', '/workspace']]);
+        assert.equal(newer.draft, 'A newer prompt', 'an admitted stale event does not erase a newer draft');
+
+        const duplicate = await window.webContents.executeJavaScript('window.exerciseDuplicateContext()');
+        assert.deepEqual(duplicate.requests, [true]);
+        assert.equal(duplicate.dialogs, 1);
+        assert.equal(duplicate.draft, '/context', 'a suppressed duplicate leaves the draft for a later retry');
 
         const unsupported = await slash({ command: '/daybreak', modelId: 'mock/scripted' });
         assert.deepEqual(unsupported.suggestions, []);
@@ -201,6 +260,7 @@ async function run() {
         );
         assert.deepEqual(unsupported.sent, []);
         assert.ok(unsupported.toasts.some(({ detail }) => detail?.includes('Unsupported model')));
+        assert.equal(unsupported.draft, '/daybreak', 'an accepted command rejected by the backend restores the draft');
 
         const unknown = await slash({ command: '/factory:review issue 42' });
         assert.deepEqual(unknown.requests, []);

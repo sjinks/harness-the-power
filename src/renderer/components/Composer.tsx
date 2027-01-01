@@ -275,13 +275,23 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                 return;
             }
 
-            setText('');
-            setDismissed(false);
+            const submission = { consumedDraft: false };
 
             try {
-                await runSessionCommand(app, session?.connection, command.id, args);
+                await runSessionCommand(app, session?.connection, command.id, args, () => {
+                    // The dispatcher checks the current session, not this render's snapshot.
+                    // Consume the draft only if it admitted this action and the input still matches.
+                    if ((app.state.promptDrafts.get(scope) ?? '') === text) {
+                        submission.consumedDraft = true;
+                        setText('');
+                        setDismissed(false);
+                    }
+                });
             } catch (error) {
-                setText((current) => current || raw);
+                if (submission.consumedDraft) {
+                    setText((current) => current || raw);
+                }
+
                 app.fail(error, `Running ${command.id}`);
             }
 
