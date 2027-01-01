@@ -63,7 +63,7 @@ export function ProviderKeySettings({
     if (saved) {
         statusLabel = 'Saved securely';
     } else if (configured) {
-        statusLabel = 'Using environment or .env';
+        statusLabel = 'Using global environment or app .env';
     }
 
     const providerName = providers.get(provider);

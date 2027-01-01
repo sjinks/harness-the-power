@@ -143,8 +143,8 @@ async function run() {
         await wait(`${editor}.value === ${JSON.stringify(externalEdit)}`, 'reloaded disk contents');
         await wait(`${select} && !${select}.disabled`, 'credential status');
         await selectProvider('typesafe-ai');
-        await wait(`${label} === 'Using environment or .env'`, 'classifier-only credential label');
-        assert.equal(await evaluate(label), 'Using environment or .env');
+        await wait(`${label} === 'Using global environment or app .env'`, 'classifier-only credential label');
+        assert.equal(await evaluate(label), 'Using global environment or app .env');
 
         await evaluate('fixture.app.set({classifierModels:[]})');
         await wait(`${label} === 'No API key'`, 'missing classifier catalog');
@@ -154,7 +154,7 @@ async function run() {
             {id:'google/gemini-decision-1',displayName:'Gemini',configured:true},
         ]})`);
         await selectProvider('google');
-        await wait(`${label} === 'Using environment or .env'`, 'Google classifier credential');
+        await wait(`${label} === 'Using global environment or app .env'`, 'Google classifier credential');
         await selectProvider('typesafe-ai');
         await wait(`${label} === 'No API key'`, 'unconfigured provider isolation');
         assert.equal(await evaluate(label), 'No API key');
@@ -165,8 +165,8 @@ async function run() {
             {id:'openai/second',provider:'openai',hasApiKey:true},
         ]})`);
         await selectProvider('openai');
-        await wait(`${label} === 'Using environment or .env'`, 'chat credentials');
-        assert.equal(await evaluate(label), 'Using environment or .env');
+        await wait(`${label} === 'Using global environment or app .env'`, 'chat credentials');
+        assert.equal(await evaluate(label), 'Using global environment or app .env');
 
         await evaluate(`{
             fixture.savedProviders = ['google'];

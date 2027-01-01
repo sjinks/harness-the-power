@@ -319,6 +319,8 @@ export interface HookRuntimeOptions {
     /** Folder hooks run in, and that payloads name as `cwd`: the workspace, or the home folder of a quick chat. */
     root: string;
     trusted: boolean;
+    /** A snapshot of the environment for this controller, not another workspace. */
+    env?: NodeJS.ProcessEnv;
     categoryOf: (toolName: string) => ToolCategory | null;
     sessions: HookSessions;
     log: Logger;
@@ -499,7 +501,7 @@ export class HookRuntime {
         let run: HookRun;
 
         try {
-            run = await runHook(hook, input, { root: this.#options.root, signal });
+            run = await runHook(hook, input, { root: this.#options.root, signal, env: this.#options.env });
         } catch (error) {
             run = { status: 'failed', message: errorText(error) };
         }

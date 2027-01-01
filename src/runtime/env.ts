@@ -1,4 +1,6 @@
-import { loadDotEnv } from './util.js';
+import { realpathSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { isInside, loadDotEnv } from './util.js';
 
 /**
  * Loads variables from a `.env` file into `process.env` without overriding anything already set, so the shell
@@ -17,11 +19,30 @@ export function loadEnvFile(file: string): Record<string, string> {
     return applied;
 }
 
-/** Undoes a `loadEnvFile` for every variable that still holds the value the file gave it. */
-export function unloadEnvFile(applied: Record<string, string>): void {
-    for (const [key, value] of Object.entries(applied)) {
-        if (process.env[key] === value) {
-            Reflect.deleteProperty(process.env, key);
-        }
+/** Read only the trusted workspace's regular dotenv file; never change the application environment. */
+export function loadWorkspaceEnvironment(root: string | undefined, trusted: boolean): Record<string, string> {
+    if (!root || !trusted) {
+        return {};
     }
+
+    try {
+        const directory = realpathSync(root);
+        const file = realpathSync(join(directory, '.env'));
+
+        if (!isInside(directory, file) || !statSync(file).isFile()) {
+            return {};
+        }
+
+        return loadDotEnv(file);
+    } catch {
+        return {};
+    }
+}
+
+/** The shell and hooks keep the application's existing environment ahead of project defaults. */
+export function workspaceToolEnvironment(
+    variables: Readonly<Record<string, string>>,
+    applicationEnvironment: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+    return { ...variables, ...applicationEnvironment };
 }

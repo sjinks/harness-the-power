@@ -98,7 +98,7 @@ export function ModelsSettings({
                 </Row>
                 <Row
                     label="API keys"
-                    hint="Saved keys use your system keyring. Environment variables and .env files work as a fallback."
+                    hint="Saved keys use your system keyring. Global environment variables and app-level .env files work as a fallback."
                 >
                     <ProviderKeySettings
                         models={state.models}

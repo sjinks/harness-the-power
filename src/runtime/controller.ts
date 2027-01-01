@@ -168,6 +168,8 @@ export interface ControllerInputs {
     channelSessionHooks?: ChannelSessionHooks;
     workspacePath?: string;
     workspaceName: string;
+    /** Only this workspace's trusted project defaults and the global application environment. */
+    environment?: NodeJS.ProcessEnv;
     dockerSandbox?: DockerSandboxProfile;
     sandboxProfiles?: readonly DockerSandboxProfile[];
     gitCoAuthor: () => string;
@@ -752,7 +754,11 @@ export function buildController(inputs: ControllerInputs): BuiltController {
 
     if (workspacePath) {
         const local = () =>
-            new LocalSandbox({ workingDirectory: workspacePath, env: sandboxEnvironment(), timeout: 600_000 });
+            new LocalSandbox({
+                workingDirectory: workspacePath,
+                env: sandboxEnvironment(inputs.environment),
+                timeout: 600_000,
+            });
         const defaultSandbox = inputs.dockerSandbox
             ? createDockerSandbox(workspacePath, inputs.dockerSandbox)
             : local();
