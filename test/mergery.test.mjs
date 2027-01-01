@@ -45,10 +45,13 @@ async function fixture(t, { reply = async () => 'Fixture answer', ready = () => 
         const action = JSON.parse(init.body);
         switch (action.op) {
             case 'hello':
-                return globalThis.Response.json({
-                    actor: remote.actors?.[init.headers['X-Mergery-Key']] ?? agent.id,
-                    members: remote.members,
-                });
+                return (
+                    (await remote.hello?.(init.headers['X-Mergery-Key'])) ??
+                    globalThis.Response.json({
+                        actor: remote.actors?.[init.headers['X-Mergery-Key']] ?? agent.id,
+                        members: remote.members,
+                    })
+                );
             case 'room':
                 remote.roomReads++;
                 return globalThis.Response.json({
@@ -263,8 +266,9 @@ test('a confirmed Mergery publication retries only its local checkpoint', async 
     await f.client.handle({ type: 'publish', id: f.id, requestId });
     assert.equal((await f.read()).job, undefined);
     assert.match((await f.read()).detail, /Request completed/);
+    assert.equal((await f.read()).state, 'saving');
     f.storage.isAvailable = async () => true;
-    await eventually(f.read, ({ detail }) => detail === undefined);
+    await eventually(f.read, ({ detail, state }) => detail === undefined && state === 'listening');
     assert.equal(f.remote.submissions.length, 1);
     f.client.close();
     const restored = f.makeClient();
@@ -273,7 +277,7 @@ test('a confirmed Mergery publication retries only its local checkpoint', async 
     assert.equal(job, undefined);
 });
 
-test('Mergery refreshes both saved pairings only after reviewing the current readers', async (t) => {
+test('Mergery refreshes only selected pairings after reviewing the current readers', async (t) => {
     const f = await fixture(t);
     const secondAgent = { ...agent, id: 'agent-b', name: 'Second agent' };
     f.remote.members.push(secondAgent);
@@ -286,7 +290,7 @@ test('Mergery refreshes both saved pairings only after reviewing the current rea
     const newReader = { id: 'new-reader', name: 'New reader' };
     f.remote.members.push(newReader);
     const check = () => f.client.handle({ type: 'review-audiences' });
-    const confirm = ({ token }) => f.client.handle({ type: 'confirm-audiences', token });
+    const confirm = ({ token }) => f.client.handle({ type: 'confirm-audiences', token, ids: [f.id] });
     const preview = await check();
     assert.deepEqual(
         preview.audienceReview.changes.map(({ id, after }) => ({ id, after })),
@@ -302,10 +306,7 @@ test('Mergery refreshes both saved pairings only after reviewing the current rea
     const updated = await confirm((await check()).audienceReview);
     assert.deepEqual(
         updated.pairings.map(({ readers }) => readers),
-        [
-            ['Reader', 'New reader', 'Later reader'],
-            ['Reader', 'New reader', 'Later reader'],
-        ],
+        [['Reader', 'New reader', 'Later reader'], ['Reader']],
     );
     assert.deepEqual(
         updated.pairings.map(({ enabled }) => enabled),
@@ -321,6 +322,89 @@ test('Mergery refreshes both saved pairings only after reviewing the current rea
         restoredPairings.map(({ readers }) => readers),
         updated.pairings.map(({ readers }) => readers),
     );
+});
+
+test('Mergery checks other pairings and serves status while one saved key is slow', async (t) => {
+    const f = await fixture(t);
+    const secondAgent = { ...agent, id: 'agent-b' };
+    f.remote.members.push(secondAgent);
+    f.remote.actors = { 'second-key': secondAgent.id };
+    const secondId = (await f.client.handle({ ...f.login, key: 'second-key' })).pairings[1].id;
+    f.remote.members.push({ id: 'new-reader', name: 'New reader' });
+    const gate = Promise.withResolvers();
+    t.after(gate.resolve);
+    let checkedSecond = false;
+    f.remote.hello = async (key) => {
+        if (key === f.login.key) {
+            await gate.promise;
+            return globalThis.Response.json({}, { status: 401 });
+        }
+        checkedSecond = true;
+    };
+    const review = f.client.handle({ type: 'review-audiences' });
+    await eventually(() => checkedSecond, Boolean);
+    const status = await Promise.race([f.client.handle({ type: 'status' }), delay(100).then(() => undefined)]);
+    assert.equal(status?.pairings.length, 2);
+    gate.resolve();
+    const { audienceReview } = await review;
+    assert.deepEqual(
+        audienceReview.changes.map(({ id }) => id),
+        [secondId],
+    );
+    assert.deepEqual(
+        audienceReview.unavailable.map(({ id, reason }) => ({ id, reason })),
+        [{ id: f.id, reason: 'Could not verify access with the saved pairing.' }],
+    );
+});
+
+test('Mergery rejects reader confirmation while a selected assignment is running', async (t) => {
+    const reply = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    t.after(() => reply.resolve('Draft'));
+    const f = await fixture(t, {
+        reply: async () => {
+            started.resolve();
+            return reply.promise;
+        },
+    });
+    await f.configure();
+    await f.enable();
+    await started.promise;
+    f.remote.members.push({ id: 'new-reader', name: 'New reader' });
+    const { audienceReview } = await f.client.handle({ type: 'review-audiences' });
+    await assert.rejects(
+        f.client.handle({ type: 'confirm-audiences', token: audienceReview.token, ids: [f.id] }),
+        /assignments to finish/,
+    );
+    const status = await f.read();
+    assert.equal(status.job.stage, 'working');
+    assert.deepEqual(status.readers, ['Reader']);
+    reply.resolve('Draft');
+    await eventually(f.read, ({ job }) => job?.stage === 'sharing');
+});
+
+test('Mergery keeps approved readers and recovers polling after a failed confirmation write', async (t) => {
+    const f = await fixture(t);
+    await f.enable();
+    await eventually(f.read, ({ job }) => job?.stage === 'review');
+    const newReader = { id: 'new-reader', name: 'New reader' };
+    f.remote.members.push(newReader);
+    await eventually(f.read, ({ state }) => state === 'error');
+    const { audienceReview } = await f.client.handle({ type: 'review-audiences' });
+    f.storage.encrypt = async () => {
+        // The audience reverts before the connector retries its poll.
+        f.remote.members = [reader, agent];
+        throw new Error('Fixture write failure');
+    };
+    await assert.rejects(
+        f.client.handle({ type: 'confirm-audiences', token: audienceReview.token, ids: [f.id] }),
+        /Fixture write failure/,
+    );
+    assert.deepEqual((await f.read()).readers, ['Reader']);
+    const persisted = JSON.parse(await readFile(f.file, 'utf8'));
+    assert.deepEqual(persisted.profiles[0].audience, [reader]);
+    const recovered = await eventually(f.read, ({ state }) => state === 'listening');
+    assert.equal(recovered.job.id, f.remote.post.id);
 });
 
 test('Mergery retries a locked store without deleting its pairing', async (t) => {

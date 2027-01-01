@@ -27,7 +27,7 @@ export type MergeryAction =
     | { type: 'status' | 'retry-storage' }
     | { type: 'reset-storage'; text: string }
     | { type: 'review-audiences' }
-    | { type: 'confirm-audiences'; token: string }
+    | { type: 'confirm-audiences'; token: string; ids: string[] }
     | { type: 'configure-global'; instructions: string }
     | { type: 'enable' | 'pause' | 'disconnect'; id: string }
     | { type: 'run' | 'publish' | 'skip'; id: string; requestId: string }
@@ -53,7 +53,7 @@ export type MergeryRunEvent =
 export interface MergeryStatus extends MergeryPreferences {
     job?: MergeryJob;
     id: string;
-    state: 'paused' | 'listening' | 'working' | 'error';
+    state: 'paused' | 'listening' | 'working' | 'saving' | 'error';
     agent: string;
     space: string;
     readers: string[];
