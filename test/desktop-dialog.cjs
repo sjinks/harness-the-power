@@ -120,10 +120,11 @@ async function run() {
         await execute("document.querySelector('#outside').focus()");
         assert.equal((await read()).inside, true, 'background controls cannot take focus');
         await key('Tab', 9);
-        assert.equal((await read()).focus, 'Cancel');
+        await waitFor((state) => state.focus === 'Cancel');
         await key('Tab', 9);
-        assert.equal((await read()).focus, 'OK');
-        await execute("document.querySelector('.htp-dialog__box button').focus()");
+        await waitFor((state) => state.focus === 'OK');
+        await key('Tab', 9, 8);
+        await waitFor((state) => state.focus === 'Cancel');
         await key('Enter', 13);
         let state = await waitFor((state) => state.title === 'Second');
         assert.deepEqual(state.answers, [['First', null]], 'Enter on Cancel must cancel, not submit the field');
