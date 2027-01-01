@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { EXTERNAL_FETCH_MARKER, guardFetch } from './helpers/guarded-fetch.mjs';
 import { startRuntime } from './helpers/runtime.mjs';
 
@@ -71,4 +73,52 @@ test('subprocess fixture catalog is deterministic on discovery and refresh with 
             await runtime.stop();
         }
     }
+});
+
+test('the SDK offline preload overrides inherited development settings before entry imports', () => {
+    const preload = new URL('./helpers/offline-sdk.mjs', import.meta.url).href;
+    const child = spawnSync(
+        process.execPath,
+        ['--import', preload, '--input-type=module', '-e', 'process.stdout.write(process.env.MASTRA_OFFLINE)'],
+        { env: { ...process.env, MASTRA_DEV: '1', MASTRA_OFFLINE: '0' }, encoding: 'utf8' },
+    );
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stdout, '1');
+});
+
+test('runtime teardown fails if the child catches a blocked external fetch', async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'htp-guard-teardown-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const stub = join(home, 'non-forwarding-fetch.mjs');
+    const probe = join(home, 'probe.mjs');
+    await writeFile(
+        stub,
+        `
+const localFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+    const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+    // This fallback is installed before the guard: even a missing guard cannot send the probe externally.
+    if (url.protocol !== 'data:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
+        return new Response(null, { status: 503 });
+    }
+    return localFetch(input, init);
+};
+`,
+    );
+    await writeFile(probe, "await fetch('https://unexpected.invalid/mock-probe').catch(() => {});");
+    const runtime = await startRuntime({
+        env: {
+            HOME: home,
+            USERPROFILE: home,
+            COPILOT_HOME: join(home, 'copilot'),
+            HTP_APP_ROOT: home,
+            NODE_OPTIONS: `--import=${pathToFileURL(stub).href}`,
+        },
+        nodeArgs: ['--import', pathToFileURL(probe).href],
+    });
+
+    await assert.rejects(
+        runtime.stop(),
+        /Unexpected external fetch in runtime fixture: https:\/\/unexpected\.invalid/u,
+    );
 });
