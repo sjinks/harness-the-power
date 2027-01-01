@@ -209,6 +209,7 @@ async function harness(t, bot) {
         rendererOrigin: 'http://localhost:5173',
         dataDir,
         telegramApiUrl: bot.url,
+        testProviderCatalogEnabled: true,
     };
     let runtime = await startRuntime(options);
     t.after(async () => {

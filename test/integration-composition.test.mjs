@@ -214,7 +214,7 @@ test('built-in adapters preserve order, per-runtime identity and explicit mock/C
     assert.notEqual(demo.gateways[1], standard.gateways[1]);
 });
 
-test('the fixture provider catalog requires both explicit test switches', async (t) => {
+test('the explicit fixture catalog excludes live discovery independently of the mock model', async (t) => {
     const discovered = { fixture: { name: 'Discovered catalog' } };
     const discovery = t.mock.method(ModelsDevGateway.prototype, 'fetchProviders', async () => discovered);
 
@@ -224,18 +224,35 @@ test('the fixture provider catalog requires both explicit test switches', async 
                 reasoningOverride: assert.fail,
                 mockModel,
                 testProviderCatalogEnabled,
+                chatGptAccess: assert.fail,
             });
             const gateway = gateways.find(({ id }) => id === 'models.dev');
             const previousCalls = discovery.mock.callCount();
 
             assert.ok(gateway);
+            assert.equal(
+                gateways.some(({ id }) => id === 'mock'),
+                mockModel,
+            );
             const catalog = await gateway.fetchProviders();
 
-            if (mockModel && testProviderCatalogEnabled) {
+            if (testProviderCatalogEnabled) {
+                assert.equal(
+                    gateways.some(({ id }) => id === 'vireonix' || id === 'chatgpt'),
+                    false,
+                );
                 assert.deepEqual(Object.keys(catalog), ['openai']);
                 assert.deepEqual(catalog.openai.models, ['gpt-5.1']);
                 assert.equal(discovery.mock.callCount(), previousCalls);
             } else {
+                assert.equal(
+                    gateways.some(({ id }) => id === 'vireonix'),
+                    true,
+                );
+                assert.equal(
+                    gateways.some(({ id }) => id === 'chatgpt'),
+                    true,
+                );
                 assert.deepEqual(catalog, discovered);
                 assert.equal(discovery.mock.callCount(), previousCalls + 1);
             }

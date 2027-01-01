@@ -23,25 +23,24 @@ export function createBuiltinGateways({
     testProviderCatalogEnabled,
 }: GatewayOptions) {
     const ollama = new OllamaGateway();
-    const vireonix = new VireonixGateway();
-    const chatGpt = chatGptAccess ? new ChatGptGateway(chatGptAccess, reasoningOverride) : undefined;
-    const testProviderCatalog: Record<string, ProviderConfig> | undefined =
-        mockModel && testProviderCatalogEnabled
-            ? {
-                  openai: {
-                      name: 'OpenAI',
-                      url: 'https://api.openai.com/v1',
-                      apiKeyEnvVar: 'OPENAI_API_KEY',
-                      apiKeyHeader: 'Authorization',
-                      models: ['gpt-5.1'],
-                      gateway: 'models.dev',
-                  },
-              }
-            : undefined;
+    const chatGpt =
+        chatGptAccess && !testProviderCatalogEnabled ? new ChatGptGateway(chatGptAccess, reasoningOverride) : undefined;
+    const testProviderCatalog: Record<string, ProviderConfig> | undefined = testProviderCatalogEnabled
+        ? {
+              openai: {
+                  name: 'OpenAI',
+                  url: 'https://api.openai.com/v1',
+                  apiKeyEnvVar: 'OPENAI_API_KEY',
+                  apiKeyHeader: 'Authorization',
+                  models: ['gpt-5.1'],
+                  gateway: 'models.dev',
+              },
+          }
+        : undefined;
     // The scripted model exists for deterministic tests and demos; it is never registered otherwise.
     const gateways = [
         ollama,
-        vireonix,
+        ...(testProviderCatalogEnabled ? [] : [new VireonixGateway()]),
         new ProviderApiKeyGateway(providerApiKey ?? (() => undefined), testProviderCatalog),
         ...(chatGpt ? [chatGpt] : []),
         ...(mockModel ? [new ScriptedMockGateway()] : []),

@@ -126,6 +126,7 @@ for (const strategy of ['pi', 'codex']) {
                 appVersion: 'fixture',
                 defaultPermissions: { tools: { inspect: 'allow' }, categories: {} },
                 gateways: [gateway],
+                includeDefaultGateways: false,
                 modelUseCount: { counts: {}, track() {} },
                 hooks,
                 lspSearchPaths: [],

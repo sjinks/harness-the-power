@@ -4,26 +4,36 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { EXTERNAL_FETCH_MARKER } from './guarded-fetch.mjs';
 import { MastraClient } from '@mastra/client-js';
 
 const TOKEN = 'test-token';
+const fetchGuard = fileURLToPath(new URL('./runtime-fetch-guard.mjs', import.meta.url));
 /** The scripted model reads the directive and leaves the rest of the text alone. */
 export const MOCK_MODEL = 'mock/scripted';
 
 export async function startRuntime({ env = {}, nodeArgs = [] } = {}) {
     const dataDir = mkdtempSync(join(tmpdir(), 'htp-test-data-'));
-    const child = spawn(process.execPath, [...nodeArgs, join(process.cwd(), 'dist/runtime/main.js')], {
-        env: {
-            ...process.env,
-            HTP_TOKEN: TOKEN,
-            HTP_DATA_DIR: dataDir,
-            HTP_APP_ROOT: process.cwd(),
-            HTP_MOCK_MODEL: '1',
-            OLLAMA_HOST: 'http://127.0.0.1:1',
-            ...env,
+    const child = spawn(
+        process.execPath,
+        ['--import', fetchGuard, ...nodeArgs, join(process.cwd(), 'dist/runtime/main.js')],
+        {
+            env: {
+                ...process.env,
+                HTP_TOKEN: TOKEN,
+                HTP_DATA_DIR: dataDir,
+                HTP_APP_ROOT: process.cwd(),
+                HTP_MOCK_MODEL: '1',
+                HTP_TEST_PROVIDER_CATALOG: '1',
+                MASTRA_OFFLINE: '1',
+                OLLAMA_HOST: 'http://127.0.0.1:1',
+                ...env,
+            },
+            stdio: ['ignore', 'pipe', 'pipe'],
         },
-        stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    );
+    const closed = new Promise((resolve) => child.once('close', resolve));
     let log = '';
     child.stdout.on('data', (chunk) => {
         log += chunk;
@@ -72,14 +82,23 @@ export async function startRuntime({ env = {}, nodeArgs = [] } = {}) {
     const client = new MastraClient({ baseUrl, headers: { Authorization: `Bearer ${TOKEN}` }, retries: 0 });
     const stop = async () => {
         child.kill('SIGTERM');
-        for (let attempt = 0; attempt < 40 && child.exitCode === null; attempt += 1) {
+        for (let attempt = 0; attempt < 40 && child.exitCode === null && child.signalCode === null; attempt += 1) {
             await delay(100);
         }
-        if (child.exitCode === null) {
+        if (child.exitCode === null && child.signalCode === null) {
             child.kill('SIGKILL');
         }
+        await closed;
         // The database of a run is of no use afterwards, and runs add up.
         rmSync(dataDir, { recursive: true, force: true });
+        if (log.includes(EXTERNAL_FETCH_MARKER)) {
+            throw new Error(
+                log
+                    .split('\n')
+                    .filter((line) => line.includes(EXTERNAL_FETCH_MARKER))
+                    .join('\n'),
+            );
+        }
         return log;
     };
     return {

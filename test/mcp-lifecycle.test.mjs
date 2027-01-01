@@ -266,6 +266,7 @@ test('the controller pauses an MCP skill read even when the session allows the t
         appVersion: 'fixture',
         defaultPermissions: { tools: { mcp_skill_read: 'allow' }, categories: {} },
         gateways: [gateway],
+        includeDefaultGateways: false,
         modelUseCount: { counts: {}, track() {} },
         hooks,
         lspSearchPaths: [],

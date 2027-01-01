@@ -120,6 +120,7 @@ for (const suspend of [false, true]) {
                 appVersion: 'fixture',
                 defaultPermissions: { tools: { inspect: 'allow' }, categories: {} },
                 gateways: [gateway],
+                includeDefaultGateways: false,
                 modelUseCount: { counts: {}, track() {} },
                 hooks,
                 lspSearchPaths: [],

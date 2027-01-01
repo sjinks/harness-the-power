@@ -422,6 +422,7 @@ test('native memory propagates failed reads and acknowledges journal writes with
     const memory = new Memory({ storage, options: { semanticRecall: false } });
     await memory.createThread({ threadId: 'thread', resourceId: 'workspace', metadata: { sibling: 'preserved' } });
     const controller = new AgentController({
+        includeDefaultGateways: false,
         id: 'strict-settings',
         storage,
         stateSchema: z.object({}),
@@ -465,6 +466,7 @@ test('strict request settings serialize concurrent journal and native metadata w
     t.after(() => storage.close());
     const memory = new Memory({ storage, options: { semanticRecall: false } });
     const controller = new AgentController({
+        includeDefaultGateways: false,
         id: 'queued-settings',
         storage,
         stateSchema: z.object({}),

@@ -197,6 +197,7 @@ export interface ControllerInputs {
     appVersion: string;
     defaultPermissions: PermissionRules;
     gateways: MastraModelGatewayInterface[];
+    includeDefaultGateways?: boolean;
     modelUseCount: ModelUseCounts;
     /** Runs the Copilot hooks of the workspace's sessions. */
     hooks: HookRuntime;
@@ -1321,6 +1322,7 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         initialState,
         toolCategoryResolver: createToolCategoryResolver(new Set(mcpToolNames)),
         gateways: inputs.gateways,
+        includeDefaultGateways: inputs.includeDefaultGateways,
         // A subagent whose file names no usable model runs on the model the session runs on, as agents inherit the
         // default model in Copilot. Its `defaultModelId` then says so (see `SESSION_MODEL_PREFIX`), and Mastra asks
         // here for the model, with the context of the run that asked.

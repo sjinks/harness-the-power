@@ -20,6 +20,7 @@ test('native Session bus and durable HtP journal support synchronous subscriptio
     const memory = new Memory({ storage, options: { semanticRecall: false } });
     // No model call: controlled native events isolate SDK bus and strict metadata persistence contracts.
     const controller = new AgentController({
+        includeDefaultGateways: false,
         id: 'a2a-native',
         storage,
         memory,

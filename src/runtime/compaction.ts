@@ -126,7 +126,7 @@ function contextMessage({ id, role, content }: MastraDBMessage): ContextMessage 
 
 /** Choose a memory configuration on each run while storing all histories and observations together in LibSQL. */
 export class CompactionMemory {
-    readonly #catalog = new ModelsDevLimits();
+    readonly #catalog: ModelsDevLimits | undefined;
     readonly #plain: ContextMemory;
     readonly #memories = new Map<string, ContextMemory>();
     readonly #workingBudgets = new WeakMap<ContextMemory, number>();
@@ -139,13 +139,15 @@ export class CompactionMemory {
         private readonly ollama: OllamaGateway,
         private readonly gateways: MastraModelGatewayInterface[],
         private readonly overrides?: ModelCapabilitiesStore,
+        liveCatalog = true,
     ) {
+        this.#catalog = liveCatalog ? new ModelsDevLimits() : undefined;
         this.#plain = new ContextMemory({ storage });
     }
 
     async #limits(modelId: string, fallback: number): Promise<EffectiveLimits> {
         const [catalog, runningContext] = await Promise.all([
-            this.#catalog.get(modelId),
+            this.#catalog?.get(modelId),
             this.ollama.contextWindow(modelId),
         ]);
         const override = this.overrides?.current().get(modelId);

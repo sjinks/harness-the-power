@@ -46,6 +46,8 @@ export interface RuntimeOptions {
     chatGptAccess?: () => Promise<ChatGptAccess | undefined>;
     providerApiKey?: (provider: string) => string | undefined;
     telegramApiUrl?: string;
+    /** Isolate external model discovery in runtime fixtures. */
+    testProviderCatalogEnabled?: boolean;
 }
 
 export interface RunningRuntime {
@@ -81,19 +83,28 @@ async function startInitializedRuntime(
 
     const settings = new SettingsStore(join(paths.dataDir, 'settings.json'));
     const modelCapabilities = new ModelCapabilitiesStore(join(paths.dataDir, 'models.json'), log);
+    const testProviderCatalogEnabled =
+        options.testProviderCatalogEnabled ?? process.env.HTP_TEST_PROVIDER_CATALOG === '1';
     const { ollama, chatGpt, gateways } = createBuiltinGateways({
         chatGptAccess: options.chatGptAccess,
         providerApiKey: options.providerApiKey,
         reasoningOverride: (id) => modelCapabilities.current().get(id)?.reasoningEfforts,
         mockModel: process.env.HTP_MOCK_MODEL === '1',
-        testProviderCatalogEnabled: process.env.HTP_TEST_PROVIDER_CATALOG === '1',
+        testProviderCatalogEnabled,
     });
     const storage = new RuntimeStorage({
         id: 'htp-storage',
         path: join(paths.dataDir, 'htp.db'),
         telemetryPath: join(paths.dataDir, 'htp-telemetry.db'),
     });
-    const memory = new CompactionMemory(storage, settings, ollama, gateways, modelCapabilities);
+    const memory = new CompactionMemory(
+        storage,
+        settings,
+        ollama,
+        gateways,
+        modelCapabilities,
+        !testProviderCatalogEnabled,
+    );
     const appVersion = readAppVersion(paths.appRoot);
     // The routes close over this object before Mastra exists; the manager is attached right after.
     const services = {
@@ -319,6 +330,8 @@ async function startInitializedRuntime(
             mcp,
             ollama,
             gateways,
+            // Mastra adds its own live gateways (including Netlify) unless explicitly disabled.
+            includeDefaultGateways: !testProviderCatalogEnabled,
             modelDisplayName: chatGpt && ((modelId) => chatGpt.displayName(modelId)),
             providerApiKey: options.providerApiKey,
             settings,

@@ -81,8 +81,10 @@ test(
         await writeFile(join(assets, 'marker.txt'), 'mounted asset');
         const previousCopilotHome = process.env.COPILOT_HOME;
         const previousMockModel = process.env.HTP_MOCK_MODEL;
+        const previousOllamaHost = process.env.OLLAMA_HOST;
         process.env.COPILOT_HOME = join(directory, 'copilot-home');
         process.env.HTP_MOCK_MODEL = '1';
+        process.env.OLLAMA_HOST = 'http://127.0.0.1:1';
         t.after(() => {
             if (previousCopilotHome === undefined) {
                 delete process.env.COPILOT_HOME;
@@ -94,9 +96,15 @@ test(
             } else {
                 process.env.HTP_MOCK_MODEL = previousMockModel;
             }
+            if (previousOllamaHost === undefined) {
+                delete process.env.OLLAMA_HOST;
+            } else {
+                process.env.OLLAMA_HOST = previousOllamaHost;
+            }
         });
         const runtime = await startRuntime({
             token: 'docker-settings-fixture',
+            testProviderCatalogEnabled: true,
             rendererOrigin: 'http://localhost',
             dataDir: directory,
             appRoot: directory,

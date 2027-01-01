@@ -177,6 +177,7 @@ export interface WorkspaceManagerOptions {
     mcp: McpManager;
     ollama: OllamaGateway;
     gateways: MastraModelGatewayInterface[];
+    includeDefaultGateways?: boolean;
     modelDisplayName?: (id: string) => string | undefined;
     providerApiKey?: (provider: string) => string | undefined;
     settings: SettingsStore;
@@ -985,6 +986,7 @@ export class WorkspaceManager {
             appVersion: this.#options.appVersion,
             defaultPermissions: permissionRulesFor(this.#options.settings.get().permissionPreset),
             gateways: this.#options.gateways,
+            includeDefaultGateways: this.#options.includeDefaultGateways,
             modelUseCount: this.#options.modelUsage,
             lspSearchPaths: [this.#options.appRoot],
             plans: {

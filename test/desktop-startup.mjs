@@ -105,6 +105,7 @@ const child = spawn(require('electron'), ['.', `--remote-debugging-port=${debugP
         COPILOT_HOME: copilotHome,
         HTP_MOCK_MODEL: '1',
         HTP_TEST_PROVIDER_CATALOG: '1',
+        MASTRA_OFFLINE: '1',
         OPENAI_API_KEY: 'fixture-only-for-model-catalog',
         OLLAMA_HOST: 'http://127.0.0.1:1',
         HTP_OFFSCREEN: '1',
