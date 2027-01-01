@@ -5,7 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createMemoryState } from '@chat-adapter/state-memory';
 import type { AgentControllerEvent, Session } from '@mastra/core/agent-controller';
-import { type AdapterPostableMessage, Chat, ConsoleLogger } from 'chat';
+import { type AdapterPostableMessage, Chat, ConsoleLogger, type Message } from 'chat';
 import { z } from 'zod';
 import { DeliveryTelegramAdapter, TelegramDeliveryError } from './telegram-delivery.js';
 import type { TelegramSettingsView } from '../shared/telegram.js';
@@ -75,6 +75,7 @@ const COMMAND_MESSAGE = z.object({
     date: z.number(),
     chat: z.object({ id: z.number(), type: z.literal('private') }),
 });
+const TEXT_MESSAGE = COMMAND_MESSAGE.extend({ text: z.string() });
 const QUESTION_HEADING = 'The agent is waiting for input.';
 const DESKTOP_INPUT_NOTICE =
     'The agent is waiting for input or approval. Open its session in Harness the Power to continue.';
@@ -87,6 +88,22 @@ const questionSchema = z.object({
         .optional(),
     selectionMode: z.enum(['single_select', 'multi_select']).optional(),
 });
+
+function standaloneAnswer(message: Message, owner: string): { messageId: number; content: string } | undefined {
+    if (message.replyTo) {
+        return undefined;
+    }
+
+    const raw = TEXT_MESSAGE.safeParse(message.raw);
+
+    if (!raw.success || String(raw.data.chat.id) !== owner) {
+        return undefined;
+    }
+
+    const content = raw.data.text.trim();
+
+    return NUMBERED_ANSWER.test(content) ? { messageId: raw.data.message_id, content } : undefined;
+}
 
 function watchTask(
     session: Session,
@@ -371,7 +388,7 @@ export class TelegramService {
             const startedAt = Math.floor(Date.now() / 1_000) * 1_000;
             const allowed = new Set(senderIds);
             const botId = botToken.split(':', 1)[0];
-            chat.onDirectMessage(async (thread, message) => {
+            chat.onDirectMessage(async (thread, message, _channel, context) => {
                 const owner = message.author.userId;
 
                 if (
@@ -381,6 +398,27 @@ export class TelegramService {
                     message.metadata.dateSent.getTime() < startedAt
                 ) {
                     return;
+                }
+
+                // Chat coalesces queued DMs into the last message. Do not silently lose
+                // a possible answer, and do not replay skipped messages as new turns.
+                for (const skipped of context?.skipped ?? []) {
+                    if (
+                        skipped.author.userId === owner &&
+                        !skipped.author.isBot &&
+                        skipped.threadId === thread.id &&
+                        skipped.metadata.dateSent.getTime() >= startedAt &&
+                        standaloneAnswer(skipped, owner)
+                    ) {
+                        await this.#deliver(
+                            connection,
+                            thread.id,
+                            'Your numbered answer was skipped while the bot was busy. If it is still pending, resend your answer using Telegram Reply on the original question.',
+                            async (reply) => {
+                                await adapter.postMessage(thread.id, reply, skipped.id);
+                            },
+                        );
+                    }
                 }
 
                 const content = message.text.trim();
@@ -402,12 +440,17 @@ export class TelegramService {
                         return;
                     }
 
-                    if (!target && NUMBERED_ANSWER.test(content)) {
-                        const raw = COMMAND_MESSAGE.safeParse(message.raw);
-                        const messageId =
-                            raw.success && String(raw.data.chat.id) === owner ? raw.data.message_id : undefined;
+                    const numbered = standaloneAnswer(message, owner);
 
-                        await this.#answerStandaloneQuestion(connection, owner, thread.id, messageId, content, send);
+                    if (numbered) {
+                        await this.#answerStandaloneQuestion(
+                            connection,
+                            owner,
+                            thread.id,
+                            numbered.messageId,
+                            numbered.content,
+                            send,
+                        );
 
                         return;
                     }
@@ -599,7 +642,7 @@ export class TelegramService {
         connection: Connection,
         owner: string,
         threadId: string,
-        messageId: number | undefined,
+        messageId: number,
         content: string,
         send: TelegramReply,
     ): Promise<void> {
@@ -630,7 +673,6 @@ export class TelegramService {
             state.pendingApprovals.size > 0 ||
             question.skillApproval ||
             !question.options.length ||
-            messageId === undefined ||
             question.deliveredMessageId === undefined ||
             messageId <= question.deliveredMessageId
         ) {

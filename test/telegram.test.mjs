@@ -22,6 +22,7 @@ async function botApi(
     {
         reactionError = () => undefined,
         sendError = () => undefined,
+        beforeSend = () => undefined,
         dropSendResponse = () => false,
         existingCommands = [{ command: 'help', description: 'Show help' }],
     } = {},
@@ -104,6 +105,7 @@ async function botApi(
         }
 
         if (method === 'sendMessage') {
+            await beforeSend(input);
             const error = sendError(input);
 
             if (error) {
@@ -869,7 +871,7 @@ async function steeringTask(
         assert.equal((await dispatch(content, { steer: true })).status, 200);
     };
 
-    return { bot, live, steer, dispatch, restart, startup: prepared };
+    return { bot, live, steer, dispatch, restart, startup: prepared, workspace };
 }
 
 test(
@@ -1110,6 +1112,69 @@ test(
     },
 );
 
+test('Telegram warns about a numbered answer skipped in a poll batch', { timeout: 30_000 }, async (t) => {
+    const feedbackEntered = Promise.withResolvers();
+    const feedbackRelease = Promise.withResolvers();
+    t.after(() => feedbackRelease.resolve());
+    const { bot, live } = await steeringTask(t, {
+        content: 'Ask me [mock:ask]',
+        botOptions: {
+            beforeSend: async (message) => {
+                if (/Choose from the option numbers shown/u.test(message.text)) {
+                    feedbackEntered.resolve();
+                    await feedbackRelease.promise;
+                }
+            },
+        },
+    });
+    const invalidId = bot.freshMessageId();
+    const skippedId = bot.freshMessageId();
+    push(bot, 2, '3', { messageId: invalidId });
+    push(bot, 3, '2', { messageId: skippedId });
+    const unrelatedId = bot.freshMessageId();
+    push(bot, 4, 'Unrelated message', { messageId: unrelatedId });
+    await feedbackEntered.promise;
+    await delay(100);
+    feedbackRelease.resolve();
+    await waitFor(
+        () =>
+            bot.sent.some(
+                (message) => message.reply_parameters?.message_id === skippedId && /resend.*Reply/iu.test(message.text),
+            ),
+        'retry guidance for skipped answer',
+    );
+    await waitFor(
+        () =>
+            bot.sent.some(
+                (message) =>
+                    message.reply_parameters?.message_id === unrelatedId &&
+                    /Finish the current turn/u.test(message.text),
+            ),
+        'later unrelated message rejected while the question is parked',
+    );
+    assert.equal(live.displayState.get().pendingSuspensions.size, 1);
+    assert.equal(bot.reactions.length, 1, 'queued messages did not start a new turn');
+    const question = bot.sent.find((message) => /waiting for input/u.test(message.text));
+    push(bot, 5, '2', { messageId: bot.freshMessageId(), replyTo: question });
+    await waitFor(() => bot.sent.some((message) => /You chose .*Magenta/u.test(message.text)), 'retried answer');
+});
+
+test('Telegram does not consume a numbered question from a media caption', { timeout: 30_000 }, async (t) => {
+    const { bot, live } = await steeringTask(t, { content: 'Ask me [mock:ask]' });
+    push(bot, 2, '2', { messageId: bot.freshMessageId() });
+    const media = bot.updates.at(-1).message;
+    delete media.text;
+    media.caption = '2';
+    media.photo = [{ file_id: 'fixture-photo', file_unique_id: 'fixture-unique', width: 64, height: 64 }];
+    await waitFor(
+        () => bot.sent.some((message) => /Finish the current turn|You chose/u.test(message.text)),
+        'caption reply',
+    );
+    assert.equal(live.displayState.get().pendingSuspensions.size, 1, 'caption did not answer the question');
+    push(bot, 3, '1', { messageId: bot.freshMessageId() });
+    await waitFor(() => bot.sent.some((message) => /You chose .*Cyan/u.test(message.text)), 'ordinary text answer');
+});
+
 test(
     'Telegram accepts a standalone multi-select answer and rejects invalid indices',
     { timeout: 30_000 },
@@ -1133,24 +1198,48 @@ test(
     'Telegram never binds a standalone answer to another allowed sender’s question',
     { timeout: 30_000 },
     async (t) => {
-        const { bot, live } = await steeringTask(t, {
+        const { bot, live, workspace } = await steeringTask(t, {
             content: 'Ask me [mock:ask]',
             senderIds: [String(owner), String(secondUser)],
         });
 
-        push(bot, 2, '2', { sender: secondUser, messageId: bot.freshMessageId() });
+        push(bot, 2, 'Ask me too [mock:ask]', { sender: secondUser, messageId: bot.freshMessageId() });
         await waitFor(
             () =>
                 bot.sent.some(
                     (message) =>
-                        String(message.chat_id) === String(secondUser) &&
-                        /No numbered question is pending/u.test(message.text),
+                        String(message.chat_id) === String(secondUser) && /waiting for input/u.test(message.text),
                 ),
-            'isolated second-sender answer rejected',
+            'second sender question',
+        );
+        const [thread] = await workspace.built.controller.queryThreads({
+            resourceId: workspace.resourceId,
+            metadata: { telegramConversation: `12345:${secondUser}:build` },
+        });
+        const other = await workspace.built.controller.getSession(thread.id);
+        assert.equal(live.displayState.get().pendingSuspensions.size, 1);
+        assert.equal(other.displayState.get().pendingSuspensions.size, 1);
+
+        push(bot, 3, '2', { sender: secondUser, messageId: bot.freshMessageId() });
+        await waitFor(
+            () =>
+                bot.sent.some(
+                    (message) =>
+                        String(message.chat_id) === String(secondUser) && /You chose .*Magenta/u.test(message.text),
+                ),
+            'second sender resumes own question',
         );
         assert.equal(live.displayState.get().pendingSuspensions.size, 1);
-        push(bot, 3, '1', { messageId: bot.freshMessageId() });
-        await waitFor(() => bot.sent.some((message) => /You chose .*Cyan/u.test(message.text)), 'right sender resumes');
+        assert.equal(other.displayState.get().pendingSuspensions.size, 0);
+        push(bot, 4, '1', { messageId: bot.freshMessageId() });
+        await waitFor(
+            () =>
+                bot.sent.some(
+                    (message) => String(message.chat_id) === String(owner) && /You chose .*Cyan/u.test(message.text),
+                ),
+            'first sender resumes own question',
+        );
+        assert.equal(live.displayState.get().pendingSuspensions.size, 0);
     },
 );
 
