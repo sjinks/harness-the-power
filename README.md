@@ -911,6 +911,9 @@ while the agent is waiting for you.
 For a pending tool request, the user who started the turn can choose **Approve once** or **Deny** in Telegram.
 When the agent asks a question during a Telegram turn, use Telegram's **Reply** action on the question message.
 Type an answer, enter a listed option number, or enter comma-separated numbers if the question allows multiple choices.
+For a single, delivered ordinary choice question, sending just the option number(s) without **Reply** also works.
+Use **Reply** for written answers, skill approval prompts, ambiguous questions, or unconfirmed delivery. Standalone numbers
+without a pending question do not start a new task; add context to send a fresh request.
 If Telegram does not confirm a question send, the app makes one additional send. If both copies arrive, reply to either one.
 Use the desktop app for questions that exceed Telegram's message limit, other types of input, and pending questions or
 approvals from an earlier app run. The integration uses the

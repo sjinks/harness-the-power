@@ -131,7 +131,7 @@ async function botApi(
                 message_id: messageId,
                 date: Math.floor(Date.now() / 1000),
                 from: bot,
-                chat: { id: input.chat_id, type: 'private' },
+                chat: { id: Number(input.chat_id), type: 'private' },
                 text: input.text,
             });
         }
@@ -152,6 +152,7 @@ async function botApi(
         commands: () => commands,
         resumptions,
         polls,
+        freshMessageId: () => nextId++,
         setWebhook(url) {
             webhook = url;
         },
@@ -163,13 +164,13 @@ function push(
     bot,
     id,
     text,
-    { sender = owner, privateChat = true, date = Math.floor(Date.now() / 1000), replyTo } = {},
+    { sender = owner, privateChat = true, date = Math.floor(Date.now() / 1000), replyTo, messageId = id } = {},
 ) {
     const command = /^\/(?:new|review)(?:@fixture_bot)?(?=\s|$)/u.exec(text)?.[0];
     bot.updates.push({
         update_id: id,
         message: {
-            message_id: id,
+            message_id: messageId,
             text,
             ...(command ? { entities: [{ type: 'bot_command', offset: 0, length: command.length }] } : {}),
             date,
@@ -821,14 +822,18 @@ test(
     },
 );
 
-async function steeringTask(t, { content = '[mock:command]', prepareSession, botOptions } = {}) {
+async function steeringTask(
+    t,
+    { content = '[mock:command]', prepareSession, botOptions, senderIds = settings.senderIds } = {},
+) {
     const bot = await botApi(t, botOptions);
-    const { dataDir, api, runtime } = await harness(t, bot);
+    const { dataDir, api, runtime, restart } = await harness(t, bot);
     const project = join(dataDir, 'project');
     mkdirSync(project);
     const workspace = await runtime.services.workspaces.open(project);
     assert.equal(
-        (await api('/htp/settings/telegram', { ...settings, workspacePath: project, modeId: 'build' })).body.status,
+        (await api('/htp/settings/telegram', { ...settings, senderIds, workspacePath: project, modeId: 'build' })).body
+            .status,
         'polling',
     );
     let prepared;
@@ -864,7 +869,7 @@ async function steeringTask(t, { content = '[mock:command]', prepareSession, bot
         assert.equal((await dispatch(content, { steer: true })).status, 200);
     };
 
-    return { bot, live, steer, dispatch, startup: prepared };
+    return { bot, live, steer, dispatch, restart, startup: prepared };
 }
 
 test(
@@ -1044,6 +1049,215 @@ test('Telegram reports cancellation during unsuperseded initial startup', { time
     );
 });
 
+test(
+    'Telegram resumes a native question from a standalone numbered answer, not a new turn',
+    { timeout: 30_000 },
+    async (t) => {
+        const { bot, live } = await steeringTask(t, { content: 'Ask me [mock:ask]' });
+        const question = bot.sent.find((message) => /waiting for input/u.test(message.text));
+
+        push(bot, 2, '2', { messageId: question.message_id - 1 });
+        await waitFor(
+            () => bot.sent.some((message) => /Use Telegram Reply on the specific question/u.test(message.text)),
+            'stale answer guidance',
+        );
+        assert.equal(live.displayState.get().pendingSuspensions.size, 1);
+
+        push(bot, 3, 'An unrelated message', { messageId: bot.freshMessageId() });
+        await waitFor(
+            () => bot.sent.some((message) => /Finish the current turn/u.test(message.text)),
+            'busy message rejection',
+        );
+        assert.equal(live.displayState.get().pendingSuspensions.size, 1);
+
+        push(bot, 4, '1, 2', { messageId: bot.freshMessageId() });
+        await waitFor(
+            () => bot.sent.some((message) => /Choose one option number/u.test(message.text)),
+            'single choice guidance',
+        );
+
+        const beforeInvalid = bot.sent.length;
+        push(bot, 5, '3', { messageId: bot.freshMessageId() });
+        await waitFor(() => bot.sent.length > beforeInvalid, 'standalone option feedback');
+        assert.match(bot.sent.at(-1).text, /Choose from the option numbers shown/u);
+        assert.equal(live.displayState.get().pendingSuspensions.size, 1);
+
+        // Two messages in one update batch must consume the question only once.
+        push(bot, 6, '2', { messageId: bot.freshMessageId() });
+        push(bot, 7, '1', { messageId: bot.freshMessageId() });
+        await waitFor(() => bot.sent.some((message) => /You chose .*Magenta/u.test(message.text)), 'standalone answer');
+        await waitFor(
+            () =>
+                bot.sent
+                    .slice(beforeInvalid + 1)
+                    .some((message) => /Finish the current turn|No numbered question is pending/u.test(message.text)),
+            'duplicate answer rejected',
+        );
+
+        const lateId = bot.freshMessageId();
+        push(bot, 8, '2', { messageId: lateId });
+        await waitFor(
+            () =>
+                bot.sent.some(
+                    (message) =>
+                        message.reply_parameters?.message_id === lateId &&
+                        /No numbered question is pending/u.test(message.text),
+                ),
+            'late standalone answer rejected without a new turn',
+        );
+        assert.equal(bot.sent.filter((message) => /You chose/u.test(message.text)).length, 1);
+        assert.equal(bot.reactions.length, 1, 'only the task, not numbered replies, gets a new-turn reaction');
+    },
+);
+
+test(
+    'Telegram accepts a standalone multi-select answer and rejects invalid indices',
+    { timeout: 30_000 },
+    async (t) => {
+        const { bot, live } = await steeringTask(t, { content: 'Ask me [mock:ask-multi]' });
+        push(bot, 2, '1, 3', { messageId: bot.freshMessageId() });
+        await waitFor(
+            () => bot.sent.some((message) => /Choose from the option numbers shown/u.test(message.text)),
+            'multi option range',
+        );
+        assert.equal(live.displayState.get().pendingSuspensions.size, 1);
+        push(bot, 3, '2, 1, 2', { messageId: bot.freshMessageId() });
+        await waitFor(
+            () => bot.sent.some((message) => /You chose .*Magenta, Cyan/u.test(message.text)),
+            'multi answer',
+        );
+    },
+);
+
+test(
+    'Telegram never binds a standalone answer to another allowed sender’s question',
+    { timeout: 30_000 },
+    async (t) => {
+        const { bot, live } = await steeringTask(t, {
+            content: 'Ask me [mock:ask]',
+            senderIds: [String(owner), String(secondUser)],
+        });
+
+        push(bot, 2, '2', { sender: secondUser, messageId: bot.freshMessageId() });
+        await waitFor(
+            () =>
+                bot.sent.some(
+                    (message) =>
+                        String(message.chat_id) === String(secondUser) &&
+                        /No numbered question is pending/u.test(message.text),
+                ),
+            'isolated second-sender answer rejected',
+        );
+        assert.equal(live.displayState.get().pendingSuspensions.size, 1);
+        push(bot, 3, '1', { messageId: bot.freshMessageId() });
+        await waitFor(() => bot.sent.some((message) => /You chose .*Cyan/u.test(message.text)), 'right sender resumes');
+    },
+);
+
+test('Telegram requires explicit Reply when more than one question is offered', { timeout: 30_000 }, async (t) => {
+    const { bot, live } = await steeringTask(t, {
+        content: 'Ask me [mock:ask]',
+        prepareSession: (session) => {
+            const subscribe = session.subscribe.bind(session);
+            // Keep the real parked question, but expose another concurrent question event to the connector.
+            t.mock.method(session, 'subscribe', (listener) =>
+                subscribe((event) => {
+                    listener(event);
+
+                    if (event.type === 'tool_suspended') {
+                        listener({
+                            ...event,
+                            toolCallId: 'second-question-fixture',
+                            suspendPayload: {
+                                question: 'Which other color?',
+                                options: [{ label: 'Orange' }, { label: 'Green' }],
+                            },
+                        });
+                    }
+                }),
+            );
+
+            return { entered: Promise.resolve() };
+        },
+    });
+
+    await waitFor(() => bot.sent.some((message) => /Which other color/u.test(message.text)), 'second question');
+    const first = bot.sent.find((message) => /Which accent should/u.test(message.text));
+    push(bot, 2, '2', { messageId: bot.freshMessageId() });
+    await waitFor(
+        () => bot.sent.some((message) => /Use Telegram Reply on the specific question/u.test(message.text)),
+        'ambiguous answer guidance',
+    );
+    assert.equal(live.displayState.get().pendingSuspensions.size, 1);
+    push(bot, 3, '2', { replyTo: first, messageId: bot.freshMessageId() });
+    await waitFor(
+        () => bot.sent.some((message) => /You chose .*Magenta/u.test(message.text)),
+        'explicit reply resumes the first question',
+    );
+});
+
+test('Telegram requires explicit Reply for a prompt without confirmed delivery', { timeout: 30_000 }, async (t) => {
+    const { bot, live } = await steeringTask(t, {
+        content: 'Ask me [mock:ask]',
+        botOptions: { dropSendResponse: (message) => /Which accent should/u.test(message.text) },
+    });
+    const question = bot.sent.find((message) => /Which accent should/u.test(message.text));
+    push(bot, 2, '2', { messageId: bot.freshMessageId() });
+    await waitFor(
+        () => bot.sent.some((message) => /Use Telegram Reply on the specific question/u.test(message.text)),
+        'unconfirmed prompt guidance',
+    );
+    assert.equal(live.displayState.get().pendingSuspensions.size, 1);
+    push(bot, 3, '2', { replyTo: question, messageId: bot.freshMessageId() });
+    await waitFor(
+        () => bot.sent.some((message) => /You chose .*Magenta/u.test(message.text)),
+        'explicit reply is still safe',
+    );
+});
+
+test('Telegram requires explicit Reply for freeform questions', { timeout: 30_000 }, async (t) => {
+    const { bot, live } = await steeringTask(t, { content: 'Ask me [mock:ask-text]' });
+    const question = bot.sent.find((message) => /Which accent should/u.test(message.text));
+    push(bot, 2, '2', { messageId: bot.freshMessageId() });
+    await waitFor(
+        () => bot.sent.some((message) => /Use Telegram Reply on the specific question/u.test(message.text)),
+        'freeform question guidance',
+    );
+    assert.equal(live.displayState.get().pendingSuspensions.size, 1);
+    push(bot, 3, 'Warm amber', { replyTo: question, messageId: bot.freshMessageId() });
+    await waitFor(
+        () => bot.sent.some((message) => /You chose .*Warm amber/u.test(message.text)),
+        'explicit written answer',
+    );
+});
+
+test(
+    'Telegram does not turn an old numbered answer into a new request after restart',
+    { timeout: 30_000 },
+    async (t) => {
+        const { bot, restart } = await steeringTask(t, { content: 'Ask me [mock:ask]' });
+        const question = bot.sent.find((message) => /Which accent should/u.test(message.text));
+        await restart();
+        await waitForPollingAfterRestart(bot);
+
+        push(bot, 2, '2', { messageId: bot.freshMessageId() });
+        await waitFor(
+            () => bot.sent.some((message) => /No numbered question is pending/u.test(message.text)),
+            'standalone answer rejected after restart',
+        );
+        push(bot, 3, '2', { replyTo: question, messageId: bot.freshMessageId() });
+        await waitFor(
+            () => bot.sent.some((message) => /question is no longer pending/u.test(message.text)),
+            'old explicit reply rejected',
+        );
+        assert.equal(bot.reactions.length, 1);
+        assert.equal(
+            bot.sent.some((message) => /You chose/u.test(message.text)),
+            false,
+        );
+    },
+);
+
 test('Telegram resumes a native question with the selected option', { timeout: 30_000 }, async (t) => {
     const { bot } = await steeringTask(t, { content: 'Ask me [mock:ask]' });
     const question = bot.sent.find((message) => /waiting for input/.test(message.text));
@@ -1100,12 +1314,17 @@ for (const decision of ['yes', 'no']) {
             await waitFor(prompt, 'skill approval prompt');
             const question = prompt();
             assert.ok(question);
-            push(bot, 2, 'maybe', { replyTo: question });
+            push(bot, 2, '1', { messageId: bot.freshMessageId() });
+            await waitFor(
+                () => bot.sent.some((message) => /Use Telegram Reply on the specific question/u.test(message.text)),
+                'standalone number cannot grant skill approval',
+            );
+            push(bot, 3, 'maybe', { replyTo: question });
             await waitFor(
                 () => bot.sent.some((message) => message.text.includes('approval is still pending')),
                 'invalid decision feedback',
             );
-            push(bot, 3, decision, { replyTo: question });
+            push(bot, 4, decision, { replyTo: question });
             const expected = decision === 'yes' ? /You chose .*Yes/u : /You chose .*No/u;
             await waitFor(
                 () => bot.sent.some((message) => expected.test(message.text)),

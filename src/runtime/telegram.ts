@@ -55,6 +55,7 @@ interface PendingQuestion extends PendingInteraction {
     options: string[];
     multiple: boolean;
     skillApproval: boolean;
+    deliveredMessageId?: number;
 }
 interface Connection {
     chat: Chat;
@@ -78,6 +79,7 @@ const QUESTION_HEADING = 'The agent is waiting for input.';
 const DESKTOP_INPUT_NOTICE =
     'The agent is waiting for input or approval. Open its session in Harness the Power to continue.';
 const QUESTION_REFERENCE = /\nQuestion reference: ([a-f0-9-]{36})$/u;
+const NUMBERED_ANSWER = /^\d+(?:\s*,\s*\d+)*$/u;
 const questionSchema = z.object({
     question: z.string().min(1),
     options: z
@@ -400,6 +402,16 @@ export class TelegramService {
                         return;
                     }
 
+                    if (!target && NUMBERED_ANSWER.test(content)) {
+                        const raw = COMMAND_MESSAGE.safeParse(message.raw);
+                        const messageId =
+                            raw.success && String(raw.data.chat.id) === owner ? raw.data.message_id : undefined;
+
+                        await this.#answerStandaloneQuestion(connection, owner, thread.id, messageId, content, send);
+
+                        return;
+                    }
+
                     await this.#accept(
                         connection,
                         owner,
@@ -583,6 +595,59 @@ export class TelegramService {
         }
     }
 
+    async #answerStandaloneQuestion(
+        connection: Connection,
+        owner: string,
+        threadId: string,
+        messageId: number | undefined,
+        content: string,
+        send: TelegramReply,
+    ): Promise<void> {
+        const post = (message: string) => this.#deliver(connection, threadId, message, send);
+        const questions = [...connection.questions].filter(
+            (question) => question.owner === owner && question.telegramThreadId === threadId,
+        );
+        const active = connection.jobs.has(owner);
+
+        if (!questions.length || !active) {
+            // A bare number is an answer, not a new model turn after an old
+            // question has been answered, cancelled or lost on restart.
+            await post(
+                active
+                    ? 'Finish the current turn before sending another message.'
+                    : 'No numbered question is pending. Reply to the question or send a new request with context.',
+            );
+
+            return;
+        }
+
+        const [question] = questions;
+        const state = question.session.displayState.get();
+
+        if (
+            questions.length !== 1 ||
+            state.pendingSuspensions.size !== 1 ||
+            state.pendingApprovals.size > 0 ||
+            question.skillApproval ||
+            !question.options.length ||
+            messageId === undefined ||
+            question.deliveredMessageId === undefined ||
+            messageId <= question.deliveredMessageId
+        ) {
+            await post('Use Telegram Reply on the specific question to answer it.');
+
+            return;
+        }
+
+        if (!question.multiple && content.includes(',')) {
+            await post('Choose one option number, or reply to the question with a written answer.');
+
+            return;
+        }
+
+        await this.#answerQuestion(connection, owner, threadId, question.id, content, send);
+    }
+
     async #answerQuestion(
         connection: Connection,
         owner: string,
@@ -604,7 +669,7 @@ export class TelegramService {
         }
 
         let answer: string | string[] = content;
-        const numbered = question.multiple ? /^\d+(?:\s*,\s*\d+)*$/u : /^\d+$/u;
+        const numbered = question.multiple ? NUMBERED_ANSWER : /^\d+$/u;
 
         if (question.skillApproval) {
             const choice = content.trim().toLowerCase();
@@ -657,7 +722,17 @@ export class TelegramService {
         }
 
         const send: TelegramReply = async (message) => {
-            await connection.adapter.postMessage(pending.telegramThreadId, message);
+            const sent = await connection.adapter.postMessage(pending.telegramThreadId, message);
+            const receipt = COMMAND_MESSAGE.safeParse(sent.raw);
+
+            if (
+                receipt.success &&
+                String(receipt.data.chat.id) === pending.owner &&
+                sent.threadId === pending.telegramThreadId &&
+                connection.questions.has(pending)
+            ) {
+                pending.deliveredMessageId = receipt.data.message_id;
+            }
         };
 
         try {
@@ -953,6 +1028,9 @@ export class TelegramService {
 
                         if (skillApproval) {
                             instruction = 'Reply to this message with Yes or No, or choose 1 or 2.';
+                        } else if (options.length) {
+                            instruction +=
+                                ' You can also send just the option number(s) if this is your only pending question.';
                         }
 
                         const id = randomUUID();
