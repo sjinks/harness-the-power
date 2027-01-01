@@ -50,6 +50,15 @@ function fingerprintOf(paths: string[]): string {
     return parts.join('|');
 }
 
+/** Parsed fields have a fixed order; legacy raw-entry IDs are preference keys, not hook behavior. */
+function hookBehavior(hook: HookConfig): Omit<HookConfig, 'entryId' | 'toggleId'> {
+    const behavior = { ...hook };
+    delete behavior.entryId;
+    delete behavior.toggleId;
+
+    return behavior;
+}
+
 /** Discovers instructions, skills, custom agents and hooks for a workspace from the Copilot, Claude and Codex locations. */
 export function discoverCustomizations(sources: CustomizationSources): CustomizationSnapshot {
     const { workspaceRoot, copilotHome, home, dataDir, disabled = new Set<string>() } = sources;
@@ -103,25 +112,24 @@ export function discoverCustomizations(sources: CustomizationSources): Customiza
     // Inline hook settings also contain unrelated preferences. Fingerprint the
     // parsed hooks and diagnostics rather than the containing files' metadata:
     // a settings rewrite must not dispose an otherwise unchanged sandbox.
-    // Preserve execution order and matcherText (RegExp itself is not JSON).
+    // Preserve effective disablement, execution order and matcherText (RegExp
+    // itself is not JSON). Keep env/header iteration order: case-insensitive
+    // aliases can be order-dependent. Do not migrate legacy preference IDs.
+
     const hookFingerprint = createHash('sha256')
         .update(
             JSON.stringify([
-                hooks.always,
-                hooks.workspace,
-                hooks.disabled,
+                hooks.always.map(hookBehavior),
+                hooks.workspace.map(hookBehavior),
+                hooks.disabled.map(({ hook, by }) => ({ hook: hookBehavior(hook), by })),
+                [...agentHooks].map(([agentId, entries]) => [agentId, entries.map(hookBehavior)]),
                 hooks.allDisabled,
                 hooks.errors,
                 hooks.dropped,
             ]),
         )
         .digest('hex');
-    const preferences = [
-        ...instructions.files,
-        ...skills,
-        ...agents,
-        ...allHooks(hooks, [...agentHooks.values()].flat()),
-    ]
+    const preferences = [...instructions.files, ...skills, ...agents]
         .filter((item) => item.disabledByUser)
         .map((item) => item.toggleId);
 
