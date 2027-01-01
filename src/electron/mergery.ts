@@ -443,30 +443,54 @@ export class MergeryClient {
     }
 
     async #reviewAudiences(): Promise<MergerySettingsView> {
-        this.#audienceReview = undefined;
-        const entries: { saved: Profile; current: ReturnType<typeof identity> }[] = [];
+        const token = randomUUID();
+        const review = { token, entries: [] as { saved: Profile; current: ReturnType<typeof identity> }[] };
+        this.#audienceReview = review;
         const unavailable: NonNullable<MergerySettingsView['audienceReview']>['unavailable'] = [];
-        for (const { profile: saved } of this.#pairings.values()) {
-            const { id, agent, space } = saved;
-            try {
-                const current = identity(saved.login, await request(saved.login, { op: 'hello' }));
-                if (saved.actor !== current.actor) {
-                    unavailable.push({
-                        id,
-                        agent,
-                        space,
-                        reason: 'The agent identity changed. Reconnect this pairing.',
-                    });
-                } else if (JSON.stringify(saved.audience) !== JSON.stringify(current.audience)) {
-                    entries.push({ saved, current });
+        const profiles = Array.from(this.#pairings.values(), ({ profile }) => profile);
+        for (let offset = 0; offset < profiles.length; offset += 6) {
+            const results = await Promise.all(
+                profiles.slice(offset, offset + 6).map(async (saved) => {
+                    const { id, agent, space } = saved;
+                    try {
+                        const current = identity(saved.login, await request(saved.login, { op: 'hello' }));
+                        if (saved.actor !== current.actor) {
+                            return {
+                                unavailable: {
+                                    id,
+                                    agent,
+                                    space,
+                                    reason: 'The agent identity changed. Reconnect this pairing.',
+                                },
+                            };
+                        }
+                        if (JSON.stringify(saved.audience) !== JSON.stringify(current.audience)) {
+                            return { entry: { saved, current } };
+                        }
+                        return {};
+                    } catch (error) {
+                        this.#warn('Could not review Mergery readers', error, id);
+                        return {
+                            unavailable: {
+                                id,
+                                agent,
+                                space,
+                                reason: 'Could not verify access with the saved pairing.',
+                            },
+                        };
+                    }
+                }),
+            );
+            for (const result of results) {
+                if (result.entry) {
+                    review.entries.push(result.entry);
                 }
-            } catch (error) {
-                this.#warn('Could not review Mergery readers', error, id);
-                unavailable.push({ id, agent, space, reason: 'Could not verify access with the saved pairing.' });
+                if (result.unavailable) {
+                    unavailable.push(result.unavailable);
+                }
             }
         }
-        const token = randomUUID();
-        this.#audienceReview = { token, entries };
+        const { entries } = review;
         return {
             ...this.#view(),
             audienceReview: {
@@ -483,14 +507,19 @@ export class MergeryClient {
         };
     }
 
-    async #confirmAudiences(token: unknown): Promise<MergerySettingsView> {
+    async #confirmAudiences(token: unknown, ids: unknown): Promise<MergerySettingsView> {
         const review = this.#audienceReview;
         if (!review || review.token !== token || !review.entries.length) {
             throw new Error('Check reader changes again before confirming.');
         }
+        const selected = new Set(z.array(z.uuid()).min(1).parse(ids));
+        const entries = review.entries.filter(({ saved }) => selected.has(saved.id));
+        if (entries.length !== selected.size) {
+            throw new Error('Check reader changes again before confirming.');
+        }
         this.#audienceReview = undefined;
         const updates = await Promise.all(
-            review.entries.map(async ({ saved, current }) => {
+            entries.map(async ({ saved, current }) => {
                 const pairing = this.#pairings.get(saved.id);
                 if (pairing?.profile !== saved) {
                     throw new Error('The pairings changed. Check reader changes again.');
@@ -517,9 +546,10 @@ export class MergeryClient {
                 }
             });
             for (const { pairing, next } of updates) {
+                const enabledState = pairing.completionPending ? 'saving' : 'listening';
                 Object.assign(pairing, {
                     profile: next,
-                    state: next.enabled ? 'listening' : 'paused',
+                    state: next.enabled ? enabledState : 'paused',
                     detail: undefined,
                 });
             }
@@ -532,21 +562,22 @@ export class MergeryClient {
     }
 
     public handle(input: unknown): Promise<MergerySettingsView> {
+        const action = input as {
+            type?: unknown;
+            id?: unknown;
+            preferences?: unknown;
+            instructions?: unknown;
+            requestId?: unknown;
+            text?: unknown;
+            token?: unknown;
+            ids?: unknown;
+        } | null;
+        if (action?.type === 'review-audiences') {
+            return this.#reviewAudiences();
+        }
         return this.#serialize(async () => {
-            const action = input as {
-                type?: unknown;
-                id?: unknown;
-                preferences?: unknown;
-                instructions?: unknown;
-                requestId?: unknown;
-                text?: unknown;
-                token?: unknown;
-            } | null;
-            if (action?.type === 'review-audiences') {
-                return this.#reviewAudiences();
-            }
             if (action?.type === 'confirm-audiences') {
-                return this.#confirmAudiences(action.token);
+                return this.#confirmAudiences(action.token, action.ids);
             }
             if (action?.type === 'retry-storage' && this.#storageError) {
                 await this.#restore();
@@ -719,9 +750,10 @@ export class MergeryClient {
                 this.#schedule(pairing, 0);
                 throw error;
             }
+            const enabledState = pairing.completionPending ? 'saving' : 'listening';
             const replacement: Pairing = {
                 profile: next,
-                state: next.enabled ? 'listening' : 'paused',
+                state: next.enabled ? enabledState : 'paused',
                 seen: pairing.seen,
                 completionPending: pairing.completionPending,
             };
@@ -924,11 +956,12 @@ export class MergeryClient {
     async #saveCompletion(pairing: Pairing): Promise<boolean> {
         try {
             await this.#checkpoint(pairing);
-            Object.assign(pairing, { completionPending: false, detail: undefined });
+            Object.assign(pairing, { completionPending: false, state: 'listening', detail: undefined });
             return true;
         } catch (error) {
             this.#warn('Could not checkpoint completed Mergery request', error, pairing.profile.id);
             Object.assign(pairing, {
+                state: 'saving',
                 detail: 'Request completed. Unlock secure storage so Harness can save its completion.',
             });
             return false;
@@ -942,7 +975,7 @@ export class MergeryClient {
             job: undefined,
             detail: undefined,
             runFailure: undefined,
-            state: 'listening',
+            state: 'saving',
             completionPending: true,
         });
         await this.#saveCompletion(pairing);

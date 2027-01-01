@@ -20,6 +20,7 @@ const STATUS = {
     paused: { label: 'Paused', tone: 'chrome' },
     listening: { label: 'Listening for requests', tone: 'green' },
     working: { label: 'Writing a reply', tone: 'green' },
+    saving: { label: 'Saving completed request', tone: 'magenta' },
     error: { label: 'Needs attention', tone: 'magenta' },
 } satisfies Record<MergeryStatus['state'], { label: string; tone: string }>;
 
@@ -167,6 +168,7 @@ export function MergerySettings({
     const bridge = window.htp;
     const [view, setView] = useState<MergerySettingsView>();
     const [audienceReview, setAudienceReview] = useState<MergerySettingsView['audienceReview']>();
+    const [selectedAudiences, setSelectedAudiences] = useState<string[]>([]);
     const [selected, setSelected] = useState<string>();
     const [editor, setEditor] = useState<'add' | 'change'>();
     const [modelDraft, setModelDraft] = useState<{ pairingId: string; modelId: string; routerId?: string }>();
@@ -175,7 +177,7 @@ export function MergerySettings({
     const [resetConfirmation, setResetConfirmation] = useState('');
     const [error, setError] = useState('');
     useEffect(() => {
-        if (!bridge || pending) {
+        if (!bridge || (pending && pending !== 'review-audiences')) {
             return undefined;
         }
         let current = true;
@@ -216,6 +218,7 @@ export function MergerySettings({
                 const next = await bridge.mergery(action);
                 setView(next);
                 setAudienceReview(next.audienceReview);
+                setSelectedAudiences(next.audienceReview?.changes.map(({ id }) => id) ?? []);
                 if (action.type === 'connect') {
                     setSelected(action.id ?? next.pairings.at(-1)?.id);
                 }
@@ -382,9 +385,20 @@ export function MergerySettings({
                                 {audienceReview.changes.length === 0 && <p>No reader changes found.</p>}
                                 {audienceReview.changes.map(({ id, agent, space, before, after }) => (
                                     <div key={id}>
-                                        <strong>
+                                        <label>
+                                            <input
+                                                type="checkbox"
+                                                checked={selectedAudiences.includes(id)}
+                                                disabled={busy}
+                                                onChange={(event) => {
+                                                    const checked = event.currentTarget.checked;
+                                                    setSelectedAudiences((ids) =>
+                                                        checked ? [...ids, id] : ids.filter((entry) => entry !== id),
+                                                    );
+                                                }}
+                                            />
                                             {agent} · {space}
-                                        </strong>
+                                        </label>
                                         <p>Previously approved readers: {before.join(', ') || 'None'}</p>
                                         <p>Current readers: {after.join(', ') || 'None'}</p>
                                     </div>
@@ -398,12 +412,16 @@ export function MergerySettings({
                                     <button
                                         type="button"
                                         className="cyber-btn cyber-btn--sm"
-                                        disabled={busy}
+                                        disabled={busy || selectedAudiences.length === 0}
                                         onClick={() => {
-                                            void send({ type: 'confirm-audiences', token: audienceReview.token });
+                                            void send({
+                                                type: 'confirm-audiences',
+                                                token: audienceReview.token,
+                                                ids: selectedAudiences,
+                                            });
                                         }}
                                     >
-                                        Confirm reader changes
+                                        Confirm selected reader changes
                                     </button>
                                 )}
                             </div>

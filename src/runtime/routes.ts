@@ -561,6 +561,7 @@ export function createRoutes(services: RuntimeServices): ApiRoute[] {
             }
             await services.workspaces.sendMessage(workspacePath, c.req.param('threadId'), content, undefined, {
                 steer,
+                routeUserTurn: true,
                 queue,
                 queuedMessageId,
                 interactive: true,
