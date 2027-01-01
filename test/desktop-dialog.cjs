@@ -91,6 +91,9 @@ async function run() {
         await window.loadURL(server.resolvedUrls.local[0]);
         await execute("import('/__dialog.js').then((module) => { window.fixture = module; })");
         window.webContents.debugger.attach('1.3');
+        // A hidden window may be inactive under Xvfb, which suppresses native Tab traversal.
+        await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+        assert.equal(await execute('document.hasFocus()'), true);
         const key = async (key, keyCode, modifiers = 0) => {
             const params = { key, code: key, windowsVirtualKeyCode: keyCode, modifiers };
             await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
