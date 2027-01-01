@@ -1607,30 +1607,61 @@ export class WorkspaceManager {
         return workspace;
     }
 
-    /** Discover saved history without opening folders or starting their execution machinery. */
+    /** Discover saved history without opening folders or requiring any execution controller to be ready. */
     public async allSessions(): Promise<SessionSummary[]> {
-        const quick = this.quick();
+        const memory = await this.#options.storage.getStore('memory');
 
-        if (!quick) {
-            return [];
+        if (!memory) {
+            throw new RouteError('Saved session history is unavailable.', 503);
         }
 
-        const threads = await quick.built.controller.queryThreads({});
+        // Match AgentController.queryThreads' default projection: forked subagents are not sidebar sessions.
+        const { threads } = await memory.listThreads({
+            perPage: false,
+            orderBy: { field: 'updatedAt', direction: 'DESC' },
+        });
         const summaries: SessionSummary[] = [];
 
         for (const thread of threads) {
             const path = thread.resourceId.startsWith('ws:') ? thread.resourceId.slice(3) : undefined;
 
-            if (thread.resourceId !== QUICK_CONTROLLER_ID && !path) {
+            if (thread.metadata?.forkedSubagent === true || (thread.resourceId !== QUICK_CONTROLLER_ID && !path)) {
                 continue;
             }
 
-            const workspace = path ? this.find(path) : quick;
-            const live = await workspace?.controllerSlot.current?.built.controller.getSession(thread.id);
+            const workspace = path ? this.find(path) : this.quick();
+            const live = workspace && (await WorkspaceManager.#liveIfCurrent(workspace, thread.id));
             summaries.push(WorkspaceManager.#sessionSummary(thread, path, live));
         }
 
         return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    }
+
+    /** A read may overlap retirement. Only a still-current controller can enrich saved history. */
+    static async #liveIfCurrent(workspace: OpenWorkspace, threadId: string): Promise<Session | undefined> {
+        const built = builtIfReady(workspace);
+
+        if (!built) {
+            return undefined;
+        }
+
+        try {
+            const live = await built.controller.getSession(threadId);
+
+            if (
+                builtIfReady(workspace) === built &&
+                live?.thread.getId() === threadId &&
+                live.identity.getResourceId() === workspace.resourceId
+            ) {
+                return live;
+            }
+        } catch (error) {
+            if (builtIfReady(workspace) === built) {
+                throw error;
+            }
+        }
+
+        return undefined;
     }
 
     static #sessionSummary(

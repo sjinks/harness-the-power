@@ -77,3 +77,64 @@ test(
         assert.ok(await WorkspaceManager.resume(reopened, threadId));
     },
 );
+
+test(
+    'saved folder and Quick Chat history stays readable during and after a failed Quick Chat rebuild',
+    { timeout: 20_000 },
+    async (t) => {
+        const { runtime, manager, workspace, threadId } = await fixture(t);
+        const quick = manager.quick();
+        const chat = await manager.createSession({ modelId: 'mock/scripted' });
+        const memory = await runtime.mastra.getStorage().getStore('memory');
+
+        // Keep the existing history projection: exclude subagent forks and unrelated resources.
+        for (const [id, resourceId, metadata] of [
+            ['fork', workspace.resourceId, { forkedSubagent: true }],
+            ['foreign', 'other-resource', {}],
+        ]) {
+            await memory.saveThread({
+                thread: { id, resourceId, metadata, title: id, createdAt: new Date(), updatedAt: new Date() },
+            });
+        }
+
+        const history = async () => {
+            const response = await fetch(`${runtime.url}/htp/sessions?all=1`, {
+                headers: { Authorization: 'Bearer automation-fixture' },
+            });
+
+            assert.equal(response.status, 200);
+
+            return (await response.json()).map(({ id }) => id).sort();
+        };
+        const expected = [threadId, chat.id].sort();
+        assert.deepEqual(await history(), expected);
+        const originalInit = AgentController.prototype.init;
+        const entered = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        t.mock.method(AgentController.prototype, 'init', async function () {
+            await originalInit.call(this);
+
+            if (this.id === quick.controllerId) {
+                entered.resolve();
+                await release.promise;
+
+                throw new Error('fixture Quick Chat rebuild failure');
+            }
+        });
+
+        const rebuilding = manager.refresh(quick, { force: true });
+        const rejected = assert.rejects(rebuilding, /fixture Quick Chat rebuild failure/);
+
+        try {
+            await entered.promise;
+            assert.throws(() => quick.built, { status: 409 });
+            assert.deepEqual(await history(), expected);
+        } finally {
+            release.resolve();
+            await rejected;
+        }
+
+        assert.throws(() => quick.built, { status: 409 });
+        assert.deepEqual(await history(), expected);
+    },
+);
