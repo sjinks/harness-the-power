@@ -222,7 +222,7 @@ export function MergerySettings({
                     action.type === 'review-audiences' ? (next.audienceReview?.changes.map(({ id }) => id) ?? []) : [],
                 );
                 if (action.type === 'connect') {
-                    setSelected(action.id ?? next.pairings.at(-1)?.id);
+                    setSelected(next.pairings.find(({ id }) => id === action.id)?.id ?? next.pairings.at(-1)?.id);
                 }
             }
             setEditor(undefined);
@@ -401,8 +401,14 @@ export function MergerySettings({
                                             />
                                             {agent} · {space}
                                         </label>
-                                        <p>Previously approved readers: {before.join(', ') || 'None'}</p>
-                                        <p>Current readers: {after.join(', ') || 'None'}</p>
+                                        <p>
+                                            Previously approved readers:{' '}
+                                            {before.map(({ name, id }) => name + ' (' + id + ')').join(', ') || 'None'}
+                                        </p>
+                                        <p>
+                                            Current readers:{' '}
+                                            {after.map(({ name, id }) => name + ' (' + id + ')').join(', ') || 'None'}
+                                        </p>
                                     </div>
                                 ))}
                                 {audienceReview.unavailable.map(({ id, agent, space, reason }) => (

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MergeryClient, MergeryError } from '../dist/electron/mergery.js';
-import { runMergerySession } from '../dist/runtime/mergery-session.js';
+import { recordMergeryBackgroundExit, runMergerySession } from '../dist/runtime/mergery-session.js';
 import { MERGERY_SCRATCH_WORKSPACE } from '../dist/shared/mergery.js';
 import { observe, startRuntime } from './helpers/runtime.mjs';
 
@@ -277,6 +277,29 @@ test('a confirmed Mergery publication retries only its local checkpoint', async 
     assert.equal(job, undefined);
 });
 
+test('pausing Mergery saves a completed publication when storage returns', async (t) => {
+    const f = await fixture(t);
+    await f.enable();
+    await eventually(f.read, ({ job }) => job?.stage === 'review');
+    const requestId = f.remote.post.id;
+    await f.client.handle({ type: 'prepare-reply', id: f.id, requestId, text: 'Reply fixture' });
+    f.remote.send = () => {
+        f.storage.isAvailable = async () => false;
+        return globalThis.Response.json({ message: 'published' });
+    };
+    await f.client.handle({ type: 'publish', id: f.id, requestId });
+    assert.equal((await f.read()).state, 'saving');
+    f.storage.isAvailable = async () => true;
+    await f.client.handle({ type: 'pause', id: f.id });
+    f.client.close();
+    const restored = f.makeClient();
+    await restored.restore();
+    const [status] = (await restored.handle({ type: 'status' })).pairings;
+    assert.equal(status.state, 'paused');
+    assert.equal(status.job, undefined);
+    assert.equal(f.remote.submissions.length, 1);
+});
+
 test('Mergery refreshes only selected pairings after reviewing the current readers', async (t) => {
     const f = await fixture(t);
     const secondAgent = { ...agent, id: 'agent-b', name: 'Second agent' };
@@ -288,6 +311,8 @@ test('Mergery refreshes only selected pairings after reviewing the current reade
     const requestId = f.remote.post.id;
     await f.client.handle({ type: 'prepare-reply', id: f.id, requestId, text: 'Keep this draft' });
     const newReader = { id: 'new-reader', name: 'New reader' };
+    // A different account can use the same display name. The preview still exposes its stable ID.
+    newReader.name = reader.name;
     f.remote.members.push(newReader);
     const check = () => f.client.handle({ type: 'review-audiences' });
     const confirm = ({ token }) => f.client.handle({ type: 'confirm-audiences', token, ids: [f.id] });
@@ -295,8 +320,8 @@ test('Mergery refreshes only selected pairings after reviewing the current reade
     assert.deepEqual(
         preview.audienceReview.changes.map(({ id, after }) => ({ id, after })),
         [
-            { id: f.id, after: ['Reader', 'New reader'] },
-            { id: secondId, after: ['Reader', 'New reader'] },
+            { id: f.id, after: [reader, newReader] },
+            { id: secondId, after: [reader, newReader] },
         ],
     );
     assert.deepEqual((await f.read()).readers, ['Reader']);
@@ -306,7 +331,7 @@ test('Mergery refreshes only selected pairings after reviewing the current reade
     const updated = await confirm((await check()).audienceReview);
     assert.deepEqual(
         updated.pairings.map(({ readers }) => readers),
-        [['Reader', 'New reader', 'Later reader'], ['Reader']],
+        [['Reader', 'Reader', 'Later reader'], ['Reader']],
     );
     assert.deepEqual(
         updated.pairings.map(({ enabled }) => enabled),
@@ -323,7 +348,9 @@ test('Mergery refreshes only selected pairings after reviewing the current reade
         ids: [secondId],
     });
     assert.equal(completed.audienceReview, undefined);
-    assert.deepEqual(completed.pairings[1].readers, ['Reader', 'New reader', 'Later reader']);
+    f.remote.members.reverse();
+    assert.deepEqual((await check()).audienceReview.changes, []);
+    assert.deepEqual(completed.pairings[1].readers, ['Reader', 'Reader', 'Later reader']);
     assert.equal(f.remote.submissions.length, 0);
     f.client.close();
     const restored = f.makeClient();
@@ -381,6 +408,7 @@ test('Mergery rejects reader confirmation while a selected assignment is running
     await f.configure();
     await f.enable();
     await started.promise;
+    await assert.rejects(f.client.handle({ ...f.login, id: f.id, key: 'replacement-key' }), /running assignment/);
     f.remote.members.push({ id: 'new-reader', name: 'New reader' });
     const { audienceReview } = await f.client.handle({ type: 'review-audiences' });
     await assert.rejects(
@@ -416,6 +444,31 @@ test('Mergery keeps approved readers and recovers polling after a failed confirm
     assert.deepEqual(persisted.profiles[0].audience, [reader]);
     const recovered = await eventually(f.read, ({ state }) => state === 'listening');
     assert.equal(recovered.job.id, f.remote.post.id);
+});
+
+test('Mergery preserves a pending draft while replacing credentials for the same pairing', async (t) => {
+    const f = await fixture(t);
+    await f.enable();
+    await eventually(f.read, ({ job }) => job?.stage === 'review');
+    const requestId = f.remote.post.id;
+    await f.client.handle({ type: 'prepare-reply', id: f.id, requestId, text: 'Retained draft' });
+    const changed = await f.client.handle({ ...f.login, id: f.id, key: 'replacement-key' });
+    assert.equal(changed.pairings[0].id, f.id);
+    assert.equal(changed.pairings[0].job.draft, 'Retained draft');
+    assert.equal(changed.pairings[0].state, 'paused');
+});
+
+test('pausing Mergery keeps an approved request if the runtime never started it', async (t) => {
+    let ready = true;
+    const f = await fixture(t, { ready: () => ready });
+    await f.enable();
+    await eventually(f.read, ({ job }) => job?.stage === 'review');
+    const requestId = f.remote.post.id;
+    ready = false;
+    await f.client.handle({ type: 'run', id: f.id, requestId });
+    const paused = await f.client.handle({ type: 'pause', id: f.id });
+    assert.equal(paused.pairings[0].job.id, requestId);
+    assert.equal(paused.pairings[0].job.stage, 'review');
 });
 
 test('Mergery retries a locked store without deleting its pairing', async (t) => {
@@ -466,7 +519,8 @@ test('the Mergery runtime authenticates requests and rejects a redirected Scratc
         await rm(home, { recursive: true, force: true });
     });
     const path = '/htp/mergery/reply';
-    const input = { input: 'Fixture', workspacePath: MERGERY_SCRATCH_WORKSPACE, modelId: 'mock/scripted' };
+    const scratchKey = 'a'.repeat(64);
+    const input = { input: 'Fixture', workspacePath: MERGERY_SCRATCH_WORKSPACE, modelId: 'mock/scripted', scratchKey };
     const unauthorized = await fetch(runtime.baseUrl + path, { method: 'POST' });
     assert.equal(unauthorized.status, 401);
     const scratch = join(runtime.dataDir, 'mergery-scratch');
@@ -482,55 +536,139 @@ test('the Mergery runtime authenticates requests and rejects a redirected Scratc
     });
     assert.equal(result.status, 200);
     assert.match(await result.text(), /"type":"done"/u);
-    assert.deepEqual(await readdir(scratch), []);
+    assert.deepEqual(await readdir(scratch), [scratchKey]);
+    assert.deepEqual(await readdir(join(scratch, scratchKey)), []);
+    await runtime.call('PUT', '/htp/settings', { permissionPreset: 'allow-all' });
+    const background = await fetch(runtime.baseUrl + path, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(15000),
+        body: JSON.stringify({ ...input, input: '[mock:background-exit]', modeId: 'build' }),
+    });
+    assert.equal(background.status, 200);
+    const backgroundEvents = (await background.text()).trim().split('\n').map(JSON.parse);
+    const continued = backgroundEvents.at(-1);
+    assert.equal(continued.type, 'done', JSON.stringify(backgroundEvents));
+    assert.match(continued.text, /Background commands finished:.*"exitCode":7/u);
     const missing = await runtime.call('POST', path, { input: 'Fixture', routerId: 'router:gone' });
     assert.equal(missing.type, 'error');
     assert.match(missing.message, /selected model router is not available/iu);
 });
 
-test('a long-running command preserves the completed answer for review', async () => {
-    const workspace = { path: '/fixture', trusted: true };
-    // Stub the session event stream to keep the command running past the wait limit.
-    const workspaces = {
-        find: () => workspace,
-        createSession: async () => ({ id: 'fixture-session' }),
-        sendMessage: async (_path, _id, _input, before) => {
-            before({
-                displayState: { get: () => ({ pendingApprovals: new Set(), pendingSuspensions: new Set() }) },
-                subscribe: (emit) => {
-                    emit({ type: 'tool_start', toolName: 'execute_command', toolCallId: 'command' });
-                    emit({ type: 'tool_end', toolCallId: 'command', result: 'Started background process (PID: 123)' });
-                    emit({ type: 'message_start', message: { id: 'reply', role: 'assistant' } });
-                    emit({
-                        type: 'message_update',
-                        id: 'reply',
-                        event: { type: 'text-delta', delta: 'Dev server is running.' },
+for (const scenario of ['timeout', 'early exit', 'cancel', 'steering', 'stopped', 'delegated', 'retry']) {
+    test('Mergery handles background and terminal events: ' + scenario, async () => {
+        const workspace = { path: '/fixture', trusted: true };
+        const lifetime = new AbortController();
+        const finished = Promise.withResolvers();
+        const inputs = [];
+        let observer;
+        let generation = 0;
+        let terminalReads = 0;
+        // Drive callback ordering directly. The Scratch runtime test exercises the real command process.
+        const live = {
+            displayState: { get: () => ({ pendingApprovals: new Set(), pendingSuspensions: new Set() }) },
+            subscribe: (emit) => {
+                observer = emit;
+                return () => undefined;
+            },
+        };
+        const workspaces = {
+            find: () => workspace,
+            createSession: async () => ({ id: 'fixture-session' }),
+            dispatchGeneration: () => generation,
+            runStatus: async () => {
+                terminalReads++;
+                const state = scenario === 'retry' && terminalReads === 1 ? 'running' : 'complete';
+                return { current: { state: scenario === 'stopped' ? 'stopped' : state } };
+            },
+            abortSessionIf: () => assert.fail('An ended or superseded turn cannot be aborted'),
+            sendMessage: async (_path, _id, input, guard) => {
+                inputs.push(input);
+                guard.beforeDispatch(live, ++generation);
+                if (inputs.length === 1 && ['timeout', 'early exit', 'cancel'].includes(scenario)) {
+                    observer({ type: 'tool_start', toolName: 'execute_command', toolCallId: 'command' });
+                    if (scenario === 'early exit') {
+                        recordMergeryBackgroundExit({ threadId: 'fixture-session', pid: '123', exitCode: 7 });
+                    }
+                    observer({
+                        type: 'tool_end',
+                        toolCallId: 'command',
+                        result: 'Started background process (PID: 123)',
                     });
-                    emit({ type: 'agent_end', reason: 'complete' });
-                    return () => undefined;
-                },
-            });
-        },
-    };
-    const stream = runMergerySession(
-        workspaces,
-        'fixture',
-        { ...preferences, workspacePath: workspace.path, instructions: '', assignmentPrompt: '' },
-        new AbortController().signal,
-        undefined,
-        undefined,
-        10,
-    );
-    const events = (await new globalThis.Response(stream).text()).trim().split('\n').map(JSON.parse);
-    assert.deepEqual(events.at(-1), { type: 'done', text: 'Dev server is running.', reviewRequired: true });
-});
+                } else if (scenario === 'delegated') {
+                    observer({
+                        type: 'subagent_tool_end',
+                        subToolName: 'execute_command',
+                        subToolResult: 'Started background process (PID: 456)',
+                    });
+                }
+                observer({ type: 'message_start', message: { id: 'reply', role: 'assistant' } });
+                observer({
+                    type: 'message_update',
+                    id: 'reply',
+                    event: { type: 'text-delta', delta: inputs.length === 1 ? 'Initial answer.' : 'Continued answer.' },
+                });
+                if (scenario === 'retry') {
+                    observer({ type: 'error', retryable: true, error: new Error('Temporary fixture error') });
+                }
+                if (scenario === 'steering') {
+                    generation++;
+                }
+                observer({ type: 'agent_end', reason: 'complete' });
+                finished.resolve();
+            },
+        };
+        const stream = runMergerySession(
+            workspaces,
+            'fixture',
+            { ...preferences, workspacePath: workspace.path, instructions: '', assignmentPrompt: '' },
+            lifetime.signal,
+            undefined,
+            undefined,
+            scenario === 'timeout' ? 10 : 10_000,
+        );
+        const text = new globalThis.Response(stream).text();
+        if (scenario === 'cancel') {
+            await finished.promise;
+            await delay(10);
+            lifetime.abort();
+        }
+        const events = (await text).trim().split('\n').map(JSON.parse);
+        if (scenario === 'early exit') {
+            assert.equal(inputs.length, 2);
+            assert.match(inputs[1], /"exitCode":7/u);
+            assert.deepEqual(events.at(-1), { type: 'done', text: 'Continued answer.' });
+        } else if (scenario === 'retry') {
+            assert.deepEqual(events.at(-1), { type: 'done', text: 'Initial answer.' });
+        } else if (scenario === 'cancel' || scenario === 'steering') {
+            assert.equal(inputs.length, 1);
+            assert.equal(
+                events.some(({ type }) => type === 'done'),
+                false,
+            );
+        } else {
+            assert.deepEqual(events.at(-1), { type: 'done', text: 'Initial answer.', reviewRequired: true });
+        }
+    });
+}
 
-test('a skipped thread request stays skipped after restart', async (t) => {
+test('an older skipped thread request stays skipped after more than 500 completions and restart', async (t) => {
     const f = await fixture(t);
+    f.client.close();
+    const older = randomUUID();
+    const persisted = JSON.parse(await readFile(f.file, 'utf8'));
+    persisted.profiles[0].seen = [older, ...Array.from({ length: 499 }, () => randomUUID())];
+    await writeFile(f.file, JSON.stringify(persisted));
+    const active = f.makeClient();
+    await active.restore();
+    const read = async () => (await active.handle({ type: 'status' })).pairings[0];
     f.remote.post = undefined;
     const request = randomUUID();
     f.remote.room = {
-        items: [{ request, delivery: false }],
+        items: [
+            { request: older, delivery: false },
+            { request, delivery: false },
+        ],
         work: {
             request,
             revision: 'fixture-revision',
@@ -540,11 +678,11 @@ test('a skipped thread request stays skipped after restart', async (t) => {
             context: [],
         },
     };
-    await f.enable();
-    await eventually(f.read, (pairing) => pairing.job?.id === request);
-    await f.client.handle({ type: 'skip', id: f.id, requestId: request });
-    await f.client.handle({ type: 'pause', id: f.id });
-    f.client.close();
+    await active.handle({ type: 'enable', id: f.id });
+    await eventually(read, (pairing) => pairing.job?.id === request);
+    await active.handle({ type: 'skip', id: f.id, requestId: request });
+    await active.handle({ type: 'pause', id: f.id });
+    active.close();
     const restored = f.makeClient();
     await restored.restore();
     // Add a second available thread. The worker must select it even when the old one is first.
@@ -571,7 +709,11 @@ for (const origin of ['live', 'recovered']) {
         const otherAgent = { id: 'agent-b', name: 'Other agent', owner: reader.id };
         f.remote.members.push(otherAgent);
         const post = (author, text, at) => ({ id: randomUUID(), author, text, at });
-        const earlier = [post(reader.id, 'Double that value.', 1), post(otherAgent.id, '16', 2)];
+        const earlier = [
+            post(reader.id, '"'.repeat(120_000), 0),
+            post(reader.id, 'Double that value.', 1),
+            post(otherAgent.id, '16', 2),
+        ];
         const mention = { ...post(reader.id, 'What is the square root?', 3), mentions: [agent.id] };
         const later = post(otherAgent.id, 'A later reply', 4);
         f.remote.room =
@@ -688,7 +830,7 @@ test('Mergery follow-ups see saved conversation history after runtime restart', 
     await sdk.switchMode('build');
     const tools = await ask(key, '[mock:tools]');
     assert.equal(tools.sessionId, first.sessionId);
-    assert.deepEqual(tools.text.split('\n').sort(), ['ask_user', 'read_memory', 'recall']);
+    assert.deepEqual(tools.text.split('\n').sort(), ['ask_user', 'recall']);
     const isolated = await ask('2'.repeat(64), '[mock:prompt] "purple-elm"');
     assert.notEqual(isolated.sessionId, first.sessionId);
     assert.match(isolated.text, /"purple-elm": absent/u);

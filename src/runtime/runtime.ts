@@ -13,6 +13,7 @@ import { MastraStorageExporter, Observability, SamplingStrategyType } from '@mas
 import { runMergerySession } from './mergery-session.js';
 import {
     DEFAULT_MERGERY_ASSIGNMENT_PROMPT,
+    MERGERY_INPUT_LIMIT,
     MERGERY_INSTRUCTIONS_LIMIT,
     MERGERY_MODES,
     MERGERY_SCRATCH_WORKSPACE,
@@ -203,8 +204,12 @@ async function startInitializedRuntime(
         }
         const payload = z
             .object({
-                input: z.string().min(1).max(200000),
+                input: z.string().min(1).max(MERGERY_INPUT_LIMIT),
                 conversationKey: z
+                    .string()
+                    .regex(/^[a-f0-9]{64}$/u)
+                    .optional(),
+                scratchKey: z
                     .string()
                     .regex(/^[a-f0-9]{64}$/u)
                     .optional(),
@@ -217,6 +222,9 @@ async function startInitializedRuntime(
                 modeId: z.enum(MERGERY_MODES.map(({ id }) => id)).default('ask'),
             })
             .refine(({ routerId, modelId }) => !routerId || !modelId)
+            .refine(
+                ({ workspacePath, scratchKey }) => workspacePath !== MERGERY_SCRATCH_WORKSPACE || Boolean(scratchKey),
+            )
             .safeParse(await c.req.json().catch(() => undefined));
         if (!payload.success) {
             log.warn('Invalid Mergery assignment', {
@@ -239,7 +247,12 @@ async function startInitializedRuntime(
         let scratch;
         if (payload.data.workspacePath === MERGERY_SCRATCH_WORKSPACE) {
             try {
-                const path = join(await realpath(paths.dataDir), 'mergery-scratch');
+                const root = join(await realpath(paths.dataDir), 'mergery-scratch');
+                const path = join(root, payload.data.scratchKey!);
+                await mkdir(root, { recursive: true, mode: 0o700 });
+                if (!(await lstat(root)).isDirectory() || (await realpath(root)) !== root) {
+                    return c.json({ error: 'Mergery Scratch must be a directory in app storage' }, 424);
+                }
                 await mkdir(path, { mode: 0o700 }).catch((error: unknown) => {
                     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
                         throw error;

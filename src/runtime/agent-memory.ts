@@ -51,6 +51,9 @@ async function memoryScope(context?: ToolExecuteContext<unknown>): Promise<Memor
     ) {
         throw new Error('Persistent memory is available in the main conversation only.');
     }
+    if ((await link.getThreadSetting('channel')) === 'mergery') {
+        throw new Error('Desktop persistent memory is unavailable in Mergery conversations.');
+    }
     const conversation = await link.getThreadSetting('telegramConversation');
     // Existing Telegram threads use bot:user:mode. Keep memory across modes, and keep
     // the conversation resource unchanged so old threads still resume normally.

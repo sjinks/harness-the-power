@@ -2513,16 +2513,18 @@ export class WorkspaceManager {
             if (previous?.kind !== 'router' || previous.routerId !== routerId) {
                 await session.thread.deleteSetting({ key: ROUTER_DECISION });
                 await session.thread.setSetting({ key: MODEL_SELECTION, value: { kind: 'router', routerId } });
-                await session.thread.setSetting({ key: REASONING_SETTING, value: null });
             }
+            await session.thread.setSetting({ key: REASONING_SETTING, value: null });
+            await session.state.set({ thinkingLevel: undefined });
             await session.thread.setSetting({ key: ROUTER_SNAPSHOT, value: router });
         } else {
             const configuredModel =
                 (modelId ? undefined : mode.defaultModelId) ?? this.#sessionModel(modelId || undefined);
             if (session.model.get() !== configuredModel) {
                 await session.model.switch(configuredModel);
-                await session.thread.setSetting({ key: REASONING_SETTING, value: null });
             }
+            await session.thread.setSetting({ key: REASONING_SETTING, value: null });
+            await session.state.set({ thinkingLevel: undefined });
             if (previous?.kind === 'router') {
                 await session.thread.deleteSetting({ key: ROUTER_DECISION });
                 await session.thread.deleteSetting({ key: ROUTER_SNAPSHOT });
