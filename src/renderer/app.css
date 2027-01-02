@@ -1060,6 +1060,11 @@ button {
     text-align: start;
 }
 
+.htp-group__toggle:disabled,
+.htp-group__header--button:disabled {
+    cursor: default;
+}
+
 .htp-group__toggle > .htp-truncate {
     flex: 1 1 0;
     min-width: 0;

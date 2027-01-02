@@ -158,15 +158,19 @@ function WorkspaceGroup({
     state,
     workspace,
     sessions,
+    filtering,
     actionFocus,
 }: {
     readonly app: AppController;
     readonly state: AppState;
     readonly workspace: WorkspaceInfo;
     readonly sessions: SessionSummary[];
+    readonly filtering: boolean;
     readonly actionFocus: RefObject<HTMLInputElement | null>;
 }): React.ReactNode {
     const [open, setOpen] = useState(true);
+    // Search reveals matches without changing the group's unfiltered disclosure state.
+    const expanded = filtering || open;
     const needsTrust = !workspace.trusted;
     const trustTooltip =
         workspace.trustReasons.length > 0
@@ -174,15 +178,16 @@ function WorkspaceGroup({
             : 'Trust this workspace to allow its customizations to run and make it available for trusted-workspace features such as A2A publication.';
 
     return (
-        <section className="htp-group htp-group--workspace">
+        <section className="htp-group htp-group--workspace" hidden={filtering && sessions.length === 0}>
             <div className="htp-group__header">
                 <button
                     type="button"
                     className="htp-group__toggle"
-                    aria-expanded={open}
+                    aria-expanded={expanded}
+                    disabled={filtering}
                     onClick={() => setOpen((current) => !current)}
                 >
-                    <Icon name={open ? 'chevron-down' : 'chevron-right'} size={13} />
+                    <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={13} />
                     <Icon name="folder" size={15} />
                     <span className="htp-truncate" title={workspace.path}>
                         {workspaceName(workspace.path)}
@@ -272,7 +277,7 @@ function WorkspaceGroup({
                     ]}
                 </Dropdown>
             </div>
-            {open && (
+            {expanded && (
                 <div className="htp-group__items">
                     {sessions.map((session) => (
                         <SessionRow
@@ -310,12 +315,19 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
     const state = useStore(app.store);
     const [filter, setFilter] = useState('');
     const [doneOpen, setDoneOpen] = useState(false);
+    const filtering = filter.trim().length > 0;
+    const doneExpanded = filtering || doneOpen;
     const actionFocus = useRef<HTMLInputElement>(null);
 
     const groups = useMemo(
         () => sessionGroups(state.sessions, state.workspaces, filter),
         [state.sessions, state.workspaces, filter],
     );
+    const noMatches =
+        filtering &&
+        groups.chats.length === 0 &&
+        groups.done.length === 0 &&
+        groups.workspaces.every(({ sessions }) => sessions.length === 0);
     const running = state.sessions.filter((session) => session.status === 'running').length;
     const attention = state.sessions.filter((session) => session.status === 'needs-input').length;
 
@@ -396,7 +408,7 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                 </label>
             </div>
             <div className="htp-sidebar__tree" role="tree" aria-label="Session list">
-                <section className="htp-group">
+                <section className="htp-group" hidden={filtering && groups.chats.length === 0}>
                     <div className="htp-group__header htp-group__header--plain">
                         <span className="htp-group__name htp-grow">Chats</span>
                         <IconButton
@@ -430,6 +442,7 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                             state={state}
                             workspace={workspace}
                             sessions={sessions}
+                            filtering={filtering}
                             actionFocus={actionFocus}
                         />
                     ) : (
@@ -466,15 +479,16 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                         <button
                             type="button"
                             className="htp-group__header htp-group__header--button"
-                            aria-expanded={doneOpen}
+                            aria-expanded={doneExpanded}
+                            disabled={filtering}
                             onClick={() => setDoneOpen((current) => !current)}
                         >
-                            <Icon name={doneOpen ? 'chevron-down' : 'chevron-right'} size={13} />
+                            <Icon name={doneExpanded ? 'chevron-down' : 'chevron-right'} size={13} />
                             <Icon name="check" size={15} />
                             <span className="htp-group__name">Done</span>
                             <span className="htp-text-muted">{groups.done.length}</span>
                         </button>
-                        {doneOpen && (
+                        {doneExpanded && (
                             <div className="htp-group__items">
                                 {groups.done.map((session) => (
                                     <SessionRow
@@ -490,8 +504,13 @@ export function Sidebar({ app }: { readonly app: AppController }): React.ReactNo
                         )}
                     </section>
                 )}
-                {state.sessions.length === 0 && state.phase === 'ready' && (
-                    <div className="htp-sidebar__empty">No sessions yet.</div>
+                {noMatches ? (
+                    <div className="htp-sidebar__empty" role="status">
+                        No matching sessions.
+                    </div>
+                ) : (
+                    state.sessions.length === 0 &&
+                    state.phase === 'ready' && <div className="htp-sidebar__empty">No sessions yet.</div>
                 )}
             </div>
             <div className="htp-sidebar__footer">

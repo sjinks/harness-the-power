@@ -21,7 +21,7 @@ import { Transcript } from './Transcript';
 import { sessionActionLabel } from './session-action-label';
 import { Icon, Spinner } from './ui';
 
-/** Session title that renames in place on double click. */
+/** Session title with native button activation for in-place rename. */
 function SessionTitle({
     app,
     id,
@@ -44,9 +44,19 @@ function SessionTitle({
     }
 
     const input = useRef<HTMLInputElement>(null);
+    const titleButton = useRef<HTMLButtonElement>(null);
+    const restoreFocus = useRef(false);
     useEffect(() => {
         if (editing) {
+            input.current?.focus();
             input.current?.select();
+        } else if (restoreFocus.current) {
+            restoreFocus.current = false;
+
+            // A click elsewhere while leaving the editor must keep its own focus.
+            if (document.activeElement === document.body) {
+                titleButton.current?.focus();
+            }
         }
     }, [editing]);
 
@@ -56,6 +66,7 @@ function SessionTitle({
                 className="htp-chat__rename"
                 onSubmit={(event) => {
                     event.preventDefault();
+                    restoreFocus.current = true;
                     setEditing(false);
 
                     if (!app.state.sessionActions.has(id) && value.trim() && value.trim() !== title) {
@@ -70,9 +81,15 @@ function SessionTitle({
                     aria-label="Session title"
                     disabled={disabled}
                     onChange={(event) => setValue(event.target.value)}
-                    onBlur={() => setEditing(false)}
+                    onBlur={() => {
+                        setValue(title);
+                        setEditing(false);
+                    }}
                     onKeyDown={(event) => {
                         if (event.key === 'Escape') {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            restoreFocus.current = true;
                             setValue(title);
                             setEditing(false);
                         }
@@ -84,12 +101,15 @@ function SessionTitle({
 
     return (
         <button
+            ref={titleButton}
             type="button"
             className="htp-title"
-            title={disabled ? title : `${title} · double-click to rename`}
+            aria-label={disabled ? title : `${title}, rename session`}
+            title={disabled ? title : `${title} · Click to rename`}
             disabled={disabled}
-            onDoubleClick={() => {
+            onClick={() => {
                 if (!app.state.sessionActions.has(id)) {
+                    setValue(title);
                     setEditing(true);
                 }
             }}
