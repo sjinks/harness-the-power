@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
-import { devNull } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { WorkflowArtifact } from '../../shared/workflows.js';
 import { isInside, resolveGitExecutable } from './git-executable.js';
@@ -17,8 +16,10 @@ import {
 const COMMAND_TIMEOUT_MS = 10_000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_INDEX_BYTES = 32 * 1024 * 1024;
+const EMPTY_CONFIG = 'empty-git-config';
+const EMPTY_HOOKS = 'empty-hooks';
 
-function metadataEnvironment(executable: string, index: string, objects?: string): NodeJS.ProcessEnv {
+function metadataEnvironment(executable: string, scratch: string, objects?: string): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
 
     for (const key of ['SystemRoot', 'WINDIR']) {
@@ -30,11 +31,18 @@ function metadataEnvironment(executable: string, index: string, objects?: string
     return {
         ...env,
         PATH: dirname(executable),
-        GIT_INDEX_FILE: index,
+        HOME: scratch,
+        USERPROFILE: scratch,
+        XDG_CONFIG_HOME: scratch,
+        TMPDIR: scratch,
+        TMP: scratch,
+        TEMP: scratch,
+        GIT_INDEX_FILE: join(scratch, 'index'),
         ...(objects === undefined ? {} : { GIT_OBJECT_DIRECTORY: objects }),
         LC_ALL: 'C',
         GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: devNull,
+        GIT_CONFIG_GLOBAL: join(scratch, EMPTY_CONFIG),
+        GIT_CONFIG_SYSTEM: join(scratch, EMPTY_CONFIG),
         GIT_OPTIONAL_LOCKS: '0',
         GIT_TERMINAL_PROMPT: '0',
         GIT_ALLOW_PROTOCOL: '',
@@ -68,18 +76,18 @@ function metadataCommand(
                 '-c',
                 'core.untrackedCache=false',
                 '-c',
-                `core.excludesFile=${devNull}`,
+                `core.excludesFile=${join(scratch, EMPTY_CONFIG)}`,
                 '-c',
-                `core.attributesFile=${devNull}`,
+                `core.attributesFile=${join(scratch, EMPTY_CONFIG)}`,
                 '-c',
-                `core.hooksPath=${devNull}`,
+                `core.hooksPath=${join(scratch, EMPTY_HOOKS)}`,
                 '-c',
                 'submodule.recurse=false',
                 ...args,
             ],
             {
                 cwd: scratch,
-                env: metadataEnvironment(executable, join(scratch, 'index'), objects),
+                env: metadataEnvironment(executable, scratch, objects),
                 signal,
                 timeout: COMMAND_TIMEOUT_MS,
                 maxBuffer: MAX_OUTPUT_BYTES,
@@ -191,7 +199,11 @@ async function inspectRepository(
     const format = await identity(['rev-parse', '--show-object-format']);
     const objectFormat = format.stdout.trim();
 
-    if (format.code !== 0 || (objectFormat !== 'sha1' && objectFormat !== 'sha256')) {
+    if (format.code !== 0) {
+        throw new PreflightFailure(`Git object-format inspection failed (exit code ${format.code}).`);
+    }
+
+    if (objectFormat !== 'sha1' && objectFormat !== 'sha256') {
         throw new PreflightFailure('Preflight does not support this Git object format.');
     }
 
@@ -287,6 +299,11 @@ export async function repositoryPreflight(
     const scratch = await mkdtemp(join(storage, 'workflow-preflight-'));
 
     try {
+        // Git for Windows may reject a null-device path as a config or
+        // attribute file. Regular empty files preserve isolation on every OS.
+        await writeFile(join(scratch, EMPTY_CONFIG), '', { flag: 'wx', mode: 0o600 });
+        await mkdir(join(scratch, EMPTY_HOOKS), { mode: 0o700 });
+
         return await inspectRepository(root, executable, scratch, signal, authorize);
     } finally {
         await rm(scratch, { recursive: true, force: true });
