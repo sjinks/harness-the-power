@@ -37,19 +37,18 @@ function waitForResponse() {
 class TestController extends AppController {
     sessions = [session];
     policyWrites = [];
+    permissionRules = { categories: {}, tools: {} };
+    policyReads = 0;
+    sessionReads = 0;
     get api() {
         const sessionClient = {
             state: async () => ({}),
             listMessages: async () => ({ messages: [] }),
-            getPermissions: async () => ({}),
-            subscribe: async () => ({ unsubscribe() {} }),
-            setPermissionForCategory: async (category, policy) => {
-                this.policyWrites.push([category, policy]);
-                if (this.policyWrites.length === 1) {
-                    policyResponse = Promise.withResolvers();
-                    await policyResponse.promise;
-                }
+            getPermissions: async () => {
+                this.policyReads++;
+                return this.permissionRules;
             },
+            subscribe: async () => ({ unsubscribe() {} }),
         };
         return {
             mastra: { getAgentController: () => ({ session: () => sessionClient }) },
@@ -60,9 +59,26 @@ class TestController extends AppController {
             runStatus: async () => ({ version: 1, current: null, stops: [] }),
             queuedMessages: async () => [],
             models: async () => ({ models: [], modes: [] }),
-            sessions: async () => this.sessions,
+            sessions: async () => {
+                this.sessionReads++;
+                return this.sessions;
+            },
+            setPermissionPreset: async (id, path, preset) => {
+                this.policyWrites.push([id, path ?? null, preset]);
+                policyResponse = Promise.withResolvers();
+                await policyResponse.promise;
+                const policy = preset === 'allow-all' ? 'allow' : 'ask';
+                this.permissionRules = {
+                    categories: { read: 'allow', edit: 'allow', other: 'allow', execute: policy, mcp: policy },
+                    tools: {},
+                };
+                return { rules: this.permissionRules, externalHostFilesApproved: false };
+            },
             markDone: async (_id, _path, done) => {
-                await waitForResponse();
+                const actionResponse = waitForResponse();
+                // The runtime serializes this action behind any in-flight preset request.
+                await policyResponse?.promise.catch(() => undefined);
+                await actionResponse;
                 this.sessions = [{ ...session, done }];
             },
             deleteSession: async () => {
@@ -87,6 +103,7 @@ function Fixture({ controller }) {
 let scenario = 0;
 const trigger = '[title="Session actions"]';
 export const mount = (done = false, active = false) => act(() => {
+    policyResponse = undefined;
     controller = new TestController();
     controller.sessions = [{ ...session, done }];
     controller.set({ phase: 'ready', sessions: controller.sessions, activeSessionId: active ? session.id : undefined });
@@ -94,6 +111,7 @@ export const mount = (done = false, active = false) => act(() => {
 });
 export const click = (selector) => act(() => {
     const button = document.querySelector(selector);
+    if (!button) throw new Error('Missing fixture button: ' + selector);
     button.focus();
     button.click();
 });
@@ -113,11 +131,25 @@ export const settle = (success = true) => act(() => {
         response.reject(new Error('Test runtime rejected the action'));
     }
 });
-export const settlePolicy = () => act(() => policyResponse.resolve());
-export const readPreset = () => ({
-    writes: controller.policyWrites,
-    alerts: [...document.querySelectorAll('.htp-toasts [role=alert]')].map((alert) => alert.textContent),
+export const settlePolicy = (success = true) => act(() => {
+    if (success) {
+        policyResponse.resolve();
+    } else {
+        policyResponse.reject(new Error('Test runtime rejected the preset'));
+    }
 });
+export const readPreset = () => {
+    const picker = [...document.querySelectorAll('.htp-composer button')].find((button) =>
+        ['Manual permissions', 'Allow all'].includes(button.textContent.trim()));
+    return {
+        writes: controller.policyWrites,
+        policyReads: controller.policyReads,
+        sessionReads: controller.sessionReads,
+        picker: picker?.textContent.trim(),
+        pickerDisabled: picker?.disabled,
+        alerts: [...document.querySelectorAll('.htp-toasts [role=alert]')].map((alert) => alert.textContent),
+    };
+};
 export const read = () => {
     const row = document.querySelector('[role="treeitem"]');
     const focused = document.activeElement;
@@ -137,7 +169,23 @@ export const read = () => {
 async function verifySessionActionFocus(window, server) {
     await server.listen();
     await window.loadURL(server.resolvedUrls.local[0]);
-    const execute = (source) => window.webContents.executeJavaScript(source);
+
+    const execute = async (source) => {
+        const result = await window.webContents.executeJavaScript(`(async () => {
+            try {
+                return { ok: true, value: await (${source}) };
+            } catch (error) {
+                return { ok: false, error: String(error.stack ?? error) };
+            }
+        })()`);
+
+        if (!result.ok) {
+            throw new Error(`Renderer fixture failed: ${source}
+${result.error}`);
+        }
+
+        return result.value;
+    };
     const read = () => execute('fixture.read()');
     const openMenu = () => execute(`fixture.click('[title="Session actions"]')`);
     await execute(`import('/__sidebar-focus.js').then((fixture) => { window.fixture = fixture; })`);
@@ -209,17 +257,49 @@ async function verifySessionActionFocus(window, server) {
     assert.equal((await read()).composerFocused, true, 'ordinary welcome still focuses the composer');
     console.log('PASS: Sidebar session actions preserve focus without reclaiming it on completion');
 
+    const openPermissions = () => execute(`fixture.click('.htp-composer [title^="Commands, MCP tools"]')`);
     await execute('fixture.mount(false, true)');
-    await execute(`fixture.click('.htp-composer [title^="Commands and MCP tools ask"]')`);
+    await openPermissions();
     await execute(`fixture.choose('Allow all')`);
+    let preset = await execute('fixture.readPreset()');
+    assert.deepEqual(preset.writes, [['session', null, 'allow-all']]);
+    assert.equal(preset.picker, 'Manual permissions', 'the pending preset is not displayed as committed');
+    assert.equal(preset.pickerDisabled, true, 'duplicate preset selection is disabled during the request');
     await openMenu();
     await execute(`fixture.choose('Mark as done')`);
     await execute('fixture.settle()');
+    assert.equal((await read()).pending, 'Marking as done…', 'archive waits behind the preset');
     await execute('fixture.settlePolicy()');
-    const preset = await execute('fixture.readPreset()');
-    assert.deepEqual(preset.writes, [['read', 'allow']], 'the completed session action still interrupts later writes');
-    assert.match(preset.alerts.join(' '), /Changing permissions failed.*Some permissions were not updated/);
-    console.log('PASS: An interrupted permission preset reports that it did not finish');
+    preset = await execute('fixture.readPreset()');
+    assert.deepEqual(preset.writes, [['session', null, 'allow-all']], 'only one preset request was sent');
+    assert.equal((await read()).rowVisible, false, 'archive completes after the preset');
+    assert.doesNotMatch(preset.alerts.join(' '), /Changing permissions failed/u);
+
+    await execute('fixture.mount(false, true)');
+    const before = await execute('fixture.readPreset()');
+    await openPermissions();
+    await execute(`fixture.choose('Allow all')`);
+    await execute('fixture.settlePolicy(false)');
+    preset = await execute('fixture.readPreset()');
+    assert.deepEqual(preset.writes, [['session', null, 'allow-all']]);
+    assert.equal(preset.picker, 'Manual permissions', 'a rejected preset is not displayed as committed');
+    assert.equal(preset.pickerDisabled, false, 'a rejected preset can be retried');
+    assert.ok(preset.policyReads > before.policyReads, 'failure refreshes native rules');
+    assert.ok(preset.sessionReads > before.sessionReads, 'failure refreshes the session summary');
+    assert.match(preset.alerts.join(' '), /Changing permissions failed.*Test runtime rejected the preset/u);
+    await openPermissions();
+    await execute(`fixture.choose('Allow all')`);
+    await execute('fixture.settlePolicy()');
+    preset = await execute('fixture.readPreset()');
+    assert.deepEqual(preset.writes, [
+        ['session', null, 'allow-all'],
+        ['session', null, 'allow-all'],
+    ]);
+    assert.equal(preset.picker, 'Allow all', 'retry displays the committed preset');
+    assert.equal(preset.pickerDisabled, false);
+    console.log(
+        'PASS: Permission preset is one pending request, serializes with archive, and refreshes on failure before retry',
+    );
 }
 
 async function run() {

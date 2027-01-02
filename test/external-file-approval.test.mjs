@@ -162,6 +162,63 @@ test('explicit per-tool Ask and Deny override external host consent even with SD
     assert.equal(await readFile(target, 'utf8'), 'external read marker');
 });
 
+test('a preset request serializes with archiving the same session', { timeout: 15_000 }, async (t) => {
+    const f = await testRuntime(t);
+    const id = f.original.threadId;
+    const live = await f.live(id);
+    const enteredWrite = Promise.withResolvers();
+    const releaseWrite = Promise.withResolvers();
+    const enteredArchive = Promise.withResolvers();
+    const writes = [];
+    const nativeCategory = live.permissions.setForCategory.bind(live.permissions);
+    const nativeSetting = live.thread.setSetting.bind(live.thread);
+    const nativeArchive = f.manager().markDone.bind(f.manager());
+
+    t.mock.method(live.permissions, 'setForCategory', async (args) => {
+        if (writes.length === 0) {
+            enteredWrite.resolve();
+            await releaseWrite.promise;
+        }
+
+        await nativeCategory(args);
+        writes.push(args.category);
+    });
+    t.mock.method(live.thread, 'setSetting', async (args) => {
+        if (args.key === 'htpDone') {
+            writes.push('archive');
+        } else if (args.key === EXTERNAL_HOST_FILES_SETTING) {
+            writes.push('host-consent');
+        }
+
+        return nativeSetting(args);
+    });
+    t.mock.method(f.manager(), 'markDone', (...args) => {
+        const pending = nativeArchive(...args);
+        enteredArchive.resolve();
+
+        return pending;
+    });
+
+    const preset = f.preset(id, 'allow-all');
+    await Promise.race([enteredWrite.promise, preset.then(() => assert.fail('preset bypassed the paused write'))]);
+    const archive = f.call('POST', `/htp/sessions/${id}/done`, { workspacePath: f.root, done: true });
+
+    try {
+        await Promise.race([enteredArchive.promise, archive.then(() => assert.fail('archive bypassed the queue'))]);
+        assert.deepEqual(writes, [], 'archive has not passed the in-flight preset');
+    } finally {
+        releaseWrite.resolve();
+    }
+
+    assert.equal((await preset).externalHostFilesApproved, true);
+    assert.equal((await archive).status, 200);
+    assert.deepEqual(writes.slice(-2), ['host-consent', 'archive']);
+    assert.equal(writes.length, 7, 'all five category writes finish before the consent marker and archive');
+    const archived = await f.live(id);
+    assert.equal(await archived.thread.getSetting({ key: EXTERNAL_HOST_FILES_SETTING }), true);
+    assert.equal(await archived.thread.getSetting({ key: 'htpDone' }), true);
+});
+
 test('explicit Allow All is thread scoped, persists, and Manual revokes without expanding legacy or generic SDK grants', async (t) => {
     const f = await testRuntime(t);
     const id = f.original.threadId;
