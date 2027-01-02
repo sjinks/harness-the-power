@@ -224,6 +224,23 @@ function WorkspaceGroup({
                             New session
                         </DropdownItem>,
                         <DropdownItem
+                            key="workflows"
+                            icon="file-text"
+                            onSelect={() => {
+                                close();
+                                app.openTab(
+                                    {
+                                        kind: 'workflows',
+                                        title: `Workflows: ${workspaceName(workspace.path)}`,
+                                        workspacePath: workspace.path,
+                                    },
+                                    { id: `workflows:${workspace.path}` },
+                                );
+                            }}
+                        >
+                            Workflows &amp; runs
+                        </DropdownItem>,
+                        <DropdownItem
                             key="reveal"
                             icon="external-link"
                             onSelect={() => {

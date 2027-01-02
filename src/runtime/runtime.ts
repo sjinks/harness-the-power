@@ -9,6 +9,9 @@ import { type HonoBindings, type HonoVariables, MastraServer } from '@mastra/hon
 import { Mastra } from '@mastra/core/mastra';
 import { SimpleAuth } from '@mastra/core/server';
 import { MastraStorageExporter, Observability, SamplingStrategyType } from '@mastra/observability';
+import { softwareFactoryWorkflowPlugin } from './plugins/software-factory.js';
+import { WorkflowRegistry } from './workflows/registry.js';
+import { WorkflowService } from './workflows/service.js';
 import { AgentMemory } from './agent-memory.js';
 import { AutomationService } from './automations.js';
 import { CompactionMemory } from './compaction.js';
@@ -145,6 +148,7 @@ async function startInitializedRuntime(
     const appVersion = readAppVersion(paths.appRoot);
     const agentMemory = new AgentMemory(storage, join(paths.dataDir, 'htp.db'));
     let startedWorkspaces: WorkspaceManager | undefined;
+    let startedWorkflows: WorkflowService | undefined;
 
     const mastra = new Mastra({
         storage,
@@ -407,6 +411,14 @@ async function startInitializedRuntime(
 
         startedWorkspaces = workspaces;
         await workspaces.open(undefined, { backgroundMcp: true });
+        const workflows = await WorkflowService.open(
+            paths.dataDir,
+            new WorkflowRegistry([softwareFactoryWorkflowPlugin]),
+            workspaces,
+            log.child({ source: 'workflows' }),
+        );
+
+        startedWorkflows = workflows;
         const a2a = await a2aConnector.start(workspaces);
         const telegram = await telegramConnector.start(workspaces);
         const automations = new AutomationService(mastra, workspaces, log.child({ source: 'automations' }));
@@ -424,6 +436,7 @@ async function startInitializedRuntime(
             providerApiKey: options.providerApiKey,
             workspaces,
             automations,
+            workflows,
             agentMemory,
             telegram,
             a2a,
@@ -475,6 +488,7 @@ async function startInitializedRuntime(
                     // Stop protocol ingress and drain A2A persistence before tearing down its workspace dependency.
                     await a2aConnector.close().catch((error: unknown) => failures.push(error));
                     await telegramConnector.close().catch((error: unknown) => failures.push(error));
+                    await workflows.close().catch((error: unknown) => failures.push(error));
                     await services.workspaces.shutdown().catch(() => undefined);
                     await mastra.shutdown().catch(() => undefined);
                     await new Promise<void>((resolve) => {
@@ -533,6 +547,7 @@ async function startInitializedRuntime(
         readyServices = undefined;
         await cleanup(() => a2aConnector.close());
         await cleanup(() => telegramConnector.close());
+        await cleanup(async () => startedWorkflows?.close());
         await cleanup(async () => startedWorkspaces?.shutdown());
         await cleanup(() => mastra.shutdown());
         const listener = http;

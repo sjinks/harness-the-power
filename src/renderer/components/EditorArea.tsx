@@ -8,6 +8,7 @@ import { useStore } from '../state/store';
 import { DiffEditor, type EditorHandle, type LspQueryFn, MonacoEditor } from '../monaco/MonacoEditor';
 import { languageForPath } from '../monaco/loader';
 import { BrowserView } from './BrowserView';
+import { WorkflowsView } from './WorkflowsView';
 import { AutomationsView } from './AutomationsView';
 import { ChatView } from './ChatView';
 import { EditorTabs } from './EditorTabs';
@@ -267,6 +268,10 @@ function TabContent({
 
     if (tab.kind === 'customizations') {
         return <CustomizationsView app={app} />;
+    }
+
+    if (tab.kind === 'workflows') {
+        return tab.workspacePath ? <WorkflowsView app={app} workspacePath={tab.workspacePath} active={active} /> : null;
     }
 
     if (tab.kind === 'automations') {

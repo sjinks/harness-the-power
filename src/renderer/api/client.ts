@@ -1,4 +1,5 @@
 import { MastraClient } from '@mastra/client-js';
+import type { WorkflowDefinition, WorkflowRun, WorkflowRunPage, WorkflowStart } from '../../shared/workflows';
 import type {
     A2aCallerInput,
     A2aConfiguration,
@@ -549,6 +550,22 @@ export class Api {
             'GET',
             `/htp/sessions/${encodeURIComponent(threadId)}/plan${query({ path, workspace: workspacePath })}`,
         );
+    }
+
+    public workflowDefinitions(workspace: string): Promise<WorkflowDefinition[]> {
+        return this.#request('GET', `/htp/workflows${query({ workspace })}`);
+    }
+
+    public workflowRuns(workspace: string, offset = 0): Promise<WorkflowRunPage> {
+        return this.#request('GET', `/htp/workflow-runs${query({ workspace, offset: String(offset) })}`);
+    }
+
+    public startWorkflow(request: WorkflowStart): Promise<WorkflowRun> {
+        return this.#request('POST', '/htp/workflow-runs', request);
+    }
+
+    public cancelWorkflow(workspace: string, id: string): Promise<WorkflowRun> {
+        return this.#request('POST', `/htp/workflow-runs/${encodeURIComponent(id)}/cancel${query({ workspace })}`, {});
     }
 
     public automations(): Promise<ScheduleInfo[]> {
