@@ -23,6 +23,12 @@ import { RunStatusJournal } from './run-status.js';
 import type { HandoffDecision, HandoffOffer } from '../shared/handoff.js';
 import { INTERACTIVE_HANDOFFS } from './handoff.js';
 import { requireMergeryMode } from './integrations/mergery/mode.js';
+import {
+    MERGERY_TITLE_FALLBACK,
+    firstMergeryTitleRequest,
+    isLegacyMergeryTitle,
+    mergeryTitleText,
+} from './integrations/mergery/title.js';
 import type { ChatImage } from '../shared/file-context.js';
 import { messageWithImages } from './chat-images.js';
 import { DISABLED_REQUEST_TOOLS, disabledRequestTools } from './request-tools.js';
@@ -843,37 +849,72 @@ export class WorkspaceManager {
         try {
             const controller = workspace.built.controller;
             const thread = await controller.queryThreadById({ threadId });
+            const mergery = thread?.metadata?.channel === 'mergery';
 
             if (!thread || thread.metadata?.htpTitled === true || isThreadTitlePinned(thread.metadata)) {
                 return;
             }
 
-            const override = this.#options.settings.get().titleModelId;
-            const model = override ?? session.model.get();
+            const model = this.#options.settings.get().titleModelId ?? session.model.get();
 
             if (!model) {
                 return;
             }
 
-            const recent = await controller.queryThreadMessages({
-                threadId,
-                perPage: 20,
-                page: 0,
-                orderBy: { field: 'createdAt', direction: 'DESC' },
-            });
-            const messages = new MessageList().add(recent.messages.toReversed(), 'memory').get.all.ui();
+            const titleMessages = async (direction: 'ASC' | 'DESC') => {
+                const page = await controller.queryThreadMessages({
+                    threadId,
+                    resourceId: workspace.resourceId,
+                    perPage: 20,
+                    page: 0,
+                    orderBy: { field: 'createdAt', direction },
+                });
 
-            if (!messages.some(({ role }) => role === 'user')) {
+                return new MessageList()
+                    .add(direction === 'DESC' ? page.messages.toReversed() : page.messages, 'memory')
+                    .get.all.ui();
+            };
+            // A Mergery conversation is named from the first genuine assignment, not its
+            // transport metadata, unrelated room history or generated background continuation.
+            let messages = await titleMessages(mergery ? 'ASC' : 'DESC');
+
+            if (!mergery && !messages.some(({ role }) => role === 'user')) {
+                // The initial user request may be outside the last 20 tool/assistant records.
+                messages = await titleMessages('ASC');
+            }
+
+            const assignment = mergery ? firstMergeryTitleRequest(messages) : undefined;
+
+            if (mergery ? !assignment : !messages.some(({ role }) => role === 'user')) {
                 return;
             }
 
-            const requestContext = await session.machinery.buildRequestContext();
-            const generated = await controller.getCurrentAgent(session).generateTitleFromUserMessage({
-                messages,
-                model,
-                requestContext,
-            });
-            const title = generated && trimToSnippet(generated, TITLE_SNIPPET_LENGTH);
+            let generatedTitle: string | undefined;
+
+            try {
+                const requestContext = await session.machinery.buildRequestContext();
+                const generated = await controller.getCurrentAgent(session).generateTitleFromUserMessage({
+                    ...(assignment ? { message: assignment.text.slice(0, 4000) } : { messages }),
+                    model,
+                    requestContext,
+                });
+
+                generatedTitle = generated && trimToSnippet(generated, TITLE_SNIPPET_LENGTH);
+
+                if (!generatedTitle || (mergery && isLegacyMergeryTitle(generatedTitle))) {
+                    generatedTitle = undefined;
+                }
+            } catch (error) {
+                this.#options.log.debug('Could not generate a session title', { error: String(error) });
+            }
+
+            // Only repair the exact old machine-written snippet, not an arbitrary title.
+            const originalSnippet = assignment ? trimToSnippet(assignment.original, TITLE_SNIPPET_LENGTH) : undefined;
+            const fallback =
+                assignment && thread.metadata?.htpSnippet === true && thread.title === originalSnippet
+                    ? trimToSnippet(assignment.text, TITLE_SNIPPET_LENGTH)
+                    : undefined;
+            const title = generatedTitle ?? fallback;
 
             if (!title) {
                 return;
@@ -890,8 +931,16 @@ export class WorkspaceManager {
                     return;
                 }
 
+                if (!generatedTitle && (latest.metadata?.htpSnippet !== true || latest.title !== originalSnippet)) {
+                    return;
+                }
+
                 await session.thread.rename({ title, pin: false });
-                await session.thread.setSetting({ key: 'htpTitled', value: true });
+
+                // A semantic fallback is not a model-generated title; retry on a later completed turn.
+                if (generatedTitle) {
+                    await session.thread.setSetting({ key: 'htpTitled', value: true });
+                }
             });
         } catch (error) {
             this.#options.log.debug('Could not generate a session title', { error: String(error) });
@@ -3197,7 +3246,11 @@ export class WorkspaceManager {
                     if ((await session.thread.getSetting({ key: 'htpSnippet' })) !== true) {
                         if ((await session.thread.getSetting({ key: TITLE_PINNED_THREAD_METADATA_KEY })) !== true) {
                             await session.thread.rename({
-                                title: trimToSnippet(content, TITLE_SNIPPET_LENGTH) || 'New session',
+                                title:
+                                    trimToSnippet(
+                                        mergeryPolicy ? (mergeryTitleText(content) ?? MERGERY_TITLE_FALLBACK) : content,
+                                        TITLE_SNIPPET_LENGTH,
+                                    ) || 'New session',
                                 pin: false,
                             });
                         }
