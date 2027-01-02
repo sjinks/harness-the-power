@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { ModeInfo, WorkspaceInfo } from '../../shared/protocol';
+import type { WorkspaceInfo } from '../../shared/protocol';
 import type { TelegramDeliveryFailureReason, TelegramSettingsView } from '../../shared/telegram';
-import type { AppController } from '../state/controller';
+import type { SettingsChoice, TelegramSettingsHost } from '../plugins/settings-hosts';
 
 const STATUS: Record<TelegramSettingsView['status'], string> = {
     off: 'Off',
@@ -17,16 +17,16 @@ const FAILURE_REASON: Readonly<Record<TelegramDeliveryFailureReason, string>> = 
 };
 
 export function TelegramSettingsForm({
-    app,
+    host,
     workspaces,
 }: {
-    readonly app: AppController;
+    readonly host: TelegramSettingsHost;
     readonly workspaces: WorkspaceInfo[];
 }): React.ReactNode {
     const [settings, setSettings] = useState<TelegramSettingsView>();
     const [botToken, setBotToken] = useState('');
     const [senderText, setSenderText] = useState('');
-    const [modes, setModes] = useState<ModeInfo[]>([]);
+    const [modes, setModes] = useState<SettingsChoice[]>([]);
     const [saving, setSaving] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
     const target = settings?.workspacePath;
@@ -34,7 +34,7 @@ export function TelegramSettingsForm({
     const targetOpen = useScratch || target === '' || workspaces.some((workspace) => workspace.path === target);
     useEffect(() => {
         let current = true;
-        void app.api.telegramSettings().then(
+        void host.loadSettings().then(
             (loaded) => {
                 if (current) {
                     setSettings(loaded);
@@ -43,7 +43,7 @@ export function TelegramSettingsForm({
             },
             (error: unknown) => {
                 if (current) {
-                    app.fail(error, 'Loading Telegram settings');
+                    host.reportError(error, 'Loading Telegram settings');
                 }
             },
         );
@@ -51,16 +51,14 @@ export function TelegramSettingsForm({
         return () => {
             current = false;
         };
-    }, [app]);
+    }, [host]);
     useEffect(() => {
         if (target === undefined || !targetOpen) {
             return undefined;
         }
 
         let current = true;
-        const availableModes = useScratch
-            ? app.api.telegramScratchModes()
-            : app.api.models(target || undefined).then((result) => result.modes);
+        const availableModes = useScratch ? host.listScratchModes() : host.listModes(target || undefined);
 
         void availableModes.then(
             (loaded) => {
@@ -70,7 +68,7 @@ export function TelegramSettingsForm({
             },
             (error: unknown) => {
                 if (current) {
-                    app.fail(error, 'Loading Telegram agents');
+                    host.reportError(error, 'Loading Telegram agents');
                 }
             },
         );
@@ -78,7 +76,7 @@ export function TelegramSettingsForm({
         return () => {
             current = false;
         };
-    }, [app, target, targetOpen, useScratch]);
+    }, [host, target, targetOpen, useScratch]);
 
     if (!settings) {
         return null;
@@ -90,7 +88,7 @@ export function TelegramSettingsForm({
         setSaving(true);
 
         try {
-            const saved = await app.api.updateTelegramSettings({
+            const saved = await host.saveSettings({
                 enabled: token === '' ? false : enabled,
                 senderIds: senderText.split(/[,\s]+/u).filter(Boolean),
                 workspacePath,
@@ -102,7 +100,7 @@ export function TelegramSettingsForm({
             setSenderText(saved.senderIds.join(', '));
             setBotToken('');
         } catch (failure) {
-            app.fail(failure, 'Saving Telegram settings');
+            host.reportError(failure, 'Saving Telegram settings');
         } finally {
             setSaving(false);
         }
@@ -111,7 +109,7 @@ export function TelegramSettingsForm({
         setRefreshing(true);
 
         try {
-            const loaded = await app.api.telegramSettings();
+            const loaded = await host.loadSettings();
             setSettings(
                 (current) =>
                     current && {
@@ -122,17 +120,16 @@ export function TelegramSettingsForm({
                     },
             );
         } catch (failure) {
-            app.fail(failure, 'Refreshing Telegram status');
+            host.reportError(failure, 'Refreshing Telegram status');
         } finally {
             setRefreshing(false);
         }
     };
     const copyReply = async (message: string): Promise<void> => {
         try {
-            await (window.htp ? window.htp.copyText(message) : navigator.clipboard.writeText(message));
-            app.toast('success', 'Telegram reply copied');
+            await host.copyReply(message);
         } catch (failure) {
-            app.fail(failure, 'Copying the Telegram reply');
+            host.reportError(failure, 'Copying the Telegram reply');
         }
     };
 
