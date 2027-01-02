@@ -927,7 +927,10 @@ If Telegram does not confirm a question send, the app makes one additional send.
 Use the desktop app for questions that exceed Telegram's message limit, other types of input, and pending questions or
 approvals from an earlier app run. The integration uses the
 [Telegram adapter documented by Mastra](https://mastra.ai/integrations/channels/telegram) in polling mode while
-the app is running. Use a dedicated bot with no webhook or other polling client. The token is stored separately
+the app is running. Use a dedicated bot with no webhook or other polling client. If the bot stops responding,
+use **Settings → Telegram → Refresh** to check whether polling failed. The app retries automatically and reports
+when polling recovers. A conflict can mean another client is polling the same bot or a webhook was installed.
+The token is stored separately
 from the app's regular settings in the local profile, with owner-only permissions on Unix.
 
 ## Known limits

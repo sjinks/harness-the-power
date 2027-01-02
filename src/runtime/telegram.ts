@@ -7,7 +7,7 @@ import { createMemoryState } from '@chat-adapter/state-memory';
 import type { AgentControllerEvent, Session } from '@mastra/core/agent-controller';
 import { type AdapterPostableMessage, Chat, ConsoleLogger, type Message } from 'chat';
 import { z } from 'zod';
-import { DeliveryTelegramAdapter, TelegramDeliveryError } from './telegram-delivery.js';
+import { DeliveryTelegramAdapter, TelegramDeliveryError, type TelegramPollingFailure } from './telegram-delivery.js';
 import type { TelegramSettingsView } from '../shared/telegram.js';
 import { MCP_SKILL_TOOL } from '../shared/mcp-skills.js';
 import type { Logger } from './log.js';
@@ -68,6 +68,13 @@ interface Connection {
 
 const DEFAULTS: Settings = { enabled: false, senderIds: [], workspacePath: '', modeId: 'build' };
 const MAX_TASKS = 4;
+const POLLING_ERRORS: Record<TelegramPollingFailure, string> = {
+    conflict:
+        'Telegram polling is blocked by another bot consumer or webhook. Stop the other polling client or use a dedicated bot.',
+    authentication: 'Telegram rejected polling credentials or access. Check the saved bot token.',
+    'rate-limited': 'Telegram is rate-limiting polling. Retrying automatically.',
+    unavailable: 'Telegram polling failed. Check the network connection. Retrying automatically.',
+};
 const REVIEW_COMMAND = { command: 'review', description: 'Review a pull request, merge request, or diff' };
 const BOT_COMMANDS = [{ command: 'new', description: 'Start a fresh agent conversation' }, REVIEW_COMMAND];
 const COMMAND_MESSAGE = z.object({
@@ -213,6 +220,7 @@ export class TelegramService {
     #settings: Settings;
     #status: TelegramSettingsView['status'] = 'off';
     #error?: string;
+    #pollingFailure?: TelegramPollingFailure;
     readonly #deliveryFailures: NonNullable<TelegramSettingsView['deliveryFailures']> = [];
     #connection?: Connection;
     #openingScratch?: Promise<OpenWorkspace>;
@@ -240,8 +248,8 @@ export class TelegramService {
             ...settings,
             scratchWorkspacePath: this.#scratchPath,
             tokenConfigured: Boolean(botToken),
-            status: this.#status,
-            error: this.#error,
+            status: this.#pollingFailure ? 'error' : this.#status,
+            error: this.#pollingFailure ? POLLING_ERRORS[this.#pollingFailure] : this.#error,
             deliveryFailures: structuredClone(this.#deliveryFailures),
         };
     }
@@ -326,6 +334,7 @@ export class TelegramService {
         const { enabled, senderIds, botToken } = this.#settings;
         this.#status = 'off';
         this.#error = undefined;
+        this.#pollingFailure = undefined;
 
         if (this.#isClosed() || !enabled || senderIds.length === 0 || !botToken) {
             return;
@@ -367,6 +376,20 @@ export class TelegramService {
                 },
                 lifetime.signal,
                 this.#log,
+                (failure) => {
+                    if (lifetime.signal.aborted || failure === this.#pollingFailure) {
+                        return;
+                    }
+
+                    this.#pollingFailure = failure;
+
+                    if (failure) {
+                        // A category only, never the Telegram response or token-bearing URL.
+                        this.#log.warn('Telegram polling failed', { classification: failure });
+                    } else {
+                        this.#log.info('Telegram polling recovered');
+                    }
+                },
             );
             const chat = new Chat({
                 userName: 'Harness the Power',
@@ -549,6 +572,7 @@ export class TelegramService {
         } catch (error) {
             await this.#disconnect();
             this.#status = 'error';
+            this.#pollingFailure = undefined;
             this.#error = error instanceof RouteError ? error.message : 'Could not connect to Telegram.';
         }
     }

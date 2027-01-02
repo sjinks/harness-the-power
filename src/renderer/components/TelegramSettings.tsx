@@ -107,14 +107,22 @@ export function TelegramSettingsForm({
             setSaving(false);
         }
     };
-    const refreshFailures = async (): Promise<void> => {
+    const refreshStatus = async (): Promise<void> => {
         setRefreshing(true);
 
         try {
             const loaded = await app.api.telegramSettings();
-            setSettings((current) => current && { ...current, deliveryFailures: loaded.deliveryFailures });
+            setSettings(
+                (current) =>
+                    current && {
+                        ...current,
+                        status: loaded.status,
+                        error: loaded.error,
+                        deliveryFailures: loaded.deliveryFailures,
+                    },
+            );
         } catch (failure) {
-            app.fail(failure, 'Loading Telegram delivery failures');
+            app.fail(failure, 'Refreshing Telegram status');
         } finally {
             setRefreshing(false);
         }
@@ -234,14 +242,14 @@ export function TelegramSettingsForm({
                         {error ?? STATUS[status]}
                     </span>
                 </div>
-                <section aria-label="Failed Telegram replies">
+                <section className="htp-telegram-failures" aria-label="Failed Telegram replies">
                     <div className="htp-row htp-row--wrap">
-                        <h3>Failed replies</h3>
+                        <h3 className="htp-settings__title">Failed replies</h3>
                         <button
                             type="button"
                             className="cyber-btn cyber-btn--ghost cyber-btn--sm"
                             onClick={() => {
-                                void refreshFailures();
+                                void refreshStatus();
                             }}
                         >
                             Refresh

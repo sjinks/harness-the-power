@@ -24,6 +24,8 @@ async function botApi(
         sendError = () => undefined,
         beforeSend = () => undefined,
         dropSendResponse = () => false,
+        pollError = () => undefined,
+        identityError = () => undefined,
         existingCommands = [{ command: 'help', description: 'Show help' }],
     } = {},
 ) {
@@ -34,6 +36,7 @@ async function botApi(
     const resumptions = [];
     const polls = [];
     let webhook = '';
+    let identityAttempts = 0;
     let nextId = 100;
     let webhookDeletes = 0;
     let commands = existingCommands;
@@ -59,7 +62,19 @@ async function botApi(
             return response.writeHead(401).end('{"ok":false}');
         }
 
-        if (method === 'getMe') return reply(bot);
+        if (method === 'getMe') {
+            identityAttempts++;
+            const error = identityError();
+
+            if (error) {
+                return response
+                    .writeHead(error.error_code, { 'Content-Type': 'application/json' })
+                    .end(JSON.stringify({ ok: false, ...error }));
+            }
+
+            return reply(bot);
+        }
+
         if (method === 'getWebhookInfo') return reply({ url: webhook });
 
         if (method === 'deleteWebhook') {
@@ -97,6 +112,14 @@ async function botApi(
 
         if (method === 'getUpdates') {
             polls.push(input.offset ?? 0);
+            const error = pollError();
+
+            if (error) {
+                return response
+                    .writeHead(error.error_code, { 'Content-Type': 'application/json' })
+                    .end(JSON.stringify({ ok: false, ...error }));
+            }
+
             while (updates[0]?.update_id < (input.offset ?? 0)) updates.shift();
             const available = updates.filter((update) => update.update_id >= (input.offset ?? 0));
             if (!available.length) await delay(25);
@@ -154,6 +177,7 @@ async function botApi(
         commands: () => commands,
         resumptions,
         polls,
+        identityAttempts: () => identityAttempts,
         freshMessageId: () => nextId++,
         setWebhook(url) {
             webhook = url;
@@ -1788,3 +1812,87 @@ test(
         assert.deepEqual(bot.polls, []);
     },
 );
+
+test(
+    'Telegram exposes a polling conflict and recovers the same bot without a settings change',
+    { timeout: 20_000 },
+    async (t) => {
+        let conflict = true;
+        const bot = await botApi(t, {
+            pollError: () =>
+                conflict
+                    ? {
+                          error_code: 409,
+                          description:
+                              'Conflict: terminated by other getUpdates request; synthetic-token-do-not-disclose',
+                      }
+                    : undefined,
+        });
+        const { api, runtime } = await harness(t, bot);
+        const endpoint = '/htp/settings/telegram';
+        assert.equal((await api(endpoint, settings)).status, 200);
+        push(bot, 1, 'A request during the polling conflict');
+        await waitFor(() => bot.polls.length >= 2, 'repeated polling conflict');
+        const failed = (await api(endpoint)).body;
+        assert.deepEqual(bot.reactions, []);
+        assert.deepEqual(bot.sent, []);
+        assert.equal((await api('/htp/sessions')).body.length, 0);
+        assert.equal(failed.status, 'error');
+        assert.match(failed.error, /polling.*another.*webhook/i);
+        assert.equal(JSON.stringify(failed).includes('synthetic-token-do-not-disclose'), false);
+        assert.equal(JSON.stringify(failed).includes(fixtureToken), false);
+        assert.equal(bot.webhookDeletes(), 0);
+
+        conflict = false;
+        await waitFor(
+            () => bot.sent.some((message) => /A request during the polling conflict/.test(message.text)),
+            'reply after polling recovers',
+        );
+        assert.ok(bot.reactions.some((reaction) => reaction.message_id === 1));
+        assert.equal(runtime.services.telegram.view().status, 'polling');
+        assert.equal(runtime.services.telegram.view().error, undefined);
+        assert.equal((await api('/htp/sessions')).body.length, 1);
+    },
+);
+
+test('Telegram surfaces a bot identity rejection on persisted-settings startup', { timeout: 20_000 }, async (t) => {
+    let tokenRejected = false;
+    const bot = await botApi(t, {
+        identityError: () =>
+            tokenRejected
+                ? {
+                      error_code: 401,
+                      description: 'Unauthorized synthetic-secret-do-not-disclose',
+                  }
+                : undefined,
+    });
+    const { api, restart } = await harness(t, bot);
+    const endpoint = '/htp/settings/telegram';
+    assert.equal((await api(endpoint, settings)).body.status, 'polling');
+    await waitFor(() => bot.polls.length > 0, 'initial poll');
+    const previousIdentityAttempts = bot.identityAttempts();
+
+    tokenRejected = true;
+    await restart();
+    const previousPolls = bot.polls.length;
+    await waitFor(() => bot.identityAttempts() >= previousIdentityAttempts + 2, 'identity rejection after restart');
+    const failed = (await api(endpoint)).body;
+    assert.equal(failed.enabled, true);
+    assert.equal(failed.tokenConfigured, true);
+    assert.equal(failed.status, 'error');
+    assert.match(failed.error, /credentials or access/);
+    assert.equal(JSON.stringify(failed).includes('synthetic-secret-do-not-disclose'), false);
+    assert.equal(JSON.stringify(failed).includes(fixtureToken), false);
+    assert.equal(bot.polls.length, previousPolls);
+
+    tokenRejected = false;
+    await waitFor(() => bot.polls.length > previousPolls, 'automatic identity recovery');
+    push(bot, 1, 'Hello after identity recovery');
+    await waitFor(
+        () => bot.sent.some((message) => /Hello after identity recovery/.test(message.text)),
+        'reply after identity recovery',
+    );
+    assert.equal((await api(endpoint)).body.status, 'polling');
+    assert.equal((await api(endpoint)).body.error, undefined);
+    assert.ok(bot.reactions.some((reaction) => reaction.message_id === 1));
+});
