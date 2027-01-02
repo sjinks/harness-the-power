@@ -5,30 +5,50 @@ import { type Tool, createTool } from '@mastra/core/tools';
 import { LocalFilesystem, Workspace, editFileTool, readFileTool, writeFileTool } from '@mastra/core/workspace';
 import type { ExternalFolderGrant } from '../shared/protocol.js';
 import { TOOL } from './tools.js';
-import { isInside } from './util.js';
+import { displayRelative, isInside } from './util.js';
 
 // The native schemas validate each operation's other arguments before this wrapper receives them.
 type NativeFileTool = Pick<Tool<{ path: string }>, 'inputSchema' | 'outputSchema' | 'execute'>;
+
+const WORKSPACE_FILE_TOOLS = {
+    [TOOL.readExternalFile]: TOOL.view,
+    [TOOL.writeExternalFile]: TOOL.writeFile,
+    [TOOL.editExternalFile]: TOOL.editFile,
+} as const;
+
+type ExternalFileToolId = keyof typeof WORKSPACE_FILE_TOOLS;
 
 export function createExternalFileTools(
     workspacePath: string,
     grants: (
         requestContext?: RequestContext,
     ) => readonly ExternalFolderGrant[] | Promise<readonly ExternalFolderGrant[]>,
+    approvalRequired: (toolName: string, context: Record<string, unknown> | undefined) => Promise<boolean>,
 ) {
-    async function fileWorkspace(path: string, toolId: string, requestContext?: RequestContext): Promise<Workspace> {
+    async function fileWorkspace(
+        path: string,
+        toolId: ExternalFileToolId,
+        requestContext?: RequestContext,
+    ): Promise<Workspace> {
         if (!isAbsolute(path) || resolve(path) !== path) {
             throw new Error('Use an absolute path without relative segments for an external file.');
+        }
+
+        // A project path must stay on the selected sandbox's workspace tools.
+        // Reject before any host filesystem lookup, even if the parent is missing.
+        if (isInside(workspacePath, path)) {
+            const native = WORKSPACE_FILE_TOOLS[toolId];
+            const relativePath = JSON.stringify(displayRelative(workspacePath, path));
+
+            throw new Error(
+                `Use the workspace file tool \`${native}\` with workspace-relative path ${relativePath}. External file tools only access host files outside the current workspace.`,
+            );
         }
 
         const parent = await realpath(dirname(path));
 
         if (join(parent, basename(path)) !== path) {
             throw new Error('Use the canonical external path without symbolic links.');
-        }
-
-        if (isInside(workspacePath, path)) {
-            throw new Error('Use the workspace file tools for paths inside the current workspace.');
         }
 
         const info = await lstat(path).catch((error: unknown) => {
@@ -54,13 +74,13 @@ export function createExternalFileTools(
         return new Workspace({ filesystem: new LocalFilesystem({ basePath: parent }) });
     }
 
-    function externalTool(id: string, description: string, tool: NativeFileTool) {
+    function externalTool(id: ExternalFileToolId, description: string, tool: NativeFileTool) {
         return createTool({
             id,
-            description,
+            description: `${description} For files inside the workspace, even if given an absolute path, use \`${WORKSPACE_FILE_TOOLS[id]}\` with a workspace-relative path. Do not pass container-only paths.`,
             inputSchema: tool.inputSchema,
             outputSchema: tool.outputSchema,
-            requireApproval: true,
+            requireApproval: (_input, context) => approvalRequired(id, context?.requestContext),
             execute: async (input, context) =>
                 tool.execute!(input, {
                     ...context,
@@ -72,17 +92,17 @@ export function createExternalFileTools(
     return {
         [TOOL.readExternalFile]: externalTool(
             TOOL.readExternalFile,
-            'Read one host file outside the current workspace after confirmation. Supply its canonical absolute path.',
+            'Read one host file outside the current workspace under the user’s external host file permission. Supply its canonical absolute path.',
             readFileTool as NativeFileTool,
         ),
         [TOOL.writeExternalFile]: externalTool(
             TOOL.writeExternalFile,
-            'Write one host file outside the current workspace after confirmation. Supply its canonical absolute path in an existing directory.',
+            'Write one host file outside the current workspace under the user’s external host file permission. Supply its canonical absolute path in an existing directory.',
             writeFileTool as NativeFileTool,
         ),
         [TOOL.editExternalFile]: externalTool(
             TOOL.editExternalFile,
-            'Replace exact text in one host file outside the current workspace after confirmation. Supply its canonical absolute path.',
+            'Replace exact text in one host file outside the current workspace under the user’s external host file permission. Supply its canonical absolute path.',
             editFileTool as NativeFileTool,
         ),
     };

@@ -503,7 +503,11 @@ export function createRoutes(getServices: () => RuntimeServices, connectorRoutes
             return c.json(sessions);
         }),
         route('/htp/sessions', 'POST', async (c, services) =>
-            c.json(await services.workspaces.createSession(await body<CreateSessionRequest>(c))),
+            c.json(
+                await services.workspaces.createSession(await body<CreateSessionRequest>(c), undefined, {
+                    applyDesktopExternalHostFileDefault: true,
+                }),
+            ),
         ),
         route('/htp/sessions/:threadId', 'GET', async (c, services) => {
             const sessions = await WorkspaceManager.sessions(workspaceOf(services, c));
@@ -614,6 +618,17 @@ export function createRoutes(getServices: () => RuntimeServices, connectorRoutes
         route('/htp/sessions/:threadId/queued-messages', 'GET', async (c, services) =>
             c.json(await services.workspaces.queuedMessages(workspaceOf(services, c), c.req.param('threadId'))),
         ),
+        route('/htp/sessions/:threadId/permissions', 'PUT', async (c, services) => {
+            const { preset } = await body<{ preset: unknown }>(c);
+
+            return c.json(
+                await services.workspaces.setPermissionPreset(
+                    workspaceOf(services, c),
+                    c.req.param('threadId'),
+                    preset,
+                ),
+            );
+        }),
         route('/htp/sessions/:threadId/reasoning', 'PUT', async (c, services) => {
             const { modelId, effort } = await body<{ modelId: string; effort: string | null }>(c);
             await services.workspaces.setReasoning(workspaceOf(services, c), c.req.param('threadId'), modelId, effort);

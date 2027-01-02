@@ -17,7 +17,11 @@ const { AppController } = await server.ssrLoadModule('/src/renderer/state/contro
 
 function fixture() {
     const app = new AppController();
-    const session = { threadId: 'thread', refreshContextWindow: async () => undefined };
+    const session = {
+        threadId: 'thread',
+        view: { state: { routing: {} } },
+        refreshContextWindow: async () => undefined,
+    };
     const request = Promise.withResolvers();
     let requests = 0;
     // Delay only the HTTP boundary; real command, dialog, store and component rendering run unchanged.

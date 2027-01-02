@@ -224,6 +224,8 @@ export class SettingsStore {
         this.#value = this.#withTemporaryDirectoryStatus({
             ...DEFAULTS,
             ...saved,
+            allowExternalHostFilesByDefault:
+                saved.permissionPreset === 'allow-all' && saved.allowExternalHostFilesByDefault === true,
             ...Object.fromEntries(
                 Object.entries(terminalSettingsSchema.shape).map(([key, schema]) => [
                     key,
@@ -371,6 +373,20 @@ export class SettingsStore {
     }
 
     public update(patch: Partial<AppSettings>, expectedTemporaryDirectory?: string): AppSettings {
+        const requestedPreset: unknown = patch.permissionPreset;
+
+        if (requestedPreset !== undefined && requestedPreset !== 'manual' && requestedPreset !== 'allow-all') {
+            throw new RouteError('Choose a valid permission preset.', 400);
+        }
+
+        if (
+            patch.allowExternalHostFilesByDefault !== undefined &&
+            (typeof patch.allowExternalHostFilesByDefault !== 'boolean' ||
+                (patch.allowExternalHostFilesByDefault && patch.permissionPreset !== 'allow-all'))
+        ) {
+            throw new RouteError('External host file approval requires an explicit Allow All preset.', 400);
+        }
+
         if (
             patch.allowTemporaryDirectoryAccess !== undefined &&
             typeof patch.allowTemporaryDirectoryAccess !== 'boolean'
@@ -489,6 +505,10 @@ export class SettingsStore {
             ...promptPreferences.data,
             dockerSandboxes: sandboxes.data ?? this.#value.dockerSandboxes,
         };
+
+        next.allowExternalHostFilesByDefault =
+            next.permissionPreset === 'allow-all' &&
+            (patch.allowExternalHostFilesByDefault ?? this.#value.allowExternalHostFilesByDefault) === true;
 
         delete next.approvedTemporaryDirectory;
         delete next.temporaryDirectoryAvailable;

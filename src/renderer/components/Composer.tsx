@@ -11,11 +11,12 @@ import {
 import { ComposerFileContext } from './ComposerFileContext';
 import { ComposerTools } from './ComposerTools';
 import { CHATGPT_USAGE_URL } from '../../shared/chatgpt';
-import { supportsDaybreakBlue } from '../../shared/daybreak';
+import { allToolCategoriesAllowed } from '../../shared/external-file-approval';
 import type { ModeInfo, PermissionPreset, SkillInfo } from '../../shared/protocol';
 import type { ModelSelection } from '../../shared/model-router';
 import type { SessionConnection, SessionViewState } from '../hooks/useSession';
 import { SESSION_COMMANDS, runGoalCommand, runSessionCommand } from '../lib/session-commands';
+import { discoverSlashCommands, parseSlashCommand, slashCommandRefusal } from '../plugins/slash-commands';
 import { type AppState, workspaceHome, workspaceName } from '../state/app';
 import type { AppController } from '../state/controller';
 import { useStore } from '../state/store';
@@ -39,39 +40,23 @@ interface SlashCommand {
     apply: (text: string) => string;
 }
 
-/** Permission presets as the session API expects them: a policy per tool category. */
-const PRESET_POLICIES: Record<PermissionPreset, Record<string, 'allow' | 'ask'>> = {
-    manual: { read: 'allow', edit: 'allow', other: 'allow', execute: 'ask', mcp: 'ask' },
-    'allow-all': { read: 'allow', edit: 'allow', other: 'allow', execute: 'allow', mcp: 'allow' },
-};
-
 async function applyPreset(app: AppController, connection: SessionConnection, preset: PermissionPreset): Promise<void> {
-    const { threadId } = connection;
-    let interrupted = app.state.sessionActions.has(threadId);
-    // Latch even a session action that starts and finishes while a policy write is in flight.
-    const unsubscribe = app.store.subscribe(() => {
-        interrupted ||= app.state.sessionActions.has(threadId);
-    });
+    const { threadId, workspacePath } = connection;
 
     try {
-        for (const [category, policy] of Object.entries(PRESET_POLICIES[preset])) {
-            if (interrupted) {
-                app.fail(
-                    new Error('A session action interrupted the preset. Some permissions were not updated.'),
-                    'Changing permissions',
-                );
-
-                return;
-            }
-
-            try {
-                await connection.setPermissionPolicy({ category }, policy);
-            } catch (error) {
-                app.fail(error, 'Changing permissions');
-            }
-        }
-    } finally {
-        unsubscribe();
+        const externalHostFilesApproved = await connection.setPermissionPreset(preset);
+        app.set((state) => ({
+            sessions: state.sessions.map((summary) =>
+                summary.id === threadId && summary.workspacePath === workspacePath
+                    ? { ...summary, externalHostFilesApproved }
+                    : summary,
+            ),
+        }));
+    } catch (error) {
+        // A failed response may follow a partial or committed policy write;
+        // refresh the stored state rather than assuming permission was revoked.
+        app.fail(error, 'Changing permissions');
+        await Promise.allSettled([app.refreshSessions(), connection.refreshPermissions()]);
     }
 }
 
@@ -161,6 +146,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
     const [savingReasoning, setSavingReasoning] = useState(false);
     const [savingSelection, setSavingSelection] = useState(false);
     const [savingSandbox, setSavingSandbox] = useState(false);
+    const [savingPermissions, setSavingPermissions] = useState(false);
     const textarea = useRef<HTMLTextAreaElement>(null);
     const running = session?.view.running === true || session?.view.submitting === true;
     const threadId = session?.connection.threadId;
@@ -175,6 +161,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         savingReasoning ||
         savingSelection ||
         savingSandbox ||
+        savingPermissions ||
         running ||
         session?.view.status === 'connecting';
     const commandProgress = threadId && state.commandProgress.get(threadId);
@@ -187,6 +174,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         savingReasoning ||
         savingSelection ||
         savingSandbox ||
+        savingPermissions ||
         (session?.view.submitting ?? false) ||
         session?.view.status === 'connecting';
 
@@ -226,12 +214,12 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         }
     };
     const commands = buildCommands(state.modes, skills, selectMode);
-    const actionCommands = SESSION_COMMANDS.filter(
-        ({ id }) => id !== '/daybreak' || (!routerId && supportsDaybreakBlue(modelId)),
-    ).map((command) => ({
-        ...command,
+    const commandStatus = { hasSession: Boolean(session && threadId), running, routerId, modelId };
+    const actionCommands = discoverSlashCommands(SESSION_COMMANDS, commandStatus).map((command) => ({
+        id: command.id,
+        icon: command.icon,
         label: command.id,
-        detail: session || command.id === '/goal' ? command.detail : 'Open a conversation first',
+        detail: session || command.scope === 'any' ? command.detail : 'Open a conversation first',
         apply: () => command.id,
     }));
     const matches =
@@ -255,6 +243,7 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             savingReasoning ||
             savingSelection ||
             savingSandbox ||
+            savingPermissions ||
             session?.view.submitting ||
             (threadId && app.state.commandProgress.has(threadId)) ||
             session?.view.status === 'connecting' ||
@@ -263,63 +252,35 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
             return;
         }
 
-        const [name] = raw.split(/\s/u, 1);
-        const command = SESSION_COMMANDS.find(({ id }) => id === name.toLowerCase());
+        const action = parseSlashCommand(SESSION_COMMANDS, raw);
 
-        if (command) {
-            if (routerId && command.id === '/daybreak') {
-                app.toast('info', 'Select a concrete model before changing Daybreak Blue.');
+        if (action) {
+            const { command, args } = action;
+            const refused = slashCommandRefusal(command, commandStatus, args);
 
-                return;
-            }
-
-            const args = raw.slice(name.length).trim();
-
-            if (!session && command.id === '/goal') {
-                setText('');
-                setDismissed(false);
-
-                try {
-                    await runGoalCommand(app, undefined, args);
-                } catch (error) {
-                    setText((current) => current || raw);
-                    app.fail(error, 'Running /goal');
-                }
+            if (refused) {
+                app.toast('info', refused);
 
                 return;
             }
 
-            if (
-                !session ||
-                !threadId ||
-                (running &&
-                    command.id !== '/goal' &&
-                    command.id !== '/context' &&
-                    !(command.id === '/export' && args.toLowerCase() === 'debug')) ||
-                (args && command.id !== '/export' && command.id !== '/goal' && command.id !== '/context')
-            ) {
-                let detail;
-
-                if (!session || !threadId) {
-                    detail = 'Open a conversation first.';
-                } else if (running) {
-                    detail = 'Wait for the current turn to finish.';
-                } else {
-                    detail = `${command.id} takes no arguments.`;
-                }
-
-                app.toast('info', detail);
-
-                return;
-            }
-
-            setText('');
-            setDismissed(false);
+            const submission = { consumedDraft: false };
 
             try {
-                await runSessionCommand(app, session.connection, command.id, args);
+                await runSessionCommand(app, session?.connection, command.id, args, () => {
+                    // The dispatcher checks the current session, not this render's snapshot.
+                    // Consume the draft only if it admitted this action and the input still matches.
+                    if ((app.state.promptDrafts.get(scope) ?? '') === text) {
+                        submission.consumedDraft = true;
+                        setText('');
+                        setDismissed(false);
+                    }
+                });
             } catch (error) {
-                setText((current) => current || raw);
+                if (submission.consumedDraft) {
+                    setText((current) => current || raw);
+                }
+
                 app.fail(error, `Running ${command.id}`);
             }
 
@@ -590,6 +551,12 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
         state.models.some((model) => model.id === modelId && model.hasApiKey);
     const defaultPermissions = state.settings?.permissionPreset ?? 'manual';
     const permissions = session ? presetOf(session.view) : (draft.permissions ?? defaultPermissions);
+    const externalHostFilesApproved =
+        !workspacePath ||
+        (session
+            ? summary?.externalHostFilesApproved === true && allToolCategoriesAllowed(session.view.permissions)
+            : draft.permissions === 'allow-all' ||
+              (draft.permissions === undefined && state.settings?.allowExternalHostFilesByDefault === true));
     const workspace = state.workspaces.find((candidate) => candidate.path === workspacePath);
     const sandboxSettings = state.settings?.dockerSandboxes;
     const sandboxProfiles = sandboxSettings?.profiles ?? [];
@@ -821,16 +788,20 @@ export function Composer({ app, session, placeholder, autoFocus }: ComposerProps
                 )}
                 <PermissionPicker
                     value={permissions}
-                    disabled={sessionActionPending}
+                    externalHostFilesApproved={externalHostFilesApproved}
+                    disabled={sessionActionPending || savingPermissions}
                     onSelect={(preset) => {
-                        if (isSessionActionPending()) {
+                        if (isSessionActionPending() || savingPermissions) {
                             return;
                         }
 
                         if (session) {
-                            void applyPreset(app, session.connection, preset);
+                            setSavingPermissions(true);
+                            void applyPreset(app, session.connection, preset).finally(() =>
+                                setSavingPermissions(false),
+                            );
                         } else {
-                            app.updateDraft({ permissions: preset === defaultPermissions ? undefined : preset });
+                            app.updateDraft({ permissions: preset });
                         }
                     }}
                 />
