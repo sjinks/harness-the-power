@@ -7,6 +7,7 @@ import { TITLE_PINNED_THREAD_METADATA_KEY, isThreadTitlePinned } from '@mastra/c
 import {
     type AgentController,
     type AgentControllerThinkingLevel,
+    type MessageAuthor,
     type PermissionPolicy,
     type Session,
     isSessionStartupCancelledError,
@@ -71,6 +72,7 @@ import {
     resolveFixedModelRouter,
     resolveModelRouter,
 } from './model-router.js';
+import { automaticModelRouting } from '../shared/model-router.js';
 import type { OllamaGateway } from './models.js';
 import { REASONING_SETTING, reasoningSelection, validateEffort } from './reasoning.js';
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
@@ -90,6 +92,7 @@ import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, trimToSn
 import { CATALOG_WAIT_MS, type CatalogModel, WorkspaceModelCatalog } from './workspace/model-catalog.js';
 import { WorkspaceContextReader } from './workspace/context-reader.js';
 import { ControllerSlot } from './workspace/controller-slot.js';
+import { routerHistory } from './workspace/router-continuity.js';
 import {
     MODEL_SELECTION,
     ROUTER_DECISION,
@@ -178,6 +181,9 @@ export interface SessionDispatchGuard {
 interface MessageDispatchOptions {
     steer?: boolean;
     routeUserTurn?: boolean;
+    /** Internal continuations still restore the fixed route and effort, but do not reclassify. */
+    allowRouterSwitch?: boolean;
+    author?: MessageAuthor;
     queue?: boolean;
     queuedMessageId?: string;
     interactive?: boolean;
@@ -2153,12 +2159,80 @@ export class WorkspaceManager {
         return classifyAgentMode(classifier, content, criteria, signal);
     }
 
+    async #automaticRouterContext(
+        workspace: OpenWorkspace,
+        session: Session,
+        threadId: string,
+        router: ModelRouterDefinition,
+        current: ModelRouterDecision,
+        models: CatalogModel[],
+        content: string,
+    ) {
+        const store = await this.#options.storage.getStore('memory');
+
+        if (!store) {
+            throw new Error('Routing history is unavailable.');
+        }
+
+        const { messages } = await store.listMessages({
+            threadId,
+            resourceId: workspace.resourceId,
+            page: 0,
+            perPage: 48,
+            orderBy: { field: 'createdAt', direction: 'DESC' },
+            includeTotal: false,
+        });
+        const history = routerHistory(
+            messages.toSorted((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
+            routedTurnValues(await session.thread.getSetting({ key: ROUTER_TURNS })),
+            current,
+            threadId,
+            workspace.resourceId,
+        );
+        const candidates = new Set(
+            eligibleModelRoutes(router, models).eligible.flatMap(({ availableModelIds }) => availableModelIds),
+        );
+        const budgets = new Map(
+            await Promise.all(
+                [...candidates].map(async (id) => [id, await this.#options.memory.routingInputBudget(id)] as const),
+            ),
+        );
+        let requiredContextTokens: number | undefined;
+
+        if ([...budgets.values()].some((budget) => budget !== undefined)) {
+            const usage = await this.#options.memory.contextWindow(threadId, workspace.resourceId, current.modelId);
+            // UTF-8 bytes give a conservative bound for incoming text tokens. Existing retained
+            // memory is estimated locally; this is only an eligibility guard, not a full prompt count.
+            requiredContextTokens = usage.estimatedTokens + Buffer.byteLength(content, 'utf8');
+        }
+
+        return {
+            history,
+            models: models.map((model) => ({ ...model, routingInputBudget: budgets.get(model.id) })),
+            requiredContextTokens,
+        };
+    }
+
+    #validateMessageImages(modelId: string | undefined, hasImages: boolean): void {
+        if (!hasImages || !modelId) {
+            return;
+        }
+
+        const modalities = this.#options.modelCapabilities?.current().get(modelId)?.inputModalities;
+
+        if (modalities && !modalities.includes('image')) {
+            throw new RouteError(`Model ${modelId} is configured for text input only.`, 400);
+        }
+    }
+
     async #resolveRouterForTurn(
         workspace: OpenWorkspace,
         session: Session,
         threadId: string,
         content: string,
         signal: AbortSignal,
+        allowSwitch = true,
+        hasImages = false,
     ): Promise<ModelRouterDecision | undefined> {
         const selection = selectionValue(await session.thread.getSetting({ key: MODEL_SELECTION }));
 
@@ -2170,6 +2244,8 @@ export class WorkspaceManager {
 
         if (this.#hasActiveTurn(session, threadId)) {
             if (current) {
+                this.#validateMessageImages(current.modelId, hasImages);
+
                 return current;
             }
 
@@ -2185,29 +2261,78 @@ export class WorkspaceManager {
         const models = await this.models({ refresh: true, timeoutMs: CATALOG_WAIT_MS });
         signal.throwIfAborted();
         await this.#historyWrites.get(threadId);
-        const decision = current
-            ? resolveFixedModelRouter({ router, models, decision: current })
-            : await resolveModelRouter({
-                  router,
-                  models,
-                  message: content,
-                  classifier: () =>
-                      createRouterClassifier(
-                          this.#options.settings.get().classifierModelId,
-                          this.#options.providerApiKey,
-                      ),
-                  signal,
-              });
+        const automatic = current && allowSwitch && automaticModelRouting(router.switching);
+        let decision: ModelRouterDecision;
+
+        if (current && !automatic) {
+            decision = resolveFixedModelRouter({ router, models, decision: current });
+        } else {
+            let context:
+                | {
+                      history: ReturnType<typeof routerHistory>;
+                      models: (CatalogModel & { routingInputBudget?: number })[];
+                      requiredContextTokens?: number;
+                  }
+                | undefined;
+            let historyUnavailable = false;
+
+            const { eligible } = eligibleModelRoutes(router, models);
+
+            if (
+                current &&
+                eligible.length > 0 &&
+                (eligible.length > 1 ||
+                    eligible[0].route.name !== current.routeName ||
+                    eligible[0].availableModelIds.length > 1)
+            ) {
+                try {
+                    context = await this.#automaticRouterContext(
+                        workspace,
+                        session,
+                        threadId,
+                        router,
+                        current,
+                        models,
+                        content,
+                    );
+                } catch (error) {
+                    this.#options.log.warn('Could not read automatic model router context', { error: String(error) });
+                    historyUnavailable = true;
+                }
+            }
+
+            signal.throwIfAborted();
+            decision = await resolveModelRouter({
+                router,
+                models: context?.models ?? models,
+                current,
+                history: context?.history,
+                historyUnavailable,
+                requiredContextTokens: context?.requiredContextTokens,
+                message: content,
+                classifier: () =>
+                    createRouterClassifier(
+                        this.#options.settings.get().classifierModelId,
+                        this.#options.providerApiKey,
+                    ),
+                signal,
+            });
+        }
 
         signal.throwIfAborted();
 
         if (this.#hasActiveTurn(session, threadId)) {
-            if (session.model.get() === current?.modelId) {
+            if (current?.modelId && session.model.get() === current.modelId) {
+                this.#validateMessageImages(current.modelId, hasImages);
+
                 return current;
             }
 
             throw new RouteError('Wait for the current action to finish before routing a user message.', 409);
         }
+
+        // Reject an unsupported image before changing the concrete model, reasoning or persisted route.
+        this.#validateMessageImages(decision.modelId, hasImages);
 
         if (session.model.get() !== decision.modelId) {
             await session.model.switch(decision.modelId);
@@ -2818,6 +2943,8 @@ export class WorkspaceManager {
         const {
             steer = false,
             routeUserTurn = typeof beforeSend !== 'function',
+            allowRouterSwitch = true,
+            author,
             queue = false,
             queuedMessageId,
             interactive = false,
@@ -3034,13 +3161,17 @@ export class WorkspaceManager {
                     );
                     let decision: ModelRouterDecision | undefined;
 
-                    if (routeUserTurn && !handoffChoice) {
+                    const resolvesRoute = routeUserTurn && !handoffChoice;
+
+                    if (resolvesRoute) {
                         decision = await this.#resolveRouterForTurn(
                             workspace,
                             session,
                             threadId,
                             content,
                             abort.signal,
+                            allowRouterSwitch && !scheduled && !queue && !steer,
+                            Boolean(images?.length),
                         );
                     } else if (!handoffChoice?.modelId) {
                         decision = routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
@@ -3048,12 +3179,10 @@ export class WorkspaceManager {
 
                     abort.signal.throwIfAborted();
                     const messageModel = handoffChoice?.modelId ?? decision?.modelId ?? session.model.get();
-                    const modalities = messageModel
-                        ? this.#options.modelCapabilities?.current().get(messageModel)?.inputModalities
-                        : undefined;
 
-                    if (images?.length && modalities && !modalities.includes('image')) {
-                        throw new RouteError(`Model ${messageModel} is configured for text input only.`, 400);
+                    // Routed decisions have already passed this check before any route mutation.
+                    if (!resolvesRoute || !decision) {
+                        this.#validateMessageImages(messageModel, Boolean(images?.length));
                     }
 
                     if (routedMode !== undefined) {
@@ -3176,6 +3305,7 @@ export class WorkspaceManager {
                                       content,
                                       requestContext,
                                       files: images,
+                                      ...(author ? { author } : {}),
                                       ...(decision
                                           ? { tracingOptions: { metadata: { routerDecision: decision } } }
                                           : {}),
@@ -3376,7 +3506,16 @@ export class WorkspaceManager {
                         }),
                 );
             } else {
-                const decision = await this.#resolveRouterForTurn(workspace, session, threadId, message.text, signal);
+                const decision = await this.#resolveRouterForTurn(
+                    workspace,
+                    session,
+                    threadId,
+                    message.text,
+                    signal,
+                    false,
+                    Boolean(message.images?.length),
+                );
+
                 await deliver(decision);
             }
         } catch (error) {

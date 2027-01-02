@@ -17,9 +17,8 @@ export function ModelRoutersTable({
     return (
         <>
             <p className="htp-text-muted">
-                Personal fixed-route profiles from <code>~/.agents/model-routers/</code> and the Copilot home's
-                <code> model-routers/</code> folder. Editing a file affects new selections, not an existing fixed
-                session.
+                Personal model-router profiles from <code>~/.agents/model-routers/</code> and the Copilot home's
+                <code> model-routers/</code> folder. Editing a file affects new selections, not an existing session.
             </p>
             <button type="button" className="cyber-btn cyber-btn--sm" onClick={onCreate}>
                 <Icon name="plus" size={14} /> New model router

@@ -194,6 +194,17 @@ export class CompactionMemory {
         };
     }
 
+    /** Known input budget for automatic route eligibility, excluding estimated output capacity. */
+    public async routingInputBudget(modelId: string): Promise<number | undefined> {
+        const limits = await this.#limits(modelId, this.settings.get().compactionContextTokens);
+
+        if (limits.source === 'fallback') {
+            return undefined;
+        }
+
+        return Math.min(limits.input ?? Infinity, limits.contextWindow - (limits.outputOverride ?? limits.output ?? 0));
+    }
+
     async #readContext(threadId: string, resourceId: string, modelId: string | undefined) {
         const fallback = this.settings.get().compactionContextTokens;
         const [memory, limits] = await Promise.all([

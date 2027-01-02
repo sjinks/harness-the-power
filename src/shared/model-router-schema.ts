@@ -20,7 +20,7 @@ export const modelRouterDocumentSchema = z
         version: z.literal(1),
         'display-name': nonempty,
         description: optionalText,
-        switching: z.literal('fixed').default('fixed'),
+        switching: z.union([z.boolean(), z.enum(['fixed', 'first-turn', 'auto', 'mid-turn'])]).default(false),
         guidance: optionalText,
         routes: z.array(route).min(1).max(10),
     })
