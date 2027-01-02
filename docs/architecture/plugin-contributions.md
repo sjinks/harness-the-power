@@ -262,3 +262,29 @@ working, disabled plugins do not start discovery or listeners, settings and
 secrets stay scoped, workspace/sandbox permissions remain fail-closed, and
 offline fixtures verify failure, cancellation, and recovery. No package
 marketplace or arbitrary third-party loader is in scope yet.
+
+### Initial workflow and run implementation
+
+The built-in Software Factory contributes `Repository preflight` through the
+typed workflow registry. Open **Workflows & runs** from a workspace's actions
+menu. It inventories local Git metadata with fixed, bounded Git commands,
+without starting an agent, applying a sandbox override, reading model keys or
+writing project files. This operation explicitly uses the trusted local workspace
+(the same host context as the desktop Git views), not the selected chat sandbox.
+Linked worktrees, redirected metadata and external config includes are not
+supported. The result is a metadata snapshot, not a proof of a clean worktree;
+the local Git executable and concurrently running processes are part of the
+trusted host environment.
+
+Each run has a client-generated request ID (retrying the same request returns
+the existing run), an immutable definition/version snapshot, steps, state,
+timestamped events and structured artifacts. The runtime owns persistence in
+a separate local SQLite database; it restricts creation to a trusted open
+workspace and checks the owning workspace again for each operation. A runtime
+restart marks unfinished runs interrupted instead of replaying them. Cancellation
+and loss of workspace trust interrupt execution cooperatively. The first
+implementation allows a single active run per workspace and up to four across
+the host; history is paginated by workspace. No scheduler, approval bypass,
+agent implementation step, automatic retry, third-party loader, or new model
+transport is introduced. Future agent steps must use the existing session,
+sandbox and permission APIs rather than a new execution path.

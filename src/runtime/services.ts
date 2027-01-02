@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import type { WorkflowService } from './workflows/service.js';
 import type { McpManager } from './mcp.js';
 import type { OllamaGateway } from './models.js';
 import type { SettingsStore } from './settings.js';
@@ -24,6 +25,7 @@ export interface RuntimeServices {
     /** Set once the Mastra instance exists; the controller registry lives on it. */
     workspaces: WorkspaceManager;
     automations: AutomationService;
+    workflows: WorkflowService;
     agentMemory: AgentMemory;
     telegram: TelegramService;
     a2a: A2aListener;

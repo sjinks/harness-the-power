@@ -3,6 +3,7 @@ import { userInfo } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ApiRoute } from '@mastra/core/server';
+import { workflowRoutes } from './workflows/routes.js';
 import type {
     AppSettings,
     CreateScheduleRequest,
@@ -369,6 +370,7 @@ export function createRoutes(getServices: () => RuntimeServices, connectorRoutes
             return c.json(services.settings.update(patch, expectedTemporaryDirectory));
         }),
         ...connectorRoutes,
+        ...workflowRoutes(() => getServices().workflows),
 
         route('/htp/workspaces/open', 'POST', async (c, services) => {
             const { path, trusted, backgroundMcp } = await body<{

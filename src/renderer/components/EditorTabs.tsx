@@ -11,6 +11,7 @@ const TAB_ICONS: Record<EditorTab['kind'], string> = {
     plan: 'file-text',
     customizations: 'sliders',
     automations: 'calendar',
+    workflows: 'file-text',
     memories: 'file-text',
     settings: 'settings',
     terminal: 'terminal',
