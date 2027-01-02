@@ -1201,10 +1201,30 @@ button {
     align-items: stretch;
     height: 36px;
     gap: 2px;
-    padding-inline-start: var(--space-sm);
     background: var(--htp-panel);
     border-block-end: 1px solid var(--htp-line);
     overflow: hidden;
+}
+
+.htp-tabs__editors,
+.htp-tabs__actions {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    min-width: 0;
+}
+
+.htp-tabs__editors {
+    flex: 1 1 0;
+    padding-inline-start: var(--space-sm);
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+}
+
+.htp-tabs__actions {
+    flex: 0 0 auto;
+    max-width: 50%;
 }
 
 .htp-tab {
@@ -1223,6 +1243,17 @@ button {
     white-space: nowrap;
 }
 
+.htp-tabs__editors > .htp-tab {
+    flex: none;
+    min-width: min(6rem, 100%);
+    max-width: min(220px, 100%);
+}
+
+.htp-tabs__editors :is([role='tab'], .htp-tab__close):focus-visible {
+    outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--htp-accent-500));
+    outline-offset: -2px;
+}
+
 .htp-tab:hover {
     color: var(--color-text-primary);
     background: var(--htp-hover);
@@ -1239,6 +1270,7 @@ button {
 
 .htp-tab__select {
     display: inline-flex;
+    flex: 1 1 auto;
     align-items: center;
     gap: var(--space-xs);
     min-width: 0;
@@ -1253,6 +1285,7 @@ button {
 
 .htp-tab__close {
     display: inline-flex;
+    flex: 0 0 18px;
     align-items: center;
     justify-content: center;
     width: 18px;
@@ -1269,7 +1302,16 @@ button {
     background: var(--htp-hover);
 }
 
+.htp-tab > .htp-icon,
+.htp-tab__select > .htp-icon,
+.htp-tab__close > .htp-icon {
+    flex-shrink: 0;
+}
+
 .htp-tab--action {
+    flex: 0 1 auto;
+    min-width: 30px;
+    overflow: hidden;
     border-inline-start: 1px solid var(--htp-line);
     color: var(--color-text-secondary);
 }
