@@ -15,6 +15,7 @@ const entry = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { A2aSettings } from '/src/renderer/components/A2aSettings.tsx';
+import { connectorSettingsHosts } from '/src/renderer/components/settings/connectorSettingsHosts.ts';
 
 // Exercise the real form with synthetic settings and customization transports.
 const fixture = window.fixture = { publications: [], errors: [], issuanceCalls: [], failSettings: false, workspaces: [
@@ -83,7 +84,7 @@ const controller = {
 const root = createRoot(document.getElementById('root'));
 const otherController = { ...controller };
 fixture.render = (otherApp = false) => root.render(React.createElement(A2aSettings, {
-    app: otherApp ? otherController : controller, workspaces: fixture.workspaces,
+    host: connectorSettingsHosts(otherApp ? otherController : controller).a2a, workspaces: fixture.workspaces,
 }));
 fixture.navigateAway = () => root.render(React.createElement('div', { id: 'other-tab' }, 'Other tab'));
 fixture.completeCaller = () => {
