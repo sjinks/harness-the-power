@@ -51,6 +51,22 @@ function ownValue(value: object, key: string): unknown {
     return Object.getOwnPropertyDescriptor(value, key)?.value;
 }
 
+function appendAggregateCauses(error: Error, pending: unknown[]): void {
+    if (!(error instanceof AggregateError)) {
+        return;
+    }
+
+    const errors = ownValue(error, 'errors');
+
+    if (!Array.isArray(errors)) {
+        return;
+    }
+
+    for (let index = 0; index < Math.min(errors.length, 4); index++) {
+        pending.push(ownValue(errors, String(index)));
+    }
+}
+
 function nestedReason(error: Error): TelegramDeliveryDiagnosticReason | undefined {
     const pending: unknown[] = [error];
     const visited = new Set<Error>();
@@ -74,15 +90,7 @@ function nestedReason(error: Error): TelegramDeliveryDiagnosticReason | undefine
 
         pending.push(ownValue(current, 'cause'));
 
-        if (current instanceof AggregateError) {
-            const errors = ownValue(current, 'errors');
-
-            if (Array.isArray(errors)) {
-                for (let index = 0; index < Math.min(errors.length, 4); index++) {
-                    pending.push(ownValue(errors, String(index)));
-                }
-            }
-        }
+        appendAggregateCauses(current, pending);
     }
 
     return reasons.size > 1 ? 'transport-multiple' : reasons.values().next().value;
