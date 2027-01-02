@@ -18,7 +18,15 @@ const initialFailures = [
 const pollingConflict =
     'Telegram polling is blocked by another bot consumer or webhook. Stop the other polling client or use a dedicated bot.';
 const refreshedReply = 'Recovered reply\n<em>Literal text</em>';
-const refreshedFailures = [{ id: 'refresh', threadId: 'telegram:789', message: refreshedReply, reason: 'ambiguous' }];
+const refreshedFailures = [
+    {
+        id: 'refresh',
+        threadId: 'telegram:789',
+        message: refreshedReply,
+        reason: 'ambiguous',
+        diagnostic: { reason: 'dns' },
+    },
+];
 const entry = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
@@ -171,6 +179,10 @@ async function run() {
         assert.equal(await evaluate("document.querySelector('input[type=checkbox]').checked"), false);
 
         await evaluate(`${section}.querySelector('summary').click()`);
+        assert.equal(
+            await evaluate(`${section}.querySelector('details p').textContent.trim()`),
+            'A DNS lookup failed while contacting Telegram.',
+        );
         assert.equal(await evaluate(`${section}.querySelector('pre').textContent`), refreshedReply);
         assert.equal(await evaluate(`${section}.querySelector('pre').childElementCount`), 0);
         await click('Copy reply');

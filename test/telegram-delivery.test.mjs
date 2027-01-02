@@ -48,8 +48,12 @@ function success(request) {
 }
 
 test('explicit transient rejection retries the same request and then delivers', { timeout: 5_000 }, async (t) => {
-    const { adapter, requests } = fixture(t, (request, attempt) => (attempt === 1 ? rejection(503) : success(request)));
+    const { adapter, requests, logs } = fixture(t, (request, attempt) =>
+        attempt === 1 ? rejection(503) : success(request),
+    );
+
     await adapter.postMessage('telegram:123', 'Preserve this reply');
+    assert.ok(logs.some(({ reason, retry }) => reason === 'server-rejected' && retry));
     assert.equal(requests.length, 2);
     assert.deepEqual(requests[0], requests[1]);
 });
@@ -68,7 +72,7 @@ test('retry-after beyond the delivery budget is not shortened or retried early',
 
 test('an in-budget retry-after delays the next request', { timeout: 5_000 }, async (t) => {
     const times = [];
-    const { adapter, requests } = fixture(t, (request, attempt) => {
+    const { adapter, requests, logs } = fixture(t, (request, attempt) => {
         times.push(performance.now());
 
         return attempt === 1 ? rejection(429, 1) : success(request);
@@ -79,6 +83,11 @@ test('an in-budget retry-after delays the next request', { timeout: 5_000 }, asy
     assert.deepEqual(requests[0], requests[1]);
     // Allow timer precision error, while distinguishing the provider delay from the base 125 ms backoff.
     assert.ok(times[1] - times[0] >= 990, 'retried before the one-second retry-after elapsed');
+    assert.ok(
+        logs.some(
+            ({ reason, retryAfterSeconds, retry }) => reason === 'rate-limited' && retryAfterSeconds === 1 && retry,
+        ),
+    );
 });
 
 test('retry-after skips a send that would start with less than one second left', { timeout: 5_000 }, async (t) => {
@@ -229,4 +238,120 @@ test('disconnect prevents queued replies from issuing requests', async (t) => {
     );
     assert.deepEqual(requests, []);
     assert.deepEqual(logs, [{ message: 'Telegram delivery cancelled', method: 'sendMessage', attempt: 0 }]);
+});
+
+test('rich send reports a recognized nested DNS failure without retry or exposing error text', async (t) => {
+    const underlying = Object.assign(new Error('secret.example:token'), { code: 'ENOTFOUND' });
+    const { adapter, requests, logs } = fixture(t, () => {
+        throw new TypeError('synthetic fetch failure containing token', { cause: underlying });
+    });
+
+    await assert.rejects(adapter.postMessage('telegram:123', { markdown: '**Retain rich reply**' }), {
+        classification: 'ambiguous',
+        diagnostic: { reason: 'dns' },
+    });
+    assert.deepEqual(
+        requests.map(({ method }) => method),
+        ['sendRichMessage'],
+    );
+    assert.ok(logs.some(({ reason, retry }) => reason === 'dns' && !retry));
+    assert.doesNotMatch(
+        JSON.stringify(logs),
+        /secret\.example|containing token|synthetic fetch|Retain rich reply|123:synthetic/u,
+    );
+});
+
+test('noncaller abort is unconfirmed rather than an explicit permanent rejection', async (t) => {
+    const { adapter, requests, logs } = fixture(t, () => {
+        throw new globalThis.DOMException('private transport information', 'AbortError');
+    });
+
+    await assert.rejects(adapter.postMessage('telegram:123', 'Retain reply'), {
+        classification: 'ambiguous',
+        diagnostic: { reason: 'transport-aborted' },
+    });
+    assert.equal(requests.length, 1);
+    assert.doesNotMatch(JSON.stringify(logs), /private transport information/u);
+});
+
+test('long or malformed rate-limit delays are retained with sanitized diagnosis, never retried early', async (t) => {
+    let hint = 31;
+    const { adapter, requests, logs } = fixture(t, () => rejection(429, hint));
+    await assert.rejects(adapter.postMessage('telegram:123', 'First reply'), {
+        classification: 'exhausted',
+        diagnostic: { reason: 'rate-limited', retryAfterSeconds: 31 },
+    });
+    assert.equal(requests.length, 1);
+    hint = 'not-a-number';
+    await assert.rejects(adapter.postMessage('telegram:123', 'Second reply'), {
+        classification: 'exhausted',
+        diagnostic: { reason: 'rate-limited', invalidRetryAfter: true },
+    });
+    assert.equal(requests.length, 2);
+    assert.doesNotMatch(JSON.stringify(logs), /not-a-number|First reply|Second reply/u);
+});
+
+test('nested transport categories are bounded and do not disclose unknown causes', async (t) => {
+    const errors = [
+        ['connect-timeout', Object.assign(new Error('secret-http-url'), { code: 'UND_ERR_CONNECT_TIMEOUT' })],
+        ['response-timeout', Object.assign(new Error('secret-http-url'), { code: 'UND_ERR_HEADERS_TIMEOUT' })],
+        ['connection-refused', Object.assign(new Error('secret-http-url'), { code: 'ECONNREFUSED' })],
+        ['connection-reset', Object.assign(new Error('secret-http-url'), { code: 'ECONNRESET' })],
+        ['tls', Object.assign(new Error('secret-http-url'), { code: 'CERT_HAS_EXPIRED' })],
+        ['socket', Object.assign(new Error('secret-http-url'), { code: 'UND_ERR_SOCKET' })],
+        [
+            'transport-multiple',
+            new AggregateError([
+                Object.assign(new Error('secret-http-url'), { code: 'ENETUNREACH' }),
+                Object.assign(new Error('secret-http-url'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+            ]),
+        ],
+        ['transport', Object.assign(new Error('secret-http-url'), { code: 'secret-unknown-code' })],
+    ];
+    const cycle = new Error('secret-http-url');
+    cycle.cause = cycle;
+    errors.push(['transport', cycle]);
+    let cause;
+    const { adapter, requests, logs } = fixture(t, () => {
+        throw new TypeError('secret-http-url', { cause });
+    });
+
+    for (const [reason, error] of errors) {
+        cause = error;
+        await assert.rejects(adapter.postMessage('telegram:123', 'Retain this reply'), {
+            classification: 'ambiguous',
+            diagnostic: { reason },
+        });
+    }
+
+    assert.equal(requests.length, errors.length);
+    assert.doesNotMatch(JSON.stringify(logs), /secret-http-url|secret-unknown-code|Retain this reply/u);
+});
+
+test('an ambiguous reaction may retry, but still honors the provider retry hint', { timeout: 5_000 }, async (t) => {
+    const times = [];
+    const { adapter, requests } = fixture(t, (_request, attempt) => {
+        times.push(performance.now());
+
+        return attempt === 1
+            ? globalThis.Response.json({ error_code: 429, parameters: { retry_after: 1 } }, { status: 429 })
+            : globalThis.Response.json({ ok: true, result: true });
+    });
+
+    await adapter.addReaction('telegram:123', '1', 'eyes');
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[0], requests[1]);
+    assert.ok(times[1] - times[0] >= 990, 'ambiguous reaction retried earlier than the provider requested');
+});
+
+test('malformed retry hint prevents early replay even for an ambiguous reaction', async (t) => {
+    const { adapter, requests } = fixture(t, () =>
+        globalThis.Response.json({ error_code: 429, parameters: { retry_after: 'invalid' } }, { status: 429 }),
+    );
+
+    await assert.rejects(adapter.addReaction('telegram:123', '1', 'eyes'), {
+        classification: 'exhausted',
+        diagnostic: { reason: 'unexpected-response', invalidRetryAfter: true },
+    });
+    assert.equal(requests.length, 1);
 });

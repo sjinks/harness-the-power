@@ -1748,6 +1748,67 @@ test('Telegram retains a rejected generated reply without rerunning the model', 
 });
 
 test(
+    'Telegram retains rate-limited generated replies when the provider delay exceeds the budget',
+    { timeout: 20_000 },
+    async (t) => {
+        let attempts = 0;
+        const bot = await botApi(t, {
+            sendError: () => {
+                attempts++;
+
+                return { error_code: 429, description: 'Synthetic rate limit', parameters: { retry_after: 31 } };
+            },
+        });
+        const { api } = await harness(t, bot);
+        const endpoint = '/htp/settings/telegram';
+        assert.equal((await api(endpoint, settings)).body.status, 'polling');
+        push(bot, 1, 'Retain rate-limited response.');
+        let failures = [];
+
+        for (const start = performance.now(); performance.now() - start < 10_000; await delay(25)) {
+            failures = (await api(endpoint)).body.deliveryFailures;
+            if (failures.length) break;
+        }
+
+        assert.equal(failures.length, 1);
+        assert.equal(failures[0].reason, 'exhausted');
+        assert.deepEqual(failures[0].diagnostic, { reason: 'rate-limited', retryAfterSeconds: 31 });
+        assert.match(failures[0].message, /Retain rate-limited response/);
+        assert.equal(attempts, 1);
+        assert.equal(bot.sent.length, 0);
+        assert.equal((await api('/htp/sessions')).body.length, 1);
+    },
+);
+
+test(
+    'Telegram retains accepted reply with dropped HTTP response and does not replay it',
+    { timeout: 20_000 },
+    async (t) => {
+        const bot = await botApi(t, { dropSendResponse: () => true });
+        const { api } = await harness(t, bot);
+        const endpoint = '/htp/settings/telegram';
+        assert.equal((await api(endpoint, settings)).body.status, 'polling');
+        push(bot, 1, 'Retain an unconfirmed reply.');
+        let failures = [];
+
+        for (const start = performance.now(); performance.now() - start < 10_000; await delay(25)) {
+            failures = (await api(endpoint)).body.deliveryFailures;
+            if (failures.length) break;
+        }
+
+        assert.equal(failures.length, 1);
+        assert.equal(failures[0].reason, 'ambiguous');
+        assert.ok(
+            ['socket', 'connection-reset'].includes(failures[0].diagnostic?.reason),
+            JSON.stringify(failures[0].diagnostic),
+        );
+        assert.match(failures[0].message, /Retain an unconfirmed reply/);
+        assert.equal(bot.sent.length, 1);
+        assert.equal((await api('/htp/sessions')).body.length, 1);
+    },
+);
+
+test(
     'Telegram retries the generated reply without calling the model or writing the file again',
     { timeout: 20_000 },
     async (t) => {

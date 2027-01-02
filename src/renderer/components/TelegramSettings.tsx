@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { WorkspaceInfo } from '../../shared/protocol';
-import type { TelegramDeliveryFailureReason, TelegramSettingsView } from '../../shared/telegram';
+import type {
+    TelegramDeliveryDiagnosticReason,
+    TelegramDeliveryFailureReason,
+    TelegramSettingsView,
+} from '../../shared/telegram';
 import type { SettingsChoice, TelegramSettingsHost } from '../plugins/settings-hosts';
 
 const STATUS: Record<TelegramSettingsView['status'], string> = {
@@ -14,6 +18,25 @@ const FAILURE_REASON: Readonly<Record<TelegramDeliveryFailureReason, string>> = 
     permanent: 'Telegram rejected the reply',
     exhausted: 'Delivery attempts exhausted',
     ambiguous: 'Delivery could not be confirmed',
+};
+
+const DIAGNOSTIC_REASON: Readonly<Record<TelegramDeliveryDiagnosticReason, string>> = {
+    timeout: 'The request timed out.',
+    'connect-timeout': 'The connection to Telegram timed out.',
+    'response-timeout': 'The Telegram response timed out.',
+    dns: 'A DNS lookup failed while contacting Telegram.',
+    'connection-refused': 'A network connection was refused.',
+    'connection-reset': 'The connection was interrupted.',
+    'network-unreachable': 'The network was unreachable.',
+    socket: 'The connection closed before delivery could be confirmed.',
+    tls: 'A TLS connection or certificate check failed.',
+    'transport-aborted': 'The transport interrupted the request.',
+    'transport-multiple': 'Multiple network connection failures occurred.',
+    transport: 'A network transport error occurred.',
+    'invalid-json': 'Telegram returned a response that could not be parsed.',
+    'unexpected-response': 'Telegram returned an unexpected response.',
+    'rate-limited': 'Telegram rate-limited the request.',
+    'server-rejected': 'Telegram explicitly rejected the request with a server error.',
 };
 
 export function TelegramSettingsForm({
@@ -258,11 +281,20 @@ export function TelegramSettingsForm({
                                 Replies are kept until the app restarts. Check the Telegram conversation for any
                                 delivered text before resending.
                             </p>
-                            {deliveryFailures.toReversed().map(({ id, threadId, message, reason }) => (
+                            {deliveryFailures.toReversed().map(({ id, threadId, message, reason, diagnostic }) => (
                                 <details key={id}>
                                     <summary>
                                         {FAILURE_REASON[reason]} · {threadId}
                                     </summary>
+                                    {diagnostic && (
+                                        <p className="htp-text-muted">
+                                            {DIAGNOSTIC_REASON[diagnostic.reason]}
+                                            {diagnostic.retryAfterSeconds !== undefined &&
+                                                ` Requested retry delay: ${diagnostic.retryAfterSeconds} seconds.`}
+                                            {diagnostic.invalidRetryAfter &&
+                                                ' The retry delay was invalid; no further automatic retry was attempted.'}
+                                        </p>
+                                    )}
                                     <pre className="htp-telegram-reply">{message}</pre>
                                     <button
                                         type="button"
