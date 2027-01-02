@@ -268,6 +268,10 @@ export class Api {
         return this.#request('GET', `/htp/models${query({ workspace: workspacePath })}`);
     }
 
+    public modes(workspacePath?: string): Promise<ModeInfo[]> {
+        return this.#request('GET', `/htp/modes${query({ workspace: workspacePath })}`);
+    }
+
     public modelRouters(): Promise<{ routers: ModelRouterDefinition[]; issues: Customizations['modelRouterIssues'] }> {
         return this.#request('GET', '/htp/model-routers');
     }

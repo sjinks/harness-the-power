@@ -21,6 +21,7 @@ import { GOAL_CONTINUATION_PROMPT } from './prompts/guidance.js';
 import { RunStatusJournal } from './run-status.js';
 import type { HandoffDecision, HandoffOffer } from '../shared/handoff.js';
 import { INTERACTIVE_HANDOFFS } from './handoff.js';
+import { requireMergeryMode } from './integrations/mergery/mode.js';
 import type { ChatImage } from '../shared/file-context.js';
 import { messageWithImages } from './chat-images.js';
 import { DISABLED_REQUEST_TOOLS, disabledRequestTools } from './request-tools.js';
@@ -182,7 +183,7 @@ interface MessageDispatchOptions {
     interactive?: boolean;
     disabledTools?: readonly string[];
     images?: ChatImage[];
-    mergeryPolicy?: { modeId: string; modelId: string; routerId?: string };
+    mergeryPolicy?: { modeId: string; modelId: string; routerId?: string; globalAgentOnly: boolean };
 }
 
 type BeforeSend = ((session: Session) => void | Promise<void>) | SessionDispatchGuard;
@@ -1804,9 +1805,10 @@ export class WorkspaceManager {
         const disabledAgent = workspace.customizations.agents.some(
             (agent) => agent.id === request.modeId && agent.disabledByUser,
         );
-        const mode = workspace.built.modes.find(
-            (candidate) => candidate.id === (disabledAgent ? 'ask' : request.modeId),
-        );
+        const mode =
+            tags?.channel === 'mergery' && request.modeId
+                ? requireMergeryMode(workspace, request.modeId, tags.mergeryGlobalAgentOnly === 'true')
+                : workspace.built.modes.find((candidate) => candidate.id === (disabledAgent ? 'ask' : request.modeId));
         const router =
             selection?.kind === 'router' ? WorkspaceManager.#selectedRouter(workspace, selection.routerId) : undefined;
         let modelId: string;
@@ -2705,13 +2707,9 @@ export class WorkspaceManager {
     async #applyMergeryPolicy(
         workspace: OpenWorkspace,
         session: Session,
-        { modeId, modelId, routerId }: { modeId: string; modelId: string; routerId?: string },
+        { modeId, modelId, routerId, globalAgentOnly }: NonNullable<MessageDispatchOptions['mergeryPolicy']>,
     ): Promise<void> {
-        const mode = workspace.built.modes.find(({ id }) => id === modeId);
-
-        if (!mode) {
-            throw new RouteError('The configured Mergery agent mode is unavailable.', 400);
-        }
+        const mode = requireMergeryMode(workspace, modeId, globalAgentOnly);
 
         if (session.mode.get() !== modeId) {
             await session.mode.switch({ modeId });

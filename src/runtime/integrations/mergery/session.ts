@@ -7,6 +7,7 @@ import { isSteeringInterruption } from '../../steering.js';
 import type { OpenWorkspace, WorkspaceManager } from '../../workspaces.js';
 import type { IntegrationWorkspaceSessions } from '../workspace-sessions.js';
 import type { BackgroundJobs, MergerySessionState } from './session-state.js';
+import { requireMergeryMode } from './mode.js';
 
 export type MergeryWorkspaceSessions = IntegrationWorkspaceSessions & Pick<WorkspaceManager, 'quick'>;
 
@@ -196,12 +197,23 @@ export function runMergerySession(
 
                 try {
                     signal.throwIfAborted();
+                    const globalAgentOnly = Boolean(scratch) || !preferences.workspacePath;
                     const tags: Record<string, string> = conversation
                         ? { channel: 'mergery', mergeryConversation: conversation }
                         : { channel: 'mergery' };
 
-                    if (conversation) {
+                    if (globalAgentOnly) {
+                        tags.mergeryGlobalAgentOnly = 'true';
+                    }
+
+                    if (conversation || preferences.modeId.startsWith('agent:')) {
                         await workspaces.refresh(workspace);
+                    }
+
+                    // Never create a fallback session for a missing or disabled
+                    // custom agent. The dispatcher rechecks this after refresh.
+                    if (preferences.modeId.startsWith('agent:')) {
+                        requireMergeryMode(workspace, preferences.modeId, globalAgentOnly);
                     }
 
                     const existing = conversation
@@ -323,7 +335,7 @@ export function runMergerySession(
                                 },
                                 {
                                     routeUserTurn: Boolean(preferences.routerId),
-                                    mergeryPolicy: preferences,
+                                    mergeryPolicy: { ...preferences, globalAgentOnly },
                                     disabledTools: ['read_memory', 'update_memory'],
                                 },
                             );
