@@ -13,6 +13,7 @@ import type { OpenWorkspace, WorkspaceManager } from '../../workspaces.js';
 import type { IntegrationWorkspaceSessions } from '../workspace-sessions.js';
 import type { BackgroundJobs, MergerySessionState } from './session-state.js';
 import { requireMergeryMode } from './mode.js';
+import { MERGERY_ASSIGNMENT_PREFIX } from './title.js';
 
 export type MergeryWorkspaceSessions = IntegrationWorkspaceSessions & Pick<WorkspaceManager, 'quick'>;
 
@@ -367,7 +368,7 @@ export function runMergerySession(
                             signal.removeEventListener('abort', onAbort);
                         }
                     };
-                    let message = `Mergery assignment:\n\n${input}`;
+                    let message = MERGERY_ASSIGNMENT_PREFIX + input;
                     let userTurn = true;
 
                     for (;;) {
