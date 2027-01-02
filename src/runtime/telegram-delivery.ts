@@ -29,6 +29,26 @@ interface RetryRejection {
     diagnostic: TelegramDeliveryDiagnostic;
 }
 
+function rejectionDiagnostic(code: number, hint: unknown): TelegramDeliveryDiagnostic {
+    const diagnostic: TelegramDeliveryDiagnostic = {
+        reason: code === 429 ? 'rate-limited' : 'server-rejected',
+    };
+
+    if (hint === undefined) {
+        return diagnostic;
+    }
+
+    if (typeof hint === 'number' && Number.isSafeInteger(hint) && hint >= 0) {
+        diagnostic.retryAfterSeconds = hint;
+    } else {
+        // Do not shorten an unrecognized provider delay into a rapid retry.
+        // Retain the rejected reply for manual use.
+        diagnostic.invalidRetryAfter = true;
+    }
+
+    return diagnostic;
+}
+
 export class TelegramDeliveryError extends Error {
     public constructor(
         public readonly classification: Exclude<TelegramDeliveryFailureReason, 'permanent'> | 'cancelled',
@@ -73,22 +93,10 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
             }
 
             if (error instanceof Error && (code === 429 || code >= 500)) {
-                const hint = data.parameters?.retry_after;
-                const diagnostic: TelegramDeliveryDiagnostic = {
-                    reason: code === 429 ? 'rate-limited' : 'server-rejected',
-                };
-
-                if (hint !== undefined) {
-                    if (Number.isSafeInteger(hint) && hint >= 0) {
-                        diagnostic.retryAfterSeconds = hint;
-                    } else {
-                        // Do not shorten an unrecognized provider delay into a
-                        // rapid retry. Retain the rejected reply for manual use.
-                        diagnostic.invalidRetryAfter = true;
-                    }
-                }
-
-                this.#rejections.set(error, { explicit: typeof data.ok === 'boolean' && !data.ok, diagnostic });
+                this.#rejections.set(error, {
+                    explicit: typeof data.ok === 'boolean' && !data.ok,
+                    diagnostic: rejectionDiagnostic(code, data.parameters?.retry_after),
+                });
             }
 
             throw error;
