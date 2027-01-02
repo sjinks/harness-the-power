@@ -27,7 +27,13 @@ const tabs = Array.from({length:12}, (_,i)=>({
     path:'/fixture/plan-'+i+'.md', diff:{modified:'# Plan '+(i+1)},
 }));
 Object.defineProperty(app,'api',{value:{models:async()=>({models:[],modes:[]})}});
-window.htp = {};
+window.htp = {
+    onTerminal: () => () => {},
+    terminal: async () => {},
+    copyText: async () => {},
+};
+const openTerminal = app.openTerminal.bind(app);
+fixture.restoreTerminal = () => { app.openTerminal = openTerminal; };
 app.openBrowser = () => fixture.actions.push('browser');
 app.openTerminal = () => fixture.actions.push('terminal');
 app.pickWorkspace = async () => { fixture.actions.push('workspace'); };
@@ -261,6 +267,131 @@ async function run() {
             true,
             'last close restores conversation focus',
         );
+        // The real xterm must not take the tab-strip focus on keyboard navigation or close.
+        await evaluate(`fixture.restoreTerminal(); document.querySelector('[aria-label="New terminal"]').click();`);
+        await wait('document.activeElement.classList.contains("xterm-helper-textarea")', 'explicit open focuses xterm');
+        await evaluate(
+            `fixture.app.openTab({kind:'plan',title:'Following plan',diff:{modified:'# Following'}},{id:'following'})`,
+        );
+        await wait("fixture.app.state.activeTabId==='following'", 'following editor opens');
+        await evaluate(`(${selected}).focus()`);
+        await key('ArrowLeft', 'ArrowLeft', 37);
+        await wait(
+            "fixture.app.state.tabs.find(t=>t.id===fixture.app.state.activeTabId)?.kind==='terminal'",
+            'arrow selects terminal',
+        );
+        await delay(100);
+        assert.equal(
+            await evaluate(`document.activeElement===(${selected})`),
+            true,
+            'xterm must not steal arrow navigation focus',
+        );
+        await key('End', 'End', 35);
+        await wait("fixture.app.state.activeTabId==='following'", 'End leaves terminal');
+        await key('PageUp', 'PageUp', 33, 2);
+        await wait(
+            "fixture.app.state.tabs.find(t=>t.id===fixture.app.state.activeTabId)?.kind==='terminal'",
+            'shortcut selects terminal',
+        );
+        await delay(100);
+        assert.equal(
+            await evaluate(`document.activeElement===(${selected})`),
+            true,
+            'xterm must not steal shortcut focus',
+        );
+        await key('End', 'End', 35);
+        await wait("fixture.app.state.activeTabId==='following'", 'End selects following editor again');
+        await key('Tab', 'Tab', 9);
+        await key('Enter', 'Enter', 13, 0, '\r');
+        await wait('fixture.app.state.tabs.length===1', 'close adjacent editor');
+        await delay(100);
+        assert.equal(
+            await evaluate(`document.activeElement===(${selected})`),
+            true,
+            'close restores terminal tab focus',
+        );
+        await key('Home', 'Home', 36);
+        await wait('fixture.app.state.activeTabId===undefined', 'Home selects conversation');
+        await key('End', 'End', 35);
+        await wait(
+            "fixture.app.state.tabs.find(t=>t.id===fixture.app.state.activeTabId)?.kind==='terminal'",
+            'End selects terminal',
+        );
+        await delay(100);
+        assert.equal(await evaluate(`document.activeElement===(${selected})`), true, 'xterm must not steal End focus');
+        await key('Home', 'Home', 36);
+        await wait('fixture.app.state.activeTabId===undefined', 'Home leaves terminal');
+        await key('Backquote', 'Backquote', 192, 2, '`');
+        await wait(
+            'document.activeElement.classList.contains("xterm-helper-textarea")',
+            'explicit toggle focuses existing terminal',
+        );
+        await evaluate(`fixture.app.activateTab(); document.querySelector(".htp-root").style.width="100%";
+            const body = document.querySelector(".htp-body");
+            const left = document.createElement("aside"); left.className="htp-sidebar";
+            const right = document.createElement("aside"); right.className="htp-secondary";
+            body.prepend(left); body.append(right);
+            fixture.actions.length=0; void (fixture.app.openTerminal=()=>fixture.actions.push("terminal"));`);
+        // The application's 940px minimum window with both sidebars at 150% page zoom.
+        window.webContents.setZoomFactor(1.5);
+        await wait('document.querySelector(".htp-main").clientWidth < 150', 'zoomed center pane');
+        const boundary = await evaluate(`(() => {
+            const bar=document.querySelector(".htp-tabs").getBoundingClientRect();
+            const actions=[...document.querySelectorAll(".htp-tabs__action,.htp-tab--action")].map(button=>{
+                const r=button.getBoundingClientRect();
+                return {label:button.getAttribute("aria-label") || button.title,
+                    x:r.x+r.width/2,y:r.y+r.height/2,width:r.width,left:r.left,right:r.right,
+                    hit:button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+            });
+            return {bar:{width:bar.width,left:bar.left,right:bar.right}, actions};
+        })()`);
+
+        console.log('zoom boundary', boundary);
+        assert.ok(boundary.bar.width >= 100 && boundary.bar.width < 150, 'actual narrow center geometry');
+        assert.ok(
+            boundary.actions.every(
+                (a) => a.width >= 24 && a.left >= boundary.bar.left && a.right <= boundary.bar.right + 1 && a.hit,
+            ),
+            'all actions visible and hit-testable at 150% zoom: ' + JSON.stringify(boundary),
+        );
+        await evaluate(`(${selected}).focus()`);
+        await key('End', 'End', 35);
+        await wait(selectionVisible, 'terminal tab fits at zoom boundary');
+        assert.ok(
+            await evaluate(`(${selected}).querySelector('.htp-truncate').getBoundingClientRect().width >= 24`),
+            'terminal label stays readable at zoom boundary',
+        );
+        await key('Tab', 'Tab', 9);
+        assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), 'Close Terminal');
+        await key('Tab', 'Tab', 9);
+        assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), 'New browser');
+        await key('Tab', 'Tab', 9);
+        assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), 'New terminal');
+        await key('Tab', 'Tab', 9);
+        assert.equal(await evaluate('document.activeElement.title'), '/fixture/repo');
+        await key('Enter', 'Enter', 13, 0, '\r');
+        await wait('fixture.actions.length===1', 'workspace action reachable by keyboard at zoom boundary');
+        assert.deepEqual(await evaluate('fixture.actions.splice(0)'), ['workspace']);
+
+        for (const action of boundary.actions) {
+            await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+                type: 'mousePressed',
+                x: action.x,
+                y: action.y,
+                button: 'left',
+                clickCount: 1,
+            });
+            await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+                type: 'mouseReleased',
+                x: action.x,
+                y: action.y,
+                button: 'left',
+                clickCount: 1,
+            });
+        }
+
+        await wait('fixture.actions.length===3', 'all three zoomed actions respond to pointer');
+        assert.deepEqual(await evaluate('fixture.actions'), ['browser', 'terminal', 'workspace']);
         assert.deepEqual(externalRequests, []);
         console.log(
             'Editor tabs: readable scrolling, fixed actions, keyboard navigation, close focus and mounted panes passed.',

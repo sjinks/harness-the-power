@@ -1130,7 +1130,7 @@ export class AppController {
         return id;
     }
 
-    public closeTab(id: string): void {
+    public closeTab(id: string, options: { preserveEditorTabFocus?: boolean } = {}): void {
         this.#closedTabVersions.set(id, (this.#closedTabVersions.get(id) ?? 0) + 1);
         this.set((state) => {
             const index = state.tabs.findIndex((tab) => tab.id === id);
@@ -1143,11 +1143,15 @@ export class AppController {
             const activeTabId =
                 state.activeTabId === id ? tabs[Math.min(index, tabs.length - 1)]?.id : state.activeTabId;
 
-            return { tabs, activeTabId };
+            return {
+                tabs,
+                activeTabId,
+                ...(state.activeTabId === id && { preserveEditorTabFocus: options.preserveEditorTabFocus }),
+            };
         });
     }
 
-    public activateTab(id?: string): void {
+    public activateTab(id?: string, options: { preserveEditorTabFocus?: boolean } = {}): void {
         const { activeTabId, tabs } = this.state;
 
         if (tabs.some((tab) => tab.id === id && tab.kind === 'terminal')) {
@@ -1158,7 +1162,7 @@ export class AppController {
             this.#lastTerminalTabId = id;
         }
 
-        this.set({ activeTabId: id });
+        this.set({ activeTabId: id, preserveEditorTabFocus: options.preserveEditorTabFocus });
 
         if (id === 'customizations' && activeTabId !== id) {
             void this.#scanCustomizations();

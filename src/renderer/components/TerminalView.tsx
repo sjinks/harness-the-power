@@ -163,10 +163,10 @@ export default function TerminalView({
     }, [cwd, preferences]);
 
     useEffect(() => {
-        if (active) {
+        if (active && !state.preserveEditorTabFocus) {
             currentTerminal.current?.focus();
         }
-    }, [active]);
+    }, [active, state.preserveEditorTabFocus]);
 
     return (
         <div className="htp-terminal" aria-label="Terminal">

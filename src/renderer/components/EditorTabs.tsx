@@ -109,12 +109,12 @@ export function EditorTabs({ app, tabsId }: { readonly app: AppController; reado
             const current = tabIds.indexOf(activeTabId);
             const direction = event.key === 'PageUp' ? -1 : 1;
             const next = (current + direction + tabIds.length) % tabIds.length;
-            app.activateTab(tabIds[next]);
-
             // Keep keyboard focus in the tab strip only if the shortcut originated there.
             const list = strip.current;
+            const preserveEditorTabFocus = list?.contains(document.activeElement) ?? false;
+            app.activateTab(tabIds[next], { preserveEditorTabFocus });
 
-            if (list?.contains(document.activeElement)) {
+            if (preserveEditorTabFocus && list) {
                 tabButtons(list).at(next)?.focus();
             }
         },
@@ -128,7 +128,7 @@ export function EditorTabs({ app, tabsId }: { readonly app: AppController; reado
             focusAfterClose.current = { id: neighbor?.id };
         }
 
-        app.closeTab(id);
+        app.closeTab(id, { preserveEditorTabFocus: document.activeElement === trigger });
     }
 
     return (
@@ -176,7 +176,9 @@ export function EditorTabs({ app, tabsId }: { readonly app: AppController; reado
                     }
 
                     event.preventDefault();
-                    app.activateTab(next === 0 ? undefined : state.tabs.at(next - 1)?.id);
+                    app.activateTab(next === 0 ? undefined : state.tabs.at(next - 1)?.id, {
+                        preserveEditorTabFocus: true,
+                    });
                     buttons[next]?.focus();
                 }}
             >

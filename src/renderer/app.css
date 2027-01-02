@@ -1193,6 +1193,7 @@ button {
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+    container: editor-area / inline-size;
 }
 
 .htp-tabs {
@@ -1225,6 +1226,20 @@ button {
 .htp-tabs__actions {
     flex: 0 0 auto;
     max-width: 50%;
+}
+
+/* At narrow center widths, keep the entire tab strip and all actions accessible. */
+@container editor-area (width < 220px) {
+    .htp-tabs:has(.htp-tabs__actions) {
+        flex-direction: column;
+        height: 72px;
+    }
+
+    .htp-tabs__actions {
+        flex-basis: 34px;
+        max-width: 100%;
+        justify-content: flex-end;
+    }
 }
 
 .htp-tab {
