@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { delay, observe, startRuntime } from './helpers/runtime.mjs';
+import { withFileContext } from '../dist/shared/file-context.js';
 
 const routerId = 'router:fixture';
 const concrete = 'mock/scripted';
@@ -24,9 +25,11 @@ routes:
   - name: first
     model: ${concrete}
     when: First kind of request
+    guidance: FIRST_ROUTE_FLAG FIRST_SWITCH_FLAG FIRST_RESUME_FLAG
   - name: second
     model: ${alternate}
     when: Second kind of request
+    guidance: SECOND_ROUTE_FLAG SECOND_SWITCH_FLAG SECOND_RESUME_FLAG
 `;
 
 async function fixture(context, source = yaml(), decisionMock = false, agentChoice) {
@@ -42,7 +45,7 @@ async function fixture(context, source = yaml(), decisionMock = false, agentChoi
         mkdirSync(agents, { recursive: true });
         writeFileSync(
             join(agents, 'fixture.agent.md'),
-            '---\nname: fixture\ndescription: Review changes to queue handling\n---\nFixture specialist instructions.',
+            '---\nname: fixture\ndescription: Review changes to queue handling\nmodel: mock/alternate\n---\nFixture specialist instructions.',
         );
         writeFileSync(
             join(agents, 'manual.agent.md'),
@@ -52,6 +55,7 @@ async function fixture(context, source = yaml(), decisionMock = false, agentChoi
 
     const decisionCalls = join(data, 'decision-calls');
     const decisionReady = join(data, 'decision-ready');
+    const decisionChoice = join(data, 'decision-choice');
     const decisionRequest = join(data, 'decision-request');
     const preload = join(data, 'decision-fixture.mjs');
 
@@ -60,7 +64,7 @@ async function fixture(context, source = yaml(), decisionMock = false, agentChoi
         // dispatch/persistence code still run unchanged. A file acts as a latch across the isolated child process.
         writeFileSync(
             preload,
-            `import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+            `import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 const original = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
@@ -74,7 +78,11 @@ globalThis.fetch = async (input, init) => {
         });
     }
     const question = JSON.parse(init.body).questions[0];
-    const choice = ${JSON.stringify(agentChoice ?? 'second')};
+    const agentChoice = ${JSON.stringify(agentChoice ?? null)};
+    const choice = agentChoice && question.choices.some(({value}) => value === agentChoice)
+        ? agentChoice
+        : existsSync(${JSON.stringify(decisionChoice)}) ? readFileSync(${JSON.stringify(decisionChoice)}, 'utf8') : 'second';
+    if (choice === '__failure__') return Response.json({error: {message: 'Mock offline'}}, {status: 503});
     const probabilities = question.choices.map(({ value }) => ({ value, probability: Number(value === choice) }));
     return Response.json({ model: 'gpt-6-luna', answers: [{ name: question.name, type: 'choice', choice, probabilities }], usage: { input_tokens: 4, output_tokens: 2 } });
 };
@@ -114,6 +122,7 @@ globalThis.fetch = async (input, init) => {
         data,
         decisionCalls,
         decisionReady,
+        decisionChoice,
         decisionRequest,
         async restart() {
             await runtime.stop();
@@ -460,4 +469,311 @@ test('a busy routed session rejects model changes and retains the decision for c
     } finally {
         observed.close();
     }
+});
+
+test(
+    'automatic routing reclassifies idle user turns with bounded persisted continuity and replaces guidance',
+    { timeout: 90000 },
+    async (context) => {
+        const env = await fixture(context, multiRouteYaml.replace('version: 1', 'version: 1\nswitching: true'), true);
+        const configure = () => env.runtime.call('PUT', '/htp/settings', { classifierModelId: 'openai/gpt-6-luna' });
+        await configure();
+        const { id } = await env.runtime.call('POST', '/htp/sessions', { selection });
+        assert.ok(id, 'boolean automatic router was discovered and selectable');
+        writeFileSync(env.decisionReady, 'ready');
+
+        const count = () => readFileSync(env.decisionCalls, 'utf8').trim().split('\n').length;
+        const run = async (choice, request, modelId, expectedCount, fallbackReason) => {
+            writeFileSync(env.decisionChoice, choice);
+            const response = await turn(env.runtime, id, request);
+            const routing = await eventually(
+                () => getRouting(env.runtime, id),
+                (value) => value.turns.some((entry) => entry.messageId === response.id),
+                'persisted route badge',
+            );
+
+            assert.equal(routing.decision.modelId, modelId);
+            assert.equal(routing.decision.fallbackReason, fallbackReason);
+            assert.equal(routing.turns.find((entry) => entry.messageId === response.id)?.decision.modelId, modelId);
+            assert.equal(count(), expectedCount);
+
+            return response;
+        };
+        const first = await run(
+            'first',
+            withFileContext('Implement parser red flags. [mock:prompt-count] "FIRST_ROUTE_FLAG" "SECOND_ROUTE_FLAG"', {
+                workspacePath: '/synthetic-workspace',
+                capturedAt: '2027-01-01T00:00:00.000Z',
+                selections: ['fixture-secret-file.txt'],
+                files: [{ path: 'fixture-secret-file.txt', content: 'FILE_CONTEXT_PRIVATE_MARKER', bytes: 27 }],
+                excluded: [],
+                attachments: [
+                    { name: 'fixture-private-attachment.txt', content: 'ATTACHMENT_PRIVATE_MARKER', bytes: 25 },
+                ],
+                bytes: 52,
+            }),
+            concrete,
+            1,
+        );
+
+        assert.match(first.text, /"FIRST_ROUTE_FLAG": 1/);
+        assert.match(first.text, /"SECOND_ROUTE_FLAG": 0/);
+        assert.doesNotMatch(
+            readFileSync(env.decisionRequest, 'utf8'),
+            /PRIVATE_MARKER|fixture-secret-file|fixture-private-attachment/,
+        );
+        assert.equal((await select(env.runtime, id, selection)).status, 200);
+        assert.equal(
+            (await getRouting(env.runtime, id)).decision.modelId,
+            concrete,
+            'same router selection remains sticky',
+        );
+        const follow = await run('first', 'Keep going with its tests.', concrete, 2);
+        assert.ok(follow.id);
+        let request = readFileSync(env.decisionRequest, 'utf8');
+        assert.match(request, /Implement parser red flags/);
+        assert.match(request, /Current route/);
+        assert.match(request, /Keep going with its tests/);
+        assert.doesNotMatch(request, /PRIVATE_MARKER|fixture-secret-file|fixture-private-attachment/);
+        const second = await run(
+            'second',
+            'New unrelated task: translate greeting. [mock:prompt-count] "FIRST_SWITCH_FLAG" "SECOND_SWITCH_FLAG"',
+            alternate,
+            3,
+        );
+
+        assert.match(second.text, /"FIRST_SWITCH_FLAG": 0/);
+        assert.match(second.text, /"SECOND_SWITCH_FLAG": 1/);
+        await run('__no_match__', 'Yes.', alternate, 4, 'no-match');
+        await env.restart();
+        const resumed = await run(
+            'first',
+            'Back to parser task. [mock:prompt-count] "FIRST_RESUME_FLAG" "SECOND_RESUME_FLAG"',
+            concrete,
+            5,
+        );
+
+        assert.match(resumed.text, /"FIRST_RESUME_FLAG": 1/);
+        assert.match(resumed.text, /"SECOND_RESUME_FLAG": 0/);
+        request = readFileSync(env.decisionRequest, 'utf8');
+        assert.match(request, /Implement parser red flags/);
+        assert.match(request, /New unrelated task/);
+        await run('__failure__', 'An ambiguous follow-up', concrete, 6, 'provider-error');
+
+        await env.runtime.call('PUT', '/htp/settings', { classifierModelId: null });
+        await run('second', 'Still the parser task.', concrete, 6, 'classifier-unavailable');
+
+        // A direct model choice removes the router; no additional automatic calls.
+        assert.equal((await select(env.runtime, id, { kind: 'model', modelId: alternate })).status, 200);
+        await turn(env.runtime, id, 'Direct model request.');
+        assert.equal(count(), 6);
+        assert.equal((await getRouting(env.runtime, id)).decision, undefined);
+        const saved = await getRouting(env.runtime, id);
+        assert.equal(saved.turns.find((entry) => entry.messageId === second.id).decision.modelId, alternate);
+        await configure();
+        assert.equal((await select(env.runtime, id, selection)).status, 200);
+        assert.equal(
+            (await getRouting(env.runtime, id)).decision,
+            undefined,
+            'reselecting from concrete resets routing',
+        );
+        await run('second', 'First request with newly selected router.', alternate, 7);
+    },
+);
+
+test('automatic router does not reroute busy queued or steering messages', { timeout: 60000 }, async (context) => {
+    const env = await fixture(context, multiRouteYaml.replace('version: 1', 'version: 1\nswitching: auto'), true);
+    const { runtime } = env;
+    await runtime.call('PUT', '/htp/settings', { classifierModelId: 'openai/gpt-6-luna' });
+    writeFileSync(env.decisionReady, 'ready');
+    writeFileSync(env.decisionChoice, 'first');
+    const { id } = await runtime.call('POST', '/htp/sessions', { selection });
+    const observed = observe(runtime.client, 'quick', id);
+
+    try {
+        assert.equal((await send(runtime, id, '[mock:slow]')).status, 200);
+        await observed.waitFor((event) => event.type === 'message_update' && event.event.type === 'text-delta');
+        writeFileSync(env.decisionChoice, 'second');
+        assert.equal((await send(runtime, id, 'Queued unrelated request.', false, true)).status, 200);
+        await observed.waitFor((event) => event.type === 'follow_up_queued' && event.count === 1);
+        assert.equal((await send(runtime, id, 'Steering unrelated request.', true)).status, 200);
+        await eventually(
+            async () => {
+                const page = await sessionOf(runtime, id).listMessages(id);
+
+                return (Array.isArray(page) ? page : page.messages)
+                    .filter((message) => message.role === 'assistant')
+                    .map((message) =>
+                        message.content.parts
+                            .filter((part) => part.type === 'text')
+                            .map((part) => part.text)
+                            .join(''),
+                    );
+            },
+            (responses) =>
+                responses.some((text) => text.includes('Queued unrelated request.')) &&
+                responses.some((text) => text.includes('Steering unrelated request.')),
+            'both active messages',
+        );
+        const routing = await getRouting(runtime, id);
+        assert.equal(routing.decision.modelId, concrete);
+        assert.equal(readFileSync(env.decisionCalls, 'utf8'), 'call\n');
+        assert.ok(routing.turns.every((entry) => entry.decision.modelId === concrete));
+    } finally {
+        observed.close();
+    }
+});
+
+test(
+    'automatic model router respects actual known context overrides without unnecessary classification',
+    { timeout: 60000 },
+    async (context) => {
+        const env = await fixture(context, multiRouteYaml.replace('version: 1', 'version: 1\nswitching: true'), true);
+        const { runtime } = env;
+        await runtime.call('PUT', '/htp/settings', { classifierModelId: 'openai/gpt-6-luna' });
+        writeFileSync(env.decisionReady, 'ready');
+        writeFileSync(env.decisionChoice, 'first');
+        const { id } = await runtime.call('POST', '/htp/sessions', { selection });
+        await turn(runtime, id, 'First conversation task.');
+
+        const endpoint = '/htp/settings/model-capabilities';
+        const update = async (contextWindowTokens) => {
+            const { text: expectedText } = await runtime.call('GET', endpoint);
+            const text = JSON.stringify({
+                models: {
+                    [concrete]: { contextWindowTokens: 65536 },
+                    [alternate]: { contextWindowTokens },
+                },
+            });
+
+            assert.equal((await runtime.call('PUT', endpoint, { text, expectedText }, { raw: true })).status, 200);
+        };
+
+        await update(64);
+        writeFileSync(env.decisionChoice, 'second');
+        await turn(
+            runtime,
+            id,
+            'A new request that must not be routed to an insufficient input-window model. '.repeat(4),
+        );
+        const retained = (await getRouting(runtime, id)).decision;
+        assert.equal(retained.modelId, concrete);
+        assert.ok(
+            retained.diagnostics.some(
+                (issue) => issue.modelId === alternate && /insufficient known input context/.test(issue.message),
+            ),
+        );
+        assert.equal(readFileSync(env.decisionCalls, 'utf8'), 'call\n');
+        await update(65536);
+        await turn(runtime, id, 'New work, now a longer window is available.');
+        assert.equal((await getRouting(runtime, id)).decision.modelId, alternate);
+        assert.equal(readFileSync(env.decisionCalls, 'utf8'), 'call\ncall\n');
+    },
+);
+
+test(
+    'automatic model selection is independent of explicit and classified agent mode changes',
+    { timeout: 60000 },
+    async (context) => {
+        const env = await fixture(
+            context,
+            multiRouteYaml.replace('version: 1', 'version: 1\nswitching: true'),
+            true,
+            'agent:fixture',
+        );
+        const { runtime } = env;
+        await runtime.call('PUT', '/htp/settings', {
+            classifierModelId: 'openai/gpt-6-luna',
+            agentRouterClassifierModelId: 'openai/gpt-6-luna',
+        });
+        writeFileSync(env.decisionReady, 'ready');
+        writeFileSync(env.decisionChoice, 'first');
+        const { id } = await runtime.call('POST', '/htp/sessions', { selection, modeId: 'agent-router' });
+        const first = await turn(runtime, id, 'Review queue. [mock:prompt-count] "Fixture specialist instructions."');
+        assert.match(first.text, /"Fixture specialist instructions\.": 1/);
+        let summary = await getSummary(runtime, id);
+        assert.equal(summary.modeId, 'agent:fixture');
+        assert.equal(summary.modelId, concrete);
+        assert.deepEqual(summary.selection, selection);
+        assert.equal(readFileSync(env.decisionCalls, 'utf8'), 'call\ncall\n', 'one mode and one model classification');
+
+        await sessionOf(runtime, id).switchMode('build');
+        writeFileSync(env.decisionChoice, 'second');
+        await turn(runtime, id, 'New implementation in build mode.');
+        summary = await getSummary(runtime, id);
+        assert.equal(summary.modeId, 'build');
+        assert.equal(summary.modelId, alternate);
+        assert.deepEqual(summary.selection, selection);
+        assert.equal(
+            readFileSync(env.decisionCalls, 'utf8'),
+            'call\ncall\ncall\n',
+            'only one additional model classification',
+        );
+    },
+);
+
+test('automatic router does not reclassify subsequent scheduled invocations', { timeout: 60000 }, async (context) => {
+    const env = await fixture(context, multiRouteYaml.replace('version: 1', 'version: 1\nswitching: true'), true);
+    const { runtime } = env;
+    await runtime.call('PUT', '/htp/settings', { classifierModelId: 'openai/gpt-6-luna' });
+    writeFileSync(env.decisionReady, 'ready');
+    writeFileSync(env.decisionChoice, 'first');
+    const automation = await runtime.call('POST', '/htp/automations', {
+        name: 'Scheduled routing fixture',
+        prompt: 'Process the scheduled synthetic task.',
+        cron: '0 0 1 1 *',
+        modelId: concrete,
+    });
+
+    assert.ok(automation.id);
+    assert.ok(automation.threadId);
+    assert.equal((await select(runtime, automation.threadId, selection)).status, 200);
+
+    const run = async () => {
+        const observed = observe(runtime.client, 'quick', automation.threadId);
+
+        try {
+            assert.equal(
+                (await runtime.call('POST', `/htp/automations/${automation.id}/run`, undefined, { raw: true })).status,
+                200,
+            );
+            assert.equal((await observed.waitFor((event) => event.type === 'agent_end')).reason, 'complete');
+        } finally {
+            observed.close();
+        }
+
+        // Same-selection requests do not change routing, but only succeed after the live
+        // dispatch reservation is released; avoid racing the next synthetic scheduled fire.
+        await eventually(
+            () => select(runtime, automation.threadId, selection),
+            (result) => result.status === 200,
+            'idle session admission',
+        );
+    };
+
+    await run();
+    const first = await eventually(
+        () => getRouting(runtime, automation.threadId),
+        (routing) => routing.turns.length === 1,
+        'initial routed scheduled response',
+    );
+
+    assert.equal(first.decision.modelId, concrete);
+    assert.equal(readFileSync(env.decisionCalls, 'utf8'), 'call\n');
+
+    writeFileSync(env.decisionChoice, 'second');
+    await run();
+    const second = await eventually(
+        () => getRouting(runtime, automation.threadId),
+        (routing) => routing.turns.length === 2,
+        'second routed scheduled response',
+    );
+
+    assert.equal(second.decision.modelId, concrete);
+    assert.equal(
+        readFileSync(env.decisionCalls, 'utf8'),
+        'call\n',
+        'scheduled invocations must not reroute after first selection',
+    );
+    assert.ok(second.turns.every((entry) => entry.decision.modelId === concrete));
 });

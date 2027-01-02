@@ -70,6 +70,7 @@ import {
     resolveFixedModelRouter,
     resolveModelRouter,
 } from './model-router.js';
+import { automaticModelRouting } from '../shared/model-router.js';
 import type { OllamaGateway } from './models.js';
 import { REASONING_SETTING, reasoningSelection, validateEffort } from './reasoning.js';
 import { supportsDaybreakBlue } from '../shared/daybreak.js';
@@ -87,6 +88,7 @@ import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, trimToSn
 import { CATALOG_WAIT_MS, type CatalogModel, WorkspaceModelCatalog } from './workspace/model-catalog.js';
 import { WorkspaceContextReader } from './workspace/context-reader.js';
 import { ControllerSlot } from './workspace/controller-slot.js';
+import { routerHistory } from './workspace/router-continuity.js';
 import {
     MODEL_SELECTION,
     ROUTER_DECISION,
@@ -2121,12 +2123,67 @@ export class WorkspaceManager {
         return classifyAgentMode(classifier, content, criteria, signal);
     }
 
+    async #automaticRouterContext(
+        workspace: OpenWorkspace,
+        session: Session,
+        threadId: string,
+        router: ModelRouterDefinition,
+        current: ModelRouterDecision,
+        models: CatalogModel[],
+        content: string,
+    ) {
+        const store = await this.#options.storage.getStore('memory');
+
+        if (!store) {
+            throw new Error('Routing history is unavailable.');
+        }
+
+        const { messages } = await store.listMessages({
+            threadId,
+            resourceId: workspace.resourceId,
+            page: 0,
+            perPage: 48,
+            orderBy: { field: 'createdAt', direction: 'DESC' },
+            includeTotal: false,
+        });
+        const history = routerHistory(
+            messages.toSorted((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
+            routedTurnValues(await session.thread.getSetting({ key: ROUTER_TURNS })),
+            current,
+            threadId,
+            workspace.resourceId,
+        );
+        const candidates = new Set(
+            eligibleModelRoutes(router, models).eligible.flatMap(({ availableModelIds }) => availableModelIds),
+        );
+        const budgets = new Map(
+            await Promise.all(
+                [...candidates].map(async (id) => [id, await this.#options.memory.routingInputBudget(id)] as const),
+            ),
+        );
+        let requiredContextTokens: number | undefined;
+
+        if ([...budgets.values()].some((budget) => budget !== undefined)) {
+            const usage = await this.#options.memory.contextWindow(threadId, workspace.resourceId, current.modelId);
+            // UTF-8 bytes give a conservative bound for incoming text tokens. Existing retained
+            // memory is estimated locally; this is only an eligibility guard, not a full prompt count.
+            requiredContextTokens = usage.estimatedTokens + Buffer.byteLength(content, 'utf8');
+        }
+
+        return {
+            history,
+            models: models.map((model) => ({ ...model, routingInputBudget: budgets.get(model.id) })),
+            requiredContextTokens,
+        };
+    }
+
     async #resolveRouterForTurn(
         workspace: OpenWorkspace,
         session: Session,
         threadId: string,
         content: string,
         signal: AbortSignal,
+        allowSwitch = true,
     ): Promise<ModelRouterDecision | undefined> {
         const selection = selectionValue(await session.thread.getSetting({ key: MODEL_SELECTION }));
 
@@ -2153,19 +2210,63 @@ export class WorkspaceManager {
         const models = await this.models({ refresh: true, timeoutMs: CATALOG_WAIT_MS });
         signal.throwIfAborted();
         await this.#historyWrites.get(threadId);
-        const decision = current
-            ? resolveFixedModelRouter({ router, models, decision: current })
-            : await resolveModelRouter({
-                  router,
-                  models,
-                  message: content,
-                  classifier: () =>
-                      createRouterClassifier(
-                          this.#options.settings.get().classifierModelId,
-                          this.#options.providerApiKey,
-                      ),
-                  signal,
-              });
+        const automatic = current && allowSwitch && automaticModelRouting(router.switching);
+        let decision: ModelRouterDecision;
+
+        if (current && !automatic) {
+            decision = resolveFixedModelRouter({ router, models, decision: current });
+        } else {
+            let context:
+                | {
+                      history: ReturnType<typeof routerHistory>;
+                      models: (CatalogModel & { routingInputBudget?: number })[];
+                      requiredContextTokens?: number;
+                  }
+                | undefined;
+            let historyUnavailable = false;
+
+            const { eligible } = eligibleModelRoutes(router, models);
+
+            if (
+                current &&
+                eligible.length > 0 &&
+                (eligible.length > 1 ||
+                    eligible[0].route.name !== current.routeName ||
+                    eligible[0].availableModelIds.length > 1)
+            ) {
+                try {
+                    context = await this.#automaticRouterContext(
+                        workspace,
+                        session,
+                        threadId,
+                        router,
+                        current,
+                        models,
+                        content,
+                    );
+                } catch (error) {
+                    this.#options.log.warn('Could not read automatic model router context', { error: String(error) });
+                    historyUnavailable = true;
+                }
+            }
+
+            signal.throwIfAborted();
+            decision = await resolveModelRouter({
+                router,
+                models: context?.models ?? models,
+                current,
+                history: context?.history,
+                historyUnavailable,
+                requiredContextTokens: context?.requiredContextTokens,
+                message: content,
+                classifier: () =>
+                    createRouterClassifier(
+                        this.#options.settings.get().classifierModelId,
+                        this.#options.providerApiKey,
+                    ),
+                signal,
+            });
+        }
 
         signal.throwIfAborted();
 
@@ -2966,6 +3067,7 @@ export class WorkspaceManager {
                             threadId,
                             content,
                             abort.signal,
+                            !scheduled && !queue && !steer,
                         );
                     } else if (!handoffChoice?.modelId) {
                         decision = routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
@@ -3301,7 +3403,15 @@ export class WorkspaceManager {
                         }),
                 );
             } else {
-                const decision = await this.#resolveRouterForTurn(workspace, session, threadId, message.text, signal);
+                const decision = await this.#resolveRouterForTurn(
+                    workspace,
+                    session,
+                    threadId,
+                    message.text,
+                    signal,
+                    false,
+                );
+
                 await deliver(decision);
             }
         } catch (error) {

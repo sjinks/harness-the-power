@@ -101,6 +101,8 @@ async function run() {
             await wait(() => document.querySelector('[name="filename"]'));
             field('filename', 'daily');
             field('display-name', 'Daily router');
+            check(document.querySelector('[name="switching"]').value === 'false', 'new router default is not fixed');
+            field('switching', 'true');
             field('route-0-name', 'main');
             field('route-0-models', 'mock/scripted');
             field('route-0-when', 'Implementation');
@@ -124,6 +126,7 @@ async function run() {
             await wait(() => document.querySelector('form')?.checkVisibility());
             check(document.querySelector('[name="filename"]').value === 'daily', 'tab switch lost the new filename');
             check(document.querySelector('[name="display-name"]').value === 'Daily router', 'tab switch lost typed fields');
+            check(document.querySelector('[name="switching"]').value === 'true', 'tab switch lost automatic mode');
             check(document.querySelector('[name="route-1-models"]')?.value === 'mock/alternate\\nmock/scripted', 'tab switch lost an added route');
             check(document.querySelector('fieldset fieldset input').name === 'route-1-name', 'tab switch lost route ordering');
             button('Save router').click();
@@ -147,6 +150,7 @@ async function run() {
             routerLink.click();
             await wait(() => document.querySelector('[name="display-name"]'));
             check(!document.querySelector('[name="filename"]'), 'editing must not rename identity');
+            check(document.querySelector('[name="switching"]').value === 'true', 'automatic mode not retained when reopening');
             check(document.querySelector('[name="route-0-name"]').value === 'quick', 'route order was not retained');
             check(document.querySelector('[name="route-0-models"]').value === 'mock/alternate\\nmock/scripted', 'model preference order was not retained');
             field('display-name', 'Updated daily router');
@@ -197,6 +201,10 @@ async function run() {
         assert.equal(result.requests[2].path, '/personal/.agents/model-routers/daily.model-router.yaml');
         assert.equal(result.requests[3].name, 'next');
         assert.equal(result.requests[2].document.description, 'Unsaved edited description');
+        assert.equal(result.requests[2].expected.switching, true);
+        assert.equal(result.requests[2].document.switching, true);
+        assert.equal(result.requests[0].document.switching, true);
+        assert.equal(result.requests[3].document.switching, false);
         assert.equal(result.requests[2].document.routes[0].guidance, 'Keep this route edit');
         assert.equal(result.requests[0].name, 'daily');
         assert.deepEqual(

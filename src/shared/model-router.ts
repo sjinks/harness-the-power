@@ -12,13 +12,20 @@ export interface ModelRouterRoute {
     guidance?: string;
 }
 
+/** Legacy spellings remain valid; mid-turn is reserved and behaves like fixed. */
+export type ModelRouterSwitching = boolean | 'fixed' | 'first-turn' | 'auto' | 'mid-turn';
+
+export function automaticModelRouting(switching: ModelRouterSwitching): boolean {
+    return switching === true || switching === 'auto';
+}
+
 export interface ModelRouterDefinition {
     id: string;
     displayName: string;
     description?: string;
     path: string;
     relativePath: string;
-    switching: 'fixed';
+    switching: ModelRouterSwitching;
     /** Policy for the classifier, not the executing agent. */
     guidance?: string;
     routes: ModelRouterRoute[];
@@ -33,7 +40,15 @@ export interface ModelRouterDiagnostic {
 }
 
 export type ModelRouterFallbackReason =
-    'no-match' | 'refusal' | 'timeout' | 'invalid-response' | 'provider-error' | 'model-unavailable';
+    | 'no-match'
+    | 'refusal'
+    | 'timeout'
+    | 'invalid-response'
+    | 'provider-error'
+    | 'model-unavailable'
+    | 'classifier-unavailable'
+    | 'history-unavailable'
+    | 'context-limit';
 
 export interface RouterClassifierUsage {
     inputTokens?: number;

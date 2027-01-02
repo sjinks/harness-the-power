@@ -3,6 +3,9 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { automaticModelRouting } from '../dist/shared/model-router.js';
+import { routerHistory, routerPromptText } from '../dist/runtime/workspace/router-continuity.js';
+import { FILE_CONTEXT_NOTICE } from '../dist/runtime/prompts/guidance.js';
 import { discoverModelRouters } from '../dist/runtime/customizations/model-routers.js';
 import {
     createRouterClassifier,
@@ -41,7 +44,7 @@ async function fixture(context) {
     return { home, copilotHome, agentsDir, copilotDir };
 }
 
-test('discovery reads actual YAML, derives ID from filename, normalizes models and defaults to fixed switching', async (context) => {
+test('discovery reads actual YAML, derives ID from filename, normalizes models and defaults to disabled switching', async (context) => {
     const sources = await fixture(context);
     const path = join(sources.agentsDir, 'daily.model-router.yaml');
     await writeFile(path, validYaml);
@@ -57,7 +60,7 @@ test('discovery reads actual YAML, derives ID from filename, normalizes models a
         guidance: 'Prefer the route suited to the actual task.',
         path,
         relativePath: '~/.agents/model-routers/daily.model-router.yaml',
-        switching: 'fixed',
+        switching: false,
         routes: [
             {
                 name: 'implementation',
@@ -593,4 +596,206 @@ test('native Mastra classifier uses OpenAI Decisions with saved credentials, val
     assert.equal((await resolve()).fallbackReason, 'invalid-response');
     answer = { type: 'refusal', name: 'route' };
     assert.equal((await resolve()).fallbackReason, 'refusal');
+});
+
+test('switching accepts YAML booleans, aliases and reserved mid-turn without changing fixed semantics', async (context) => {
+    const sources = await fixture(context);
+
+    for (const [value, enabled] of [
+        [false, false],
+        [true, true],
+        ['fixed', false],
+        ['first-turn', false],
+        ['auto', true],
+        ['mid-turn', false],
+    ]) {
+        const name = String(value);
+        await writeFile(
+            join(sources.agentsDir, `${name}.model-router.yaml`),
+            validYaml.replace('version: 1', `version: 1\nswitching: ${value}`),
+        );
+        const found = discoverModelRouters(sources).routers.find(({ id }) => id === `router:${name}`);
+        assert.equal(found?.switching, value);
+        assert.equal(automaticModelRouting(found.switching), enabled);
+    }
+});
+
+test('automatic resolution keeps current eligible model on ambiguity and restores the earlier route on clear follow-up', async () => {
+    const current = { routerId: router.id, routeName: 'quick', modelId: 'openai/gpt-4o' };
+    const history = [
+        { request: 'Refactor the parser', route: 'implementation' },
+        { request: 'Translate hello', route: 'quick' },
+    ];
+    const choose = (choice) =>
+        resolveModelRouter({
+            router,
+            models: allModels,
+            current,
+            history,
+            message: 'Back to the parser; fix its tests.',
+            classifier: classifier(async ({ message, instructions, criteria }) => {
+                assert.match(message, /Current route: "quick"/);
+                assert.match(message, /Refactor the parser/);
+                assert.match(message, /Back to the parser/);
+                assert.match(instructions, /follow-up.*earlier task/);
+                assert.match(criteria.__no_match__, /retain the current route/);
+                assert.doesNotMatch(message, /Verify edits|Run tests/);
+
+                return { answer: { type: 'choice', choice } };
+            }),
+        });
+    const fallback = await choose('__no_match__');
+    assert.equal(fallback.modelId, 'openai/gpt-4o');
+    assert.equal(fallback.fallbackReason, 'no-match');
+    const earlier = await choose('implementation');
+    assert.equal(earlier.modelId, 'openai/gpt-5.2');
+    assert.equal(earlier.effort, 'high');
+    assert.equal(earlier.guidance, 'Run tests.');
+});
+
+test('later disabled, failed, malformed and unavailable classification retains current route or fails explicitly', async () => {
+    const current = { routerId: router.id, routeName: 'quick', modelId: 'openai/gpt-4o' };
+    const common = { router, models: allModels, current, message: 'Unclear reply' };
+    const disabled = await resolveModelRouter(common);
+    assert.equal(disabled.modelId, current.modelId);
+    assert.equal(disabled.fallbackReason, 'classifier-unavailable');
+    const historyMissing = await resolveModelRouter({
+        ...common,
+        historyUnavailable: true,
+        classifier: () => assert.fail('Must not classify with unavailable history'),
+    });
+
+    assert.equal(historyMissing.fallbackReason, 'history-unavailable');
+
+    for (const [result, reason] of [
+        [
+            async () => {
+                throw Error('Offline');
+            },
+            'provider-error',
+        ],
+        [async () => ({ answer: { type: 'choice', choice: 'not-a-route' } }), 'invalid-response'],
+        [async () => ({ answer: { type: 'refusal' } }), 'refusal'],
+    ]) {
+        const retained = await resolveModelRouter({ ...common, classifier: classifier(result) });
+        assert.equal(retained.modelId, current.modelId);
+        assert.equal(retained.fallbackReason, reason);
+    }
+
+    const noCurrent = { ...common, models: allModels.slice(0, 2) };
+    await assert.rejects(
+        resolveModelRouter({
+            ...noCurrent,
+            classifier: classifier(async () => ({
+                answer: { type: 'choice', choice: '__no_match__' },
+            })),
+        }),
+        /No eligible model remains for current route/,
+    );
+    const switched = await resolveModelRouter({
+        ...noCurrent,
+        classifier: classifier(async () => ({
+            answer: { type: 'choice', choice: 'implementation' },
+        })),
+    });
+
+    assert.equal(switched.routeName, 'implementation');
+});
+
+test('automatic new route uses a known fitting longer-window candidate and never falls into a known too-small route', async () => {
+    const current = { routerId: router.id, routeName: 'quick', modelId: 'openai/gpt-4o' };
+    const models = allModels.map((model, index) => ({ ...model, routingInputBudget: [2000, 32000, 32000][index] }));
+    const switched = await resolveModelRouter({
+        router,
+        models,
+        current,
+        requiredContextTokens: 8000,
+        message: 'New implementation task',
+        classifier: classifier(async () => ({ answer: { type: 'choice', choice: 'implementation' } })),
+    });
+
+    assert.equal(switched.modelId, 'openai/gpt-5.1');
+    const retained = await resolveModelRouter({
+        router,
+        models: models.map((model) => ({ ...model, routingInputBudget: 100 })),
+        current,
+        requiredContextTokens: 8000,
+        message: 'New task',
+        classifier: () => assert.fail('No context-eligible replacement'),
+    });
+
+    assert.equal(retained.modelId, current.modelId);
+    assert.equal(retained.fallbackReason, 'context-limit');
+});
+
+test('automatic history contains only bounded same-thread routed user text without embedded files or tools', async () => {
+    const current = { routerId: router.id, routeName: 'quick', modelId: 'openai/gpt-4o' };
+    const message = (id, role, text, threadId = 'chat', resourceId = 'workspace') => ({
+        id,
+        role,
+        threadId,
+        resourceId,
+        content: { parts: [{ type: 'text', text }] },
+    });
+    const files = '\n\n## Selected file context\n\n' + FILE_CONTEXT_NOTICE + '\n\nSECRET FILE DATA';
+    const messages = [
+        message('old', 'user', 'other scope', 'other'),
+        message('old2', 'assistant', 'other response', 'other'),
+        message('user', 'user', 'fix parser' + files),
+        message('tool', 'tool', 'secret tool output'),
+        message('assistant', 'assistant', 'assistant secret'),
+        message('reminder', 'user', '<system-reminder>secret system data'),
+        message('other', 'user', 'different resource', 'chat', 'other'),
+        message('next', 'user', 'x'.repeat(2000)),
+        message('response', 'assistant', 'assistant message'),
+    ];
+    const turns = ['old2', 'assistant', 'response'].map((messageId) => ({ messageId, decision: current }));
+    const history = routerHistory(messages, turns, current, 'chat', 'workspace');
+    assert.deepEqual(history, [
+        { request: 'fix parser', route: 'quick' },
+        { request: 'x'.repeat(800), route: 'quick' },
+    ]);
+    assert.equal(routerPromptText('user' + files), 'user');
+    const result = await resolveModelRouter({
+        router,
+        models: allModels,
+        current,
+        history,
+        message: 'current request' + files,
+        classifier: classifier(async ({ message }) => {
+            assert.ok(message.length <= 16000);
+            assert.match(message, /current request$/);
+            assert.doesNotMatch(message, /SECRET|secret|different resource|other scope/);
+
+            return { answer: { type: 'choice', choice: 'quick' } };
+        }),
+    });
+
+    assert.equal(result.routeName, 'quick');
+});
+
+test('automatic classification retains a named route with an eligible alternative and reports the reason', async () => {
+    const current = { routerId: router.id, routeName: 'implementation', modelId: 'openai/gpt-5.2' };
+    const classify = classifier(async () => ({ answer: { type: 'choice', choice: 'implementation' } }));
+    const unavailable = await resolveModelRouter({
+        router,
+        current,
+        models: allModels.slice(1),
+        message: 'Continue implementation',
+        classifier: classify,
+    });
+
+    assert.equal(unavailable.modelId, 'openai/gpt-5.1');
+    assert.equal(unavailable.fallbackReason, 'model-unavailable');
+    const longer = await resolveModelRouter({
+        router,
+        current,
+        models: allModels.map((model, index) => ({ ...model, routingInputBudget: [1000, 32000, 32000][index] })),
+        requiredContextTokens: 8000,
+        message: 'Continue implementation',
+        classifier: classify,
+    });
+
+    assert.equal(longer.modelId, 'openai/gpt-5.1');
+    assert.equal(longer.fallbackReason, 'context-limit');
 });

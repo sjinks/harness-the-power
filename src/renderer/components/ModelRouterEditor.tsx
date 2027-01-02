@@ -43,11 +43,17 @@ export function routerDocumentFromForm(data: FormData, routeIds: number[]): unkn
         }
     }
 
+    let switching: string | boolean = text('switching');
+
+    if (switching === 'true' || switching === 'false') {
+        switching = switching === 'true';
+    }
+
     return {
         version: 1,
         'display-name': text('display-name'),
         description: optional('description'),
-        switching: 'fixed',
+        switching,
         guidance: optional('guidance'),
         routes: routeIds.map((id) => ({
             name: text(`route-${id}-name`),
@@ -155,9 +161,9 @@ export function ModelRouterEditor({
         >
             <h3>{router ? `Edit ${router.displayName}` : 'New model router'}</h3>
             <p className="htp-text-muted">
-                Fixed sessions retain their selected definition. Changes affect new router selections only. The first
-                eligible route is the fallback; models are tried in the listed order. Saving rewrites YAML formatting
-                and comments. Use the file link for raw editing.
+                Sessions retain their selected definition. Changes affect new router selections only. The first eligible
+                route is the initial fallback; models are tried in the listed order. Saving rewrites YAML formatting and
+                comments. Use the file link for raw editing.
             </p>
             <fieldset disabled={saving} className="htp-router-editor__fields htp-stack">
                 {!router && (
@@ -178,7 +184,25 @@ export function ModelRouterEditor({
                 <Field label="Display name" name="display-name" value={initial?.['display-name']} required />
                 <Field label="Description" name="description" value={initial?.description} multiline />
                 <Field label="Classifier guidance" name="guidance" value={initial?.guidance} multiline />
-                <p>Switching: fixed</p>
+                <label className="htp-stack">
+                    <span>Switching</span>
+                    <select
+                        className="cyber-select"
+                        name="switching"
+                        defaultValue={String(initial?.switching ?? false)}
+                    >
+                        <option value="false">Fixed after first request (false)</option>
+                        <option value="true">Automatic between user turns (true)</option>
+                        <option value="fixed">Fixed (legacy)</option>
+                        <option value="first-turn">First turn (legacy)</option>
+                        <option value="auto">Automatic (legacy)</option>
+                        <option value="mid-turn">Mid-turn (reserved; fixed)</option>
+                    </select>
+                </label>
+                <p className="htp-text-muted">
+                    Automatic routing sends bounded excerpts of previous user requests and route labels to the
+                    classifier. It never changes the route during a running turn.
+                </p>
                 {routeIds.map((id, index) => {
                     const route = initial?.routes[id];
                     const modelIds = route?.model;

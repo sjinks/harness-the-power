@@ -95,7 +95,7 @@ By default, titles use the conversation model. The first-message snippet stays v
 Renaming a chat preserves your title.
 
 Chat also supports user-defined **Model Routers**: YAML profiles that select a concrete model and optional reasoning
-effort for a session. See [Model routers](docs/model-routers.md) for configuration, classifier setup and fixed-route behavior.
+effort for a session. See [Model routers](docs/model-routers.md) for configuration, classifier setup and fixed or automatic routing.
 
 **Agent Router** is a mode that chooses an agent for the next message using the built-in mode and custom agent
 descriptions. Set its decision model under **Settings → Models → Agent router classification**. The classifier

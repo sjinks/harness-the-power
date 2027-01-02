@@ -304,3 +304,22 @@ test('management API creates and updates discoverable routers while reporting ca
     assert.equal(conflict.status, 409);
     assert.match(conflict.body.error, /changed since it was opened/);
 });
+
+test('automatic and legacy switching values round-trip through management save and discovery', async (t) => {
+    const paths = await fixture(t);
+
+    for (const switching of [true, false, 'fixed', 'first-turn', 'auto', 'mid-turn']) {
+        const updated = { ...document, switching };
+        const name = 'switch-' + String(switching);
+        const file = saveModelRouter(paths, { name, document: updated });
+        assert.equal(load(await readFile(file, 'utf8')).switching, switching);
+        const found = discoverModelRouters(paths).routers.find(({ id }) => id === 'router:' + name);
+        assert.equal(found.switching, switching);
+        saveModelRouter(paths, {
+            path: file,
+            expected: updated,
+            document: { ...updated, description: 'Editing only' },
+        });
+        assert.equal(load(await readFile(file, 'utf8')).switching, switching);
+    }
+});
