@@ -996,7 +996,17 @@ test(
         assert.notEqual(await command('id -u'), '0');
         assert.equal(await command('printenv TMPDIR'), '/tmp');
         assert.equal(await command('/tmp/htp-image-fixture'), 'image-marker');
-        assert.match(await tools.view.execute({ path: '/tmp/htp-image-fixture' }, context), /image-marker/u);
+
+        try {
+            assert.match(await tools.view.execute({ path: '/tmp/htp-image-fixture' }, context), /image-marker/u);
+        } catch (error) {
+            if (error instanceof Error) {
+                error.message = `non-root image-copy-up native view: ${error.message}`;
+            }
+
+            throw error;
+        }
+
         // Literal path, not TMPDIR: reproduces the reported agent workflow.
         assert.equal(
             await command("cat > /tmp/replace_block2.py <<'EOF'\ncommand fixture\nEOF\ncat /tmp/replace_block2.py"),

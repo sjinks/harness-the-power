@@ -38,12 +38,37 @@ export interface ScratchRequest {
 
 export type ScratchErrorCode =
     'permission' | 'missing' | 'not-directory' | 'is-directory' | 'exists' | 'stale' | 'limit' | 'unsupported' | 'io';
-export type ScratchResponse = { ok: true; data: unknown } | { ok: false; code: ScratchErrorCode; actualMtime?: number };
+export const mountProblems = [
+    'unsupported-platform',
+    'procfs-identity',
+    'root-descriptor-identity',
+    'descriptor-mount-id-missing',
+    'root-mount-missing',
+    'root-mount-stacked',
+    'root-mount-id-mismatch',
+    'nested-mount',
+    'root-filesystem-mount',
+    'mount-record-invalid',
+    'mount-propagation',
+    'mount-read-only',
+    'tmpfs-identity',
+    'tmpfs-options',
+] as const;
+type MountProblem = (typeof mountProblems)[number];
+export type ScratchResponse =
+    | { ok: true; data: unknown }
+    | {
+          ok: false;
+          code: ScratchErrorCode;
+          actualMtime?: number;
+          reason?: MountProblem;
+      };
 
 class ScratchError extends Error {
     public constructor(
         public readonly code: ScratchErrorCode,
         public readonly actualMtime?: number,
+        public readonly reason?: MountProblem,
     ) {
         super(code);
     }
@@ -175,44 +200,72 @@ async function readMountId(handle: fs.FileHandle): Promise<string | undefined> {
 }
 
 /** Match the opened root descriptor to the exact mount, not merely st_dev
- * (a bind mount can share a device with another mount). Reject every nested
- * or stacked mount, including mounts on the same device. */
-export function verifiedScratchMount(mountInfo: string, fdInfo: string, rootPath: ScratchRoot): boolean {
+ * (a bind mount can share a device with another mount). Return only a fixed
+ * diagnostic code; never expose raw mount paths or host mount metadata. */
+export function scratchMountProblem(
+    mountInfo: string,
+    fdInfo: string,
+    rootPath: ScratchRoot,
+): MountProblem | undefined {
     const mountId = descriptorMountId(fdInfo);
     const mounts = mountInfo
         .trim()
         .split('\n')
         .map((line) => line.split(' '));
     const matching = mounts.filter((fields) => fields[4] === rootPath);
+
+    if (!mountId) {
+        return 'descriptor-mount-id-missing';
+    }
+
+    if (!matching.length) {
+        return 'root-mount-missing';
+    }
+
+    if (matching.length !== 1) {
+        return 'root-mount-stacked';
+    }
+
     const mount = matching[0];
 
-    if (
-        !mountId ||
-        matching.length !== 1 ||
-        mount[0] !== mountId ||
-        mounts.some((fields) => fields[4]?.startsWith(`${rootPath}/`)) ||
-        mounts.some((fields) => fields[4] === '/' && fields[0] === mountId)
-    ) {
-        return false;
+    if (mount[0] !== mountId) {
+        return 'root-mount-id-mismatch';
+    }
+
+    if (mounts.some((fields) => fields[4]?.startsWith(`${rootPath}/`))) {
+        return 'nested-mount';
+    }
+
+    if (mounts.some((fields) => fields[4] === '/' && fields[0] === mountId)) {
+        return 'root-filesystem-mount';
     }
 
     const options = mount[5]?.split(',') ?? [];
     const separator = mount.indexOf('-');
     const optional = mount.slice(6, separator);
 
-    if (separator < 6 || optional.some((field) => /^(shared|master|propagate_from):/u.test(field))) {
-        return false;
+    if (separator < 6) {
+        return 'mount-record-invalid';
+    }
+
+    if (optional.some((field) => /^(shared|master|propagate_from):/u.test(field))) {
+        return 'mount-propagation';
     }
 
     if (rootPath === TMP_ROOT) {
         // The host additionally verifies Docker's exact anonymous local volume.
-        // Docker volume mounts are rprivate and must not cross into another mount.
-        return options.includes('rw');
+        return options.includes('rw') ? undefined : 'mount-read-only';
     }
 
-    return (
-        mount[separator + 1] === 'tmpfs' && ['nodev', 'nosuid', 'noexec'].every((option) => options.includes(option))
-    );
+    if (mount[separator + 1] !== 'tmpfs') {
+        return 'tmpfs-identity';
+    }
+
+    return ['nodev', 'nosuid', 'noexec'].every((option) => options.includes(option)) ? undefined : 'tmpfs-options';
+}
+
+export function verifiedScratchMount(mountInfo: string, fdInfo: string, rootPath: ScratchRoot): boolean {
+    return scratchMountProblem(mountInfo, fdInfo, rootPath) === undefined;
 }
 
 async function verifyRoot(root: fs.FileHandle, rootPath: ScratchRoot): Promise<string> {
@@ -220,7 +273,7 @@ async function verifyRoot(root: fs.FileHandle, rootPath: ScratchRoot): Promise<s
 
     for (const path of ['/proc/self/fd', '/proc/self/mountinfo', fdInfoPath]) {
         if ((await fs.statfs(path)).type !== PROCFS_MAGIC) {
-            throw new ScratchError('unsupported');
+            throw new ScratchError('unsupported', undefined, 'procfs-identity');
         }
     }
 
@@ -230,14 +283,22 @@ async function verifyRoot(root: fs.FileHandle, rootPath: ScratchRoot): Promise<s
     const fdInfo = await fs.readFile(fdInfoPath, 'utf8');
     const mountId = descriptorMountId(fdInfo);
 
-    if (
-        !mountId ||
-        stats.dev !== anchored.dev ||
-        stats.ino !== anchored.ino ||
-        !verifiedScratchMount(mountInfo, fdInfo, rootPath) ||
-        (rootPath === SCRATCH_ROOT && (await fs.statfs(at(root))).type !== TMPFS_MAGIC)
-    ) {
-        throw new ScratchError('unsupported');
+    if (!mountId) {
+        throw new ScratchError('unsupported', undefined, 'descriptor-mount-id-missing');
+    }
+
+    if (stats.dev !== anchored.dev || stats.ino !== anchored.ino) {
+        throw new ScratchError('unsupported', undefined, 'root-descriptor-identity');
+    }
+
+    const problem = scratchMountProblem(mountInfo, fdInfo, rootPath);
+
+    if (problem) {
+        throw new ScratchError('unsupported', undefined, problem);
+    }
+
+    if (rootPath === SCRATCH_ROOT && (await fs.statfs(at(root))).type !== TMPFS_MAGIC) {
+        throw new ScratchError('unsupported', undefined, 'tmpfs-identity');
     }
 
     return mountId;
@@ -736,7 +797,7 @@ export async function runScratchRequest(
 
     try {
         if (process.platform !== 'linux' || Number(process.versions.node.split('.')[0]) < 22) {
-            throw new ScratchError('unsupported');
+            throw new ScratchError('unsupported', undefined, 'unsupported-platform');
         }
 
         const request = parseRequest(input);
@@ -764,7 +825,12 @@ export async function runScratchRequest(
         return { ok: true, data: result };
     } catch (error) {
         if (error instanceof ScratchError) {
-            return { ok: false, code: error.code, actualMtime: error.actualMtime };
+            return {
+                ok: false,
+                code: error.code,
+                actualMtime: error.actualMtime,
+                ...(error.reason ? { reason: error.reason } : {}),
+            };
         }
 
         const code = errno(error);

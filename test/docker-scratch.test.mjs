@@ -23,6 +23,7 @@ import {
     MAX_FILE_BYTES,
     SCRATCH_ROOT,
     runScratchRequest,
+    scratchMountProblem,
     verifiedScratchMount,
 } from '../dist/runtime/docker-scratch/helper.js';
 import { workspaceToolsConfig } from '../dist/runtime/tools.js';
@@ -756,3 +757,93 @@ test(
         }
     },
 );
+
+/* eslint-disable sonarjs/publicly-writable-directories -- Literal /tmp paths are synthetic Docker metadata and mocked container requests. */
+test(
+    'stalled Docker volume inspect is cancelled and releases the shared queue for legacy scratch',
+    { skip: process.platform !== 'linux' },
+    async (t) => {
+        const { scratch } = await fixture(t);
+        const { sandbox, calls } = fakeSandbox(scratch);
+        await writeFile(join(scratch, 'marker'), 'legacy marker');
+        let startInspection;
+        const started = new Promise((resolve) => {
+            startInspection = resolve;
+        });
+        let finishInspection;
+        let abortSignal;
+        sandbox.container = {
+            inspect: (options) => {
+                abortSignal = options.abortSignal;
+                startInspection();
+
+                // Intentionally ignore cancellation: the queue must still make progress.
+                return new Promise((resolve) => {
+                    finishInspection = resolve;
+                });
+            },
+        };
+        const filesystem = new DockerScratchFilesystem(sandbox, true, () => true, true);
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const stalled = filesystem.readFile('/tmp/marker', { encoding: 'utf8' });
+        const denied = assert.rejects(stalled, /volume inspection timed out/u);
+        await started;
+        const queued = filesystem.readFile(`${SCRATCH_ROOT}/marker`, { encoding: 'utf8' });
+        assert.equal(calls.length, 0);
+        t.mock.timers.tick(5_000);
+        await denied;
+        assert.equal(abortSignal.aborted, true);
+        assert.equal(await queued, 'legacy marker');
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].request.root, SCRATCH_ROOT);
+        // A late valid result cannot launch a private /tmp helper after timeout.
+        finishInspection(privateTmpInspect());
+        await setImmediate();
+        assert.equal(calls.length, 1);
+    },
+);
+
+test('mount verification returns specific fixed diagnostic codes without exposing mount paths', () => {
+    const root = '10 1 0:20 / / rw - overlay overlay rw';
+    const tmp = '20 10 0:20 /secret-fixture-host-path /tmp rw - ext4 /dev/sda rw';
+    const fdInfo = 'pos:\t0\nflags:\t0100000\nmnt_id:\t20\n';
+    const valid = `${root}\n${tmp}\n`;
+    assert.equal(scratchMountProblem(valid, fdInfo, '/tmp'), undefined);
+    assert.equal(scratchMountProblem(valid, '', '/tmp'), 'descriptor-mount-id-missing');
+    assert.equal(scratchMountProblem(root, fdInfo, '/tmp'), 'root-mount-missing');
+    assert.equal(scratchMountProblem(valid, fdInfo.replace('20', '10'), '/tmp'), 'root-mount-id-mismatch');
+    assert.equal(
+        scratchMountProblem(
+            `${valid}21 20 0:20 /secret-fixture-host-path /tmp/nested rw - ext4 /dev/sda rw\n`,
+            fdInfo,
+            '/tmp',
+        ),
+        'nested-mount',
+    );
+    assert.equal(
+        scratchMountProblem(
+            `${valid}21 20 0:20 /secret-fixture-host-path /tmp rw - ext4 /dev/sda rw\n`,
+            fdInfo,
+            '/tmp',
+        ),
+        'root-mount-stacked',
+    );
+    assert.equal(
+        scratchMountProblem(valid.replace('rw - ext4', 'rw master:42 - ext4'), fdInfo, '/tmp'),
+        'mount-propagation',
+    );
+    assert.equal(scratchMountProblem(valid.replace('rw - ext4', 'ro - ext4'), fdInfo, '/tmp'), 'mount-read-only');
+});
+
+/* eslint-enable sonarjs/publicly-writable-directories */
+
+
+test('native helper mount rejection exposes only validated fixed diagnostic reasons', { skip: process.platform !== 'linux' }, async (t) => {
+    const { scratch } = await fixture(t);
+    const { sandbox } = fakeSandbox(scratch, () => ({ ok: false, code: 'unsupported', reason: 'mount-propagation' }));
+    const filesystem = new DockerScratchFilesystem(sandbox, true, () => true);
+    await assert.rejects(filesystem.stat(SCRATCH_ROOT), /verified private scratch mount \(mount-propagation\)/u);
+    const invalid = fakeSandbox(scratch, () => ({ ok: false, code: 'unsupported', reason: '/secret-fixture-path' }));
+    const denied = new DockerScratchFilesystem(invalid.sandbox, true, () => true);
+    await assert.rejects(denied.stat(SCRATCH_ROOT), /invalid response/u);
+});

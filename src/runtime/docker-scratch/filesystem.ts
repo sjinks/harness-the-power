@@ -25,12 +25,14 @@ import {
     type ScratchRequest,
     type ScratchRoot,
     TMP_ROOT,
+    mountProblems,
 } from './helper.js';
 
 const helperSource = readFileSync(new URL('./helper.js', import.meta.url), 'utf8');
 const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 const helperCommand = `node --input-type=module -e ${quote(helperSource)} -- --htp-scratch-helper`;
 const TIMEOUT_MS = 15_000;
+const INSPECT_TIMEOUT_MS = 5_000;
 
 // All native RPCs for one sandbox share the same queue, even if another
 // adapter is constructed. Shell commands are independent of this queue.
@@ -46,7 +48,7 @@ export function isDockerScratchPath(path: string): boolean {
 }
 
 interface ContainerInspector {
-    inspect(): Promise<unknown>;
+    inspect(options: { abortSignal: AbortSignal }): Promise<unknown>;
 }
 
 function isContainerInspector(container: unknown): container is ContainerInspector {
@@ -58,15 +60,35 @@ function isContainerInspector(container: unknown): container is ContainerInspect
     );
 }
 
+const inspectionTimedOut = Symbol('Docker scratch inspection timed out');
+
 async function inspectContainer(sandbox: DockerSandbox): Promise<unknown> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
     try {
         // The SDK exposes container publicly, but its dockerode type is not
         // available in the consumer's dependency graph. Validate the method.
         const container: unknown = sandbox.container;
 
-        return isContainerInspector(container) ? await container.inspect() : undefined;
+        if (!isContainerInspector(container)) {
+            return undefined;
+        }
+
+        const deadline = new Promise<symbol>((resolve) => {
+            timer = setTimeout(() => {
+                // Resolve the queue deadline even if a client ignores cancellation.
+                resolve(inspectionTimedOut);
+                controller.abort();
+            }, INSPECT_TIMEOUT_MS);
+        });
+
+        // dockerode 4.0.12 Container.inspect forwards abortSignal to modem.dial.
+        return await Promise.race([container.inspect({ abortSignal: controller.signal }), deadline]);
     } catch {
         return undefined;
+    } finally {
+        clearTimeout(timer);
     }
 }
 
@@ -181,6 +203,7 @@ const responseSchema = z.discriminatedUnion('ok', [
             'io',
         ]),
         actualMtime: z.number().int().optional(),
+        reason: z.enum(mountProblems).optional(),
     }),
 ]);
 const metadataSchema = z.object({
@@ -307,6 +330,10 @@ export class DockerScratchFilesystem {
         if (root === TMP_ROOT) {
             const inspect = await inspectContainer(this.sandbox);
 
+            if (inspect === inspectionTimedOut) {
+                throw new PermissionError(path, 'access (Docker /tmp volume inspection timed out)');
+            }
+
             if (!hasPrivateTmpVolume(inspect)) {
                 throw new PermissionError(path, 'access (could not verify the private Docker /tmp volume)');
             }
@@ -414,7 +441,10 @@ export class DockerScratchFilesystem {
             case 'limit':
                 throw new Error('Docker scratch operation exceeded the file, path or directory traversal limit.');
             case 'unsupported':
-                throw new Error('Docker scratch requires Linux, Node 22+, and a verified private scratch mount.');
+                throw new Error(
+                    'Docker scratch requires Linux, Node 22+, and a verified private scratch mount' +
+                        (response.reason ? ` (${response.reason}).` : '.'),
+                );
             case 'io':
                 throw new Error(
                     'Docker scratch operation failed inside the sandbox; a failed mutation may be incomplete.',
