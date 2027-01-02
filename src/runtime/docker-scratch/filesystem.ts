@@ -18,26 +18,151 @@ import {
     type WriteOptions,
 } from '@mastra/core/workspace';
 import { z } from 'zod';
-import { MAX_FILE_BYTES, MAX_WIRE_BYTES, SCRATCH_ROOT, type ScratchRequest } from './helper.js';
+import {
+    MAX_FILE_BYTES,
+    MAX_WIRE_BYTES,
+    SCRATCH_ROOT,
+    type ScratchRequest,
+    type ScratchRoot,
+    TMP_ROOT,
+    mountProblems,
+} from './helper.js';
 
 const helperSource = readFileSync(new URL('./helper.js', import.meta.url), 'utf8');
 const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 const helperCommand = `node --input-type=module -e ${quote(helperSource)} -- --htp-scratch-helper`;
 const TIMEOUT_MS = 15_000;
+const INSPECT_TIMEOUT_MS = 5_000;
 
 // All native RPCs for one sandbox share the same queue, even if another
 // adapter is constructed. Shell commands are independent of this queue.
 const pending = new WeakMap<DockerSandbox, Promise<void>>();
 const uncertain = new WeakSet<DockerSandbox>();
 
+function scratchRoot(path: string): ScratchRoot | undefined {
+    return ([SCRATCH_ROOT, TMP_ROOT] as const).find((root) => path === root || path.startsWith(`${root}/`));
+}
+
 export function isDockerScratchPath(path: string): boolean {
-    if (!path.startsWith('/')) {
+    return path.startsWith('/') && !!(scratchRoot(path) ?? scratchRoot(posix.normalize(path)));
+}
+
+interface ContainerInspector {
+    inspect(options: { abortSignal: AbortSignal }): Promise<unknown>;
+}
+
+function isContainerInspector(container: unknown): container is ContainerInspector {
+    return (
+        !!container &&
+        typeof container === 'object' &&
+        'inspect' in container &&
+        typeof container.inspect === 'function'
+    );
+}
+
+const inspectionTimedOut = Symbol('Docker scratch inspection timed out');
+
+async function inspectContainer(sandbox: DockerSandbox): Promise<unknown> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+        // The SDK exposes container publicly, but its dockerode type is not
+        // available in the consumer's dependency graph. Validate the method.
+        const container: unknown = sandbox.container;
+
+        if (!isContainerInspector(container)) {
+            return undefined;
+        }
+
+        const deadline = new Promise<symbol>((resolve) => {
+            timer = setTimeout(() => {
+                // Resolve the queue deadline even if a client ignores cancellation.
+                resolve(inspectionTimedOut);
+                controller.abort();
+            }, INSPECT_TIMEOUT_MS);
+        });
+
+        // dockerode 4.0.12 Container.inspect forwards abortSignal to modem.dial.
+        return await Promise.race([container.inspect({ abortSignal: controller.signal }), deadline]);
+    } catch {
+        return undefined;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+const inspectSchema = z.object({
+    HostConfig: z.object({
+        Privileged: z.literal(false),
+        CapDrop: z.array(z.string()),
+        CapAdd: z.array(z.string()).nullish(),
+        SecurityOpt: z.array(z.string()),
+        Mounts: z.array(
+            z.object({
+                Type: z.string(),
+                Target: z.string(),
+                Source: z.string().optional(),
+                ReadOnly: z.boolean().optional(),
+                VolumeOptions: z
+                    .object({
+                        NoCopy: z.boolean().optional(),
+                        Subpath: z.string().optional(),
+                        DriverConfig: z.unknown().optional(),
+                    })
+                    .nullish(),
+            }),
+        ),
+    }),
+    Mounts: z.array(
+        z.object({
+            Type: z.string(),
+            Destination: z.string(),
+            Driver: z.string().optional(),
+            Name: z.string().optional(),
+            RW: z.boolean().optional(),
+        }),
+    ),
+});
+
+/** Verify the actual Docker-managed, anonymous local volume before invoking
+ * the container helper. Never trust profile intent alone or a host bind. */
+export function hasPrivateTmpVolume(inspect: unknown): boolean {
+    const result = inspectSchema.safeParse(inspect);
+
+    if (!result.success) {
         return false;
     }
 
-    const within = (candidate: string) => candidate === SCRATCH_ROOT || candidate.startsWith(`${SCRATCH_ROOT}/`);
+    const { HostConfig, Mounts } = result.data;
+    const overlap = (path: string, root: string) =>
+        path === root || path.startsWith(`${root}/`) || root.startsWith(`${path}/`) || path === '/';
+    const configured = HostConfig.Mounts.filter(({ Target }) => overlap(Target, TMP_ROOT));
+    const actual = Mounts.filter(({ Destination }) => overlap(Destination, TMP_ROOT));
+    const spec = configured[0];
+    const mount = actual[0];
 
-    return within(path) || within(posix.normalize(path));
+    return (
+        HostConfig.CapDrop.some((capability) => capability === 'SYS_ADMIN' || capability === 'CAP_SYS_ADMIN') &&
+        !HostConfig.CapAdd?.length &&
+        HostConfig.SecurityOpt.filter((option) => option.startsWith('no-new-privileges')).length === 1 &&
+        HostConfig.SecurityOpt.includes('no-new-privileges:true') &&
+        !Mounts.some(({ Destination }) => overlap(Destination, '/proc')) &&
+        configured.length === 1 &&
+        actual.length === 1 &&
+        spec.Type === 'volume' &&
+        spec.Target === TMP_ROOT &&
+        !spec.Source &&
+        !spec.ReadOnly &&
+        !spec.VolumeOptions?.NoCopy &&
+        !spec.VolumeOptions?.Subpath &&
+        !spec.VolumeOptions?.DriverConfig &&
+        mount.Type === 'volume' &&
+        mount.Destination === TMP_ROOT &&
+        mount.Driver === 'local' &&
+        mount.RW === true &&
+        !!mount.Name
+    );
 }
 
 const relativePath = (name: string): boolean =>
@@ -81,6 +206,7 @@ const responseSchema = z.discriminatedUnion('ok', [
             'io',
         ]),
         actualMtime: z.number().int().optional(),
+        reason: z.enum(mountProblems).optional(),
     }),
 ]);
 const metadataSchema = z.object({
@@ -122,37 +248,39 @@ export class DockerScratchFilesystem {
         private readonly sandbox: DockerSandbox,
         private readonly provisioned: boolean,
         private readonly enabled: () => boolean,
+        private readonly privateTmpProvisioned = false,
     ) {}
 
     public modelPath(path: string): string {
-        if (this.#revoked || !this.enabled()) {
-            throw new PermissionError(path, 'access (enable temporary directory access for Docker scratch)');
-        }
-
-        if (!this.provisioned) {
-            throw new PermissionError(
-                path,
-                'access (Docker scratch unavailable because the profile uses a reserved mount)',
-            );
-        }
-
         const canonical = path.endsWith('/') ? path.slice(0, -1) : path;
+        const root = scratchRoot(canonical);
 
-        if (
-            !isDockerScratchPath(canonical) ||
-            (!canonical.startsWith(`${SCRATCH_ROOT}/`) && canonical !== SCRATCH_ROOT) ||
-            (canonical !== SCRATCH_ROOT && !relativePath(canonical.slice(SCRATCH_ROOT.length + 1)))
-        ) {
+        if (!root || (canonical !== root && !relativePath(canonical.slice(root.length + 1)))) {
             throw new PermissionError(
                 path,
                 'access (use a canonical path inside Docker scratch, without relative segments)',
             );
         }
 
+        if (root === TMP_ROOT && !this.privateTmpProvisioned) {
+            throw new PermissionError(path, 'access (Docker /tmp requires the Private /tmp volume profile option)');
+        }
+
+        if (root === SCRATCH_ROOT && !this.provisioned) {
+            throw new PermissionError(
+                path,
+                'access (Docker scratch unavailable because the profile uses a reserved mount)',
+            );
+        }
+
+        if (this.#revoked || !this.enabled()) {
+            throw new PermissionError(path, 'access (enable temporary directory access for Docker scratch)');
+        }
+
         return canonical;
     }
 
-    async #call(path: string, input: Omit<ScratchRequest, 'path'>): Promise<unknown> {
+    async #call(path: string, input: Omit<ScratchRequest, 'path' | 'root'>): Promise<unknown> {
         this.modelPath(path);
 
         const previous = pending.get(this.sandbox) ?? Promise.resolve();
@@ -173,7 +301,7 @@ export class DockerScratchFilesystem {
         }
     }
 
-    async #request(path: string, input: Omit<ScratchRequest, 'path'>): Promise<unknown> {
+    async #request(path: string, input: Omit<ScratchRequest, 'path' | 'root'>): Promise<unknown> {
         const canonical = this.modelPath(path);
 
         if (uncertain.has(this.sandbox)) {
@@ -182,9 +310,16 @@ export class DockerScratchFilesystem {
             );
         }
 
+        const root = scratchRoot(canonical);
+
+        if (!root) {
+            throw new PermissionError(path, 'access (invalid Docker scratch path)');
+        }
+
         const request: ScratchRequest = {
             ...input,
-            path: canonical === SCRATCH_ROOT ? '' : canonical.slice(SCRATCH_ROOT.length + 1),
+            root,
+            path: canonical === root ? '' : canonical.slice(root.length + 1),
         };
         const payload = `${JSON.stringify(request)}\n`;
 
@@ -194,6 +329,20 @@ export class DockerScratchFilesystem {
 
         await this.sandbox.ensureRunning();
         this.modelPath(path);
+
+        if (root === TMP_ROOT) {
+            const inspect = await inspectContainer(this.sandbox);
+
+            if (inspect === inspectionTimedOut) {
+                throw new PermissionError(path, 'access (Docker /tmp volume inspection timed out)');
+            }
+
+            if (!hasPrivateTmpVolume(inspect)) {
+                throw new PermissionError(path, 'access (could not verify the private Docker /tmp volume)');
+            }
+
+            this.modelPath(path);
+        }
 
         const handle = await this.sandbox.processes.spawn(helperCommand, {
             cwd: '/',
@@ -295,7 +444,11 @@ export class DockerScratchFilesystem {
             case 'limit':
                 throw new Error('Docker scratch operation exceeded the file, path or directory traversal limit.');
             case 'unsupported':
-                throw new Error('Docker scratch requires Linux, Node 22+, and a verified private tmpfs mount.');
+                throw new Error(
+                    `Docker scratch requires Linux, Node 22+, and a verified private scratch mount${
+                        response.reason ? ` (${response.reason}).` : '.'
+                    }`,
+                );
             case 'io':
                 throw new Error(
                     'Docker scratch operation failed inside the sandbox; a failed mutation may be incomplete.',

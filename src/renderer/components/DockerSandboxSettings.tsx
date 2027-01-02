@@ -119,8 +119,8 @@ export function DockerSandboxSettings({
         <div className="htp-sandbox-layout">
             <p className="htp-sandbox-intro htp-text-muted">
                 Agent shell commands use local Docker. Workspace files are mounted read/write at{' '}
-                <code>{DOCKER_WORKSPACE_DIRECTORY}</code>. The desktop terminal, file tools, hooks, MCP and LSP continue
-                to use the host.
+                <code>{DOCKER_WORKSPACE_DIRECTORY}</code>. The desktop terminal, hooks, MCP and LSP continue to use the
+                host. Agent file tools can also access verified private Docker scratch when temporary access is enabled.
             </p>
             <section className="htp-sandbox-card" aria-label="Docker sandbox profiles">
                 <h3 className="htp-settings__title">Docker sandbox profiles</h3>
@@ -201,6 +201,22 @@ export function DockerSandboxSettings({
                         <div className="htp-text-muted">
                             Enter one NAME=value per line. Values are stored in local settings.
                         </div>
+                        <label className="cyber-checkbox">
+                            <input
+                                type="checkbox"
+                                checked={draft.privateTmpVolume ?? false}
+                                onChange={(event) => update({ privateTmpVolume: event.target.checked })}
+                                aria-describedby="htp-private-tmp-hint"
+                            />
+                            <span className="cyber-checkbox__box" aria-hidden="true" />
+                            <span className="cyber-checkbox__label">Private /tmp volume</span>
+                        </label>
+                        <p id="htp-private-tmp-hint" className="htp-text-muted">
+                            Mount a private Docker-managed volume at /tmp, preserving image contents and explicit
+                            TMPDIR. Allows agent file tools to use /tmp when temporary access is enabled. Files survive
+                            container stops but are removed when the sandbox is destroyed. Cannot be combined with /tmp
+                            or /proc bind mounts.
+                        </p>
                         <BindMountFields mounts={draft.mounts} onChange={(mounts) => update({ mounts })} />
                         <ResourceLimitFields limits={draft} onChange={update} />
                         <div className="htp-sandbox-actions">

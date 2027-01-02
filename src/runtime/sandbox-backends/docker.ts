@@ -20,6 +20,7 @@ export const dockerSandboxBackend = defineSandboxBackend({
             sandbox,
             sandbox.scratchProvisioned,
             context.temporaryAccessEnabled,
+            sandbox.privateTmpProvisioned,
         );
         const filesystem = new WorkspaceFilesystem(
             context.workspacePath,
@@ -33,14 +34,17 @@ export const dockerSandboxBackend = defineSandboxBackend({
             filesystem,
             filePolicy: {
                 isolation: 'isolated',
-                temporaryAccess: sandbox.scratchProvisioned ? 'native' : 'none',
+                temporaryAccess: sandbox.scratchProvisioned || sandbox.privateTmpProvisioned ? 'native' : 'none',
                 hostLsp: 'project-only',
             },
             instructions: () => [
-                '- Docker /tmp remains command-only. Use /workspace for project files, or the dedicated container-owned /htp-scratch for temporary files.',
+                '- Use /workspace for project files. Docker scratch is shared with this sandbox’s shell commands; LSP cannot access container-only scratch files.',
+                sandbox.privateTmpProvisioned && context.temporaryAccessEnabled()
+                    ? '- Docker /tmp file tools are enabled for the private Docker volume (Linux Node 22+ required). Use normal /tmp paths; explicit TMPDIR settings are preserved.'
+                    : '- Docker /tmp is command-only unless the Private /tmp volume profile option and temporary access are both enabled.',
                 sandbox.scratchProvisioned && context.temporaryAccessEnabled()
-                    ? '- Docker scratch file tools are enabled for /htp-scratch (Linux Node 22+ required). It is shared with this sandbox’s commands; inspect TMPDIR before using it. LSP does not support container-only scratch files.'
-                    : '- Docker scratch file tools are disabled or unavailable; use sandbox commands or workspace-relative paths.',
+                    ? '- Docker scratch file tools are also enabled for /htp-scratch (Linux Node 22+ required).'
+                    : '- /htp-scratch file tools are disabled or unavailable; use sandbox commands or workspace-relative paths.',
             ],
             revoke: () => scratch.revoke(),
         });

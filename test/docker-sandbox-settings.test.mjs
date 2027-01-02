@@ -937,3 +937,169 @@ test(
         assert.match(await tools.view.execute({ path: '/htp-scratch/user.txt' }, context), /command-side marker/u);
     },
 );
+
+/* eslint-disable sonarjs/publicly-writable-directories -- These literal paths are deliberately confined to disposable Docker test containers. */
+test(
+    'private /tmp anonymous Docker volume preserves image content and shares hardcoded shell paths with native tools',
+    {
+        skip: process.env.HTP_TEST_DOCKER !== '1' && 'Requires local Docker and node:24-bookworm-slim',
+        timeout: 180_000,
+    },
+    async (t) => {
+        const { workspacePath, profile, directory } = await fixture(t);
+        const image = `htp-private-tmp-${randomUUID()}`;
+        // Copy-up must preserve the image's existing executable and non-root permissions.
+        // eslint-disable-next-line sonarjs/no-os-command-from-path
+        const built = spawnSync('docker', ['build', '--pull=false', '-t', image, '-'], {
+            input: 'FROM node:24-bookworm-slim\nRUN printf "#!/bin/sh\\necho image-marker\\n" > /tmp/htp-image-fixture && chmod 755 /tmp/htp-image-fixture\nUSER node\n',
+            encoding: 'utf8',
+            timeout: 120_000,
+        });
+
+        assert.equal(built.status, 0, built.stderr);
+        const sandboxes = [];
+        t.after(async () => {
+            try {
+                await Promise.all(sandboxes.map((sandbox) => sandbox._destroy()));
+            } finally {
+                // eslint-disable-next-line sonarjs/no-os-command-from-path
+                spawnSync('docker', ['image', 'rm', '-f', image], { encoding: 'utf8', timeout: 30_000 });
+            }
+        });
+        const settings = { ...profile, image, memoryMiB: 256, privateTmpVolume: true, env: { TMPDIR: '/tmp' } };
+        let enabled = true;
+        const makeWorkspace = (configured = settings) => {
+            const sandbox = createDockerSandbox(workspacePath, configured, true);
+            sandboxes.push(sandbox);
+            const filesystem = new WorkspaceFilesystem(
+                workspacePath,
+                () => [],
+                '/workspace',
+                new DockerScratchFilesystem(
+                    sandbox,
+                    sandbox.scratchProvisioned,
+                    () => enabled,
+                    sandbox.privateTmpProvisioned,
+                ),
+            );
+            const workspace = new Workspace({ filesystem, sandbox, tools: workspaceToolsConfig() });
+
+            return { sandbox, workspace, filesystem };
+        };
+        const first = makeWorkspace();
+        const other = makeWorkspace();
+        const tools = await createWorkspaceTools(first.workspace);
+        const otherTools = await createWorkspaceTools(other.workspace);
+        const context = { workspace: first.workspace };
+        const command = async (text) => (await tools.execute_command.execute({ command: text }, context)).trim();
+        const file = '/tmp/replace_block2.py';
+        assert.notEqual(await command('id -u'), '0');
+        assert.equal(await command('printenv TMPDIR'), '/tmp');
+        assert.equal(await command('/tmp/htp-image-fixture'), 'image-marker');
+
+        try {
+            assert.match(await tools.view.execute({ path: '/tmp/htp-image-fixture' }, context), /image-marker/u);
+        } catch (error) {
+            if (error instanceof Error) {
+                error.message = `non-root image-copy-up native view: ${error.message}`;
+            }
+
+            throw error;
+        }
+
+        // Literal path, not TMPDIR: reproduces the reported agent workflow.
+        assert.equal(
+            await command("cat > /tmp/replace_block2.py <<'EOF'\ncommand fixture\nEOF\ncat /tmp/replace_block2.py"),
+            'command fixture',
+        );
+        assert.match(await tools.view.execute({ path: file }, context), /command fixture/u);
+        await tools.edit_file.execute(
+            { path: file, old_string: 'command fixture', new_string: 'native edit' },
+            context,
+        );
+        assert.equal(await command('cat /tmp/replace_block2.py'), 'native edit');
+        assert.equal(
+            await tools.write_file.execute({ path: file, content: 'native write' }, context),
+            'Wrote 12 bytes to /tmp/replace_block2.py',
+        );
+        assert.equal(await command('cat /tmp/replace_block2.py'), 'native write');
+        await tools.write_file.execute({ path: '/htp-scratch/still-works.txt', content: 'old scratch' }, context);
+        assert.equal(await command('cat /htp-scratch/still-works.txt'), 'old scratch');
+        assert.match(await tools.find_files.execute({ path: '/tmp' }, context), /replace_block2\.py/u);
+        assert.match(await tools.file_info.execute({ path: file }, context), /Type: file/u);
+        const hostFile = join(directory, 'host-only');
+        await writeFile(hostFile, 'host-only marker');
+        await assert.rejects(tools.view.execute({ path: hostFile }, context), { name: 'FileNotFoundError' });
+        assert.equal(await readFile(hostFile, 'utf8'), 'host-only marker');
+        await assert.rejects(tools.view.execute({ path: '/tmp/../workspace/marker' }, context), /canonical path/u);
+        await command(
+            'ln -s /workspace /tmp/htp-link && mkfifo /tmp/htp-fifo && ln /tmp/replace_block2.py /tmp/htp-hardlink',
+        );
+
+        for (const unsafe of ['/tmp/htp-link', '/tmp/htp-fifo', '/tmp/htp-hardlink']) {
+            await assert.rejects(tools.view.execute({ path: unsafe }, context), { name: 'PermissionError' });
+            await assert.rejects(tools.write_file.execute({ path: unsafe, content: 'unsafe' }, context), {
+                name: 'PermissionError',
+            });
+        }
+
+        await command('rm /tmp/htp-link /tmp/htp-fifo /tmp/htp-hardlink');
+        enabled = false;
+        await assert.rejects(tools.view.execute({ path: file }, context), /enable temporary/u);
+        assert.equal(await command('cat /tmp/replace_block2.py'), 'native write');
+        enabled = true;
+        assert.match(await tools.view.execute({ path: file }, context), /native write/u);
+        await assert.rejects(otherTools.view.execute({ path: file }, { workspace: other.workspace }), {
+            name: 'FileNotFoundError',
+        });
+        const mount = (await first.sandbox.container.inspect()).Mounts.find(
+            ({ Destination }) => Destination === '/tmp',
+        );
+        const sibling = (await other.sandbox.container.inspect()).Mounts.find(
+            ({ Destination }) => Destination === '/tmp',
+        );
+
+        assert.equal(mount.Type, 'volume');
+        assert.equal(mount.Driver, 'local');
+        assert.notEqual(mount.Name, sibling.Name);
+        // A normal stop retains the volume, a later start can reopen the same file.
+        await first.sandbox._stop();
+        assert.match(await tools.view.execute({ path: file }, context), /native write/u);
+        const oldContainer = first.sandbox.container;
+        first.filesystem.revokeDockerScratch();
+        await first.sandbox._destroy();
+        await assert.rejects(oldContainer.inspect(), { statusCode: 404 });
+        // Docker destroy({v:true}) must remove the anonymous volume rather than leak a named volume.
+        // eslint-disable-next-line sonarjs/no-os-command-from-path
+        const removed = spawnSync('docker', ['volume', 'inspect', mount.Name], { encoding: 'utf8', timeout: 30_000 });
+        assert.notEqual(removed.status, 0);
+        assert.match(removed.stderr, /no such volume|not found/iu);
+        // eslint-disable-next-line sonarjs/no-os-command-from-path
+        const retained = spawnSync('docker', ['volume', 'inspect', sibling.Name], {
+            encoding: 'utf8',
+            timeout: 30_000,
+        });
+
+        assert.equal(retained.status, 0, retained.stderr);
+
+        // Root image with no explicit TMPDIR keeps its image environment; literal
+        // /tmp operations do not depend on a profile-provided environment value.
+        const rootSandbox = makeWorkspace({ ...profile, memoryMiB: 256, privateTmpVolume: true });
+        const rootTools = await createWorkspaceTools(rootSandbox.workspace);
+        const rootContext = { workspace: rootSandbox.workspace };
+        const rootCommand = async (text) =>
+            (await rootTools.execute_command.execute({ command: text }, rootContext)).trim();
+
+        assert.equal(await rootCommand('id -u'), '0');
+        assert.notEqual(await rootCommand('printf "%s" "${TMPDIR-}"'), '/htp-scratch');
+        await rootCommand('printf root-marker > /tmp/root-marker');
+        assert.match(await rootTools.view.execute({ path: '/tmp/root-marker' }, rootContext), /root-marker/u);
+        await rootTools.edit_file.execute(
+            { path: '/tmp/root-marker', old_string: 'root-marker', new_string: 'root-edit' },
+            rootContext,
+        );
+        assert.equal(await rootCommand('cat /tmp/root-marker'), 'root-edit');
+    },
+);
+
+/* eslint-enable sonarjs/publicly-writable-directories */
