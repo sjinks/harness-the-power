@@ -47,12 +47,12 @@ export function ExternalFolders({
     return (
         <div className="htp-external-folders">
             <p className="htp-text-muted">
-                Grants apply to file tools in the selected workspace, including its Telegram sessions.
+                Grants apply to this workspace&apos;s file tools, including Telegram. Read-only by default.
             </p>
-            <label className="htp-row">
+            <label className="htp-external-folders__workspace">
                 Workspace
                 <select
-                    className="cyber-input cyber-input--sm"
+                    className="cyber-select cyber-select--sm"
                     value={workspace.path}
                     disabled={saving}
                     onChange={(event) => setSelected(event.currentTarget.value)}
@@ -65,7 +65,7 @@ export function ExternalFolders({
                 </select>
             </label>
             <form
-                className="htp-row htp-row--wrap"
+                className="htp-external-folders__form"
                 onSubmit={(event) => {
                     event.preventDefault();
 
@@ -79,52 +79,56 @@ export function ExternalFolders({
                     }
                 }}
             >
-                <input
-                    className="cyber-input cyber-input--sm"
-                    aria-label="External folder path"
-                    placeholder="Absolute path or ~/folder"
-                    value={path}
-                    disabled={saving}
-                    onChange={(event) => setPath(event.currentTarget.value)}
-                />
-                <button
-                    type="button"
-                    className="cyber-btn cyber-btn--sm cyber-btn--ghost"
-                    disabled={saving || !window.htp}
-                    onClick={() => {
-                        window.htp
-                            ?.pickFolder('Choose an external folder')
-                            .then((picked) => {
-                                if (picked) {
-                                    setPath(picked);
-                                }
-                            })
-                            .catch((error: unknown) => app.fail(error, 'Choosing an external folder'));
-                    }}
-                >
-                    Browse
-                </button>
-                <select
-                    className="cyber-input cyber-input--sm"
-                    aria-label="Folder access"
-                    value={access}
-                    disabled={saving}
-                    onChange={(event) => setAccess(event.currentTarget.value === 'write' ? 'write' : 'read')}
-                >
-                    <option value="read">Read-only</option>
-                    <option value="write">Read/write</option>
-                </select>
-                <button type="submit" className="cyber-btn cyber-btn--sm" disabled={!path.trim() || saving}>
-                    Add folder
-                </button>
+                <div className="htp-row htp-row--wrap htp-external-folders__path">
+                    <input
+                        className="cyber-input cyber-input--sm"
+                        aria-label="External folder path"
+                        placeholder="Absolute path or ~/folder"
+                        value={path}
+                        disabled={saving}
+                        onChange={(event) => setPath(event.currentTarget.value)}
+                    />
+                    <button
+                        type="button"
+                        className="cyber-btn cyber-btn--sm cyber-btn--ghost"
+                        disabled={saving || !window.htp}
+                        onClick={() => {
+                            window.htp
+                                ?.pickFolder('Choose an external folder')
+                                .then((picked) => {
+                                    if (picked) {
+                                        setPath(picked);
+                                    }
+                                })
+                                .catch((error: unknown) => app.fail(error, 'Choosing an external folder'));
+                        }}
+                    >
+                        Browse
+                    </button>
+                </div>
+                <div className="htp-row htp-row--wrap">
+                    <label className="cyber-checkbox">
+                        <input
+                            type="checkbox"
+                            checked={access === 'write'}
+                            disabled={saving}
+                            onChange={(event) => setAccess(event.currentTarget.checked ? 'write' : 'read')}
+                        />
+                        <span className="cyber-checkbox__box" aria-hidden="true" />
+                        <span className="cyber-checkbox__label">Allow write access</span>
+                    </label>
+                    <button type="submit" className="cyber-btn cyber-btn--sm" disabled={!path.trim() || saving}>
+                        Add folder
+                    </button>
+                </div>
             </form>
             {grants
                 .filter(({ workspacePath }) => workspacePath === workspace.path)
                 .map((grant) => (
-                    <div className="htp-row htp-row--wrap" key={grant.path}>
+                    <div className="htp-row htp-row--wrap htp-external-folders__grant" key={grant.path}>
                         <code>{grant.path}</code>
                         <select
-                            className="cyber-input cyber-input--sm"
+                            className="cyber-select cyber-select--sm"
                             aria-label={`Access to ${grant.path}`}
                             value={grant.access}
                             disabled={saving}

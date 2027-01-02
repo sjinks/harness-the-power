@@ -2824,14 +2824,55 @@ button {
 .htp-external-folders {
     display: grid;
     gap: var(--space-sm);
+    min-inline-size: 0;
+    max-inline-size: 36rem;
+    margin-block-start: var(--space-md);
 }
 
 .htp-external-folders p {
     margin: 0;
 }
 
-.htp-external-folders code {
+.htp-external-folders__workspace,
+.htp-external-folders__form {
+    display: grid;
+    align-items: center;
+    gap: var(--space-sm);
+    min-inline-size: 0;
+}
+
+.htp-external-folders__workspace {
+    grid-template-columns: max-content minmax(0, 1fr);
+}
+
+.htp-external-folders__workspace select {
+    inline-size: 100%;
+    min-inline-size: 0;
+    max-inline-size: 24rem;
+}
+
+.htp-external-folders__path input,
+.htp-external-folders__grant code {
+    flex: 1 1 12rem;
+    inline-size: auto;
+    min-inline-size: 0;
     overflow-wrap: anywhere;
+}
+
+.htp-external-folders__grant select {
+    flex: 0 1 auto;
+    inline-size: auto;
+    max-inline-size: 100%;
+    min-inline-size: 0;
+}
+
+.htp-external-folders :is(select, .cyber-checkbox__label) {
+    text-transform: none;
+}
+
+.htp-external-folders button {
+    flex: none;
+    max-inline-size: 100%;
 }
 
 .htp-telegram-fields,
