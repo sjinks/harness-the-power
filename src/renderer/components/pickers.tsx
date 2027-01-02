@@ -339,30 +339,45 @@ export function ModelPicker({
 export const PERMISSION_LABELS: Record<PermissionPreset, { label: string; detail: string }> = {
     manual: {
         label: 'Manual permissions',
-        detail: 'Commands and MCP tools ask for approval. Reading and editing files are allowed.',
+        detail: 'Commands, MCP tools and external host file tools ask for approval. Workspace file access is allowed.',
     },
-    'allow-all': { label: 'Allow all', detail: 'Every tool runs without asking, including destructive ones.' },
+    'allow-all': {
+        label: 'Allow all',
+        detail: 'Tools may run without asking, including destructive operations on external host files.',
+    },
 };
 
 interface PermissionPickerProps {
     readonly value: PermissionPreset;
+    readonly externalHostFilesApproved?: boolean;
     readonly onSelect: (preset: PermissionPreset) => Promise<void> | void;
     readonly disabled?: boolean;
 }
 
 /** Permission level of the session: manual review or allow-all. */
-export function PermissionPicker({ value, onSelect, disabled }: PermissionPickerProps): React.ReactNode {
+export function PermissionPicker({
+    value,
+    externalHostFilesApproved = false,
+    onSelect,
+    disabled,
+}: PermissionPickerProps): React.ReactNode {
+    const legacy = value === 'allow-all' && !externalHostFilesApproved;
+    const label = legacy ? 'Allow all (host files ask)' : PERMISSION_LABELS[value].label;
+    const detail = legacy
+        ? 'External host file tools still ask. Select Allow all again to approve that access explicitly.'
+        : PERMISSION_LABELS[value].detail;
+
     return (
         <Dropdown
             disabled={disabled}
             align="end"
             up
             triggerClass="htp-chip"
-            triggerTitle={PERMISSION_LABELS[value].detail}
+            triggerTitle={detail}
             label={
                 <>
                     <Icon name={value === 'allow-all' ? 'unlock' : 'shield'} size={15} />
-                    <span>{PERMISSION_LABELS[value].label}</span>
+                    <span>{label}</span>
                 </>
             }
         >
@@ -370,7 +385,7 @@ export function PermissionPicker({ value, onSelect, disabled }: PermissionPicker
                 (['manual', 'allow-all'] as const).map((preset) => (
                     <DropdownItem
                         key={preset}
-                        active={preset === value}
+                        active={preset === value && !legacy}
                         icon={preset === 'allow-all' ? 'unlock' : 'shield'}
                         danger={preset === 'allow-all'}
                         detail={PERMISSION_LABELS[preset].detail}

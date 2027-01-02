@@ -163,10 +163,14 @@ under the global grant. Turn off the option to rely on individual folder grants 
 For project files, use the normal workspace tools `view`, `write_file`, and `edit_file` with workspace-relative paths,
 even if the original input is an absolute path. For one-off access to a host file outside the current workspace,
 give the agent its canonical absolute host path, not a container-only path. In a workspace chat, `read_external_file`,
-`write_external_file`, and `edit_external_file` ask for confirmation for each operation, including with **Allow All**
-enabled. Ask, Plan and Review offer the read tool. Writes and edits respect read-only folder grants unless the
-local-execution temporary-directory grant covers the file. In Docker chats, normal file tools cannot use `/tmp`
-for host paths, even with an explicit grant; use an external-file tool for an explicitly confirmed host operation.
+`write_external_file`, and `edit_external_file` ask for confirmation in **Manual permissions**. Explicitly selecting
+**Allow all** for that conversation also authorizes external host file operations without a separate confirmation.
+Existing Allow All conversations keep asking until you select Allow all again. Selecting Manual revokes this
+consent; choosing the Allow All default again in Settings applies only to future desktop conversations, not
+existing chats or connector/automation-created conversations. Ask, Plan and Review offer the read tool.
+Writes and edits still respect read-only folder grants unless the local-execution temporary-directory grant
+covers the file. In Docker chats, normal file tools cannot use `/tmp` for host paths, even with an explicit grant;
+use an external-file tool for the host operation allowed by your session's permissions.
 
 ### Agent memory
 

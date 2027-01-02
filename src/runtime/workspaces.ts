@@ -81,6 +81,7 @@ import { CHAT_SANDBOX_SETTING, chatSandboxSelection } from './sandbox-backends/s
 import { dockerProfileSelection } from './sandbox-backends/docker.js';
 import type { SandboxBackendRegistry } from './sandbox-backends/registry.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
+import { EXTERNAL_HOST_FILES_SETTING } from './external-file-approval.js';
 import { listTools } from './tool-listing.js';
 import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, trimToSnippet } from './util.js';
 
@@ -1689,6 +1690,8 @@ export class WorkspaceManager {
             reasoning: reasoningSelection.safeParse(metadata[REASONING_SETTING]).data,
             sandboxProfileId: chatSandboxSelection.safeParse(metadata[CHAT_SANDBOX_SETTING]).data,
             daybreakModelId: typeof metadata[DAYBREAK_SETTING] === 'string' ? metadata[DAYBREAK_SETTING] : undefined,
+            externalHostFilesApproved:
+                workspacePath && metadata[EXTERNAL_HOST_FILES_SETTING] === true ? true : undefined,
             createdAt: thread.createdAt.toISOString(),
             updatedAt: thread.updatedAt.toISOString(),
             done: metadata.htpDone === true,
@@ -1754,11 +1757,23 @@ export class WorkspaceManager {
         }
     }
 
-    public async createSession(request: CreateSessionRequest, tags?: Record<string, string>): Promise<SessionSummary> {
+    public async createSession(
+        request: CreateSessionRequest,
+        tags?: Record<string, string>,
+        options?: { applyDesktopExternalHostFileDefault?: boolean },
+    ): Promise<SessionSummary> {
         const workspace = request.workspacePath ? this.find(request.workspacePath) : this.quick();
 
         if (!workspace) {
             throw new Error('Open the workspace before starting a session in it');
+        }
+
+        if (
+            request.externalHostFilesApproved !== undefined &&
+            (typeof request.externalHostFilesApproved !== 'boolean' ||
+                (request.externalHostFilesApproved && request.permissions !== 'allow-all'))
+        ) {
+            throw new RouteError('External host file approval requires an explicit Allow All preset.', 400);
         }
 
         const sandboxProfileId =
@@ -1854,7 +1869,21 @@ export class WorkspaceManager {
             await session.thread.setSetting({ key: CHAT_SANDBOX_SETTING, value: sandboxProfileId });
         }
 
-        await applyPermissions(session, request.permissions ?? this.#options.settings.get().permissionPreset);
+        const settings = this.#options.settings.get();
+        const preset = request.permissions ?? settings.permissionPreset;
+        await applyPermissions(session, preset);
+
+        if (
+            workspace.path &&
+            preset === 'allow-all' &&
+            (request.permissions === undefined
+                ? options?.applyDesktopExternalHostFileDefault === true &&
+                  settings.allowExternalHostFilesByDefault === true
+                : request.externalHostFilesApproved === true)
+        ) {
+            await session.thread.setSetting({ key: EXTERNAL_HOST_FILES_SETTING, value: true });
+        }
+
         const summary = (await WorkspaceManager.sessions(workspace)).find((candidate) => candidate.id === id);
 
         if (!summary) {
@@ -2233,6 +2262,40 @@ export class WorkspaceManager {
                 await session.thread.setSetting({ key: CHAT_SANDBOX_SETTING, value: selection });
                 await workspace.built.releaseChatSandbox?.(threadId);
                 runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
+            }),
+        );
+    }
+
+    public async setPermissionPreset(workspace: OpenWorkspace, threadId: string, preset: unknown) {
+        if (preset !== 'manual' && preset !== 'allow-all') {
+            throw new RouteError('Choose a valid permission preset.', 400);
+        }
+
+        return this.#serializeSession(threadId, () =>
+            this.#withWorkspaceMutation(workspace, async () => {
+                const session = await WorkspaceManager.resume(workspace, threadId);
+
+                if (!session) {
+                    throw new RouteError('Session not found', 404);
+                }
+
+                // Revoke first for Manual. Only grant after all native policy
+                // writes succeed; a partial failure must not expand host access.
+                const approved = workspace.path !== undefined && preset === 'allow-all';
+
+                if (!approved) {
+                    await session.thread.setSetting({ key: EXTERNAL_HOST_FILES_SETTING, value: false });
+                }
+
+                await applyPermissions(session, preset);
+
+                if (approved) {
+                    await session.thread.setSetting({ key: EXTERNAL_HOST_FILES_SETTING, value: true });
+                }
+
+                runtimeEvents.emit({ type: 'sessions-changed', workspacePath: workspace.path });
+
+                return { rules: session.permissions.getRules(), externalHostFilesApproved: approved };
             }),
         );
     }

@@ -33,6 +33,8 @@ import type {
     LspQueryResult,
     ModeInfo,
     ModelInfo,
+    PermissionPreset,
+    PermissionRulesView,
     QueuedMessage,
     RecordedSystemMessage,
     RuntimeEvent,
@@ -402,6 +404,18 @@ export class Api {
         return this.#request(
             'GET',
             `/htp/sessions/${encodeURIComponent(threadId)}/system-prompt${query({ workspace: workspacePath })}`,
+        );
+    }
+
+    public setPermissionPreset(
+        threadId: string,
+        workspacePath: string | undefined,
+        preset: PermissionPreset,
+    ): Promise<{ rules: PermissionRulesView; externalHostFilesApproved: boolean }> {
+        return this.#request(
+            'PUT',
+            `/htp/sessions/${encodeURIComponent(threadId)}/permissions${query({ workspace: workspacePath })}`,
+            { preset },
         );
     }
 

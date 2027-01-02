@@ -61,6 +61,12 @@ function Fixture() {
         setRun((current) => ({...current, modelId: 'mock/text-only'}));
     };
     fixture.clearTextOnlyModel = () => setRun((current) => ({...current, modelId: undefined}));
+    fixture.presetRequests ??= [];
+    fixture.useLegacyPermissions = () => {
+        app.set({sessions: [{id: 'session-a', workspacePath: root}, {id: 'other', externalHostFilesApproved: true}]});
+        setWorkspace(root);
+        setRun((current) => ({...current, permissions: {categories: {read: 'allow', edit: 'allow', other: 'allow', mcp: 'allow', execute: 'allow'}}}));
+    };
     const view = {status: 'live', modeId: 'build', routing: {turns: []}, permissions: {categories:{}}, running: false, submitting: false, queuedMessages: [], ...run};
     const connection = {
         threadId: 'session-a', workspacePath,
@@ -70,6 +76,12 @@ function Fixture() {
             setRun((current) => ({...current, modeId}));
         },
         setSelection: async ({modelId}) => { fixture.model = modelId; },
+        setPermissionPreset: async (preset) => {
+            fixture.presetRequests.push(preset);
+            const policy = preset === 'allow-all' ? 'allow' : 'ask';
+            setRun((current) => ({...current, permissions: {categories: {read: 'allow', edit: 'allow', other: 'allow', mcp: policy, execute: policy}}}));
+            return preset === 'allow-all';
+        },
         send: async (content, _optimistic, _steer, _queuedId, _disabledTools, images) => {
             fixture.attempts++;
             if (fixture.failSend) throw new Error('Fixture send failed');
@@ -354,6 +366,37 @@ async function run() {
         ]);
         console.log(
             'Composer file context: multi-picker, removable chips, prompt preservation, scoped workspace selections, pending/duplicate suppression, failure/retry and submitted content passed.',
+        );
+
+        const preset = await window.webContents.executeJavaScript(`(async () => {
+            const wait = async (predicate) => {
+                const deadline = performance.now() + 10000;
+                while (!predicate()) {
+                    if (performance.now() > deadline) throw new Error('Permission preset UI did not settle: ' + document.body.innerText);
+                    await new Promise((resolve) => setTimeout(resolve, 10));
+                }
+            };
+            const trigger = (label) => [...document.querySelectorAll('.htp-composer .cyber-dropdown__trigger')]
+                .find((node) => node.textContent.trim() === label);
+            const item = (label) => [...document.querySelectorAll('.htp-menu--floating [role="menuitem"]')]
+                .find((node) => node.textContent.trim().startsWith(label));
+            fixture.useLegacyPermissions();
+            await wait(() => trigger('Allow all (host files ask)'));
+            trigger('Allow all (host files ask)').click();
+            await wait(() => item('Allow all'));
+            item('Allow all').click();
+            await wait(() => trigger('Allow all') && fixture.app.state.sessions[0].externalHostFilesApproved === true);
+            trigger('Allow all').click();
+            await wait(() => item('Manual permissions'));
+            item('Manual permissions').click();
+            await wait(() => trigger('Manual permissions') && fixture.app.state.sessions[0].externalHostFilesApproved === false);
+            return {requests: fixture.presetRequests, sibling: fixture.app.state.sessions[1].externalHostFilesApproved};
+        })()`);
+
+        assert.deepEqual(preset.requests, ['allow-all', 'manual']);
+        assert.equal(preset.sibling, true);
+        console.log(
+            'Composer permission preset: legacy label, explicit Allow All reselection and Manual revocation passed',
         );
     } finally {
         window.destroy();

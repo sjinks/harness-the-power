@@ -23,6 +23,7 @@ export function createExternalFileTools(
     grants: (
         requestContext?: RequestContext,
     ) => readonly ExternalFolderGrant[] | Promise<readonly ExternalFolderGrant[]>,
+    approvalRequired: (toolName: string, context: Record<string, unknown> | undefined) => Promise<boolean>,
 ) {
     async function fileWorkspace(
         path: string,
@@ -79,7 +80,7 @@ export function createExternalFileTools(
             description: `${description} For files inside the workspace, even if given an absolute path, use \`${WORKSPACE_FILE_TOOLS[id]}\` with a workspace-relative path. Do not pass container-only paths.`,
             inputSchema: tool.inputSchema,
             outputSchema: tool.outputSchema,
-            requireApproval: true,
+            requireApproval: (_input, context) => approvalRequired(id, context?.requestContext),
             execute: async (input, context) =>
                 tool.execute!(input, {
                     ...context,
@@ -91,17 +92,17 @@ export function createExternalFileTools(
     return {
         [TOOL.readExternalFile]: externalTool(
             TOOL.readExternalFile,
-            'Read one host file outside the current workspace after confirmation. Supply its canonical absolute path.',
+            'Read one host file outside the current workspace under the user’s external host file permission. Supply its canonical absolute path.',
             readFileTool as NativeFileTool,
         ),
         [TOOL.writeExternalFile]: externalTool(
             TOOL.writeExternalFile,
-            'Write one host file outside the current workspace after confirmation. Supply its canonical absolute path in an existing directory.',
+            'Write one host file outside the current workspace under the user’s external host file permission. Supply its canonical absolute path in an existing directory.',
             writeFileTool as NativeFileTool,
         ),
         [TOOL.editExternalFile]: externalTool(
             TOOL.editExternalFile,
-            'Replace exact text in one host file outside the current workspace after confirmation. Supply its canonical absolute path.',
+            'Replace exact text in one host file outside the current workspace under the user’s external host file permission. Supply its canonical absolute path.',
             editFileTool as NativeFileTool,
         ),
     };
