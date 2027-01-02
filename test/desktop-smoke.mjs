@@ -772,7 +772,7 @@ try {
     }
 
     // Back to the conversation, which is the first tab.
-    await evaluate("document.querySelector('.htp-tabs > button.htp-tab')?.click()");
+    await evaluate("document.querySelector('.htp-tabs__editors > button.htp-tab')?.click()");
 
     // A menu of the prompt box is drawn in a layer of its own. The box used to cut it off, and so did the edge of the
     // window. Here the box is in the middle of the window, so a model menu that fits under its picker opens there.
@@ -1164,7 +1164,7 @@ try {
         throw new Error('Escape on another page stopped the agent of a conversation that is not on screen');
     }
 
-    await evaluate("document.querySelector('.htp-tabs > button.htp-tab').click()");
+    await evaluate("document.querySelector('.htp-tabs__editors > button.htp-tab').click()");
     await waitFor('the conversation back on screen', () => evaluate(`Boolean(${conversation}?.checkVisibility())`));
 
     if (!(await slowAgentWorks())) {
@@ -1517,7 +1517,7 @@ try {
     }
 
     // The conversation is the first tab.
-    await evaluate("document.querySelector('.htp-tabs > button.htp-tab')?.click()");
+    await evaluate("document.querySelector('.htp-tabs__editors > button.htp-tab')?.click()");
     await waitFor('back in the conversation', () =>
         evaluate(
             "(() => { const card = document.querySelector('.htp-plan'); return !!card && card.getBoundingClientRect().height > 0 && !card.querySelector('button[type=submit]')?.disabled; })()",
@@ -1706,10 +1706,10 @@ try {
     // `window.prompt`, which threw here and left nothing happen at all.
     const tabTitles = () =>
         evaluate(
-            "[...document.querySelectorAll('.htp-tabs > .htp-tab')].map((tab) => tab.innerText.replace(/\\s+/g, ' ').trim())",
+            "[...document.querySelectorAll('.htp-tabs__editors [role=tab]')].map((tab) => tab.innerText.replace(/\\s+/g, ' ').trim())",
         );
     const create = async (entry, file, onScreen = `name:${createdName}`) => {
-        await click('.htp-tabs > .htp-tab', 'Customizations');
+        await click('.htp-tabs__editors [role=tab]', 'Customizations');
         await click('.htp-view .cyber-dropdown__trigger', 'New');
         await click('.htp-menu--floating [role=menuitem]', entry);
         const opened = await waitFor(`the dialog that asks for a name for ${entry}`, dialogFacts);
@@ -1766,7 +1766,7 @@ try {
     };
 
     // Escape leaves the dialog without making anything.
-    await click('.htp-tabs > .htp-tab', 'Customizations');
+    await click('.htp-tabs__editors [role=tab]', 'Customizations');
     await click('.htp-view .cyber-dropdown__trigger', 'New');
     await click('.htp-menu--floating [role=menuitem]', 'Custom agent');
     await waitFor('the dialog of the custom agent', dialogFacts);
@@ -1808,7 +1808,7 @@ try {
 
     await setCreationScope('global');
     await create('Skill', globalSkill);
-    await click('.htp-tabs > .htp-tab', 'Customizations');
+    await click('.htp-tabs__editors [role=tab]', 'Customizations');
     await click('.htp-sections [role=tab]', 'Skills');
     await waitFor('the global skill to be listed as shadowed by the workspace skill', () =>
         evaluate(`(() => [...document.querySelectorAll('.htp-view__body tr')].some(row =>
@@ -1832,7 +1832,7 @@ try {
             continue;
         }
 
-        await click('.htp-tabs > .htp-tab', 'Customizations');
+        await click('.htp-tabs__editors [role=tab]', 'Customizations');
         await click('.htp-view .cyber-dropdown__trigger', 'New');
         await click('.htp-menu--floating [role=menuitem]', entry);
         await waitFor(`${file} to be made`, () => (existsSync(file) ? true : false), 10000);
@@ -2077,7 +2077,7 @@ try {
 
     await click('.htp-msg--assistant .htp-md a', 'README.md:35');
     await waitFor('the Markdown file link to open README.md at line 35', async () => (await editorLine()) === 35);
-    await click('.htp-tabs > button.htp-tab', '[mock:markdown-link]');
+    await click('.htp-tabs__editors > button.htp-tab', '[mock:markdown-link]');
     await click('.htp-msg--assistant .htp-md a', 'Jump to line 60');
     await waitFor(
         'the second link to navigate the already open file to line 60',

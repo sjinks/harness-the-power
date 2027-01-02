@@ -308,6 +308,9 @@ try {
             `(() => {
                 const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((candidate) => ${label === undefined ? 'true' : `candidate.textContent.includes(${JSON.stringify(label)})`});
                 if (!el) return null;
+                if (el.matches('.htp-tabs__editors [role=tab]')) {
+                    el.closest('.htp-tab').scrollIntoView({block:'nearest',inline:'nearest'});
+                }
                 const r = el.getBoundingClientRect();
                 return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
             })()`,
@@ -1366,7 +1369,7 @@ try {
     }
 
     console.log('✓ Alt+Z toggles editor word wrap without editing the file');
-    await click('.htp-tabs > .htp-tab', 'Customizations');
+    await click('.htp-tabs__editors [role=tab]', 'Customizations');
     await click('.htp-sections [role=tab]', 'Agents');
     await waitFor('the new global agent to be discovered in quick chat', () =>
         centerOf('.htp-view__body tr', 'save-shortcut'),
@@ -1407,7 +1410,7 @@ try {
         centerOf('.htp-file .monaco-editor .view-line', 'communicate.'),
     );
     const personalityTemplate = readFileSync(personalityFile, 'utf8');
-    await click('.htp-tabs > .htp-tab', 'Customizations');
+    await click('.htp-tabs__editors [role=tab]', 'Customizations');
     await click('.htp-view__body tr button', 'concise-style.personality.md');
     await click('.htp-file .monaco-editor .view-line', 'communicate.');
     await press('End', 'End', 35, primaryModifier);
@@ -1419,7 +1422,7 @@ try {
     );
     console.log('✓ a personal personality can be created, opened from Customizations, and edited');
 
-    await click('.htp-tabs > .htp-tab', 'Customizations');
+    await click('.htp-tabs__editors [role=tab]', 'Customizations');
     await click('.htp-sections [role=tab]', 'Tools');
     await waitFor('the Agent Router tools option', () =>
         evaluate(

@@ -1,4 +1,4 @@
-import { Component, Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Component, Suspense, lazy, useEffect, useId, useRef, useState } from 'react';
 import type { FileContent } from '../../shared/protocol';
 import { errorMessage } from '../lib/format';
 import { useLatest, useShortcut } from '../lib/hooks';
@@ -10,6 +10,7 @@ import { languageForPath } from '../monaco/loader';
 import { BrowserView } from './BrowserView';
 import { AutomationsView } from './AutomationsView';
 import { ChatView } from './ChatView';
+import { EditorTabs } from './EditorTabs';
 import { CustomizationsView } from './CustomizationsView';
 import { Markdown } from './Markdown';
 import { MemoriesView } from './MemoriesView';
@@ -40,18 +41,6 @@ class TerminalErrorBoundary extends Component<{ readonly children: React.ReactNo
         );
     }
 }
-
-const TAB_ICONS: Record<EditorTab['kind'], string> = {
-    file: 'file-code',
-    diff: 'git-pull',
-    plan: 'file-text',
-    customizations: 'sliders',
-    automations: 'calendar',
-    memories: 'file-text',
-    settings: 'settings',
-    terminal: 'terminal',
-    browser: 'globe',
-};
 
 /** Edits one file: loads it from disk, tracks unsaved changes and saves with Ctrl+S. */
 function FileEditor({ app, tab }: { readonly app: AppController; readonly tab: EditorTab }): React.ReactNode {
@@ -291,95 +280,13 @@ function TabContent({
     return <SettingsView app={app} />;
 }
 
-/** Editor tabs above the main area: the conversation always comes first, followed by open files and views. */
-function TabBar({ app }: { readonly app: AppController }): React.ReactNode {
-    const state = useStore(app.store);
-    const session = state.sessions.find((candidate) => candidate.id === state.activeSessionId);
-
-    return (
-        <div className="htp-tabs" role="tablist" aria-label="Open editors">
-            <button
-                type="button"
-                role="tab"
-                aria-selected={state.activeTabId === undefined}
-                className={`htp-tab ${state.activeTabId === undefined ? 'htp-tab--active' : ''}`}
-                onClick={() => app.activateTab()}
-            >
-                <Icon name="message" size={14} />
-                <span className="htp-truncate">{session ? session.title : 'New session'}</span>
-            </button>
-            {state.tabs.map((tab) => (
-                <div
-                    key={tab.id}
-                    className={`htp-tab ${state.activeTabId === tab.id ? 'htp-tab--active' : ''}`}
-                    role="tab"
-                    aria-selected={state.activeTabId === tab.id}
-                >
-                    <button
-                        type="button"
-                        className="htp-tab__select"
-                        title={tab.path ?? tab.title}
-                        onClick={() => app.activateTab(tab.id)}
-                        onAuxClick={(event) => {
-                            if (event.button === 1) {
-                                app.closeTab(tab.id);
-                            }
-                        }}
-                    >
-                        <Icon name={TAB_ICONS[tab.kind]} size={14} />
-                        <span className="htp-truncate">{tab.title}</span>
-                    </button>
-                    <button
-                        type="button"
-                        className="htp-tab__close"
-                        aria-label={`Close ${tab.title}`}
-                        onClick={() => app.closeTab(tab.id)}
-                    >
-                        <Icon name="x" size={13} />
-                    </button>
-                </div>
-            ))}
-            <span className="htp-grow" />
-            {window.htp && (
-                <IconButton
-                    icon="globe"
-                    label="New browser"
-                    className="htp-tabs__action"
-                    onClick={() => app.openBrowser()}
-                />
-            )}
-            {window.htp && (
-                <IconButton
-                    icon="terminal"
-                    label="New terminal"
-                    className="htp-tabs__action"
-                    onClick={() => app.openTerminal()}
-                />
-            )}
-            {state.workspaces[0] && (
-                <button
-                    type="button"
-                    className="htp-tab htp-tab--action"
-                    title={state.workspaces[0].path}
-                    onClick={() => {
-                        void app.pickWorkspace();
-                    }}
-                >
-                    <Icon name="folder-open" size={14} />
-                    <span className="htp-truncate">{state.workspaces[0].name}</span>
-                    {state.workspaces[0].branch && <span className="htp-text-muted">{state.workspaces[0].branch}</span>}
-                </button>
-            )}
-        </div>
-    );
-}
-
 /**
  * Main area: tab strip, then the selected pane. Every open pane stays mounted and is only hidden, so an unsaved edit,
  * a scroll position or a running conversation survives switching between tabs.
  */
 export function EditorArea({ app }: { readonly app: AppController }): React.ReactNode {
     const state = useStore(app.store);
+    const tabsId = useId();
     useShortcut(
         (event) =>
             event.ctrlKey &&
@@ -400,39 +307,29 @@ export function EditorArea({ app }: { readonly app: AppController }): React.Reac
             }
         },
     );
-    useShortcut(
-        (event) =>
-            event.ctrlKey &&
-            !event.metaKey &&
-            !event.altKey &&
-            !event.shiftKey &&
-            (event.key === 'PageUp' || event.key === 'PageDown'),
-        (event) => {
-            const { tabs, activeTabId, dialogs } = app.state;
-
-            if (event.defaultPrevented || dialogs.length || tabs.length === 0) {
-                return;
-            }
-
-            event.preventDefault();
-            event.stopPropagation();
-            const tabIds = [undefined, ...tabs.map((tab) => tab.id)];
-            const current = tabIds.indexOf(activeTabId);
-            const direction = event.key === 'PageUp' ? -1 : 1;
-            const next = (current + direction + tabIds.length) % tabIds.length;
-            app.activateTab(tabIds[next]);
-        },
-    );
 
     return (
         <main className="htp-main">
-            <TabBar app={app} />
+            <EditorTabs app={app} tabsId={tabsId} />
             <div className="htp-main__content">
-                <div className="htp-main__pane" hidden={state.activeTabId !== undefined}>
+                <div
+                    id={`${tabsId}-panel-0`}
+                    role="tabpanel"
+                    aria-labelledby={`${tabsId}-tab-0`}
+                    className="htp-main__pane"
+                    hidden={state.activeTabId !== undefined}
+                >
                     <ChatView app={app} />
                 </div>
-                {state.tabs.map((tab) => (
-                    <div key={tab.id} className="htp-main__pane" hidden={tab.id !== state.activeTabId}>
+                {state.tabs.map((tab, index) => (
+                    <div
+                        key={tab.id}
+                        id={`${tabsId}-panel-${index + 1}`}
+                        role="tabpanel"
+                        aria-labelledby={`${tabsId}-tab-${index + 1}`}
+                        className="htp-main__pane"
+                        hidden={tab.id !== state.activeTabId}
+                    >
                         <TabContent app={app} tab={tab} active={tab.id === state.activeTabId} />
                     </div>
                 ))}
