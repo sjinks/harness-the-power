@@ -71,7 +71,7 @@ Object.defineProperty(controller,'api',{value:{
     return structuredClone(fixture.saved);
   }
 }});
-controller.set({settings:structuredClone(fixture.saved),workspaces:[{path},{path:other}]});
+controller.set({settings:structuredClone(fixture.saved),workspaces:[{path,name:'Project with a descriptive workspace name'},{path:other,name:'Another workspace'}]});
 root.render(React.createElement('div',{className:'htp-main__pane',style:{height:'100%'}},
   React.createElement(SettingsView,{app:controller})));
 fixture.seedAssignments = (count) => {
@@ -490,6 +490,142 @@ async function run() {
         await wait('fixture.mountReads.routers===2', 'Mergery remount');
         await tabClick('Agent');
         await wait(`${panelFor('Mergery')}.childElementCount===0`, 'Mergery remount remains active-only');
+
+        // Compact external-folder controls must preserve read-only default and the actual settings payload.
+        window.setSize(1000, 850);
+        await wait('innerWidth >= 980', 'wide external folders');
+        await evaluate(`(() => {
+            fixture.browseCalls = 0;
+            fixture.pickedFolder = '/fixture/read-only';
+            window.htp = {
+                async pickFolder() { fixture.browseCalls++; return fixture.pickedFolder; },
+                async chatGpt() { return {accounts:[],signingIn:false}; },
+                onChatGptChanged() { return ()=>{}; },
+                async providerKeys() { return {available:false,savedProviders:[]}; },
+            };
+        })()`);
+        await tabClick('Workspace & data');
+        await assertActiveTab('Workspace & data');
+        const folders = `document.querySelector('.htp-external-folders')`;
+        const folderPath = `${folders}.querySelector('[aria-label="External folder path"]')`;
+        const browse = `[...${folders}.querySelectorAll('button')].find(button => button.textContent.trim() === 'Browse')`;
+        const addFolder = `[...${folders}.querySelectorAll('button')].find(button => button.textContent.trim() === 'Add folder')`;
+        const allowWrite = `${folders}.querySelector('input[type=checkbox]')`;
+        const workspaceChoice = `${folders}.querySelector('select')`;
+        await wait(`!!(${folderPath}) && !(${browse}).disabled`, 'external folder form ready');
+        await evaluate(`${folders}.scrollIntoView({block:'center'})`);
+        await capture('external-folders-wide');
+        const layoutFolders = () =>
+            evaluate(`(() => {
+            const form = ${folders};
+            const bounds = form.getBoundingClientRect();
+            const workspaceControl = (${workspaceChoice});
+            const workspace = workspaceControl.getBoundingClientRect();
+            const label = document.createRange();
+            label.selectNode(workspaceControl.parentElement.firstChild);
+            const workspaceLabel = label.getBoundingClientRect();
+            const path = (${folderPath}).getBoundingClientRect();
+            const browse = (${browse}).getBoundingClientRect();
+            const add = (${addFolder}).getBoundingClientRect();
+            const checkbox = (${allowWrite})?.closest('label').getBoundingClientRect();
+            const controls = [...form.querySelectorAll('input:not([type=checkbox]), select, button')];
+            return {width:bounds.width, workspace:workspace.width, path:path.width, browse:browse.width,
+                workspaceInline:workspaceLabel.right <= workspace.left && Math.abs((workspaceLabel.top+workspaceLabel.bottom-workspace.top-workspace.bottom)/2) <= 4,
+                pathAndBrowseSameRow:Math.abs(path.top-browse.top) <= 4 && path.right <= browse.left,
+                writeAndAddSameRow:!!checkbox && Math.abs(checkbox.top-add.top) <= 8,
+                addWidth:add.width, overflow:controls.some(el=>el.getBoundingClientRect().right > bounds.right+1)};
+        })()`);
+        const compact = await layoutFolders();
+        console.log('external folders wide', compact);
+        assert.equal(compact.workspaceInline, true, 'workspace label and selector share a row');
+        assert.equal(compact.pathAndBrowseSameRow, true, 'folder path and Browse share a row');
+        assert.equal(compact.writeAndAddSameRow, true, 'write choice and Add share a row');
+        assert.ok(compact.addWidth < compact.width / 2, 'Add folder remains a compact button');
+        assert.equal(compact.overflow, false);
+        assert.equal(await evaluate(`(${allowWrite}).checked`), false);
+        assert.equal(await evaluate(`(${allowWrite}).closest('label').textContent.trim()`), 'Allow write access');
+        assert.equal(await evaluate(`(${addFolder}).disabled`), true);
+
+        const requestCount = await evaluate('fixture.requests.length');
+        await evaluate(`(${browse}).click()`);
+        await wait(`(${folderPath}).value === '/fixture/read-only'`, 'folder picked');
+        assert.equal(await evaluate('fixture.requests.length'), requestCount, 'Browse never grants access');
+        await evaluate(`fixture.pickedFolder = undefined; (${browse}).click()`);
+        await wait('fixture.browseCalls === 2', 'cancelled Browse request');
+        assert.equal(await evaluate(`(${folderPath}).value`), '/fixture/read-only');
+        assert.equal(await evaluate('fixture.requests.length'), requestCount);
+
+        const key = async (key, code, windowsVirtualKeyCode, text) => {
+            const params = { key, code, windowsVirtualKeyCode };
+            await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
+                type: 'keyDown',
+                ...params,
+                ...(text && { text }),
+            });
+            await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...params });
+        };
+
+        await evaluate(`(${folderPath}).focus()`);
+        await key('Enter', 'Enter', 13, '\r');
+        await wait('fixture.saved.externalFolderGrants?.length === 1', 'keyboard submits a default read-only grant');
+        const firstGrant = {
+            workspacePath: await evaluate('fixture.path'),
+            path: '/fixture/read-only',
+            access: 'read',
+        };
+
+        assert.deepEqual(await evaluate('fixture.saved.externalFolderGrants'), [firstGrant]);
+        await wait(`(${folderPath}).value === '' && !(${allowWrite}).checked`, 'read-only draft reset');
+
+        await evaluate(`(() => {
+            const select = ${workspaceChoice};
+            select.value = fixture.other;
+            select.dispatchEvent(new Event('change',{bubbles:true}));
+            fixture.pickedFolder = '/fixture/writable';
+            (${browse}).click();
+        })()`);
+        await wait(`(${folderPath}).value === '/fixture/writable'`, 'pick for another workspace');
+        await evaluate(`(${folderPath}).focus()`);
+        await key('Tab', 'Tab', 9);
+        await key('Tab', 'Tab', 9);
+        await wait(`document.activeElement === (${allowWrite})`, 'keyboard reaches write checkbox');
+        await key(' ', 'Space', 32, ' ');
+        await wait(`(${allowWrite}).checked`, 'Space explicitly chooses write access');
+        assert.equal(
+            await evaluate('fixture.saved.externalFolderGrants.length'),
+            1,
+            'draft checkbox never grants access',
+        );
+        await evaluate(`(${addFolder}).click()`);
+        await wait('fixture.saved.externalFolderGrants?.length === 2', 'write grant saved');
+        const secondGrant = {
+            workspacePath: await evaluate('fixture.other'),
+            path: '/fixture/writable',
+            access: 'write',
+        };
+
+        assert.deepEqual(await evaluate('fixture.saved.externalFolderGrants'), [firstGrant, secondGrant]);
+        await wait(`(${folderPath}).value === '' && !(${allowWrite}).checked`, 'write grant resets to read-only');
+
+        for (const width of [530, 320]) {
+            window.setSize(width, 850);
+            await wait(`innerWidth <= ${width + 10}`, 'narrow external folders');
+            await evaluate(`${folders}.scrollIntoView({block:'center'})`);
+            assert.equal((await layoutFolders()).overflow, false, 'narrow folder controls wrap without overflow');
+            assertNoOverflow(await metrics());
+            await capture('external-folders-' + width);
+        }
+
+        window.setSize(530, 850);
+        window.webContents.setZoomFactor(2);
+        await wait('innerWidth < 280', 'external folders enlarged');
+        assert.equal((await layoutFolders()).overflow, false, 'enlarged folder controls remain in the panel');
+        assertNoOverflow(await metrics());
+        await evaluate(`${folders}.scrollIntoView({block:'start'})`);
+        await capture('external-folders-large-text');
+        window.webContents.setZoomFactor(1);
+        await wait('innerWidth >= 500', 'normal text restored');
+        await evaluate('delete window.htp');
 
         await evaluate('fixture.mountDropdown()');
         await wait(`document.querySelector('button[aria-haspopup="menu"]')`, 'menu trigger');

@@ -23,6 +23,7 @@ const entry = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { TelegramSettingsForm } from '/src/renderer/components/TelegramSettings.tsx';
+import { connectorSettingsHosts } from '/src/renderer/components/settings/connectorSettingsHosts.ts';
 import 'cybercore-css/dist/cybercore.min.css';
 import '/src/renderer/app.css';
 
@@ -48,7 +49,7 @@ const app = {
     toast() {},
     fail(error) { fixture.errors.push(String(error)); },
 };
-createRoot(document.getElementById('root')).render(React.createElement(TelegramSettingsForm, { app, workspaces: [] }));
+createRoot(document.getElementById('root')).render(React.createElement(TelegramSettingsForm, { host: connectorSettingsHosts(app).telegram, workspaces: [] }));
 `;
 
 async function run() {

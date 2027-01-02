@@ -116,10 +116,26 @@ checks are unchanged. Welcome-screen goal behavior and direct controls are
 preserved. This is an internal renderer contract for host actions, not a
 cross-connector protocol, a workflow engine, or a versioned public ABI.
 
+**Implemented renderer settings-page boundary:** the existing
+`collectSettingsPages` registry in `src/renderer/lib/settings-pages.ts`
+validates explicit page IDs and preserves tab order and mount policy.
+The host composition in `src/renderer/components/settings/settingsPages.tsx`
+binds real pages to host operations. Telegram and A2A now receive only
+their own typed operations (`src/renderer/plugins/settings-hosts.ts`),
+not the application controller, full API client or global state. The host
+constructs separate frozen adapter objects once per app lifetime, accessing
+the current API only when an operation runs. A2A's in-memory, one-time caller
+token state retains that stable identity across tab unmounts; the host
+still owns HTTP authorization and API validation. Existing settings paths,
+secrets, mounting, and error behavior remain unchanged. Mergery's settings
+page participates in the page registry but still uses the app controller and
+desktop bridge; narrowing its catalog, session-reply recovery and bridge
+operations is a follow-up.
+
 No runtime plugin management, arbitrary third-party code loading, enablement
-UI, generic connector lifecycle registration or plugin settings is implemented
-yet. Extend the contract with actual consumers rather than exposing the whole
-application controller or inventing contribution kinds in advance.
+UI or generic plugin settings persistence is implemented yet. Extend the
+contract with actual consumers rather than exposing the whole application
+controller or inventing contribution kinds in advance.
 
 Keep global provider credentials in the existing application credential
 store and configuration. Do not let plugin discovery mutate `process.env`,
@@ -138,9 +154,9 @@ A manifest declaration alone cannot sandbox code.
 
 ### Settings and slash commands
 
-Today `SettingsView` mounts hard-coded pages and `Composer` builds slash
-suggestions from skills, modes, and built-in session actions. These are useful
-existing entry points.
+`SettingsView` mounts explicitly composed pages and the `Composer` builds
+slash suggestions from skills, modes, and registered built-in actions.
+These remain the existing entry points.
 
 - Add a **Plugins** settings section to display enabled modules, version,
   connection status, permissions, and configuration. Model gateway settings

@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { runScratchRequest, scratchMountProblem } from '../dist/runtime/docker-scratch/helper.js';
+import { TMP_ROOT, runScratchRequest } from '../dist/runtime/docker-scratch/helper.js';
 
 // All mounts made by this optional test are private to a new, unprivileged
 // user/mount namespace. They disappear with the worker; never mount host paths.
@@ -26,30 +26,74 @@ async function withHook(method, hook, operation) {
     }
 }
 
-// The helper accepts only fixed production roots, so map the synthetic
-// replica's actual mount records onto the /tmp policy for this kernel fixture.
-async function rootProblem(replica) {
-    const root = await fs.open(replica, 'r');
+// The disposable user namespace may inherit a locked /tmp mount. Relocate
+// only the fixture's initial root lookup and the corresponding mountpoint
+// labels; the helper still authenticates real procfs, root/leaf descriptors,
+// mount IDs, and actual nested/stacked/propagated mount records.
+function relocatedMountInfo(mountInfo, replica) {
+    return mountInfo
+        .trim()
+        .split('\n')
+        .map((line) => line.split(' '))
+        .filter((fields) => fields[4] !== TMP_ROOT && !fields[4]?.startsWith(`${TMP_ROOT}/`))
+        .map((fields) => {
+            if (fields[4] === replica || fields[4]?.startsWith(`${replica}/`)) {
+                fields[4] = `${TMP_ROOT}${fields[4].slice(replica.length)}`;
+            }
+
+            return fields.join(' ');
+        })
+        .join('\n');
+}
+
+function authenticatedRequest(replica, operation, path, options = {}) {
+    return withHook(
+        'open',
+        (original, args) => original(args[0] === TMP_ROOT ? replica : args[0], ...args.slice(1)),
+        () =>
+            withHook(
+                'readFile',
+                async (original, args) => {
+                    const result = await original(...args);
+
+                    return args[0] === '/proc/self/mountinfo' ? relocatedMountInfo(result, replica) : result;
+                },
+                () => runScratchRequest({ operation, path, ...options, root: TMP_ROOT }, undefined, true),
+            ),
+    );
+}
+
+async function assertRejectedRoot(replica, reason) {
+    let leafOpens = 0;
+    const result = await withHook(
+        'open',
+        (original, args) => {
+            if (String(args[0]).startsWith('/proc/self/fd/')) {
+                leafOpens++;
+            }
+
+            return original(...args);
+        },
+        () => authenticatedRequest(replica, 'read', 'victim'),
+    );
+
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'unsupported');
+    assert.equal(result.reason, reason);
+    assert.equal(leafOpens, 0, 'reject the root before any descriptor-relative leaf I/O');
+}
+
+async function mountId(path) {
+    const fd = await fs.open(path, 0o10000000);
 
     try {
-        const mountInfo = await fs.readFile('/proc/self/mountinfo', 'utf8');
-        const fdInfo = await fs.readFile(`/proc/self/fdinfo/${root.fd}`, 'utf8');
-        const records = mountInfo
-            .trim()
-            .split('\n')
-            .map((line) => line.split(' '))
-            .filter((fields) => fields[4] === '/' || fields[4] === replica || fields[4]?.startsWith(`${replica}/`))
-            .map((fields) => {
-                if (fields[4] !== '/') {
-                    fields[4] = `/tmp${fields[4].slice(replica.length)}`;
-                }
+        const info = await fs.readFile(`/proc/self/fdinfo/${fd.fd}`, 'utf8');
+        const id = /^mnt_id:\s*(\d+)$/mu.exec(info)?.[1];
+        assert(id, 'actual kernel descriptor mount ID');
 
-                return fields.join(' ');
-            });
-
-        return scratchMountProblem(records.join('\n'), fdInfo, '/tmp');
+        return id;
     } finally {
-        await root.close();
+        await fd.close();
     }
 }
 
@@ -81,16 +125,20 @@ async function worker(base, parentMount, parentUser) {
     await fs.writeFile(victim, 'volume marker');
     await fs.writeFile(external, 'outside marker');
     assert.equal((await fs.stat(victim)).dev, (await fs.stat(external)).dev, 'same-device mount case');
-    assert.equal(await rootProblem(replica), undefined, 'incoming-only root is permitted');
-    const request = (operation, path, options = {}) =>
-        runScratchRequest({ operation, path, ...options }, replica, false);
+    const mountInfo = await fs.readFile('/proc/self/mountinfo', 'utf8');
+    const actualRoot = mountInfo.split('\n').find((line) => line.split(' ')[4] === replica);
+    assert.match(actualRoot ?? '', / master:[1-9]\d* /u, 'actual incoming-only mount');
+    const request = (operation, path, options = {}) => authenticatedRequest(replica, operation, path, options);
+    const initial = await request('read', 'victim');
+    assert.equal(initial.ok, true, 'production root authentication accepts incoming-only mount');
+    assert.equal(Buffer.from(initial.data, 'base64').toString(), 'volume marker');
+    await assertRejectedRoot(outside, 'root-mount-missing');
     const bindVictim = () => command('mount', ['--bind', external, victim]);
     const unbindVictim = () => command('umount', [victim]);
 
     // A pre-existing incoming mount is rejected by the root policy.
     bindVictim();
-    assert.equal(await rootProblem(replica), 'nested-mount');
-    assert.equal((await request('read', 'victim')).code, 'permission', 'same-device leaf still denied independently');
+    await assertRejectedRoot(replica, 'nested-mount');
     unbindVictim();
 
     // Introduce a real mount after root verification, just before the O_PATH
@@ -145,6 +193,9 @@ async function worker(base, parentMount, parentUser) {
     // New-file creation uses an exclusive link from a regular temp file.
     // An incoming mount on the destination must not be followed or replaced.
     const created = join(source, 'created');
+    let propagatedMarker;
+    let propagatedMount;
+    let originalMount;
     injected = false;
     const create = await withHook(
         'link',
@@ -153,6 +204,10 @@ async function worker(base, parentMount, parentUser) {
                 injected = true;
                 await fs.writeFile(created, 'concurrent entry');
                 command('mount', ['--bind', external, created]);
+                const mounted = join(replica, 'created');
+                propagatedMarker = await fs.readFile(mounted, 'utf8');
+                propagatedMount = await mountId(mounted);
+                originalMount = await mountId(replica);
             }
 
             return original(...args);
@@ -161,6 +216,11 @@ async function worker(base, parentMount, parentUser) {
     );
 
     assert(injected);
+    // Assert outside the helper so an assertion inside the hook cannot be
+    // swallowed by the helper's normal error mapping.
+    assert.equal(propagatedMarker, 'outside marker', 'mount really propagated before the exclusive link');
+    assert(propagatedMount && originalMount);
+    assert.notEqual(propagatedMount, originalMount, 'actual propagated destination mount');
     assert.equal(create.ok, false);
     assert.equal(await fs.readFile(external, 'utf8'), 'outside marker');
     command('umount', [created]);
@@ -212,7 +272,7 @@ async function worker(base, parentMount, parentUser) {
     assert(injected);
     assert.equal(child.ok, true);
     assert.equal(Buffer.from(child.data, 'base64').toString(), 'volume child');
-    assert.equal(await rootProblem(replica), 'nested-mount');
+    await assertRejectedRoot(replica, 'nested-mount');
     command('umount', [parent]);
     await assert.rejects(fs.rename(join(replica, 'victim'), join(outside, 'moved')), { code: 'EXDEV' });
 
@@ -235,10 +295,10 @@ async function worker(base, parentMount, parentUser) {
     assert(injected);
     assert.equal(rootRace.ok, true);
     assert.equal(Buffer.from(rootRace.data, 'base64').toString(), 'volume marker');
-    assert.equal(await rootProblem(replica), 'root-mount-stacked');
+    await assertRejectedRoot(replica, 'root-mount-stacked');
     command('umount', [source]);
     command('mount', ['--make-shared', replica]);
-    assert.equal(await rootProblem(replica), 'mount-shared-propagation');
+    await assertRejectedRoot(replica, 'mount-shared-propagation');
 }
 
 if (process.argv[2] === '--worker') {

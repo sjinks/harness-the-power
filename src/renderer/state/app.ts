@@ -116,6 +116,8 @@ export interface AppState {
     automations: ScheduleInfo[];
     tabs: EditorTab[];
     activeTabId?: string;
+    /** Keyboard navigation and focused tab closure keep focus in the editor strip rather than xterm. */
+    preserveEditorTabFocus?: boolean;
     sidebarOpen: boolean;
     secondaryOpen: boolean;
     /** Bumped whenever a file changes so trees and editors can refresh. */

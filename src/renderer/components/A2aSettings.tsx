@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from 'react';
 import type { A2aSettingsView, A2aStatus } from '../../shared/a2a';
-import type { AgentInfo, WorkspaceInfo } from '../../shared/protocol';
-import type { AppController } from '../state/controller';
+import type { WorkspaceInfo } from '../../shared/protocol';
+import type { A2aSettingsHost, SettingsChoice } from '../plugins/settings-hosts';
 import { Store, useStore } from '../state/store';
 
 const SERVICE_STATUS: Record<A2aStatus['status'], { label: string; tone: string }> = {
@@ -18,14 +18,14 @@ interface CallerIssuanceState {
 }
 
 // Keep secrets outside persisted app state, but retain them across settings-tab unmounts.
-const callerIssuances = new WeakMap<AppController, Store<CallerIssuanceState>>();
+const callerIssuances = new WeakMap<A2aSettingsHost, Store<CallerIssuanceState>>();
 
-function callerIssuanceFor(app: AppController): Store<CallerIssuanceState> {
-    let issuance = callerIssuances.get(app);
+function callerIssuanceFor(host: A2aSettingsHost): Store<CallerIssuanceState> {
+    let issuance = callerIssuances.get(host);
 
     if (!issuance) {
         issuance = new Store<CallerIssuanceState>({ pending: false, token: '' });
-        callerIssuances.set(app, issuance);
+        callerIssuances.set(host, issuance);
     }
 
     return issuance;
@@ -50,10 +50,10 @@ function A2aCheckbox({
 }
 
 export function A2aSettings({
-    app,
+    host,
     workspaces,
 }: {
-    readonly app: AppController;
+    readonly host: A2aSettingsHost;
     readonly workspaces: WorkspaceInfo[];
 }): React.ReactNode {
     const [settings, setSettings] = useState<A2aSettingsView>();
@@ -63,14 +63,14 @@ export function A2aSettings({
     const [internalAgentId, setInternalAgentId] = useState('');
     const [agentLoad, setAgentLoad] = useState<{
         workspacePath: string;
-        agents: AgentInfo[];
+        agents: SettingsChoice[];
         failed: boolean;
     }>();
     const [publicationId, setPublicationId] = useState('');
     const [publicationName, setPublicationName] = useState('');
     const [callerName, setCallerName] = useState('');
     const [agentIds, setAgentIds] = useState<string[]>([]);
-    const issuance = callerIssuanceFor(app);
+    const issuance = callerIssuanceFor(host);
     const { token, pending } = useStore(issuance);
     const [actionBusy, setBusy] = useState(false);
     const [resetConfirmation, setResetConfirmation] = useState('');
@@ -97,7 +97,7 @@ export function A2aSettings({
             }
         });
 
-        void app.api.a2aSettings().then(
+        void host.loadSettings().then(
             (loaded) => {
                 if (current) {
                     initialized = true;
@@ -108,7 +108,7 @@ export function A2aSettings({
             },
             (error: unknown) => {
                 if (current) {
-                    app.fail(error, 'Loading A2A settings');
+                    host.reportError(error, 'Loading A2A settings');
                 }
             },
         );
@@ -117,7 +117,7 @@ export function A2aSettings({
             current = false;
             unsubscribe();
         };
-    }, [app, issuance]);
+    }, [host, issuance]);
 
     useEffect(() => {
         if (!workspacePath) {
@@ -125,10 +125,9 @@ export function A2aSettings({
         }
 
         let current = true;
-        void app.api.customizations(workspacePath).then(
-            (loaded) => {
+        void host.listAgents(workspacePath).then(
+            (agents) => {
                 if (current) {
-                    const agents = loaded.agents.filter((agent) => !agent.error && !agent.disabledByUser);
                     setAgentLoad({ workspacePath, agents, failed: false });
                     setInternalAgentId((selected) => (agents.some((agent) => agent.id === selected) ? selected : ''));
                 }
@@ -137,7 +136,7 @@ export function A2aSettings({
                 if (current) {
                     setAgentLoad({ workspacePath, agents: [], failed: true });
                     setInternalAgentId('');
-                    app.fail(error, 'Loading HtP agents');
+                    host.reportError(error, 'Loading HtP agents');
                 }
             },
         );
@@ -145,7 +144,7 @@ export function A2aSettings({
         return () => {
             current = false;
         };
-    }, [app, workspacePath]);
+    }, [host, workspacePath]);
 
     const tokenPanel = token ? (
         <div className="htp-a2a-token htp-a2a-fields" role="status">
@@ -177,14 +176,14 @@ export function A2aSettings({
                 const status = await action();
                 setSettings((current) => current && { ...current, ...status });
             } catch (error) {
-                app.fail(error, context);
+                host.reportError(error, context);
 
                 if (!reconcileConfiguration) {
                     return;
                 }
             }
 
-            const refreshed = await app.api.a2aSettings();
+            const refreshed = await host.loadSettings();
             setSettings(refreshed);
 
             if (reconcileConfiguration) {
@@ -192,7 +191,7 @@ export function A2aSettings({
                 setRequireAuthentication(refreshed.requireAuthentication);
             }
         } catch (error) {
-            app.fail(error, context);
+            host.reportError(error, context);
         } finally {
             setBusy(false);
         }
@@ -209,14 +208,14 @@ export function A2aSettings({
             const publishedIds = agentIds.filter((id) =>
                 settings.publications.some((publication) => publication.id === id),
             );
-            const issued = await app.api.issueA2aCaller({ name: callerName, agentIds: publishedIds });
+            const issued = await host.issueCaller({ name: callerName, agentIds: publishedIds });
             issuance.set({ token: issued.token });
             setCallerName('');
             setAgentIds([]);
-            const refreshed = await app.api.a2aSettings();
+            const refreshed = await host.loadSettings();
             issuance.set({ refreshedSettings: refreshed });
         } catch (error) {
-            app.fail(error, 'Creating A2A caller');
+            host.reportError(error, 'Creating A2A caller');
         } finally {
             issuance.set({ pending: false });
         }
@@ -250,11 +249,7 @@ export function A2aSettings({
                         <form
                             onSubmit={(event) => {
                                 event.preventDefault();
-                                void run(
-                                    () => app.api.resetA2aStorage(resetConfirmation),
-                                    'Resetting A2A storage',
-                                    true,
-                                );
+                                void run(() => host.resetStorage(resetConfirmation), 'Resetting A2A storage', true);
                             }}
                         >
                             <label>
@@ -280,7 +275,7 @@ export function A2aSettings({
                     onSubmit={(event) => {
                         event.preventDefault();
                         void run(
-                            () => app.api.updateA2aSettings({ enabled, requireAuthentication }),
+                            () => host.saveSettings({ enabled, requireAuthentication }),
                             'Saving A2A settings',
                             true,
                         );
@@ -327,10 +322,7 @@ export function A2aSettings({
                                     type="button"
                                     disabled={busy}
                                     onClick={() => {
-                                        void run(
-                                            () => app.api.unpublishA2aAgent(publication.id),
-                                            'Unpublishing A2A agent',
-                                        );
+                                        void run(() => host.unpublishAgent(publication.id), 'Unpublishing A2A agent');
                                     }}
                                 >
                                     Unpublish
@@ -344,7 +336,7 @@ export function A2aSettings({
                         event.preventDefault();
                         void run(
                             () =>
-                                app.api.publishA2aAgent({
+                                host.publishAgent({
                                     id: publicationId,
                                     workspacePath,
                                     name: publicationName,
@@ -441,7 +433,7 @@ export function A2aSettings({
                                         type="button"
                                         disabled={busy}
                                         onClick={() => {
-                                            void run(() => app.api.revokeA2aCaller(caller.id), 'Revoking A2A caller');
+                                            void run(() => host.revokeCaller(caller.id), 'Revoking A2A caller');
                                         }}
                                     >
                                         Revoke
