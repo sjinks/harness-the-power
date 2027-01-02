@@ -69,3 +69,64 @@ test('preflight uses only canonical host PATH Git, not a workspace executable, e
         }
     }
 });
+
+test(
+    'restricted Git receives private regular files and a private home, not device or user config paths',
+    { skip: process.platform === 'win32' },
+    async (t) => {
+        const directory = await realpath(await mkdtemp(join(tmpdir(), 'htp-workflow-git-config-')));
+        t.after(() => rm(directory, { recursive: true, force: true }));
+        const root = join(directory, 'workspace');
+        const tools = join(directory, 'tools');
+        await mkdir(root);
+        await mkdir(tools);
+        const trusted = await resolveGitExecutable(root);
+        assert.ok(trusted);
+        execFileSync(trusted, ['init', '-b', 'main', root], { cwd: directory });
+        const wrapper = join(tools, 'git');
+        const quotedGit = "'" + trusted.replaceAll("'", "'\\''") + "'";
+        const program = [
+            '#!/bin/sh',
+            'case "$GIT_CONFIG_GLOBAL" in "$PWD/"*) ;; *) exit 91;; esac',
+            'case "$GIT_CONFIG_SYSTEM" in "$PWD/"*) ;; *) exit 92;; esac',
+            '[ -f "$GIT_CONFIG_GLOBAL" ] && [ ! -s "$GIT_CONFIG_GLOBAL" ] || exit 93',
+            '[ -f "$GIT_CONFIG_SYSTEM" ] && [ ! -s "$GIT_CONFIG_SYSTEM" ] || exit 94',
+            '[ "$HOME" = "$PWD" ] && [ "$XDG_CONFIG_HOME" = "$PWD" ] || exit 95',
+            '[ "$GIT_CONFIG_NOSYSTEM" = 1 ] && [ -z "$HTP_SYNTHETIC_KEY" ] || exit 96',
+            'for arg in "$@"; do',
+            '  case "$arg" in',
+            '    core.excludesFile="$GIT_CONFIG_GLOBAL"|core.attributesFile="$GIT_CONFIG_GLOBAL") ;;',
+            '    core.excludesFile=*|core.attributesFile=*) exit 97;;',
+            '    core.hooksPath="$PWD/empty-hooks") [ -d "$PWD/empty-hooks" ] || exit 98;;',
+            '    core.hooksPath=*) exit 99;;',
+            '  esac',
+            'done',
+            'exec ' + quotedGit + ' "$@"',
+            '',
+        ].join('\n');
+
+        await writeFile(wrapper, program, { mode: 0o700 });
+        const hostPath = process.env.PATH;
+        const previousKey = process.env.HTP_SYNTHETIC_KEY;
+
+        try {
+            process.env.PATH = tools;
+            process.env.HTP_SYNTHETIC_KEY = 'fixture-only';
+            const run = () => repositoryPreflight(root, new AbortController().signal, () => {}, directory);
+            const artifact = await run();
+            assert.equal(artifact.branch, 'main');
+            await writeFile(wrapper, '#!/bin/sh\nprintf "fixture stderr must not escape\\n" >&2\nexit 47\n');
+            await assert.rejects(
+                run(),
+                (error) => error.message === 'Git object-format inspection failed (exit code 47).',
+            );
+            await writeFile(wrapper, '#!/bin/sh\nprintf "unsupported-format\\n"\n');
+            await assert.rejects(run(), /does not support this Git object format/);
+        } finally {
+            if (hostPath === undefined) delete process.env.PATH;
+            else process.env.PATH = hostPath;
+            if (previousKey === undefined) delete process.env.HTP_SYNTHETIC_KEY;
+            else process.env.HTP_SYNTHETIC_KEY = previousKey;
+        }
+    },
+);
