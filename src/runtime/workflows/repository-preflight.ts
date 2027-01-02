@@ -1,108 +1,27 @@
 import { execFile } from 'node:child_process';
-import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { devNull } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { WorkflowArtifact } from '../../shared/workflows.js';
+import { isInside, resolveGitExecutable } from './git-executable.js';
+import {
+    MAX_CONFIG_BYTES,
+    PreflightFailure,
+    absent,
+    boundedFile,
+    verifyMetadataTree,
+    verifyRepository,
+} from './repository-metadata.js';
 
 const COMMAND_TIMEOUT_MS = 10_000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
-const MAX_CONFIG_BYTES = 1024 * 1024;
+const MAX_INDEX_BYTES = 32 * 1024 * 1024;
 
-/** A bounded user-facing diagnostic; raw Git or OS errors are never persisted. */
-export class PreflightFailure extends Error {}
-
-async function localEntry(path: string, expected: 'directory' | 'file'): Promise<boolean> {
-    try {
-        const entry = await lstat(path);
-
-        return (expected === 'directory' ? entry.isDirectory() : entry.isFile()) && (await realpath(path)) === path;
-    } catch {
-        return false;
-    }
-}
-
-async function absent(path: string): Promise<boolean> {
-    try {
-        await lstat(path);
-
-        return false;
-    } catch (error) {
-        return error instanceof Error && 'code' in error && error.code === 'ENOENT';
-    }
-}
-
-/** A first-stage preflight deliberately supports an ordinary repository root,
- * not linked worktrees, external object stores or external config includes. */
-async function verifyRepository(root: string): Promise<string> {
-    const gitDir = join(root, '.git');
-    const config = join(gitDir, 'config');
-
-    if (
-        !(await localEntry(root, 'directory')) ||
-        !(await localEntry(gitDir, 'directory')) ||
-        !(await localEntry(join(gitDir, 'objects'), 'directory')) ||
-        !(await absent(join(gitDir, 'commondir'))) ||
-        !(await absent(join(gitDir, 'config.worktree'))) ||
-        !(await absent(join(gitDir, 'objects', 'info', 'alternates'))) ||
-        !(await localEntry(config, 'file'))
-    ) {
-        throw new PreflightFailure(
-            'Preflight requires an ordinary Git repository root with local metadata. Linked or external repositories are not supported yet.',
-        );
-    }
-
-    for (const name of ['HEAD', 'index']) {
-        const path = join(gitDir, name);
-
-        if (!(await absent(path)) && !(await localEntry(path, 'file'))) {
-            throw new PreflightFailure('Preflight does not follow redirected Git metadata.');
-        }
-    }
-
-    const handle = await open(config, constants.O_RDONLY | constants.O_NOFOLLOW);
-
-    try {
-        const stat = await handle.stat();
-
-        if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) {
-            throw new PreflightFailure('Git configuration is not a bounded regular file.');
-        }
-
-        const buffer = Buffer.alloc(MAX_CONFIG_BYTES + 1);
-        let bytesRead = 0;
-
-        while (bytesRead < buffer.length) {
-            const read = await handle.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
-
-            if (!read.bytesRead) {
-                break;
-            }
-
-            bytesRead += read.bytesRead;
-        }
-
-        const content = buffer
-            .subarray(0, bytesRead)
-            .toString('utf8')
-            .replace(/^\uFEFF/u, '');
-
-        // Git config section names are simple ASCII names. Refuse includes
-        // and escaped continuations rather than resolve external metadata.
-        if (bytesRead > MAX_CONFIG_BYTES || /(^[ \t]*\[[ \t]*include(?:if)?(?=[\s.\]"]|$)|\\\r?\n)/imu.test(content)) {
-            throw new PreflightFailure('Preflight does not read external Git configuration includes.');
-        }
-    } finally {
-        await handle.close();
-    }
-
-    return gitDir;
-}
-
-function metadataEnvironment(): NodeJS.ProcessEnv {
+function metadataEnvironment(executable: string, index: string, objects?: string): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
 
-    for (const key of ['PATH', 'Path', 'SystemRoot', 'WINDIR']) {
+    for (const key of ['SystemRoot', 'WINDIR']) {
         if (process.env[key] !== undefined) {
             env[key] = process.env[key];
         }
@@ -110,6 +29,9 @@ function metadataEnvironment(): NodeJS.ProcessEnv {
 
     return {
         ...env,
+        PATH: dirname(executable),
+        GIT_INDEX_FILE: index,
+        ...(objects === undefined ? {} : { GIT_OBJECT_DIRECTORY: objects }),
         LC_ALL: 'C',
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_CONFIG_GLOBAL: devNull,
@@ -124,21 +46,25 @@ function metadataEnvironment(): NodeJS.ProcessEnv {
 /** Fixed Git metadata commands only. No arbitrary args from the caller, no shell,
  * model keys, Git environment overrides, optional index writes or fsmonitor. */
 function metadataCommand(
+    executable: string,
+    scratch: string,
     root: string,
     gitDir: string,
     args: readonly string[],
     signal: AbortSignal,
+    objects?: string,
 ): Promise<{ code: number; stdout: string }> {
     return new Promise((resolve, reject) => {
         execFile(
-            // eslint-disable-next-line sonarjs/no-os-command-from-path -- Same local Git executable used by the existing desktop Git views.
-            'git',
+            executable,
             [
                 '--no-optional-locks',
                 `--git-dir=${gitDir}`,
                 `--work-tree=${root}`,
                 '-c',
                 'core.fsmonitor=false',
+                '-c',
+                'core.splitIndex=false',
                 '-c',
                 'core.untrackedCache=false',
                 '-c',
@@ -152,8 +78,8 @@ function metadataCommand(
                 ...args,
             ],
             {
-                cwd: root,
-                env: metadataEnvironment(),
+                cwd: scratch,
+                env: metadataEnvironment(executable, join(scratch, 'index'), objects),
                 signal,
                 timeout: COMMAND_TIMEOUT_MS,
                 maxBuffer: MAX_OUTPUT_BYTES,
@@ -176,25 +102,80 @@ function pathCount(value: string): number {
     return new Set(value.split('\0').filter(Boolean)).size;
 }
 
-export async function repositoryPreflight(
+/** Git itself validates the actual index format in a private synthetic
+ * repository, with no objects or shared-index files from the real repository.
+ * A split index that references its shared base cannot be read here and is
+ * refused; no Git command ever opens the original index. */
+async function validateIndex(
+    executable: string,
+    scratch: string,
+    index: Buffer | undefined,
+    objectFormat: string,
+    signal: AbortSignal,
+): Promise<void> {
+    await mkdir(join(scratch, 'objects'));
+    await mkdir(join(scratch, 'refs'));
+    await writeFile(join(scratch, 'HEAD'), 'ref: refs/heads/validation\n', { flag: 'wx', mode: 0o600 });
+    const config =
+        objectFormat === 'sha256'
+            ? '[core]\nrepositoryformatversion=1\nbare=false\n[extensions]\nobjectformat=sha256\n'
+            : '[core]\nrepositoryformatversion=0\nbare=false\n';
+
+    await writeFile(join(scratch, 'config'), config, { flag: 'wx', mode: 0o600 });
+
+    if (index !== undefined) {
+        await writeFile(join(scratch, 'index'), index, { flag: 'wx', mode: 0o600 });
+    }
+
+    const result = await metadataCommand(executable, scratch, scratch, scratch, ['ls-files', '--stage', '-z'], signal);
+
+    if (result.code !== 0) {
+        throw new PreflightFailure('Preflight does not support split, external, or unreadable Git indexes.');
+    }
+}
+
+async function inspectRepository(
     root: string,
+    executable: string,
+    scratch: string,
     signal: AbortSignal,
     authorize: () => void,
 ): Promise<WorkflowArtifact> {
-    const command = async (args: readonly string[]) => {
-        signal.throwIfAborted();
+    const checkAuthorization = () => {
         authorize();
+        signal.throwIfAborted();
+    };
+    // Only repository identity commands use the original Git metadata.
+    // Every index-reading command below uses the synthetic private Git directory.
+    const identity = async (args: readonly string[]) => {
+        checkAuthorization();
         const gitDir = await verifyRepository(root);
-        signal.throwIfAborted();
-        authorize();
-        const result = await metadataCommand(root, gitDir, args, signal);
-        authorize();
-        signal.throwIfAborted();
+        checkAuthorization();
+        const result = await metadataCommand(executable, scratch, root, gitDir, args, signal);
+        checkAuthorization();
 
         return result;
     };
-    const required = async (args: readonly string[]): Promise<string> => {
-        const result = await command(args);
+    const snapshot = async (args: readonly string[], needsObjects = false): Promise<string> => {
+        checkAuthorization();
+        const gitDir = await verifyRepository(root);
+
+        if (needsObjects) {
+            await verifyMetadataTree(gitDir, checkAuthorization);
+        }
+
+        checkAuthorization();
+        const result = await metadataCommand(
+            executable,
+            scratch,
+            root,
+            scratch,
+            args,
+            signal,
+            needsObjects ? join(gitDir, 'objects') : undefined,
+        );
+
+        checkAuthorization();
 
         if (result.code !== 0) {
             throw new PreflightFailure('Git metadata inspection failed. Check the repository and try again.');
@@ -202,32 +183,74 @@ export async function repositoryPreflight(
 
         return result.stdout;
     };
-    const branch = await command(['symbolic-ref', '--quiet', '--short', 'HEAD']);
-    const head = await command(['rev-parse', '--verify', '--quiet', 'HEAD']);
 
-    if (branch.code > 1 || head.code > 1 || (branch.code !== 0 && head.code !== 0)) {
+    checkAuthorization();
+    const gitDir = await verifyRepository(root);
+    await verifyMetadataTree(gitDir, checkAuthorization);
+    const sourceIndex = join(gitDir, 'index');
+    const format = await identity(['rev-parse', '--show-object-format']);
+    const objectFormat = format.stdout.trim();
+
+    if (format.code !== 0 || (objectFormat !== 'sha1' && objectFormat !== 'sha256')) {
+        throw new PreflightFailure('Preflight does not support this Git object format.');
+    }
+
+    checkAuthorization();
+    const index = (await absent(sourceIndex)) ? undefined : await boundedFile(sourceIndex, MAX_INDEX_BYTES);
+    checkAuthorization();
+    await validateIndex(executable, scratch, index, objectFormat, signal);
+    checkAuthorization();
+
+    // Preserve the repository's local exclude list without passing its config
+    // or any shared-index files to the private Git directory.
+    const exclude = join(gitDir, 'info', 'exclude');
+
+    if (!(await absent(exclude))) {
+        const content = await boundedFile(exclude, MAX_CONFIG_BYTES);
+        checkAuthorization();
+        await mkdir(join(scratch, 'info'));
+        await writeFile(join(scratch, 'info', 'exclude'), content, { flag: 'wx', mode: 0o600 });
+    }
+
+    const branch = await identity(['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    const head = await identity(['rev-parse', '--verify', '--quiet', 'HEAD']);
+    const commit = head.code === 0 ? head.stdout.trimEnd() : null;
+
+    if (
+        branch.code > 1 ||
+        head.code > 1 ||
+        (branch.code !== 0 && head.code !== 0) ||
+        (commit !== null && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit))
+    ) {
         throw new PreflightFailure('Git HEAD could not be resolved.');
     }
 
-    const staged = await required([
-        'diff',
-        '--cached',
-        '--name-only',
-        '-z',
-        '--no-ext-diff',
-        '--no-textconv',
-        '--no-renames',
-    ]);
-    const modified = await required(['ls-files', '-z', '--modified', '--deleted']);
-    const untracked = await required(['ls-files', '-z', '--others', '--exclude-standard']);
-    const conflicts = await required(['ls-files', '-z', '--unmerged']);
+    const staged = await snapshot(
+        [
+            'diff',
+            '--cached',
+            '--name-only',
+            '-z',
+            '--no-ext-diff',
+            '--no-textconv',
+            '--no-renames',
+            ...(commit === null ? [] : [commit]),
+            '--',
+        ],
+        true,
+    );
+    // Do not use --modified: Git can invoke clean filters for racy entries.
+    const deleted = await snapshot(['ls-files', '-z', '--deleted']);
+    const untracked = await snapshot(['ls-files', '-z', '--others', '--exclude-standard']);
+    const conflicts = await snapshot(['ls-files', '-z', '--unmerged']);
 
     return {
+        id: randomUUID(),
         kind: 'repository-preflight',
         branch: branch.code === 0 ? branch.stdout.trimEnd() : null,
-        commit: head.code === 0 ? head.stdout.trimEnd() : null,
+        commit,
         stagedPaths: pathCount(staged),
-        worktreeCandidates: pathCount(modified),
+        deletedPaths: pathCount(deleted),
         untrackedPaths: pathCount(untracked),
         conflictedPaths: pathCount(
             conflicts
@@ -237,4 +260,35 @@ export async function repositoryPreflight(
                 .join('\0'),
         ),
     };
+}
+
+export async function repositoryPreflight(
+    root: string,
+    signal: AbortSignal,
+    authorize: () => void,
+    dataDir: string,
+): Promise<WorkflowArtifact> {
+    signal.throwIfAborted();
+    authorize();
+    const executable = await resolveGitExecutable(root);
+
+    if (!executable) {
+        throw new PreflightFailure('No trusted Git executable is available in the absolute host PATH.');
+    }
+
+    const storage = await realpath(dataDir);
+
+    if (isInside(root, storage)) {
+        throw new PreflightFailure('Preflight requires private application storage outside the workspace.');
+    }
+
+    authorize();
+    signal.throwIfAborted();
+    const scratch = await mkdtemp(join(storage, 'workflow-preflight-'));
+
+    try {
+        return await inspectRepository(root, executable, scratch, signal, authorize);
+    } finally {
+        await rm(scratch, { recursive: true, force: true });
+    }
 }

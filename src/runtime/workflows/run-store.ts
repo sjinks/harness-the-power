@@ -42,7 +42,7 @@ export class WorkflowRunStore {
 
     static #decode(row: Record<string, unknown>): WorkflowRun {
         if (typeof row.record !== 'string') {
-            throw new Error('Invalid stored workflow run.');
+            throw new TypeError('Invalid stored workflow run.');
         }
 
         const record = workflowRunSchema.parse(JSON.parse(row.record));

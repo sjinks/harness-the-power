@@ -28,6 +28,7 @@ export type WorkflowStart = z.infer<typeof workflowStartSchema>;
 
 export const workflowArtifactSchema = z.discriminatedUnion('kind', [
     z.object({
+        id: z.uuid(),
         kind: z.literal('repository-preflight'),
         branch: z.string().max(1024).nullable(),
         commit: z
@@ -35,7 +36,7 @@ export const workflowArtifactSchema = z.discriminatedUnion('kind', [
             .regex(/^[a-f0-9]{40,64}$/u)
             .nullable(),
         stagedPaths: z.number().int().nonnegative(),
-        worktreeCandidates: z.number().int().nonnegative(),
+        deletedPaths: z.number().int().nonnegative(),
         untrackedPaths: z.number().int().nonnegative(),
         conflictedPaths: z.number().int().nonnegative(),
     }),
@@ -65,7 +66,9 @@ export const workflowRunSchema = z.object({
         )
         .min(1)
         .max(16),
-    events: z.array(z.object({ at: timestamp, message: boundedText, stepId: workflowStepId.optional() })).max(64),
+    events: z
+        .array(z.object({ id: z.uuid(), at: timestamp, message: boundedText, stepId: workflowStepId.optional() }))
+        .max(64),
 });
 export type WorkflowRun = z.infer<typeof workflowRunSchema>;
 

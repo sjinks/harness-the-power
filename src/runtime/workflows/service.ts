@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
     type WorkflowRun,
@@ -11,7 +12,8 @@ import type { Logger } from '../log.js';
 import { RouteError } from '../util.js';
 import type { OpenWorkspace, WorkspaceManager } from '../workspaces.js';
 import type { WorkflowRegistry } from './registry.js';
-import { PreflightFailure, repositoryPreflight } from './repository-preflight.js';
+import { repositoryPreflight } from './repository-preflight.js';
+import { PreflightFailure } from './repository-metadata.js';
 import { WorkflowRunStore } from './run-store.js';
 
 interface Stop {
@@ -28,7 +30,7 @@ interface ActiveRun {
 function recordEvent(run: WorkflowRun, message: string, stepId?: string): void {
     const at = new Date().toISOString();
     run.updatedAt = at;
-    run.events.push({ at, message, stepId });
+    run.events.push({ id: randomUUID(), at, message, stepId });
 }
 
 function finishRun(run: WorkflowRun, state: Exclude<WorkflowState, 'pending' | 'running'>, message: string): void {
@@ -56,6 +58,7 @@ export class WorkflowService {
     #closing: Promise<void> | undefined;
 
     private constructor(
+        private readonly dataDir: string,
         private readonly registry: WorkflowRegistry,
         private readonly store: WorkflowRunStore,
         private readonly workspaces: WorkspaceManager,
@@ -96,7 +99,7 @@ export class WorkflowService {
                 await store.update(run, previous);
             }
 
-            return new WorkflowService(registry, store, workspaces, log);
+            return new WorkflowService(dataDir, registry, store, workspaces, log);
         } catch (error) {
             store.close();
 
@@ -156,13 +159,13 @@ export class WorkflowService {
     public async start(request: WorkflowStart): Promise<WorkflowRun> {
         this.#workspace(request.workspacePath);
 
-        if (this.#closing) {
+        if (this.#closing !== undefined) {
             throw new RouteError('Runtime is stopping.', 503);
         }
 
         const existing = this.#launches.get(request.requestId);
 
-        if (existing) {
+        if (existing !== undefined) {
             return WorkflowService.#sameRequest(await existing, request);
         }
 
@@ -179,7 +182,7 @@ export class WorkflowService {
     async #launch(request: WorkflowStart): Promise<WorkflowRun> {
         const existing = await this.store.get(request.requestId);
 
-        if (existing) {
+        if (existing !== undefined) {
             return WorkflowService.#sameRequest(existing, request);
         }
 
@@ -194,7 +197,7 @@ export class WorkflowService {
             throw new RouteError('This workflow version is unavailable. Refresh the workflow list.', 409);
         }
 
-        if (this.#closing) {
+        if (this.#closing !== undefined) {
             throw new RouteError('Runtime is stopping.', 503);
         }
 
@@ -211,7 +214,7 @@ export class WorkflowService {
             createdAt: now,
             updatedAt: now,
             steps: workflow.definition.steps.map((step) => ({ ...step, state: 'pending', artifacts: [] })),
-            events: [{ at: now, message: 'Run created.' }],
+            events: [{ id: randomUUID(), at: now, message: 'Run created.' }],
         };
 
         this.#workspaceRuns.set(request.workspacePath, run.id);
@@ -253,7 +256,7 @@ export class WorkflowService {
     }
 
     #authorize(active: ActiveRun): void {
-        if (this.#closing || !this.#stillAuthorized(active)) {
+        if (this.#closing !== undefined || !this.#stillAuthorized(active)) {
             WorkflowService.#stop(active, {
                 state: 'interrupted',
                 message: 'The runtime or trusted workspace is no longer available.',
@@ -307,11 +310,18 @@ export class WorkflowService {
                         await step.execute({
                             signal: active.abort.signal,
                             repositoryPreflight: () =>
-                                repositoryPreflight(initial.workspacePath, active.abort.signal, () =>
-                                    this.#authorize(active),
+                                repositoryPreflight(
+                                    initial.workspacePath,
+                                    active.abort.signal,
+                                    () => this.#authorize(active),
+                                    this.dataDir,
                                 ),
                         }),
                     );
+
+                if (new Set(artifacts.map((artifact) => artifact.id)).size !== artifacts.length) {
+                    throw new Error('Duplicate workflow artifact identity.');
+                }
 
                 this.#authorize(active);
                 run = await this.#change(run, (next) => {
@@ -382,7 +392,7 @@ export class WorkflowService {
             }
 
             await Promise.allSettled(
-                [...this.#active.values()].flatMap((active) => (active.task ? [active.task] : [])),
+                [...this.#active.values()].flatMap((active) => (active.task !== undefined ? [active.task] : [])),
             );
             this.store.close();
         })();
