@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout } from 'node:timers/promises';
 import { TelegramAdapter, type TelegramAdapterConfig } from '@chat-adapter/telegram';
-import type { TelegramDeliveryFailureReason } from '../shared/telegram.js';
+import type { TelegramDeliveryDiagnostic, TelegramDeliveryFailureReason } from '../shared/telegram.js';
 import type { Logger } from './log.js';
+import { unconfirmedResponseReason } from './telegram-transport-diagnostics.js';
 
 const MAX_ATTEMPTS = 4;
 const BUDGET_MS = 30_000;
@@ -23,24 +24,15 @@ function classifyPollingFailure(code: number): TelegramPollingFailure {
     return code === 429 ? 'rate-limited' : 'unavailable';
 }
 
-function unconfirmedResponseReason(error: unknown): string {
-    const cause = error instanceof Error && 'originalError' in error ? error.originalError : undefined;
-
-    switch (cause instanceof Error ? cause.name : undefined) {
-        case 'TimeoutError':
-            return 'timeout';
-        case 'SyntaxError':
-            return 'invalid-json';
-        case 'TypeError':
-            return 'transport';
-        default:
-            return 'unexpected-response';
-    }
+interface RetryRejection {
+    explicit: boolean;
+    diagnostic: TelegramDeliveryDiagnostic;
 }
 
 export class TelegramDeliveryError extends Error {
     public constructor(
         public readonly classification: Exclude<TelegramDeliveryFailureReason, 'permanent'> | 'cancelled',
+        public readonly diagnostic?: TelegramDeliveryDiagnostic,
     ) {
         super(`Telegram delivery failed: ${classification}`);
         this.name = 'TelegramDeliveryError';
@@ -51,7 +43,7 @@ export class TelegramDeliveryError extends Error {
 export class DeliveryTelegramAdapter extends TelegramAdapter {
     readonly #signals = new AsyncLocalStorage<AbortSignal>();
     readonly #pollingFailures = new WeakMap<object, TelegramPollingFailure>();
-    readonly #rejections = new WeakMap<object, { explicit: boolean; retryAfter?: number }>();
+    readonly #rejections = new WeakMap<object, RetryRejection>();
 
     public constructor(
         config: TelegramAdapterConfig,
@@ -81,10 +73,22 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
             }
 
             if (error instanceof Error && (code === 429 || code >= 500)) {
-                this.#rejections.set(error, {
-                    explicit: typeof data.ok === 'boolean' && !data.ok,
-                    retryAfter: data.parameters?.retry_after,
-                });
+                const hint = data.parameters?.retry_after;
+                const diagnostic: TelegramDeliveryDiagnostic = {
+                    reason: code === 429 ? 'rate-limited' : 'server-rejected',
+                };
+
+                if (hint !== undefined) {
+                    if (Number.isSafeInteger(hint) && hint >= 0) {
+                        diagnostic.retryAfterSeconds = hint;
+                    } else {
+                        // Do not shorten an unrecognized provider delay into a
+                        // rapid retry. Retain the rejected reply for manual use.
+                        diagnostic.invalidRetryAfter = true;
+                    }
+                }
+
+                this.#rejections.set(error, { explicit: typeof data.ok === 'boolean' && !data.ok, diagnostic });
             }
 
             throw error;
@@ -136,6 +140,7 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
         const signal = AbortSignal.any(signals);
         const deadline = performance.now() + BUDGET_MS;
         let attempt = 0;
+        let lastDiagnostic: TelegramDeliveryDiagnostic | undefined;
 
         try {
             for (;;) {
@@ -145,7 +150,7 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
                 if (remaining < MIN_REQUEST_TIMEOUT_MS) {
                     this.log.warn('Telegram delivery budget exhausted', { method, attempt });
 
-                    throw new TelegramDeliveryError('exhausted');
+                    throw new TelegramDeliveryError('exhausted', lastDiagnostic);
                 }
 
                 attempt++;
@@ -166,7 +171,7 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
                     // Reactions replace a value and are safe to repeat after an ambiguous response.
                     const ambiguous = rejection
                         ? !rejection.explicit
-                        : error instanceof Error && error.name === 'NetworkError';
+                        : error instanceof Error && (error.name === 'NetworkError' || error.name === 'AbortError');
                     const retryable = explicitlyRejected || (ambiguous && method === 'setMessageReaction');
                     let classification = 'permanent';
 
@@ -176,11 +181,21 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
                         classification = 'ambiguous';
                     }
 
+                    let diagnostic: TelegramDeliveryDiagnostic | undefined;
+
+                    if (explicitlyRejected) {
+                        diagnostic = rejection?.diagnostic;
+                    } else if (ambiguous) {
+                        diagnostic = { ...rejection?.diagnostic, reason: unconfirmedResponseReason(error) };
+                    }
+
+                    lastDiagnostic = diagnostic;
                     const backoff = 250 * 2 ** (attempt - 1) * (0.5 + Math.random() * 0.5);
-                    const retryAfter = rejection?.retryAfter ?? 0;
-                    const delay = Math.max(backoff, Number.isFinite(retryAfter) ? retryAfter * 1_000 : 0);
+                    const retryAfter = rejection?.diagnostic.retryAfterSeconds ?? 0;
+                    const delay = Math.max(backoff, retryAfter * 1_000);
                     const retry =
                         retryable &&
+                        !rejection?.diagnostic.invalidRetryAfter &&
                         attempt < MAX_ATTEMPTS &&
                         deadline - performance.now() - delay >= MIN_REQUEST_TIMEOUT_MS;
 
@@ -190,13 +205,13 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
                         classification,
                         retry,
                         // Log a category only. The exception may include the token-bearing request URL.
-                        ...(ambiguous && { reason: unconfirmedResponseReason(error) }),
+                        ...diagnostic,
                     });
 
                     if (!retry) {
                         // Do not let the adapter's split-send rate-limit loop restart an exhausted chunk.
                         if (retryable || ambiguous) {
-                            throw new TelegramDeliveryError(retryable ? 'exhausted' : 'ambiguous');
+                            throw new TelegramDeliveryError(retryable ? 'exhausted' : 'ambiguous', diagnostic);
                         }
 
                         throw error;

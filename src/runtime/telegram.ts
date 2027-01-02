@@ -641,6 +641,7 @@ export class TelegramService {
             await send(message);
         } catch (error) {
             const reason = error instanceof TelegramDeliveryError ? error.classification : 'permanent';
+            const diagnostic = error instanceof TelegramDeliveryError ? error.diagnostic : undefined;
 
             if (reason === 'cancelled') {
                 return;
@@ -651,6 +652,7 @@ export class TelegramService {
                 threadId,
                 message: typeof message === 'string' ? message : JSON.stringify(message),
                 reason,
+                ...(diagnostic && { diagnostic }),
             });
 
             // Keep the most recent failures available through the settings API without unbounded growth.
@@ -658,7 +660,7 @@ export class TelegramService {
                 this.#deliveryFailures.shift();
             }
 
-            this.#log.warn('Telegram reply retained after delivery failure', { classification: reason });
+            this.#log.warn('Telegram reply retained after delivery failure', { classification: reason, ...diagnostic });
         }
     }
 
