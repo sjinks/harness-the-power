@@ -33,7 +33,7 @@ Object.defineProperty(app,'api',{value:{
     startWorkflow:async(request)=>{
         fixture.actions.push(request);
         const now = new Date().toISOString();
-        const run = {id:request.requestId,workspacePath:request.workspacePath,definition:template,state:'succeeded',createdAt:now,updatedAt:now,steps:[{...template.steps[0],state:'succeeded',artifacts:[{kind:'repository-preflight',branch:'main',commit:null,stagedPaths:2,worktreeCandidates:1,untrackedPaths:3,conflictedPaths:0}]}],events:[{at:now,message:'Run completed.'}]};
+        const run = {id:request.requestId,workspacePath:request.workspacePath,definition:template,state:'succeeded',createdAt:now,updatedAt:now,steps:[{...template.steps[0],state:'succeeded',artifacts:[{id:crypto.randomUUID(),kind:'repository-preflight',branch:'main',commit:null,stagedPaths:2,deletedPaths:1,untrackedPaths:3,conflictedPaths:0}]}],events:[{id:crypto.randomUUID(),at:now,message:'Run completed.'}]};
         fixture.runs=[run]; return run;
     }
 }});

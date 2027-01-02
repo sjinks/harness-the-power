@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import test from 'node:test';
+import { resolveGitExecutable } from '../dist/runtime/workflows/git-executable.js';
+import { repositoryPreflight } from '../dist/runtime/workflows/repository-preflight.js';
+
+test('preflight uses only canonical host PATH Git, not a workspace executable, even on Windows', async (t) => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), 'htp-workflow-git-')));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const root = join(directory, 'workspace');
+    await mkdir(root);
+    const trusted = await resolveGitExecutable(root);
+    assert.ok(trusted, 'CI provides an installed Git executable on the host PATH');
+    const git = (...args) => execFileSync(trusted, ['-C', root, ...args], { cwd: directory, encoding: 'utf8' }).trim();
+    git('init', '-b', 'main');
+    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', 'fixture@example.invalid');
+    await writeFile(join(root, 'file.txt'), 'original');
+    git('add', 'file.txt');
+    git('commit', '-m', 'initial');
+    const expectedCommit = git('rev-parse', 'HEAD');
+    const marker = join(directory, 'workspace-executable-ran');
+    const imposter = join(root, process.platform === 'win32' ? 'git.exe' : 'git');
+
+    if (process.platform === 'win32') {
+        // A real, harmless executable, not a .cmd file. If the Windows cwd/PATH
+        // lookup selects it rather than installed Git, the test fails.
+        await copyFile(process.execPath, imposter);
+    } else {
+        await writeFile(imposter, `#!/bin/sh\nprintf ran > "${marker}"\nexit 1\n`);
+        await chmod(imposter, 0o700);
+    }
+
+    const alias = join(directory, 'alias');
+    await symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const onlyWorkspace = [
+        '',
+        '.',
+        'relative',
+        ...(process.platform === 'win32' ? ['\\tools', 'C:git'] : []),
+        root,
+        alias,
+    ].join(delimiter);
+
+    assert.equal(await resolveGitExecutable(root, onlyWorkspace), undefined);
+    const hostPath = process.env.PATH;
+
+    try {
+        process.env.PATH = onlyWorkspace;
+        await assert.rejects(
+            repositoryPreflight(root, new AbortController().signal, () => {}, directory),
+            /No trusted Git executable/,
+        );
+        process.env.PATH = [onlyWorkspace, dirname(trusted)].join(delimiter);
+        assert.equal(await resolveGitExecutable(root), trusted);
+        const artifact = await repositoryPreflight(root, new AbortController().signal, () => {}, directory);
+        assert.equal(artifact.branch, 'main');
+        assert.equal(artifact.commit, expectedCommit);
+        assert.equal(artifact.untrackedPaths, 1);
+        await assert.rejects(readFile(marker), { code: 'ENOENT' });
+    } finally {
+        if (hostPath === undefined) {
+            delete process.env.PATH;
+        } else {
+            process.env.PATH = hostPath;
+        }
+    }
+});

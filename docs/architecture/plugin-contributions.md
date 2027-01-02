@@ -271,9 +271,8 @@ menu. It inventories local Git metadata with fixed, bounded Git commands,
 without starting an agent, applying a sandbox override, reading model keys or
 writing project files. This operation explicitly uses the trusted local workspace
 (the same host context as the desktop Git views), not the selected chat sandbox.
-Linked worktrees, redirected metadata and external config includes are not
-supported. The result is a metadata snapshot, not a proof of a clean worktree;
-the local Git executable and concurrently running processes are part of the
+Linked worktrees, redirected metadata, split or otherwise unsupported indexes, and external config includes are not supported. The host snapshots the bounded index (up to 32 MiB) and local exclude list in private application storage. All index-reading commands use an isolated Git metadata directory without shared index files or project config; only the cached diff reads the original local object store. No original index is opened by Git. Ref and object metadata are inspected with bounded traversal that refuses symlinks and special files, and alternate object stores are refused. The repository ignore files and local exclude list are reflected, but global Git excludes are intentionally disabled. Deleted tracked paths, staged paths, untracked paths, and conflicted paths are counted. Other unstaged modifications are deliberately not inspected because Git may invoke clean filters. The result is a metadata snapshot, not a proof of a clean worktree;
+the canonical Git executable selected from absolute host PATH entries outside the workspace and concurrently running processes are part of the
 trusted host environment.
 
 Each run has a client-generated request ID (retrying the same request returns

@@ -25,16 +25,16 @@ function RunDetails({
                 {run.steps.map((step) => (
                     <li key={step.id}>
                         {step.name}: {step.state}
-                        {step.artifacts.map((artifact, index) => (
-                            <dl key={index}>
+                        {step.artifacts.map((artifact) => (
+                            <dl key={artifact.id}>
                                 <dt>Branch</dt>
                                 <dd>{artifact.branch ?? 'Detached or unborn'}</dd>
                                 <dt>Commit</dt>
                                 <dd>{artifact.commit ?? 'No commit'}</dd>
                                 <dt>Staged paths</dt>
                                 <dd>{artifact.stagedPaths}</dd>
-                                <dt>Worktree change candidates (stat-based)</dt>
-                                <dd>{artifact.worktreeCandidates}</dd>
+                                <dt>Deleted tracked paths</dt>
+                                <dd>{artifact.deletedPaths}</dd>
                                 <dt>Untracked paths</dt>
                                 <dd>{artifact.untrackedPaths}</dd>
                                 <dt>Conflicted paths</dt>
@@ -47,8 +47,8 @@ function RunDetails({
             <details>
                 <summary>Run log</summary>
                 <ol>
-                    {run.events.map((event, index) => (
-                        <li key={index}>
+                    {run.events.map((event) => (
+                        <li key={event.id}>
                             {new Date(event.at).toLocaleTimeString()} · {event.message}
                         </li>
                     ))}
@@ -166,6 +166,7 @@ export function WorkflowsView({
             </p>
             <p>
                 Host read-only Git metadata. No agent shell, sandbox execution, model calls, or workspace file writes.
+                Unstaged modifications are not inspected; counts do not establish a clean worktree.
             </p>
             {!workspace.trusted && <p>Trust this workspace before running a workflow.</p>}
             {error && <p role="alert">{error}</p>}

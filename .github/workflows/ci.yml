@@ -119,6 +119,8 @@ jobs:
         run: npm run build:node
       - name: Exercise Explorer operations
         run: node --test test/file-operations.test.mjs test/file-commands.test.mjs
+      - name: Exercise workflow Git executable resolution
+        run: node --test test/workflow-git-executable.test.mjs
       - name: Exercise the telemetry deletion worker
         run: node --expose-gc --test test/telemetry-deletion.test.mjs
 
