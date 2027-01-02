@@ -321,7 +321,7 @@ test('scratch grants follow the selected sandbox without using the host temp dir
         ['write_external_file', 'write_file', { content: 'do not overwrite' }],
         ['edit_external_file', 'edit_file', { old_string: 'updated workspace', new_string: 'do not edit' }],
     ]) {
-        assert.equal(controllerTools[name].requireApproval, true);
+        assert.equal(await controllerTools[name].requireApproval({ path: workspaceFile, ...args }), true);
         await assert.rejects(controllerTools[name].execute({ path: workspaceFile, ...args }, context), {
             message: `Use the workspace file tool \`${nativeName}\` with workspace-relative path "src/marker.txt". External file tools only access host files outside the current workspace.`,
         });
@@ -332,7 +332,7 @@ test('scratch grants follow the selected sandbox without using the host temp dir
         await controllerTools.read_external_file.execute({ path: approvedFile }, context),
         /approved host marker/u,
     );
-    assert.equal(controllerTools.write_external_file.requireApproval, true);
+    assert.equal(await controllerTools.write_external_file.requireApproval({ path: approvedFile }), true);
     await assert.rejects(
         controllerTools.write_external_file.execute({ path: approvedFile, content: 'do not overwrite' }, context),
         /read-only grant/u,

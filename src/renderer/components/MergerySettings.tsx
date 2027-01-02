@@ -1,18 +1,18 @@
 import { type SubmitEvent, useEffect, useState } from 'react';
 import {
     MERGERY_INSTRUCTIONS_LIMIT,
-    MERGERY_MODES,
     MERGERY_ORIGIN,
     MERGERY_REPLY_LIMIT,
-    MERGERY_SCRATCH_WORKSPACE,
     type MergeryAction,
     type MergeryJob,
     type MergeryPreferences,
     type MergerySettingsView,
     type MergeryStatus,
+    isMergeryModeId,
 } from '../../shared/mergery';
 import type { ModelRouterDefinition } from '../../shared/model-router';
 import { ModelPicker } from './pickers';
+import { MergeryModeFields } from './MergeryModeFields';
 import type { ModelInfo, WorkspaceInfo } from '../../shared/protocol';
 import type { AppController } from '../state/controller';
 
@@ -419,11 +419,11 @@ export function MergerySettings({
                                         </label>
                                         <p>
                                             Previously approved readers:{' '}
-                                            {before.map(({ name, id }) => name + ' (' + id + ')').join(', ') || 'None'}
+                                            {before.map(({ name, id }) => `${name} (${id})`).join(', ') || 'None'}
                                         </p>
                                         <p>
                                             Current readers:{' '}
-                                            {after.map(({ name, id }) => name + ' (' + id + ')').join(', ') || 'None'}
+                                            {after.map(({ name, id }) => `${name} (${id})`).join(', ') || 'None'}
                                         </p>
                                     </div>
                                 ))}
@@ -602,13 +602,13 @@ export function MergerySettings({
                             }
 
                             const workspacePath = fields.get('workspace');
-                            const modeId = MERGERY_MODES.find(({ id }) => id === fields.get('mode'))?.id;
+                            const modeId = fields.get('mode');
 
                             if (
                                 typeof workspacePath === 'string' &&
                                 typeof instructions === 'string' &&
                                 typeof assignmentPrompt === 'string' &&
-                                modeId
+                                isMergeryModeId(modeId)
                             ) {
                                 const preferences: MergeryPreferences = {
                                     modelId: selection?.modelId ?? '',
@@ -632,65 +632,31 @@ export function MergerySettings({
                             }
                         >
                             <div className="htp-mergery-fields">
-                                <label>
-                                    Workspace
-                                    <select
-                                        name="workspace"
-                                        className="cyber-select cyber-select--sm"
-                                        defaultValue={status.workspacePath}
-                                    >
-                                        <option value={MERGERY_SCRATCH_WORKSPACE}>Mergery Scratch</option>
-                                        <option value="">Quick Chat</option>
-                                        {status.workspacePath &&
-                                            status.workspacePath !== MERGERY_SCRATCH_WORKSPACE &&
-                                            !workspaces.some(
-                                                ({ path, trusted }) => path === status.workspacePath && trusted,
-                                            ) && (
-                                                <option value={status.workspacePath}>
-                                                    {status.workspacePath} (unavailable)
-                                                </option>
-                                            )}
-                                        {workspaces
-                                            .filter(({ trusted }) => trusted)
-                                            .map(({ name, path }) => (
-                                                <option key={path} value={path}>
-                                                    {name}
-                                                </option>
-                                            ))}
-                                    </select>
-                                </label>
-                                <div className="htp-mergery-model" role="group" aria-label="Model">
-                                    <span>Model</span>
-                                    <ModelPicker
-                                        models={models}
-                                        value={selection?.modelId}
-                                        routers={routers}
-                                        routerId={selection?.routerId}
-                                        defaultModelId={app.state.defaultModelId}
-                                        emptyLabel={missingModel ? 'Model unavailable' : 'Harness default'}
-                                        defaultOptionLabel="Harness default"
-                                        onSelectDefault={() => setModelDraft({ pairingId: status.id, modelId: '' })}
-                                        onSelect={(modelId) => setModelDraft({ pairingId: status.id, modelId })}
-                                        onSelectRouter={(routerId) =>
-                                            setModelDraft({ pairingId: status.id, modelId: '', routerId })
-                                        }
-                                        disabled={busy || editing}
-                                    />
-                                </div>
-                                <label>
-                                    Agent mode
-                                    <select
-                                        name="mode"
-                                        className="cyber-select cyber-select--sm"
-                                        defaultValue={status.modeId}
-                                    >
-                                        {MERGERY_MODES.map(({ id, label }) => (
-                                            <option key={id} value={id}>
-                                                {label}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </label>
+                                <MergeryModeFields
+                                    app={app}
+                                    workspaces={workspaces}
+                                    initialWorkspacePath={status.workspacePath}
+                                    initialModeId={status.modeId}
+                                >
+                                    <div className="htp-mergery-model" role="group" aria-label="Model">
+                                        <span>Model</span>
+                                        <ModelPicker
+                                            models={models}
+                                            value={selection?.modelId}
+                                            routers={routers}
+                                            routerId={selection?.routerId}
+                                            defaultModelId={app.state.defaultModelId}
+                                            emptyLabel={missingModel ? 'Model unavailable' : 'Harness default'}
+                                            defaultOptionLabel="Harness default"
+                                            onSelectDefault={() => setModelDraft({ pairingId: status.id, modelId: '' })}
+                                            onSelect={(modelId) => setModelDraft({ pairingId: status.id, modelId })}
+                                            onSelectRouter={(routerId) =>
+                                                setModelDraft({ pairingId: status.id, modelId: '', routerId })
+                                            }
+                                            disabled={busy || editing}
+                                        />
+                                    </div>
+                                </MergeryModeFields>
                                 <label>
                                     Request approval
                                     <select

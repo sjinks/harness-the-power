@@ -6,8 +6,9 @@ import {
     DEFAULT_MERGERY_ASSIGNMENT_PROMPT,
     MERGERY_INPUT_LIMIT,
     MERGERY_INSTRUCTIONS_LIMIT,
-    MERGERY_MODES,
     MERGERY_SCRATCH_WORKSPACE,
+    type MergeryModeId,
+    isMergeryModeId,
 } from '../../../shared/mergery.js';
 import type { Logger } from '../../log.js';
 import { type MergeryWorkspaceSessions, runMergerySession } from './session.js';
@@ -46,7 +47,7 @@ export function createMergeryReplyHandler({ state, token, dataDir, log, getWorks
                 assignmentPrompt: z.string().max(MERGERY_INSTRUCTIONS_LIMIT).default(DEFAULT_MERGERY_ASSIGNMENT_PROMPT),
                 modelId: z.string().max(256).default(''),
                 routerId: z.string().min(1).max(256).optional(),
-                modeId: z.enum(MERGERY_MODES.map(({ id }) => id)).default('ask'),
+                modeId: z.custom<MergeryModeId>(isMergeryModeId).default('ask'),
             })
             .refine(({ routerId, modelId }) => !routerId || !modelId)
             .refine(

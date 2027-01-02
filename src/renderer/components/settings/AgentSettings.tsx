@@ -48,11 +48,14 @@ export function AgentSettings({
             <Section title="New sessions">
                 <Row
                     label="Permissions"
-                    hint="The level a new session starts with. Change it per session in the prompt box."
+                    hint="Default for new desktop conversations. Connector and automation conversations require their own explicit external host file approval."
                 >
                     <PermissionPicker
                         value={settings?.permissionPreset ?? 'manual'}
-                        onSelect={(preset: PermissionPreset) => save({ permissionPreset: preset })}
+                        externalHostFilesApproved={settings?.allowExternalHostFilesByDefault === true}
+                        onSelect={(preset: PermissionPreset) =>
+                            save({ permissionPreset: preset, allowExternalHostFilesByDefault: preset === 'allow-all' })
+                        }
                     />
                 </Row>
                 <Row

@@ -163,10 +163,14 @@ under the global grant. Turn off the option to rely on individual folder grants 
 For project files, use the normal workspace tools `view`, `write_file`, and `edit_file` with workspace-relative paths,
 even if the original input is an absolute path. For one-off access to a host file outside the current workspace,
 give the agent its canonical absolute host path, not a container-only path. In a workspace chat, `read_external_file`,
-`write_external_file`, and `edit_external_file` ask for confirmation for each operation, including with **Allow All**
-enabled. Ask, Plan and Review offer the read tool. Writes and edits respect read-only folder grants unless the
-local-execution temporary-directory grant covers the file. In Docker chats, normal file tools cannot use `/tmp`
-for host paths, even with an explicit grant; use an external-file tool for an explicitly confirmed host operation.
+`write_external_file`, and `edit_external_file` ask for confirmation in **Manual permissions**. Explicitly selecting
+**Allow all** for that conversation also authorizes external host file operations without a separate confirmation.
+Existing Allow All conversations keep asking until you select Allow all again. Selecting Manual revokes this
+consent; choosing the Allow All default again in Settings applies only to future desktop conversations, not
+existing chats or connector/automation-created conversations. Ask, Plan and Review offer the read tool.
+Writes and edits still respect read-only folder grants unless the local-execution temporary-directory grant
+covers the file. In Docker chats, normal file tools cannot use `/tmp` for host paths, even with an explicit grant;
+use an external-file tool for the host operation allowed by your session's permissions.
 
 ### Agent memory
 
@@ -882,7 +886,7 @@ the window restores terminal tabs with fresh shells. Commands you type run local
 
 Open **Settings → Mergery**, enter an agent pairing key, and verify the space and its readers. Enter a private space ID to connect there. VIP sign-in is available when required.
 
-Choose a workspace, a model or router, and an agent mode for each pairing. Mergery Scratch starts empty and is created on first use for each pairing and approved audience. Mergery turns cannot read or update desktop persistent memory. **Agent → Permissions** controls session tools. Each Mergery turn reapplies the pairing’s agent mode and model or router, along with the current Harness permission preset, to the linked session. The assignment prompt and private agent instructions are saved per pairing and supplied to the model. Global Mergery instructions apply to every pairing, exclusively during Mergery assignments.
+Choose a workspace, a model or router, and an agent mode for each pairing. Choose a built-in mode or an available custom agent from the selected open, trusted workspace. Quick Chat and Mergery Scratch offer global user agents. If a selected custom agent is removed, disabled, or shadowed by a local agent in Scratch, choose another agent explicitly; Mergery never falls back to a different mode. Mergery Scratch starts empty and is created on first use for each pairing and approved audience. Mergery turns cannot read or update desktop persistent memory. **Agent → Permissions** controls session tools. Each Mergery turn reapplies the pairing’s agent mode and model or router, along with the current Harness permission preset, to the linked session. The assignment prompt and private agent instructions are saved per pairing and supplied to the model. Global Mergery instructions apply to every pairing, exclusively during Mergery assignments.
 
 Start listening to receive direct General mentions and thread assignments. Follow-ups reuse the Harness conversation for the same Mergery thread. General mentions share history with earlier mentions from the same sender on that pairing. History survives restart, and changes to the audience or assigned workspace, model, or mode start a separate conversation. Request approval and reply approval are separate settings. Auto-approval applies to new direct requests. Delegated and recovered requests require review. Harness verifies the audience before publishing. If the audience changes, choose **Check reader changes for all pairings** in Mergery settings and confirm the updated lists for the pairings you select. Use **Change pairing** when the saved key or agent identity has changed.
 

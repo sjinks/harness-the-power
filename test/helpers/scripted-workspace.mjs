@@ -6,7 +6,7 @@ import { startRuntime } from '../../dist/runtime/runtime.js';
 import { WorkspaceManager } from '../../dist/runtime/workspaces.js';
 import { guardFetch } from './guarded-fetch.mjs';
 
-export async function fixture(t) {
+export async function fixture(t, setup) {
     const directory = await mkdtemp(join(tmpdir(), 'htp-automation-dispatch-'));
     const path = join(directory, 'workspace');
     await mkdir(path);
@@ -50,6 +50,7 @@ export async function fixture(t) {
             testProviderCatalogEnabled: true,
         });
 
+    await setup?.({ directory, path });
     runtime = await start();
     const manager = runtime.services.workspaces;
     const workspace = await manager.open(path, { trusted: true });

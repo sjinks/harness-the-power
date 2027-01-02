@@ -33,6 +33,8 @@ import type {
     LspQueryResult,
     ModeInfo,
     ModelInfo,
+    PermissionPreset,
+    PermissionRulesView,
     QueuedMessage,
     RecordedSystemMessage,
     RuntimeEvent,
@@ -266,6 +268,10 @@ export class Api {
         return this.#request('GET', `/htp/models${query({ workspace: workspacePath })}`);
     }
 
+    public modes(workspacePath?: string): Promise<ModeInfo[]> {
+        return this.#request('GET', `/htp/modes${query({ workspace: workspacePath })}`);
+    }
+
     public modelRouters(): Promise<{ routers: ModelRouterDefinition[]; issues: Customizations['modelRouterIssues'] }> {
         return this.#request('GET', '/htp/model-routers');
     }
@@ -402,6 +408,18 @@ export class Api {
         return this.#request(
             'GET',
             `/htp/sessions/${encodeURIComponent(threadId)}/system-prompt${query({ workspace: workspacePath })}`,
+        );
+    }
+
+    public setPermissionPreset(
+        threadId: string,
+        workspacePath: string | undefined,
+        preset: PermissionPreset,
+    ): Promise<{ rules: PermissionRulesView; externalHostFilesApproved: boolean }> {
+        return this.#request(
+            'PUT',
+            `/htp/sessions/${encodeURIComponent(threadId)}/permissions${query({ workspace: workspacePath })}`,
+            { preset },
         );
     }
 

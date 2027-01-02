@@ -2,8 +2,9 @@ import { z } from 'zod';
 import {
     DEFAULT_MERGERY_ASSIGNMENT_PROMPT,
     MERGERY_INSTRUCTIONS_LIMIT,
-    MERGERY_MODES,
     MERGERY_SCRATCH_WORKSPACE,
+    type MergeryModeId,
+    isMergeryModeId,
 } from '../../../shared/mergery.js';
 
 const credential = z
@@ -34,7 +35,7 @@ export const preferences = z
         instructions: z.string().max(MERGERY_INSTRUCTIONS_LIMIT).default(''),
         modelId: z.string().max(256),
         routerId: z.string().min(1).max(256).optional(),
-        modeId: z.enum(MERGERY_MODES.map(({ id }) => id)),
+        modeId: z.custom<MergeryModeId>(isMergeryModeId),
     })
     .refine(({ routerId, modelId }) => !routerId || !modelId);
 const defaultPreferences = {

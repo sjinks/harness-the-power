@@ -84,7 +84,10 @@ function infoOf(name: string, tool: ListedTool, categoryOf: (toolName: string) =
         source: sourceOf(name, tool),
         category: categoryOf(name) ?? 'other',
         needsApproval:
-            name === MCP_SKILL_TOOL.read || typeof tool.needsApprovalFn === 'function' || tool.requireApproval === true,
+            name === MCP_SKILL_TOOL.read ||
+            typeof tool.needsApprovalFn === 'function' ||
+            tool.requireApproval === true ||
+            typeof tool.requireApproval === 'function',
     };
 }
 
