@@ -5,7 +5,14 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { automaticModelRouting } from '../dist/shared/model-router.js';
 import { routerHistory, routerPromptText } from '../dist/runtime/workspace/router-continuity.js';
-import { FILE_CONTEXT_NOTICE } from '../dist/runtime/prompts/guidance.js';
+import {
+    CONTINUATION_PROMPT,
+    FILE_CONTEXT_NOTICE,
+    GOAL_CONTINUATION_PROMPT,
+    MERGERY_BACKGROUND_AUTHOR_ID,
+    MERGERY_BACKGROUND_PREFIX,
+    MERGERY_BACKGROUND_SUFFIX,
+} from '../dist/runtime/prompts/guidance.js';
 import { discoverModelRouters } from '../dist/runtime/customizations/model-routers.js';
 import {
     createRouterClassifier,
@@ -798,4 +805,40 @@ test('automatic classification retains a named route with an eligible alternativ
 
     assert.equal(longer.modelId, 'openai/gpt-5.1');
     assert.equal(longer.fallbackReason, 'context-limit');
+});
+
+test('router history excludes marked and legacy synthetic continuations without hiding ordinary user requests', () => {
+    const current = { routerId: router.id, routeName: 'quick', modelId: 'openai/gpt-4o' };
+    const threadId = 'chat';
+    const resourceId = 'workspace';
+    const request = (id, text, author) => ({
+        id,
+        threadId,
+        resourceId,
+        role: 'signal',
+        content: {
+            parts: [{ type: 'text', text }],
+            metadata: { signal: { type: 'user', ...(author ? { author } : {}) } },
+        },
+    });
+    const answer = (id) => ({ id, threadId, resourceId, role: 'assistant', content: { parts: [] } });
+    const requests = [
+        request('initial', 'Actual first user work.'),
+        request('marked', 'Internal marker with changed wording.', { id: MERGERY_BACKGROUND_AUTHOR_ID }),
+        request(
+            'legacy',
+            MERGERY_BACKGROUND_PREFIX +
+                JSON.stringify([{ process: 'pid-123', exitCode: 7 }]) +
+                MERGERY_BACKGROUND_SUFFIX,
+        ),
+        request('recover', CONTINUATION_PROMPT),
+        request('goal', GOAL_CONTINUATION_PROMPT),
+        request('normal', 'Background commands finished? Explain the exitCode.'),
+    ];
+    const messages = requests.flatMap((message) => [message, answer('answer-' + message.id)]);
+    const turns = requests.map((message) => ({ messageId: 'answer-' + message.id, decision: current }));
+    assert.deepEqual(routerHistory(messages, turns, current, threadId, resourceId), [
+        { request: 'Actual first user work.', route: 'quick' },
+        { request: 'Background commands finished? Explain the exitCode.', route: 'quick' },
+    ]);
 });

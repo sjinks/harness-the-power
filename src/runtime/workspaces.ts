@@ -7,6 +7,7 @@ import { TITLE_PINNED_THREAD_METADATA_KEY, isThreadTitlePinned } from '@mastra/c
 import {
     type AgentController,
     type AgentControllerThinkingLevel,
+    type MessageAuthor,
     type PermissionPolicy,
     type Session,
     isSessionStartupCancelledError,
@@ -177,6 +178,9 @@ export interface SessionDispatchGuard {
 interface MessageDispatchOptions {
     steer?: boolean;
     routeUserTurn?: boolean;
+    /** Internal continuations still restore the fixed route and effort, but do not reclassify. */
+    allowRouterSwitch?: boolean;
+    author?: MessageAuthor;
     queue?: boolean;
     queuedMessageId?: string;
     interactive?: boolean;
@@ -2177,6 +2181,18 @@ export class WorkspaceManager {
         };
     }
 
+    #validateMessageImages(modelId: string | undefined, hasImages: boolean): void {
+        if (!hasImages || !modelId) {
+            return;
+        }
+
+        const modalities = this.#options.modelCapabilities?.current().get(modelId)?.inputModalities;
+
+        if (modalities && !modalities.includes('image')) {
+            throw new RouteError(`Model ${modelId} is configured for text input only.`, 400);
+        }
+    }
+
     async #resolveRouterForTurn(
         workspace: OpenWorkspace,
         session: Session,
@@ -2184,6 +2200,7 @@ export class WorkspaceManager {
         content: string,
         signal: AbortSignal,
         allowSwitch = true,
+        hasImages = false,
     ): Promise<ModelRouterDecision | undefined> {
         const selection = selectionValue(await session.thread.getSetting({ key: MODEL_SELECTION }));
 
@@ -2195,6 +2212,8 @@ export class WorkspaceManager {
 
         if (this.#hasActiveTurn(session, threadId)) {
             if (current) {
+                this.#validateMessageImages(current.modelId, hasImages);
+
                 return current;
             }
 
@@ -2271,12 +2290,17 @@ export class WorkspaceManager {
         signal.throwIfAborted();
 
         if (this.#hasActiveTurn(session, threadId)) {
-            if (session.model.get() === current?.modelId) {
+            if (current?.modelId && session.model.get() === current.modelId) {
+                this.#validateMessageImages(current.modelId, hasImages);
+
                 return current;
             }
 
             throw new RouteError('Wait for the current action to finish before routing a user message.', 409);
         }
+
+        // Reject an unsupported image before changing the concrete model, reasoning or persisted route.
+        this.#validateMessageImages(decision.modelId, hasImages);
 
         if (session.model.get() !== decision.modelId) {
             await session.model.switch(decision.modelId);
@@ -2844,6 +2868,8 @@ export class WorkspaceManager {
         const {
             steer = false,
             routeUserTurn = typeof beforeSend !== 'function',
+            allowRouterSwitch = true,
+            author,
             queue = false,
             queuedMessageId,
             interactive = false,
@@ -3060,14 +3086,17 @@ export class WorkspaceManager {
                     );
                     let decision: ModelRouterDecision | undefined;
 
-                    if (routeUserTurn && !handoffChoice) {
+                    const resolvesRoute = routeUserTurn && !handoffChoice;
+
+                    if (resolvesRoute) {
                         decision = await this.#resolveRouterForTurn(
                             workspace,
                             session,
                             threadId,
                             content,
                             abort.signal,
-                            !scheduled && !queue && !steer,
+                            allowRouterSwitch && !scheduled && !queue && !steer,
+                            Boolean(images?.length),
                         );
                     } else if (!handoffChoice?.modelId) {
                         decision = routerDecision(await session.thread.getSetting({ key: ROUTER_DECISION }));
@@ -3075,12 +3104,10 @@ export class WorkspaceManager {
 
                     abort.signal.throwIfAborted();
                     const messageModel = handoffChoice?.modelId ?? decision?.modelId ?? session.model.get();
-                    const modalities = messageModel
-                        ? this.#options.modelCapabilities?.current().get(messageModel)?.inputModalities
-                        : undefined;
 
-                    if (images?.length && modalities && !modalities.includes('image')) {
-                        throw new RouteError(`Model ${messageModel} is configured for text input only.`, 400);
+                    // Routed decisions have already passed this check before any route mutation.
+                    if (!resolvesRoute || !decision) {
+                        this.#validateMessageImages(messageModel, Boolean(images?.length));
                     }
 
                     if (routedMode !== undefined) {
@@ -3203,6 +3230,7 @@ export class WorkspaceManager {
                                       content,
                                       requestContext,
                                       files: images,
+                                      ...(author ? { author } : {}),
                                       ...(decision
                                           ? { tracingOptions: { metadata: { routerDecision: decision } } }
                                           : {}),
@@ -3410,6 +3438,7 @@ export class WorkspaceManager {
                     message.text,
                     signal,
                     false,
+                    Boolean(message.images?.length),
                 );
 
                 await deliver(decision);

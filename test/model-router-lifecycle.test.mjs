@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { delay, observe, startRuntime } from './helpers/runtime.mjs';
 import { withFileContext } from '../dist/shared/file-context.js';
+import { MERGERY_SCRATCH_WORKSPACE } from '../dist/shared/mergery.js';
+import { MERGERY_BACKGROUND_AUTHOR_ID } from '../dist/runtime/prompts/guidance.js';
 
 const routerId = 'router:fixture';
 const concrete = 'mock/scripted';
@@ -79,9 +81,10 @@ globalThis.fetch = async (input, init) => {
     }
     const question = JSON.parse(init.body).questions[0];
     const agentChoice = ${JSON.stringify(agentChoice ?? null)};
-    const choice = agentChoice && question.choices.some(({value}) => value === agentChoice)
+    let choice = agentChoice && question.choices.some(({value}) => value === agentChoice)
         ? agentChoice
         : existsSync(${JSON.stringify(decisionChoice)}) ? readFileSync(${JSON.stringify(decisionChoice)}, 'utf8') : 'second';
+    if (choice === '__mergery_background__') choice = init.body.includes('Background commands finished:') ? 'second' : 'first';
     if (choice === '__failure__') return Response.json({error: {message: 'Mock offline'}}, {status: 503});
     const probabilities = question.choices.map(({ value }) => ({ value, probability: Number(value === choice) }));
     return Response.json({ model: 'gpt-6-luna', answers: [{ name: question.name, type: 'choice', choice, probabilities }], usage: { input_tokens: 4, output_tokens: 2 } });
@@ -777,3 +780,138 @@ test('automatic router does not reclassify subsequent scheduled invocations', { 
     );
     assert.ok(second.turns.every((entry) => entry.decision.modelId === concrete));
 });
+
+test(
+    'Mergery background completion keeps the selected automatic route but a genuine later assignment can reroute',
+    { timeout: 60000 },
+    async (context) => {
+        const env = await fixture(context, multiRouteYaml.replace('version: 1', 'version: 1\nswitching: true'), true);
+        const { runtime } = env;
+        await runtime.call('PUT', '/htp/settings', {
+            classifierModelId: 'openai/gpt-6-luna',
+            permissionPreset: 'allow-all',
+        });
+        writeFileSync(env.decisionReady, 'ready');
+        writeFileSync(env.decisionChoice, '__mergery_background__');
+        const assignment = {
+            workspacePath: MERGERY_SCRATCH_WORKSPACE,
+            scratchKey: 'a'.repeat(64),
+            conversationKey: 'b'.repeat(64),
+            routerId,
+            modeId: 'build',
+        };
+        const sendAssignment = async (input) => {
+            const reply = await fetch(runtime.baseUrl + '/htp/mergery/reply', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+                signal: AbortSignal.timeout(15000),
+                body: JSON.stringify({ ...assignment, input }),
+            });
+
+            assert.equal(reply.status, 200);
+
+            return (await reply.text()).trim().split('\n').map(JSON.parse);
+        };
+        const events = await sendAssignment('[mock:background-exit]');
+        const continued = events.at(-1);
+        assert.equal(continued.type, 'done', JSON.stringify(events));
+        assert.match(continued.text, /Background commands finished:.*"exitCode":7/u);
+        const id = events.find(({ type }) => type === 'session')?.id;
+        const summary = (await runtime.call('GET', '/htp/sessions?all=1')).find((entry) => entry.id === id);
+        assert.ok(summary?.workspacePath);
+        const routingPath = '/htp/sessions/' + id + '/routing?workspace=' + encodeURIComponent(summary.workspacePath);
+        const first = await runtime.call('GET', routingPath);
+        assert.equal(first.decision.modelId, concrete);
+        assert.equal(
+            readFileSync(env.decisionCalls, 'utf8'),
+            'call\n',
+            'background continuation is not a new user turn',
+        );
+        assert.ok(first.turns.length >= 2);
+        assert.ok(first.turns.every((entry) => entry.decision.modelId === concrete));
+
+        const workspace = await runtime.call('POST', '/htp/workspaces/open', { path: summary.workspacePath });
+        const sdk = runtime.client.getAgentController(workspace.controllerId).session(id);
+        const page = await sdk.listMessages(id);
+        const synthetic = (Array.isArray(page) ? page : page.messages).find(
+            (message) =>
+                message.content.parts.some(
+                    (part) => part.type === 'text' && part.text.startsWith('Background commands finished:'),
+                ) && message.content.metadata?.signal?.type === 'user',
+        );
+
+        assert.ok(synthetic, 'actual persisted continuation has a user-shaped signal');
+        assert.equal(synthetic.content.metadata.signal.author?.id, MERGERY_BACKGROUND_AUTHOR_ID);
+
+        writeFileSync(env.decisionChoice, 'second');
+        const next = await sendAssignment('New user assignment.');
+        assert.equal(next.find(({ type }) => type === 'session')?.id, id);
+        assert.equal(next.at(-1).type, 'done', JSON.stringify(next));
+        assert.equal((await runtime.call('GET', routingPath)).decision.modelId, alternate);
+        assert.equal(readFileSync(env.decisionCalls, 'utf8'), 'call\ncall\n');
+        const decisionRequest = readFileSync(env.decisionRequest, 'utf8');
+
+        assert.match(decisionRequest, /mock:background-exit/);
+        assert.match(decisionRequest, /New user assignment/);
+        assert.doesNotMatch(decisionRequest, /Background commands finished:|exitCode/);
+    },
+);
+
+test(
+    'an automatic route rejecting a known text-only model for an image preserves the current route and dispatches nothing',
+    { timeout: 60000 },
+    async (context) => {
+        const env = await fixture(context, multiRouteYaml.replace('version: 1', 'version: 1\nswitching: true'), true);
+        const { runtime } = env;
+        await runtime.call('PUT', '/htp/settings', { classifierModelId: 'openai/gpt-6-luna' });
+        const endpoint = '/htp/settings/model-capabilities';
+        const { text: expectedText } = await runtime.call('GET', endpoint);
+        const text = JSON.stringify({
+            models: {
+                [concrete]: { inputModalities: ['text', 'image'] },
+                [alternate]: { inputModalities: ['text'] },
+            },
+        });
+
+        assert.equal((await runtime.call('PUT', endpoint, { text, expectedText }, { raw: true })).status, 200);
+        writeFileSync(env.decisionReady, 'ready');
+        writeFileSync(env.decisionChoice, 'first');
+        const { id } = await runtime.call('POST', '/htp/sessions', { selection });
+        await turn(runtime, id, 'Establish the image-capable route.');
+        const before = await getRouting(runtime, id);
+        const beforeSummary = await getSummary(runtime, id);
+        const messageIds = async () => {
+            const page = await sessionOf(runtime, id).listMessages(id);
+
+            return (Array.isArray(page) ? page : page.messages).map(({ id }) => id).sort();
+        };
+        const beforeIds = await messageIds();
+        writeFileSync(env.decisionChoice, 'second');
+        const response = await runtime.call(
+            'POST',
+            '/htp/sessions/' + id + '/messages',
+            {
+                content: 'New request with pixel',
+                images: [
+                    {
+                        filename: 'pixel.png',
+                        mediaType: 'image/png',
+                        data: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+                    },
+                ],
+            },
+            { raw: true },
+        );
+
+        assert.equal(response.status, 400);
+        assert.match(JSON.stringify(response.body), /configured for text input only/);
+        assert.equal(readFileSync(env.decisionCalls, 'utf8'), 'call\ncall\n');
+        assert.doesNotMatch(readFileSync(env.decisionRequest, 'utf8'), /iVBORw0KGgo|pixel.png/);
+        const after = await getRouting(runtime, id);
+        assert.deepEqual(after, before, 'rejected input must not alter route, guidance, effort or response history');
+        const afterSummary = await getSummary(runtime, id);
+        assert.equal(afterSummary.modelId, beforeSummary.modelId);
+        assert.deepEqual(afterSummary.reasoning, beforeSummary.reasoning);
+        assert.deepEqual(await messageIds(), beforeIds, 'rejected input must not reach the conversation');
+    },
+);

@@ -1,6 +1,13 @@
 import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ModelRouterDecision } from '../../shared/model-router.js';
-import { FILE_CONTEXT_NOTICE } from '../prompts/guidance.js';
+import {
+    CONTINUATION_PROMPT,
+    FILE_CONTEXT_NOTICE,
+    GOAL_CONTINUATION_PROMPT,
+    MERGERY_BACKGROUND_AUTHOR_ID,
+    MERGERY_BACKGROUND_PREFIX,
+    MERGERY_BACKGROUND_SUFFIX,
+} from '../prompts/guidance.js';
 import type { RoutedTurn } from './router-metadata.js';
 
 export interface RouterHistoryEntry {
@@ -16,6 +23,54 @@ export function routerPromptText(content: string): string {
     const index = content.indexOf(`\n\n## Selected file context\n\n${FILE_CONTEXT_NOTICE}\n\n`);
 
     return index < 0 ? content : content.slice(0, index);
+}
+
+/** Recognize the structured host author; older stored continuations have only the exact generated text. */
+function syntheticContinuation(text: string, signal: unknown): boolean {
+    if (typeof signal === 'object' && signal !== null && 'author' in signal) {
+        const { author } = signal;
+
+        if (
+            typeof author === 'object' &&
+            author !== null &&
+            'id' in author &&
+            author.id === MERGERY_BACKGROUND_AUTHOR_ID
+        ) {
+            return true;
+        }
+    }
+
+    if (text === CONTINUATION_PROMPT || text === GOAL_CONTINUATION_PROMPT) {
+        return true;
+    }
+
+    if (!text.startsWith(MERGERY_BACKGROUND_PREFIX) || !text.endsWith(MERGERY_BACKGROUND_SUFFIX)) {
+        return false;
+    }
+
+    try {
+        const exits: unknown = JSON.parse(
+            text.slice(MERGERY_BACKGROUND_PREFIX.length, -MERGERY_BACKGROUND_SUFFIX.length),
+        );
+
+        return (
+            Array.isArray(exits) &&
+            exits.every(
+                (entry: unknown) =>
+                    typeof entry === 'object' &&
+                    entry !== null &&
+                    Object.keys(entry).length === 2 &&
+                    'process' in entry &&
+                    typeof entry.process === 'string' &&
+                    /^[a-zA-Z0-9._-]+$/u.test(entry.process) &&
+                    'exitCode' in entry &&
+                    typeof entry.exitCode === 'number' &&
+                    Number.isInteger(entry.exitCode),
+            )
+        );
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -52,6 +107,12 @@ export function routerHistory(
             const text = message.content.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('');
 
             if (text.trimStart().startsWith('<system-reminder') || !text.trim()) {
+                continue;
+            }
+
+            if (syntheticContinuation(text, signal)) {
+                request = undefined;
+                routed = undefined;
                 continue;
             }
 

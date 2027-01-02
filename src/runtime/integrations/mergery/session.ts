@@ -4,6 +4,11 @@ import type { Logger } from '../../log.js';
 import { RouteError } from '../../util.js';
 import type { MergeryPreferences, MergeryRunEvent } from '../../../shared/mergery.js';
 import { isSteeringInterruption } from '../../steering.js';
+import {
+    MERGERY_BACKGROUND_AUTHOR_ID,
+    MERGERY_BACKGROUND_PREFIX,
+    MERGERY_BACKGROUND_SUFFIX,
+} from '../../prompts/guidance.js';
 import type { OpenWorkspace, WorkspaceManager } from '../../workspaces.js';
 import type { IntegrationWorkspaceSessions } from '../workspace-sessions.js';
 import type { BackgroundJobs, MergerySessionState } from './session-state.js';
@@ -263,7 +268,7 @@ export function runMergerySession(
                     const pending = new Set<string>();
                     emit({ type: 'session', id: session.id });
 
-                    const turn = async (message: string) => {
+                    const turn = async (message: string, userTurn: boolean) => {
                         let unsubscribe: (() => void) | undefined;
                         const completion: { resolve: (result: MergeryTurnResult) => void } = {
                             resolve: () => undefined,
@@ -323,6 +328,8 @@ export function runMergerySession(
                                 },
                                 {
                                     routeUserTurn: Boolean(preferences.routerId),
+                                    allowRouterSwitch: userTurn,
+                                    author: userTurn ? undefined : { id: MERGERY_BACKGROUND_AUTHOR_ID },
                                     mergeryPolicy: preferences,
                                     disabledTools: ['read_memory', 'update_memory'],
                                 },
@@ -349,9 +356,10 @@ export function runMergerySession(
                         }
                     };
                     let message = `Mergery assignment:\n\n${input}`;
+                    let userTurn = true;
 
                     for (;;) {
-                        const { completed, answer, reviewRequired } = await turn(message);
+                        const { completed, answer, reviewRequired } = await turn(message, userTurn);
                         signal.throwIfAborted();
 
                         if (!completed || reviewRequired) {
@@ -391,7 +399,8 @@ export function runMergerySession(
                         }
 
                         pending.clear();
-                        message = `Background commands finished: ${JSON.stringify(exits)}. Continue the original Mergery assignment, check relevant results, and prepare the reply when the task is complete.`;
+                        message = MERGERY_BACKGROUND_PREFIX + JSON.stringify(exits) + MERGERY_BACKGROUND_SUFFIX;
+                        userTurn = false;
                     }
                 } catch (error) {
                     if (!signal.aborted) {
