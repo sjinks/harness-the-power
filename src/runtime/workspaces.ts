@@ -82,6 +82,7 @@ import { dockerProfileSelection } from './sandbox-backends/docker.js';
 import type { SandboxBackendRegistry } from './sandbox-backends/registry.js';
 import { TOOL, createToolCategoryResolver, permissionRulesFor } from './tools.js';
 import { EXTERNAL_HOST_FILES_SETTING } from './external-file-approval.js';
+import { EXTERNAL_FILE_TOOLS } from '../shared/external-file-tools.js';
 import { listTools } from './tool-listing.js';
 import { RouteError, WAITING_FOR_TRUST, displayRelative, firstNonEmpty, trimToSnippet } from './util.js';
 
@@ -2752,7 +2753,20 @@ export class WorkspaceManager {
             }
         }
 
-        await session.state.set({ permissionRules: permissionRulesFor(this.#options.settings.get().permissionPreset) });
+        const permissionRules = permissionRulesFor(this.#options.settings.get().permissionPreset);
+        const previousTools = session.permissions.getRules().tools;
+
+        // The connector's preset refresh must not discard explicit host-file restrictions
+        // on a linked session. Do not carry per-tool allows into a refreshed policy.
+        for (const toolName of EXTERNAL_FILE_TOOLS) {
+            const policy = previousTools[toolName];
+
+            if (policy === 'ask' || policy === 'deny') {
+                permissionRules.tools[toolName] = policy;
+            }
+        }
+
+        await session.state.set({ permissionRules });
     }
 
     public async sendMessage(
