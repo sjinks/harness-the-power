@@ -28,7 +28,7 @@ export function WorkspaceDataSettings({
             <Section title="External folders">
                 <Row
                     label="Allow access to the system temporary directory"
-                    hint="Grants read/write access to the entire system temporary directory for local execution in every workspace, even if a folder inside it is listed as read-only or has no individual grant. For Docker, enables file tools only in the dedicated container scratch directory /htp-scratch (not the host directory or container /tmp). The Docker scratch permission follows the saved switch even if host access is suspended. If the host directory changes, turn this off and back on to approve the new location."
+                    hint="Grants read/write access to the entire system temporary directory for local execution in every workspace, even if a folder inside it is listed as read-only or has no individual grant. For Docker, enables file tools in /htp-scratch and, if explicitly enabled on the Docker profile, its private /tmp volume (never host /tmp). The Docker scratch permission follows the saved switch even if host access is suspended. If the host directory changes, turn this off and back on to approve the new location."
                 >
                     <label className="cyber-switch">
                         <input

@@ -7,6 +7,7 @@ export interface DockerSandboxProfile {
     image: string;
     mounts: { source: string; target: string; readOnly: boolean }[];
     env: Record<string, string>;
+    privateTmpVolume?: boolean;
     memoryMiB?: number;
     cpus?: number;
     pidsLimit?: number;

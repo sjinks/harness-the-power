@@ -1,14 +1,30 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmod, link, mkdir, mkdtemp, readFile, rm, stat as fileStat, symlink, writeFile } from 'node:fs/promises';
+import fsPromises, {
+    chmod,
+    link,
+    mkdir,
+    mkdtemp,
+    readFile,
+    rm,
+    stat as fileStat,
+    symlink,
+    writeFile,
+} from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { Workspace, createWorkspaceTools } from '@mastra/core/workspace';
-import { createDockerSandbox } from '../dist/runtime/docker-sandboxes.js';
-import { DockerScratchFilesystem } from '../dist/runtime/docker-scratch/filesystem.js';
-import { MAX_FILE_BYTES, SCRATCH_ROOT, runScratchRequest } from '../dist/runtime/docker-scratch/helper.js';
+import { createDockerSandbox, dockerSandboxProfileSchema } from '../dist/runtime/docker-sandboxes.js';
+import { DockerScratchFilesystem, hasPrivateTmpVolume } from '../dist/runtime/docker-scratch/filesystem.js';
+import {
+    MAX_FILE_BYTES,
+    SCRATCH_ROOT,
+    runScratchRequest,
+    verifiedScratchMount,
+} from '../dist/runtime/docker-scratch/helper.js';
 import { workspaceToolsConfig } from '../dist/runtime/tools.js';
 import { WorkspaceFilesystem } from '../dist/runtime/workspace-filesystem.js';
 
@@ -470,5 +486,273 @@ test(
         }));
         const filesystem = new DockerScratchFilesystem(sandbox, true, () => true);
         await assert.rejects(filesystem.readdir(SCRATCH_ROOT), /invalid response/u);
+    },
+);
+
+/* eslint-disable sonarjs/publicly-writable-directories -- Literal /tmp values are only synthetic mount metadata and mocked container paths. */
+const privateTmpInspect = () => ({
+    HostConfig: {
+        Privileged: false,
+        CapDrop: ['SYS_ADMIN'],
+        CapAdd: null,
+        Mounts: [{ Type: 'volume', Target: '/tmp', Source: '' }],
+    },
+    Mounts: [
+        { Type: 'volume', Destination: '/tmp', Driver: 'local', Name: 'unique-fixture', RW: true },
+        { Type: 'bind', Destination: '/workspace', RW: true },
+    ],
+});
+
+test('private /tmp volume requires exact anonymous local Docker mount without overlapping binds or elevated capabilities', () => {
+    assert.equal(hasPrivateTmpVolume(privateTmpInspect()), true);
+
+    for (const change of [
+        (config) => {
+            config.HostConfig.Privileged = true;
+        },
+        (config) => {
+            config.HostConfig.CapAdd = ['SYS_ADMIN'];
+        },
+        (config) => {
+            config.HostConfig.CapDrop = [];
+        },
+        (config) => {
+            config.HostConfig.Mounts[0].Source = 'named';
+        },
+        (config) => {
+            config.HostConfig.Mounts[0].Type = 'bind';
+        },
+        (config) => {
+            config.HostConfig.Mounts[0].VolumeOptions = { NoCopy: true };
+        },
+        (config) => {
+            config.HostConfig.Mounts[0].VolumeOptions = { DriverConfig: { Name: 'local' } };
+        },
+        (config) => {
+            config.Mounts[0].Type = 'bind';
+        },
+        (config) => {
+            config.Mounts[0].Driver = 'network';
+        },
+        (config) => {
+            config.Mounts[0].RW = false;
+        },
+        (config) => {
+            config.Mounts[0].Name = '';
+        },
+        (config) => {
+            config.Mounts.push({ Type: 'bind', Destination: '/tmp/nested', RW: true });
+        },
+        (config) => {
+            config.Mounts.push({ Type: 'bind', Destination: '/proc/self', RW: true });
+        },
+        (config) => {
+            config.Mounts.push({ Type: 'bind', Destination: '/tmp', RW: true });
+        },
+        (config) => {
+            config.Mounts = [];
+        },
+    ]) {
+        const config = privateTmpInspect();
+        change(config);
+        assert.equal(hasPrivateTmpVolume(config), false);
+    }
+
+    assert.equal(hasPrivateTmpVolume(undefined), false);
+});
+
+test('container helper rejects rootfs /tmp, wrong descriptor mount, stacked mounts and same-device nested mounts', () => {
+    const root = '10 1 0:20 / / rw - overlay overlay rw';
+    const tmp = '20 10 0:20 /var/lib/docker/volumes/fixture/_data /tmp rw - ext4 /dev/sda rw';
+    const fdInfo = 'pos:\t0\nflags:\t0100000\nmnt_id:\t20\n';
+    const valid = `${root}\n${tmp}\n`;
+    assert.equal(verifiedScratchMount(valid, fdInfo, '/tmp'), true);
+    assert.equal(verifiedScratchMount(root, fdInfo, '/tmp'), false);
+    assert.equal(verifiedScratchMount(valid, fdInfo.replace('20', '10'), '/tmp'), false);
+    assert.equal(
+        verifiedScratchMount(`${valid}21 20 0:20 /outside /tmp/nested rw - ext4 /dev/sda rw\n`, fdInfo, '/tmp'),
+        false,
+    );
+    assert.equal(
+        verifiedScratchMount(`${valid}21 20 0:20 /outside /tmp rw - ext4 /dev/sda rw\n`, fdInfo, '/tmp'),
+        false,
+    );
+    assert.equal(verifiedScratchMount(valid.replace('rw - ext4', 'rw shared:4 - ext4'), fdInfo, '/tmp'), false);
+    assert.equal(verifiedScratchMount(valid.replace('rw - ext4', 'ro - ext4'), fdInfo, '/tmp'), false);
+    const scratch = `${root}\n20 10 0:23 / /htp-scratch rw,nosuid,nodev,noexec - tmpfs tmpfs rw\n`;
+    assert.equal(verifiedScratchMount(scratch, fdInfo, '/htp-scratch'), true);
+    assert.equal(verifiedScratchMount(scratch.replace(',noexec', ''), fdInfo, '/htp-scratch'), false);
+});
+
+test('profile opt-in keeps explicit TMPDIR and rejects conflicts without changing legacy profiles', async (t) => {
+    const { project, root } = await fixture(t);
+    const profile = {
+        id: '00000000-0000-4000-8000-000000000001',
+        name: 'fixture',
+        image: 'node:24-bookworm-slim',
+        env: {},
+        mounts: [],
+    };
+
+    assert.equal(createDockerSandbox(project, profile, true).privateTmpProvisioned, false);
+    assert.equal(
+        createDockerSandbox(project, { ...profile, privateTmpVolume: false }, true).getEnv().TMPDIR,
+        SCRATCH_ROOT,
+    );
+    const enabled = { ...profile, privateTmpVolume: true };
+    assert.equal(createDockerSandbox(project, enabled, true).privateTmpProvisioned, true);
+    assert.equal(createDockerSandbox(project, enabled, true).getEnv().TMPDIR, undefined);
+    assert.equal(
+        createDockerSandbox(project, { ...enabled, env: { TMPDIR: '/custom' } }, true).getEnv().TMPDIR,
+        '/custom',
+    );
+
+    for (const target of ['/tmp', '/tmp/nested', '/proc', '/proc/self']) {
+        const mount = { source: root, target, readOnly: false };
+        assert.equal(dockerSandboxProfileSchema.safeParse({ ...profile, mounts: [mount] }).success, true);
+        assert.equal(dockerSandboxProfileSchema.safeParse({ ...enabled, mounts: [mount] }).success, false);
+        assert.throws(() => createDockerSandbox(project, { ...enabled, mounts: [mount] }), /conflicts/u);
+    }
+});
+
+test(
+    'native /tmp tooling checks actual Docker identity and live permission, never host fallback',
+    { skip: process.platform !== 'linux' },
+    async (t) => {
+        const { root, scratch, project } = await fixture(t);
+        const { sandbox, calls } = fakeSandbox(scratch);
+        let inspect = privateTmpInspect();
+        let approval = false;
+        sandbox.container = { inspect: async () => inspect };
+        const fs = new WorkspaceFilesystem(
+            project,
+            () => [{ path: root, access: 'write' }],
+            '/workspace',
+            new DockerScratchFilesystem(sandbox, true, () => approval, true),
+        );
+        const workspace = new Workspace({ filesystem: fs, tools: workspaceToolsConfig() });
+        const tools = await createWorkspaceTools(workspace);
+        const ctx = { workspace };
+        const file = '/tmp/notes.txt';
+        await writeFile(join(scratch, 'notes.txt'), 'literal command marker');
+        await assert.rejects(tools.view.execute({ path: file }, ctx), /enable temporary/u);
+        assert.equal(calls.length, 0);
+        approval = true;
+        assert.match(await tools.view.execute({ path: file }, ctx), /literal command marker/u);
+        assert.equal(calls[0].request.root, '/tmp');
+        assert.match(
+            await tools.edit_file.execute(
+                { path: file, old_string: 'literal command marker', new_string: 'native edit' },
+                ctx,
+            ),
+            /Replaced 1 occurrence/u,
+        );
+        assert.equal(await readFile(join(scratch, 'notes.txt'), 'utf8'), 'native edit');
+        assert.equal(
+            await tools.write_file.execute({ path: file, content: 'new' }, ctx),
+            'Wrote 3 bytes to /tmp/notes.txt',
+        );
+
+        // Distinct same-path markers prove an explicit host grant does not
+        // reroute requests for the private container /tmp namespace.
+        if (root.startsWith('/tmp/')) {
+            const hostFile = join(root, 'collision');
+            const containerFolder = join(scratch, root.slice('/tmp/'.length));
+            await mkdir(containerFolder, { recursive: true });
+            await writeFile(hostFile, 'host marker');
+            await writeFile(join(containerFolder, 'collision'), 'container marker');
+            assert.match(await tools.view.execute({ path: hostFile }, ctx), /container marker/u);
+            await tools.write_file.execute({ path: hostFile, content: 'container updated' }, ctx);
+            assert.equal(await readFile(hostFile, 'utf8'), 'host marker');
+            assert.equal(await readFile(join(containerFolder, 'collision'), 'utf8'), 'container updated');
+        }
+
+        assert.throws(() => fs.resolveAbsolutePath(file), /language servers are unavailable/u);
+        await assert.rejects(tools.view.execute({ path: '/tmp/../workspace/marker' }, ctx), /canonical path/u);
+        inspect = undefined;
+        const prior = calls.length;
+        await assert.rejects(tools.view.execute({ path: file }, ctx), /could not verify/u);
+        assert.equal(calls.length, prior);
+        inspect = privateTmpInspect();
+        approval = false;
+        await assert.rejects(tools.view.execute({ path: file }, ctx), /enable temporary/u);
+        assert.equal(calls.length, prior);
+    },
+);
+
+/* eslint-enable sonarjs/publicly-writable-directories */
+
+test(
+    'a special-file substitution after metadata validation is pinned without an I/O open',
+    { skip: process.platform !== 'linux' },
+    async (t) => {
+        const { scratch } = await fixture(t);
+        const victim = join(scratch, 'victim');
+        await writeFile(victim, 'ordinary');
+        const originalOpen = fsPromises.open;
+        let leafOpens = 0;
+        const flags = [];
+        t.mock.method(fsPromises, 'open', async (path, mode, ...rest) => {
+            if (String(path).endsWith('/victim')) {
+                flags.push(mode);
+
+                if (++leafOpens === 2) {
+                    await rm(victim);
+                    // eslint-disable-next-line sonarjs/no-os-command-from-path
+                    const result = spawnSync('mkfifo', [victim], { encoding: 'utf8' });
+                    assert.equal(result.status, 0, result.stderr);
+                }
+            }
+
+            return originalOpen(path, mode, ...rest);
+        });
+        syncBuiltinESMExports();
+
+        try {
+            assert.equal((await request(scratch, 'read', 'victim')).code, 'permission');
+            assert.equal(leafOpens, 2);
+            // Linux O_PATH: neither open can activate a device or FIFO.
+            assert(flags.every((value) => (value & 0o10000000) !== 0));
+            assert.equal((await fileStat(victim)).isFIFO(), true);
+        } finally {
+            t.mock.restoreAll();
+            syncBuiltinESMExports();
+        }
+    },
+);
+
+test(
+    'a descriptor on a mismatched mount is rejected even when inode and device match',
+    { skip: process.platform !== 'linux' },
+    async (t) => {
+        const { scratch } = await fixture(t);
+        await writeFile(join(scratch, 'marker'), 'unchanged');
+        const originalOpen = fsPromises.open;
+        const originalRead = fsPromises.readFile;
+        let leafFd;
+        t.mock.method(fsPromises, 'open', async (path, ...args) => {
+            const handle = await originalOpen(path, ...args);
+            if (String(path).endsWith('/marker')) leafFd = handle.fd;
+
+            return handle;
+        });
+        t.mock.method(fsPromises, 'readFile', async (path, ...args) => {
+            const result = await originalRead(path, ...args);
+
+            if (leafFd !== undefined && path === `/proc/self/fdinfo/${leafFd}`) {
+                return String(result).replace(/^mnt_id:\s*\d+$/mu, 'mnt_id:\t999999999');
+            }
+
+            return result;
+        });
+        syncBuiltinESMExports();
+
+        try {
+            assert.equal((await request(scratch, 'read', 'marker')).code, 'permission');
+            assert.equal(await readFile(join(scratch, 'marker'), 'utf8'), 'unchanged');
+        } finally {
+            t.mock.restoreAll();
+            syncBuiltinESMExports();
+        }
     },
 );

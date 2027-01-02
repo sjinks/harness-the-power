@@ -34,7 +34,17 @@ export class WorkspaceFilesystem extends LocalFilesystem {
     }
 
     public isContainerOnlyPath(path: string): boolean {
-        return this.dockerWorkspaceDirectory !== undefined && isDockerScratchPath(path);
+        const workspace = this.dockerWorkspaceDirectory;
+
+        // An explicit workspace mount wins when an absolute name lies inside
+        // it (including a synthetic mount under /tmp). A path which starts in
+        // scratch and traverses towards the workspace is still rejected as scratch.
+        return (
+            workspace !== undefined &&
+            path !== workspace &&
+            !path.startsWith(`${workspace}/`) &&
+            isDockerScratchPath(path)
+        );
     }
 
     public revokeDockerScratch(): void {
@@ -47,7 +57,7 @@ export class WorkspaceFilesystem extends LocalFilesystem {
         }
 
         if (!this.dockerScratch) {
-            throw new PermissionError(path, 'access (Docker scratch is unavailable for this sandbox)');
+            throw new PermissionError(path, 'access (Docker scratch or Docker /tmp is unavailable for this sandbox)');
         }
 
         return this.dockerScratch;
@@ -68,13 +78,6 @@ export class WorkspaceFilesystem extends LocalFilesystem {
             }
 
             return posix.relative(this.dockerWorkspaceDirectory, containerPath) || '.';
-        }
-
-        if (within('/tmp', path) || within('/tmp', containerPath)) {
-            throw new PermissionError(
-                path,
-                'access (Docker /tmp is not available to host file tools; use execute_command inside the sandbox or a workspace-relative path)',
-            );
         }
 
         return path;

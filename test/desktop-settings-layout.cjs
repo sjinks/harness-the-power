@@ -376,11 +376,15 @@ async function run() {
                 fields[index].dispatchEvent(new Event('input', {bubbles:true}));
             }
         })()`);
+        const privateTmpCheckbox = `document.querySelector('input[aria-describedby="htp-private-tmp-hint"]')`;
+        assert.equal(await evaluate(`${privateTmpCheckbox}.checked`), false, 'legacy profile does not opt in');
+        await evaluate(`${privateTmpCheckbox}.click()`);
         await evaluate(`${findButton('Save profile')}.click()`);
         await wait(`${profileFeedback}?.textContent === 'Profile saved.'`, 'profile save feedback');
         const expectedMount = { source: '/fixture/readonly', target: '/readonly', readOnly: true };
         const expectedProfile = await evaluate('fixture.sandbox');
         expectedProfile.mounts.push(expectedMount);
+        expectedProfile.privateTmpVolume = true;
         assert.deepEqual(
             await evaluate('fixture.saved.dockerSandboxes.profiles[0]'),
             expectedProfile,
@@ -398,6 +402,7 @@ async function run() {
             select.dispatchEvent(new Event('change', {bubbles:true}));
         })()`);
         await wait(`document.querySelectorAll('.htp-sandbox-mount').length === 2`, 'saved profile reopened');
+        assert.equal(await evaluate(`${privateTmpCheckbox}.checked`), true, 'opt-in persists when reopened');
         assert.deepEqual(
             await evaluate(`(() => {
             const fields = [...document.querySelectorAll('.htp-sandbox-mount')].at(-1).querySelectorAll('input');

@@ -123,11 +123,12 @@ profiles. You can choose before the first message or change the choice when the 
 saved per chat and applies to agent shell commands, including those run by subagents. Workspace file tools still use
 the host-mounted project (relative paths or `/workspace/...`), and the desktop terminal still uses the host.
 The Docker `/workspace` namespace takes precedence over host paths of the same name. Container `/tmp` remains
-command-only. Docker profiles with no conflicting custom mounts get a dedicated, container-owned `/htp-scratch`
+command-only by default. Docker profiles with no conflicting custom mounts get a dedicated, container-owned `/htp-scratch`
 tmpfs (64 MiB, non-executable, no device files or set-user-ID programs). If temporary directory access is enabled
-when a sandbox instance is created, its default `TMPDIR` points there unless the profile supplies its own value.
+when a sandbox instance is created, its default `TMPDIR` points there unless the profile supplies its own value
+or enables the optional private `/tmp` volume.
 Otherwise the existing image default is unchanged. Toggling the switch while a sandbox exists changes file-tool
-permissions immediately, not the shell environment; use the explicit `/htp-scratch` path in that case. Scratch files are temporary, vanish when the container stops or is destroyed,
+permissions immediately, not the shell environment; use the explicit `/htp-scratch` path in that case. The `/htp-scratch` files vanish when the container stops or is destroyed,
 and are shared only by chats that share the same sandbox. On Linux images with Node.js 22 or newer, enabling
 temporary directory access makes ordinary scratch files available through the usual file tools (`view`, `write_file`,
 `edit_file`, `find_files`, `search_content`, `file_info`, `mkdir`, `delete_path`). The helper rejects symlinks,
@@ -138,6 +139,16 @@ Native scratch operations are serialized per sandbox. Independent shell commands
 they do not provide an atomic compare-and-swap against arbitrary concurrent shell modifications. An unrestricted
 listing that exceeds the internal traversal limit fails instead of returning truncated results. Each helper process
 has a 15-second execution deadline after spawn; startup and cleanup may take longer.
+In a Docker profile, **Private /tmp volume** is an explicit opt-in for agents that use literal `/tmp` paths.
+New sandbox instances receive an anonymous, Docker-managed local volume at `/tmp`; Docker copies the image's
+existing contents into an empty volume. It is not a host bind mount, does not have the `/htp-scratch` RAM size or
+no-execution restriction, and does not override image or profile `TMPDIR`. Files survive container stops but Docker
+removes the anonymous volume when Harness destroys the container. An interrupted daemon or abnormal teardown may
+leave Docker-managed volumes behind. The option cannot be combined with a bind mount at or under `/tmp` or `/proc`. Other overlapping actual mounts,
+including nested image volumes, fail closed.
+It retains the ordinary temporary-access switch and validates the actual Docker volume and mount identity before
+native file operations, including per-descriptor mount IDs. Existing profiles keep their behavior; enabling or disabling this profile option requires a
+new sandbox instance. `/htp-scratch` remains available as before. This does not expose arbitrary container paths.
 No Docker scratch operation falls back to a host file. A failed mutation (for example, a recursive deletion
 interrupted by an unsupported entry or a timeout) may be incomplete; check the sandbox state before retrying.
 If the helper process cannot be confirmed terminated, recreate the sandbox before further scratch operations.

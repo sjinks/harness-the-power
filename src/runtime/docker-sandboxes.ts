@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isAbsolute, posix } from 'node:path';
 import { DockerSandbox, type DockerSandboxOptions } from '@mastra/docker';
 import { z } from 'zod';
-import { SCRATCH_ROOT } from './docker-scratch/helper.js';
+import { SCRATCH_ROOT, TMP_ROOT } from './docker-scratch/helper.js';
 import { DOCKER_WORKSPACE_DIRECTORY, type DockerSandboxProfile } from '../shared/docker-sandboxes.js';
 
 export { CHAT_SANDBOX_SETTING, chatSandboxSelection } from './sandbox-backends/selection.js';
@@ -20,6 +20,16 @@ const containerPath = text
         'The container root and /workspace are reserved',
     );
 
+function pathsOverlap(path: string, root: string): boolean {
+    const target = posix.normalize(path).replace(/\/$/u, '') || '/';
+
+    return target === root || target.startsWith(`${root}/`) || root.startsWith(`${target}/`) || target === '/';
+}
+
+function conflictsWithPrivateTmp(target: string): boolean {
+    return pathsOverlap(target, TMP_ROOT) || pathsOverlap(target, '/proc');
+}
+
 export const dockerSandboxProfileSchema = z
     .object({
         id: z.uuid(),
@@ -30,6 +40,7 @@ export const dockerSandboxProfileSchema = z
             z.string().regex(/^[a-zA-Z_]\w*$/u, 'Invalid environment variable name'),
             text.refine((value) => !/[\r\n]/u.test(value), 'Use single-line environment variable values'),
         ),
+        privateTmpVolume: z.boolean().optional(),
         memoryMiB: z
             .number()
             .int()
@@ -43,9 +54,13 @@ export const dockerSandboxProfileSchema = z
             .optional(),
         pidsLimit: z.number().int().positive().optional(),
     })
-    .superRefine(({ mounts }, context) => {
+    .superRefine(({ mounts, privateTmpVolume }, context) => {
         if (new Set(mounts.map(({ target }) => target)).size !== mounts.length) {
             context.addIssue({ code: 'custom', message: 'Mount targets must be unique within a profile' });
+        }
+
+        if (privateTmpVolume && mounts.some(({ target }) => conflictsWithPrivateTmp(target))) {
+            context.addIssue({ code: 'custom', message: 'Private /tmp conflicts with a bind mount at /tmp or /proc.' });
         }
     });
 
@@ -71,18 +86,14 @@ export const dockerSandboxSettingsSchema = z
     });
 
 function conflictsWithScratch(target: string): boolean {
-    const path = posix.normalize(target);
-
-    return [SCRATCH_ROOT, '/proc'].some(
-        (reserved) =>
-            path === reserved || path.startsWith(`${reserved}/`) || reserved.startsWith(`${path}/`) || path === '/',
-    );
+    return pathsOverlap(target, SCRATCH_ROOT) || pathsOverlap(target, '/proc');
 }
 
 export class HarnessDockerSandbox extends DockerSandbox {
     public constructor(
         options: DockerSandboxOptions,
         public readonly scratchProvisioned: boolean,
+        public readonly privateTmpProvisioned: boolean,
     ) {
         super(options);
     }
@@ -96,6 +107,12 @@ export function createDockerSandbox(
     // Existing custom mounts remain valid, but a conflict means scratch cannot
     // be safely provisioned. Never replace /tmp or an explicit profile mount.
     const scratch = !profile.mounts.some(({ target }) => conflictsWithScratch(target));
+    const privateTmp = profile.privateTmpVolume === true;
+
+    if (privateTmp && profile.mounts.some(({ target }) => conflictsWithPrivateTmp(target))) {
+        throw new Error('Private /tmp conflicts with a bind mount at /tmp or /proc.');
+    }
+
     const sandbox = new HarnessDockerSandbox(
         {
             id: `htp-${randomUUID()}`,
@@ -104,10 +121,13 @@ export function createDockerSandbox(
             mounts: [
                 { type: 'bind', source: workspacePath, target: DOCKER_WORKSPACE_DIRECTORY },
                 ...profile.mounts.map((mount) => ({ type: 'bind' as const, ...mount })),
+                // Empty Source asks Docker for an anonymous volume. Copy-up is
+                // enabled so the image's existing /tmp contents are preserved.
+                ...(privateTmp ? [{ type: 'volume' as const, source: '', target: TMP_ROOT }] : []),
             ],
-            env: scratch && defaultScratchTemp ? { TMPDIR: SCRATCH_ROOT, ...profile.env } : profile.env,
+            env: scratch && defaultScratchTemp && !privateTmp ? { TMPDIR: SCRATCH_ROOT, ...profile.env } : profile.env,
             tmpfs: scratch ? { [SCRATCH_ROOT]: 'rw,nosuid,nodev,noexec,size=64m,mode=1777' } : undefined,
-            capDrop: scratch ? ['SYS_ADMIN'] : undefined,
+            capDrop: scratch || privateTmp ? ['SYS_ADMIN'] : undefined,
             memory: profile.memoryMiB === undefined ? undefined : profile.memoryMiB * 1024 ** 2,
             cpuPeriod: profile.cpus === undefined ? undefined : 100_000,
             cpuQuota: profile.cpus === undefined ? undefined : Math.round(profile.cpus * 100_000),
@@ -116,6 +136,7 @@ export function createDockerSandbox(
             timeout: 600_000,
         },
         scratch,
+        privateTmp,
     );
     const spawn = sandbox.processes.spawn.bind(sandbox.processes);
     sandbox.processes.spawn = (command, options) =>
