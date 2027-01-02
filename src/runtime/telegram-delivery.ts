@@ -9,6 +9,20 @@ const BUDGET_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 5_000;
 const MIN_REQUEST_TIMEOUT_MS = 1_000;
 
+export type TelegramPollingFailure = 'conflict' | 'authentication' | 'rate-limited' | 'unavailable';
+
+function classifyPollingFailure(code: number): TelegramPollingFailure {
+    if (code === 409) {
+        return 'conflict';
+    }
+
+    if (code === 401 || code === 403 || code === 404) {
+        return 'authentication';
+    }
+
+    return code === 429 ? 'rate-limited' : 'unavailable';
+}
+
 function unconfirmedResponseReason(error: unknown): string {
     const cause = error instanceof Error && 'originalError' in error ? error.originalError : undefined;
 
@@ -36,12 +50,14 @@ export class TelegramDeliveryError extends Error {
 /** Retry only explicit rejections: an interrupted send may already have arrived. */
 export class DeliveryTelegramAdapter extends TelegramAdapter {
     readonly #signals = new AsyncLocalStorage<AbortSignal>();
+    readonly #pollingFailures = new WeakMap<object, TelegramPollingFailure>();
     readonly #rejections = new WeakMap<object, { explicit: boolean; retryAfter?: number }>();
 
     public constructor(
         config: TelegramAdapterConfig,
         private readonly lifetime: AbortSignal,
         private readonly log: Logger,
+        private readonly reportPollingFailure?: (failure?: TelegramPollingFailure) => void,
     ) {
         super(config);
     }
@@ -60,6 +76,10 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
         } catch (error) {
             const code = data.error_code ?? status;
 
+            if (error instanceof Error && (method === 'getUpdates' || method === 'getMe')) {
+                this.#pollingFailures.set(error, classifyPollingFailure(code));
+            }
+
             if (error instanceof Error && (code === 429 || code >= 500)) {
                 this.#rejections.set(error, {
                     explicit: typeof data.ok === 'boolean' && !data.ok,
@@ -76,6 +96,28 @@ export class DeliveryTelegramAdapter extends TelegramAdapter {
         payload?: Record<string, unknown> | FormData,
         request?: { signal?: AbortSignal; timeoutMs?: number },
     ): Promise<T> {
+        if (method === 'getUpdates' || method === 'getMe') {
+            try {
+                const result = await super.telegramFetch<T>(method, payload, request);
+
+                // Bot identity alone does not establish that polling works.
+                if (method === 'getUpdates' && !this.lifetime.aborted) {
+                    this.reportPollingFailure?.();
+                }
+
+                return result;
+            } catch (error) {
+                // The SDK also aborts getUpdates deliberately when collecting media
+                // groups. Do not misreport that, or a disconnected bot, as unhealthy.
+                if (!this.lifetime.aborted && !request?.signal?.aborted) {
+                    const classification = error instanceof Error ? this.#pollingFailures.get(error) : undefined;
+                    this.reportPollingFailure?.(classification ?? 'unavailable');
+                }
+
+                throw error;
+            }
+        }
+
         if (method !== 'sendMessage' && method !== 'sendRichMessage' && method !== 'setMessageReaction') {
             return super.telegramFetch<T>(method, payload, request);
         }

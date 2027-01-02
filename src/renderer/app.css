@@ -3034,6 +3034,24 @@ button {
     font-size: var(--text-sm);
 }
 
+.htp-telegram-fields {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.htp-telegram-failures {
+    display: grid;
+    gap: var(--space-sm);
+    margin-block-start: var(--space-md);
+    padding-block-start: var(--space-lg);
+    border-block-start: 1px solid var(--htp-line);
+    min-inline-size: 0;
+}
+
+.htp-telegram-failures :is(.htp-settings__title, p) {
+    margin: 0;
+}
+
 .htp-telegram-reply {
     white-space: pre-wrap;
     overflow-wrap: anywhere;

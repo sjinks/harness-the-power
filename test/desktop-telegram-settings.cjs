@@ -15,17 +15,20 @@ const initialFailures = [
     { id: 'old', threadId: 'telegram:123', message: 'Older reply', reason: 'permanent' },
     { id: 'new', threadId: 'telegram:456', message: 'Newer reply', reason: 'exhausted' },
 ];
+const pollingConflict =
+    'Telegram polling is blocked by another bot consumer or webhook. Stop the other polling client or use a dedicated bot.';
 const refreshedReply = 'Recovered reply\n<em>Literal text</em>';
 const refreshedFailures = [{ id: 'refresh', threadId: 'telegram:789', message: refreshedReply, reason: 'ambiguous' }];
 const entry = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { TelegramSettingsForm } from '/src/renderer/components/TelegramSettings.tsx';
+import 'cybercore-css/dist/cybercore.min.css';
 import '/src/renderer/app.css';
 
 // Keep the real form and replace the settings transport and clipboard bridge.
 const fixture = window.fixture = {
-    failures: ${JSON.stringify(initialFailures)}, reads: 0, copies: [], saves: 0, errors: [],
+    failures: ${JSON.stringify(initialFailures)}, status: 'polling', error: undefined, reads: 0, copies: [], saves: 0, errors: [],
 };
 window.htp = {
     async copyText(text) { fixture.copies.push(text); },
@@ -36,7 +39,7 @@ const app = {
             fixture.reads++;
             return {
                 enabled: true, senderIds: ['123'], workspacePath: '', scratchWorkspacePath: '/scratch',
-                modeId: 'ask', status: 'polling', tokenConfigured: true, deliveryFailures: fixture.failures,
+                modeId: 'ask', status: fixture.status, error: fixture.error, tokenConfigured: true, deliveryFailures: fixture.failures,
             };
         },
         async models() { return { modes: [{ id: 'ask', name: 'Ask' }] }; },
@@ -100,7 +103,21 @@ async function run() {
             'Telegram rejected the reply · telegram:123',
         ]);
 
-        await evaluate(`fixture.failures = ${JSON.stringify(refreshedFailures)}`);
+        await evaluate(
+            `(() => {
+                fixture.failures = ${JSON.stringify(refreshedFailures)};
+                fixture.status = 'error';
+                fixture.error = ${JSON.stringify(pollingConflict)};
+                document.querySelector('input[type="checkbox"]').click();
+                const sender = document.querySelector('input[placeholder="Comma-separated IDs"]');
+                const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+                setValue.call(sender, '123, 456');
+                sender.dispatchEvent(new Event('input', { bubbles: true }));
+                const token = document.querySelector('input[type="password"]');
+                setValue.call(token, '999:synthetic-draft');
+                token.dispatchEvent(new Event('input', { bubbles: true }));
+            })()`,
+        );
         await click('Refresh');
         await wait(
             `${section}.querySelector('summary')?.textContent.includes('telegram:789')`,
@@ -108,6 +125,49 @@ async function run() {
         );
         assert.equal(await evaluate('fixture.reads'), 2);
         assert.deepEqual(await evaluate(summaries), ['Delivery could not be confirmed · telegram:789']);
+        assert.equal(await evaluate("document.querySelector('[role=status]').textContent"), pollingConflict);
+        assert.equal(
+            await evaluate(`document.querySelector('input[placeholder="Comma-separated IDs"]').value`),
+            '123, 456',
+        );
+        assert.equal(await evaluate(`document.querySelector('input[type="password"]').value`), '999:synthetic-draft');
+        assert.equal(await evaluate("document.querySelector('input[type=checkbox]').checked"), false);
+
+        for (const width of [1000, 530, 320]) {
+            window.setContentSize(width, 700);
+            await wait(`window.innerWidth === ${width}`, `viewport width ${width}`);
+            const layout = await evaluate(`(() => {
+                const section = ${section};
+                const heading = section.querySelector('h3');
+                const previous = section.previousElementSibling.getBoundingClientRect();
+                const button = section.querySelector('button').getBoundingClientRect();
+                const bounds = section.getBoundingClientRect();
+                const title = heading.getBoundingClientRect();
+                const headingStyle = getComputedStyle(heading);
+                return {
+                    titleHasSettingsStyle: heading.classList.contains('htp-settings__title'),
+                    titleSize: parseFloat(headingStyle.fontSize),
+                    baseSize: parseFloat(getComputedStyle(document.body).fontSize),
+                    precedingGap: title.top - previous.bottom,
+                    headingAndButtonSeparate: title.right <= button.left || title.bottom <= button.top,
+                    fits: bounds.right <= document.documentElement.clientWidth + 1 && document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+                };
+            })()`);
+
+            assert.ok(layout.titleHasSettingsStyle, JSON.stringify(layout));
+            assert.ok(layout.titleSize <= layout.baseSize, JSON.stringify(layout));
+            assert.ok(layout.precedingGap >= 16, JSON.stringify(layout));
+            assert.ok(layout.headingAndButtonSeparate, JSON.stringify(layout));
+            assert.ok(layout.fits, JSON.stringify(layout));
+        }
+
+        await evaluate("fixture.status = 'polling'; fixture.error = undefined");
+        await click('Refresh');
+        await wait(
+            "document.querySelector('[role=status]').textContent === 'Polling for messages'",
+            'polling recovered',
+        );
+        assert.equal(await evaluate("document.querySelector('input[type=checkbox]').checked"), false);
 
         await evaluate(`${section}.querySelector('summary').click()`);
         assert.equal(await evaluate(`${section}.querySelector('pre').textContent`), refreshedReply);
@@ -117,7 +177,9 @@ async function run() {
         assert.deepEqual(await evaluate('fixture.copies'), [refreshedReply]);
         assert.equal(await evaluate('fixture.saves'), 0);
         assert.deepEqual(await evaluate('fixture.errors'), []);
-        console.log('Telegram settings: failed reply reasons, ordering, refresh, and copy passed.');
+        console.log(
+            'Telegram settings: failed reply reasons, responsive title/spacing, status refresh, unsaved state, and copy passed.',
+        );
     } finally {
         window.destroy();
         await server.close();
