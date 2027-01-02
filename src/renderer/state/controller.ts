@@ -895,6 +895,7 @@ export class AppController {
                         ? draft.reasoning
                         : undefined,
                 permissions: draft.permissions,
+                externalHostFilesApproved: draft.permissions === 'allow-all' ? true : undefined,
                 sandboxProfileId: draft.workspacePath ? draft.sandboxProfileId : undefined,
             });
 

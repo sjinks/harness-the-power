@@ -9,6 +9,7 @@ import type { ChatImage } from '../../shared/file-context';
 import {
     type ConversationGoal,
     type PermissionPolicyView,
+    type PermissionPreset,
     type PermissionRulesView,
     type QueuedMessage,
     TOOL_EXECUTION_FINISHED,
@@ -1054,6 +1055,17 @@ export class SessionConnection {
     #applyModel(modelId: string): void {
         this.#modelRevision++;
         this.view.set({ modelId });
+    }
+
+    public async setPermissionPreset(preset: PermissionPreset): Promise<boolean> {
+        const result = await this.api.setPermissionPreset(this.threadId, this.workspacePath, preset);
+        this.view.set({ permissions: result.rules });
+
+        return result.externalHostFilesApproved;
+    }
+
+    public async refreshPermissions(): Promise<void> {
+        this.view.set({ permissions: await this.#session.getPermissions() });
     }
 
     public async setPermissionPolicy(

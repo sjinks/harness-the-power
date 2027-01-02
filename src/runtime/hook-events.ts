@@ -30,7 +30,7 @@ import { subagentHookContinuation } from './prompts/guidance.js';
 interface StepTool {
     execute?: (args: unknown, context: Record<string, unknown>) => Promise<unknown>;
     needsApprovalFn?: (args: unknown, context?: unknown) => boolean | Promise<boolean>;
-    requireApproval?: boolean;
+    requireApproval?: boolean | ((args: unknown, context?: unknown) => boolean | Promise<boolean>);
     [key: string]: unknown;
 }
 
@@ -646,7 +646,9 @@ export class HookRuntime {
             }
         }
 
-        const needsApproval = options.canAsk ? await settlesInFavourOfAsking(options.askDefault) : false;
+        const needsApproval = options.canAsk
+            ? (confirmExternalFile && asked) || (await settlesInFavourOfAsking(options.askDefault))
+            : false;
 
         if (needsApproval) {
             this.notify(
@@ -808,6 +810,18 @@ export class HookRuntime {
         context: unknown,
         scope: CallScope,
     ): Promise<boolean> {
+        // An external gate may only be skipped by its own consent predicate,
+        // never by a generic controller rule or a hook's allow decision.
+        if (EXTERNAL_FILE_TOOLS.includes(toolName)) {
+            const predicate =
+                tool.needsApprovalFn ?? (typeof tool.requireApproval === 'function' ? tool.requireApproval : undefined);
+            const requestContext = requestContextOf(requestContextIn(context));
+
+            return predicate && requestContext
+                ? predicate(args, { requestContext: Object.fromEntries(requestContext.entries()) })
+                : true;
+        }
+
         // The rule of the tool comes first; the controller is asked only where that rule says nothing.
         if (typeof tool.needsApprovalFn === 'function' && (await tool.needsApprovalFn(args, context))) {
             return true;

@@ -1777,10 +1777,11 @@ try {
     await click(settingsTabs, 'Agent');
     await click('.htp-settings__row .cyber-dropdown__trigger', 'Manual permissions');
     await click('.htp-menu--floating [role=menuitem]', 'Allow all');
-    await waitFor(
-        'Allow All to be saved as the default',
-        async () => (await persistedSettings()).permissionPreset === 'allow-all',
-    );
+    await waitFor('Allow All to be saved as the default', async () => {
+        const settings = await persistedSettings();
+
+        return settings.permissionPreset === 'allow-all' && settings.allowExternalHostFilesByDefault === true;
+    });
     await click('.htp-new-session', 'New session');
     const composerPicker = '.htp-composer .cyber-dropdown__trigger';
     await waitFor('the welcome composer to show Allow All', () => centerOf(composerPicker, 'Allow all'));

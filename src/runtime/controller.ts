@@ -33,6 +33,7 @@ import { MCP_SKILL_TOOL } from '../shared/mcp-skills.js';
 import { DEFAULT_EXECUTION_SETTINGS, type ExecutionSettings } from '../shared/execution-limits.js';
 import { DAYBREAK_SETTING } from './daybreak.js';
 import { createExternalFileTools } from './external-file-tools.js';
+import { externalHostFileApprovalRequired, protectExternalFileApprovalGates } from './external-file-approval.js';
 import { type McpSkillServer, createMcpSkillTools } from './mcp-skills.js';
 import type { AgentMemory } from './agent-memory.js';
 import { buildAgentPrompt } from './prompts/agent-prompt.js';
@@ -639,8 +640,13 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         return sandboxFor(requestContext);
     };
     const externalFileTools = workspacePath
-        ? createExternalFileTools(workspacePath, async (requestContext) =>
-              inputs.externalFolders((await sandboxFor?.(requestContext))?.filePolicy.temporaryAccess === 'host-grant'),
+        ? createExternalFileTools(
+              workspacePath,
+              async (requestContext) =>
+                  inputs.externalFolders(
+                      (await sandboxFor?.(requestContext))?.filePolicy.temporaryAccess === 'host-grant',
+                  ),
+              (toolName, context) => externalHostFileApprovalRequired(toolName, inputs.controllerId, context),
           )
         : {};
     const mcpSkillTools = inputs.mcpSkillServers ? createMcpSkillTools(inputs.mcpSkillServers) : undefined;
@@ -1548,6 +1554,10 @@ export function buildController(inputs: ControllerInputs): BuiltController {
         // Explicit picker actions are counted by WorkspaceManager, not automatic native model switches.
         modelUseCountProvider: () => ({ ...inputs.modelUseCount.counts }),
     });
+
+    if (workspacePath) {
+        controller.onSessionCreated(protectExternalFileApprovalGates, { workerRestore: true });
+    }
 
     bindings.controller = controller;
     const ownedSandboxes = sandboxBindings;

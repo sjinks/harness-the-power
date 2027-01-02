@@ -33,9 +33,9 @@ for (const [name, nativeName, args] of operations) {
             const path = join(project, relativePath);
             const content = 'first line\n'.repeat(1114) + 'private fixture marker\n';
             await writeFile(existing, content);
-            const external = createExternalFileTools(project, assert.fail);
+            const external = createExternalFileTools(project, assert.fail, async () => true);
 
-            assert.equal(external[name].requireApproval, true);
+            assert.equal(await external[name].requireApproval({ path }), true);
             await assert.rejects(external[name].execute({ path, ...args }, {}), {
                 message: `Use the workspace file tool \`${nativeName}\` with workspace-relative path ${JSON.stringify(relativePath)}. External file tools only access host files outside the current workspace.`,
             });
@@ -74,10 +74,14 @@ test('outside paths retain per-operation approval, canonical regular-file checks
     const { root, project, outside } = await fixture(t);
     const file = join(outside, 'one off.txt');
     let access = 'write';
-    const external = createExternalFileTools(project, () => [{ workspacePath: project, path: outside, access }]);
+    const external = createExternalFileTools(
+        project,
+        () => [{ workspacePath: project, path: outside, access }],
+        async () => true,
+    );
 
     for (const [name] of operations) {
-        assert.equal(external[name].requireApproval, true);
+        assert.equal(await external[name].requireApproval({ path: file }), true);
     }
 
     await external.write_external_file.execute({ path: file, content: 'outside fixture' }, {});

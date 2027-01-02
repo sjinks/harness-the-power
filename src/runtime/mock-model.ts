@@ -205,7 +205,13 @@ const SCENARIOS: Record<string, Scenario> = {
     },
     'external-write': {
         tool: 'write_external_file',
-        args: (text) => ({ path: text.replace(DIRECTIVE, '').trim(), content: 'external-file fixture' }),
+        args: (text) => ({
+            path: text
+                .replace(/^Mergery assignment:\n\n/u, '')
+                .replace(DIRECTIVE, '')
+                .trim(),
+            content: 'external-file fixture',
+        }),
         reply: asText,
     },
     'external-edit': {

@@ -320,6 +320,8 @@ export interface SessionSummary {
     /** Null selects host execution. Omitted inherits the workspace's sandbox. */
     sandboxProfileId?: string | null;
     daybreakModelId?: string;
+    /** Persisted explicit permission for this conversation's host external file tools. */
+    externalHostFilesApproved?: boolean;
     createdAt: string;
     updatedAt: string;
     done: boolean;
@@ -332,6 +334,8 @@ export interface CreateSessionRequest {
     selection?: ModelSelection;
     reasoning?: ReasoningSelection;
     permissions?: PermissionPreset;
+    /** An explicit new-session Allow All choice, not a legacy preset. */
+    externalHostFilesApproved?: boolean;
     sandboxProfileId?: string | null;
 }
 
@@ -542,6 +546,8 @@ export interface AppSettings extends ExecutionSettings {
     /** Decision model used when a session selects Agent Router. */
     agentRouterClassifierModelId?: string | null;
     permissionPreset: PermissionPreset;
+    /** Explicitly selected default for future sessions only; absent in old settings. */
+    allowExternalHostFilesByDefault?: boolean;
     /** Name and email for the Co-Authored-By trailer. Empty disables the prompt instruction. */
     gitCoAuthor: string;
     /** Text that replaces the built-in base prompt. Null uses the built-in prompt. */
