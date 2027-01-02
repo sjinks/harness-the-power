@@ -97,6 +97,7 @@ const inspectSchema = z.object({
         Privileged: z.literal(false),
         CapDrop: z.array(z.string()),
         CapAdd: z.array(z.string()).nullish(),
+        SecurityOpt: z.array(z.string()),
         Mounts: z.array(
             z.object({
                 Type: z.string(),
@@ -144,6 +145,8 @@ export function hasPrivateTmpVolume(inspect: unknown): boolean {
     return (
         HostConfig.CapDrop.some((capability) => capability === 'SYS_ADMIN' || capability === 'CAP_SYS_ADMIN') &&
         !HostConfig.CapAdd?.length &&
+        HostConfig.SecurityOpt.filter((option) => option.startsWith('no-new-privileges')).length === 1 &&
+        HostConfig.SecurityOpt.includes('no-new-privileges:true') &&
         !Mounts.some(({ Destination }) => overlap(Destination, '/proc')) &&
         configured.length === 1 &&
         actual.length === 1 &&
@@ -442,8 +445,9 @@ export class DockerScratchFilesystem {
                 throw new Error('Docker scratch operation exceeded the file, path or directory traversal limit.');
             case 'unsupported':
                 throw new Error(
-                    'Docker scratch requires Linux, Node 22+, and a verified private scratch mount' +
-                        (response.reason ? ` (${response.reason}).` : '.'),
+                    `Docker scratch requires Linux, Node 22+, and a verified private scratch mount${
+                        response.reason ? ` (${response.reason}).` : '.'
+                    }`,
                 );
             case 'io':
                 throw new Error(

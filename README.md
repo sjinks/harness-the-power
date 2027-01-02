@@ -147,7 +147,9 @@ removes the anonymous volume when Harness destroys the container. An interrupted
 leave Docker-managed volumes behind. The option cannot be combined with a bind mount at or under `/tmp` or `/proc`. Other overlapping actual mounts,
 including nested image volumes, fail closed.
 It retains the ordinary temporary-access switch and validates the actual Docker volume and mount identity before
-native file operations, including per-descriptor mount IDs. Existing profiles keep their behavior; enabling or disabling this profile option requires a
+native file operations, including per-descriptor mount IDs. Some Docker installations expose a volume with
+incoming-only mount propagation. Shared/bidirectional roots and any nested or stacked mounts are rejected;
+late incoming mounts cannot be used through a descriptor that belongs to another mount. Existing profiles keep their behavior; enabling or disabling this profile option requires a
 new sandbox instance. `/htp-scratch` remains available as before. This does not expose arbitrary container paths.
 No Docker scratch operation falls back to a host file. A failed mutation (for example, a recursive deletion
 interrupted by an unsupported entry or a timeout) may be incomplete; check the sandbox state before retrying.

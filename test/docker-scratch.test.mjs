@@ -496,6 +496,7 @@ const privateTmpInspect = () => ({
         Privileged: false,
         CapDrop: ['SYS_ADMIN'],
         CapAdd: null,
+        SecurityOpt: ['no-new-privileges:true'],
         Mounts: [{ Type: 'volume', Target: '/tmp', Source: '' }],
     },
     Mounts: [
@@ -516,6 +517,12 @@ test('private /tmp volume requires exact anonymous local Docker mount without ov
         },
         (config) => {
             config.HostConfig.CapDrop = [];
+        },
+        (config) => {
+            config.HostConfig.SecurityOpt = [];
+        },
+        (config) => {
+            config.HostConfig.SecurityOpt.push('no-new-privileges:false');
         },
         (config) => {
             config.HostConfig.Mounts[0].Source = 'named';
@@ -579,10 +586,25 @@ test('container helper rejects rootfs /tmp, wrong descriptor mount, stacked moun
         false,
     );
     assert.equal(verifiedScratchMount(valid.replace('rw - ext4', 'rw shared:4 - ext4'), fdInfo, '/tmp'), false);
+    assert.equal(verifiedScratchMount(valid.replace('rw - ext4', 'rw master:4 - ext4'), fdInfo, '/tmp'), true);
+    assert.equal(
+        verifiedScratchMount(valid.replace('rw - ext4', 'rw master:4 propagate_from:2 - ext4'), fdInfo, '/tmp'),
+        true,
+    );
+    assert.equal(
+        verifiedScratchMount(valid.replace('rw - ext4', 'rw master:4 shared:5 - ext4'), fdInfo, '/tmp'),
+        false,
+    );
+    assert.equal(verifiedScratchMount(valid.replace('rw - ext4', 'rw propagate_from:2 - ext4'), fdInfo, '/tmp'), false);
+    assert.equal(
+        verifiedScratchMount(valid.replace('rw - ext4', 'rw master:4 master:5 - ext4'), fdInfo, '/tmp'),
+        false,
+    );
     assert.equal(verifiedScratchMount(valid.replace('rw - ext4', 'ro - ext4'), fdInfo, '/tmp'), false);
     const scratch = `${root}\n20 10 0:23 / /htp-scratch rw,nosuid,nodev,noexec - tmpfs tmpfs rw\n`;
     assert.equal(verifiedScratchMount(scratch, fdInfo, '/htp-scratch'), true);
     assert.equal(verifiedScratchMount(scratch.replace(',noexec', ''), fdInfo, '/htp-scratch'), false);
+    assert.equal(verifiedScratchMount(scratch.replace(' - tmpfs', ' master:4 - tmpfs'), fdInfo, '/htp-scratch'), false);
 });
 
 test('profile opt-in keeps explicit TMPDIR and rejects conflicts without changing legacy profiles', async (t) => {
@@ -828,22 +850,30 @@ test('mount verification returns specific fixed diagnostic codes without exposin
         ),
         'root-mount-stacked',
     );
-    assert.equal(
-        scratchMountProblem(valid.replace('rw - ext4', 'rw master:42 - ext4'), fdInfo, '/tmp'),
-        'mount-propagation',
-    );
+    assert.equal(scratchMountProblem(valid.replace('rw - ext4', 'rw master:42 - ext4'), fdInfo, '/tmp'), undefined);
     assert.equal(scratchMountProblem(valid.replace('rw - ext4', 'ro - ext4'), fdInfo, '/tmp'), 'mount-read-only');
 });
 
 /* eslint-enable sonarjs/publicly-writable-directories */
 
-
-test('native helper mount rejection exposes only validated fixed diagnostic reasons', { skip: process.platform !== 'linux' }, async (t) => {
-    const { scratch } = await fixture(t);
-    const { sandbox } = fakeSandbox(scratch, () => ({ ok: false, code: 'unsupported', reason: 'mount-propagation' }));
-    const filesystem = new DockerScratchFilesystem(sandbox, true, () => true);
-    await assert.rejects(filesystem.stat(SCRATCH_ROOT), /verified private scratch mount \(mount-propagation\)/u);
-    const invalid = fakeSandbox(scratch, () => ({ ok: false, code: 'unsupported', reason: '/secret-fixture-path' }));
-    const denied = new DockerScratchFilesystem(invalid.sandbox, true, () => true);
-    await assert.rejects(denied.stat(SCRATCH_ROOT), /invalid response/u);
-});
+test(
+    'native helper mount rejection exposes only validated fixed diagnostic reasons',
+    { skip: process.platform !== 'linux' },
+    async (t) => {
+        const { scratch } = await fixture(t);
+        const { sandbox } = fakeSandbox(scratch, () => ({
+            ok: false,
+            code: 'unsupported',
+            reason: 'mount-propagation',
+        }));
+        const filesystem = new DockerScratchFilesystem(sandbox, true, () => true);
+        await assert.rejects(filesystem.stat(SCRATCH_ROOT), /verified private scratch mount \(mount-propagation\)/u);
+        const invalid = fakeSandbox(scratch, () => ({
+            ok: false,
+            code: 'unsupported',
+            reason: '/secret-fixture-path',
+        }));
+        const denied = new DockerScratchFilesystem(invalid.sandbox, true, () => true);
+        await assert.rejects(denied.stat(SCRATCH_ROOT), /invalid response/u);
+    },
+);

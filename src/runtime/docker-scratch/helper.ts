@@ -50,6 +50,7 @@ export const mountProblems = [
     'root-filesystem-mount',
     'mount-record-invalid',
     'mount-propagation',
+    'mount-shared-propagation',
     'mount-read-only',
     'tmpfs-identity',
     'tmpfs-options',
@@ -248,12 +249,30 @@ export function scratchMountProblem(
         return 'mount-record-invalid';
     }
 
-    if (optional.some((field) => /^(shared|master|propagate_from):/u.test(field))) {
-        return 'mount-propagation';
+    // A shared peer group can propagate in both directions. Never accept it.
+    if (optional.some((field) => field.startsWith('shared:'))) {
+        return 'mount-shared-propagation';
+    }
+
+    const incoming = optional.filter((field) => /^(master|propagate_from):/u.test(field));
+
+    if (incoming.length) {
+        // Docker volumes may inherit an incoming-only slave mount. The host
+        // verifies that /tmp is the exact anonymous local volume; no shared
+        // peer group or existing descendant/stacked mount is allowed. Every
+        // opened descriptor must independently match the root mount ID, so
+        // an incoming mount after this check cannot be used for I/O.
+        if (
+            rootPath !== TMP_ROOT ||
+            incoming.filter((field) => /^master:[1-9]\d*$/u.test(field)).length !== 1 ||
+            incoming.filter((field) => field.startsWith('propagate_from:')).length > 1 ||
+            incoming.some((field) => !/^(master|propagate_from):[1-9]\d*$/u.test(field))
+        ) {
+            return 'mount-propagation';
+        }
     }
 
     if (rootPath === TMP_ROOT) {
-        // The host additionally verifies Docker's exact anonymous local volume.
         return options.includes('rw') ? undefined : 'mount-read-only';
     }
 
@@ -304,8 +323,9 @@ async function verifyRoot(root: fs.FileHandle, rootPath: ScratchRoot): Promise<s
     return mountId;
 }
 
-/** Descriptor-relative Linux operations. The root is a distinct, immutable
- * mount point. Every opened entry must match its mount ID; no symlink traversal. */
+/** Descriptor-relative Linux operations. The root is a distinct mount point.
+ * Every opened entry must match its mount ID, including after incoming mount
+ * propagation. A pinned parent stays on its original mount; no symlink traversal. */
 class ScratchTree {
     public constructor(
         private readonly root: fs.FileHandle,
